@@ -859,6 +859,8 @@ export const make = Effect.gen(function* () {
               : Effect.void,
           ),
           Effect.map((taken) => taken !== undefined),
+          // A paused run is not woken, so nothing else would tell a watcher the wait is taken.
+          Effect.tap((taken) => (taken ? PubSub.publish(changes, runId) : Effect.void)),
         ),
     ),
     waitsToWake: Effect.gen(function* () {
@@ -918,6 +920,7 @@ export const make = Effect.gen(function* () {
         );
       if (typeof outcome === "string") return outcome;
       yield* questionClaimed(runId, name, woke, outcome.signalled_at, outcome.question_at);
+      yield* PubSub.publish(changes, runId);
       return "delivered" as const;
     }),
     prunable: Effect.fn("WorkflowStore.prunable")(function* (before, limit) {

@@ -547,6 +547,44 @@ it.effect.each([999, 1000])("buffered mail with a 1s TTL claimed after %i ms", (
   ),
 );
 
+it.effect("a wait taken by a kept signal is announced to watchers", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const address = { workflow: "gate", channel: "ready" };
+      yield* store.runStarted({
+        runId: "r1",
+        workflow: address.workflow,
+        version: 1,
+        engineTag: `${address.workflow}@1`,
+        idempotencyKey: "r1",
+        input: {},
+      });
+      yield* store.waitOpened({
+        runId: "r1",
+        name: "go",
+        workflow: address.workflow,
+        key: address.channel,
+        token: "token",
+        schemaJson: "{}",
+        requestJson: null,
+        watchJson: null,
+        deadline: null,
+      });
+      yield* store.mailPut({
+        signalId: "kept",
+        address,
+        valueJson: "1",
+        expiresAt: "1970-01-02T00:00:00.000Z",
+      });
+      const changes = yield* PubSub.subscribe(store.changes);
+      const woke = { expired: false, value: 1 };
+      assert.equal(yield* store.mailDeliver("kept", "r1", "go", woke), "delivered");
+      assert.deepStrictEqual(yield* PubSub.takeUpTo(changes, 1), ["r1"]);
+    }).pipe(Effect.scoped),
+  ),
+);
+
 it.effect("tells the milestone hub of each run and question transition once", () =>
   withStore(
     Effect.gen(function* () {
