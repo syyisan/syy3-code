@@ -301,7 +301,7 @@ export class WorkflowStore extends Context.Service<
     readonly waitsClaimed: (runId: string) => Effect.Effect<ReadonlyArray<WaitRow>>;
     /**
      * Hands one buffered signal to one wait, or to none: the claim and the removal happen
-     * together. `gone` when another wait took the signal, `claimed` when the wait was already woken.
+     * together. `gone` when the signal is expired or absent, `claimed` when the wait was already woken.
      */
     readonly mailDeliver: (
       signalId: string,
@@ -878,7 +878,8 @@ export const make = Effect.gen(function* () {
             const [claimed] = yield* claimWait(runId, name, woke, at);
             if (claimed === undefined) return "claimed" as const;
             const taken = yield* sql<{ expires_at: string }>`
-              DELETE FROM workflow_mail WHERE signal_id = ${signalId} RETURNING expires_at
+              DELETE FROM workflow_mail
+              WHERE signal_id = ${signalId} AND expires_at > ${at} RETURNING expires_at
             `;
             // Failing undoes the claim: the wait stays open for a signal that is still there.
             const copy = taken[0];
@@ -1195,10 +1196,12 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.orDie);
     }),
     mailNext: Effect.fn("WorkflowStore.mailNext")(function* (addresses, passed = new Set()) {
+      const at = yield* now;
       // One query, so a newer signal to one address does not go before an older one to another.
       const rows = yield* sql<{ signal_id: string; address: string; value_json: string }>`
         SELECT signal_id, address, value_json FROM workflow_mail
-        WHERE ${sql.in("address", addresses.map(mailAddress))} ORDER BY rowid
+        WHERE ${sql.in("address", addresses.map(mailAddress))} AND expires_at > ${at}
+        ORDER BY rowid
       `.pipe(Effect.orDie);
       const mail = rows.find((row) => !passed.has(row.signal_id));
       const address = addresses.find((each) => mailAddress(each) === mail?.address);

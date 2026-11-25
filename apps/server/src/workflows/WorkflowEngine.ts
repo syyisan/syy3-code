@@ -1088,8 +1088,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         yield* wake(late, woke);
         return "delivered" as const;
       }
-      // The kept copy went to a wait that opened, or was dropped as already delivered.
-      if (outcome === "gone") return "delivered" as const;
+      if (outcome === "claimed") continue;
+      // Not delivered when its `ttl` ran out first: it was only ever kept.
+      return (yield* store.signalSeen(options.id)) ? ("delivered" as const) : ("buffered" as const);
     }
   });
   const signal: Workflows["Service"]["signal"] = Effect.fn("Workflows.signal")(
