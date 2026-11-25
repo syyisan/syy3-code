@@ -116,6 +116,8 @@ describe("inlineCodeFilePathCandidate", () => {
     ["/Users/me/tool  --fast notes.md", null],
     ["\\\\server name\\share\\Guide Notes.md", null],
     ["\\\\server\\Guide Notes.md", null],
+    ["~/Videos/clips/<thread-slug>/shot.png", null],
+    ["clips/<name>.mp4", null],
   ])("distinguishes file paths from code and hostnames in %s", (source, candidate) => {
     expect(inlineCodeFilePathCandidate(source)).toBe(candidate);
   });
