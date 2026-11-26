@@ -79,7 +79,7 @@ export function resolveCodexFileCitationLink(
 
 function markdownLabel(value: string): string {
   return value
-    .replace(/[\\[\]*_`<&^]/g, "\\$&")
+    .replace(/[\\[\]*_`<&|^]/g, "\\$&")
     .replaceAll("\r", "&#13;")
     .replaceAll("\n", "&#10;");
 }
@@ -90,6 +90,7 @@ function markdownDestination(value: string): string {
     .replace(WEB_URL_PATTERN.test(value) ? /&(?=#?[a-z\d]+;)/gi : /&/g, "%26")
     .replaceAll("<", "%3C")
     .replaceAll(">", "%3E")
+    .replaceAll("|", "%7C")
     .replaceAll("\r", "%0D")
     .replaceAll("\n", "%0A");
 }
