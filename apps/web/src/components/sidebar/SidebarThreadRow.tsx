@@ -1622,7 +1622,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                     >
                       <Undo2Icon className="mb-px size-3.5" />
                     </TooltipTrigger>
-                    <TooltipPopup side="top">
+                    <TooltipPopup side="right">
                       <T>Un-settle thread</T>
                     </TooltipPopup>
                   </Tooltip>
@@ -1659,7 +1659,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                         >
                           <CheckIcon className="size-3" />
                         </TooltipTrigger>
-                        <TooltipPopup side="top">
+                        <TooltipPopup side="right">
                           <T>Settle thread</T>
                         </TooltipPopup>
                       </Tooltip>
@@ -1914,7 +1914,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                             <CheckIcon className="size-3.5" />
                             <T>Settle</T>
                           </TooltipTrigger>
-                          <TooltipPopup>
+                          <TooltipPopup side="right">
                             <T>Settle thread</T>
                           </TooltipPopup>
                         </Tooltip>
