@@ -14,6 +14,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { indexEntryStat, parseIndex, restatIndex, type IndexEntryStat } from "./gitIndexStat.ts";
@@ -515,14 +516,15 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     Effect.forkIn(Effect.uninterruptible(cleanup), scope, { startImmediately: true });
 
   const gitDirOf = Effect.fn("WorktreeCheckoutCache.gitDirOf")(function* (worktreePath: string) {
-    const contents = yield* fileSystem.readFileString(path.join(worktreePath, ".git"));
-    const gitDir = contents.match(/^gitdir: (.+)$/m)?.[1];
+    const gitDir = parseGitfileTarget(
+      yield* fileSystem.readFileString(path.join(worktreePath, ".git")),
+    );
     if (gitDir === undefined) {
       return yield* new WorktreeCheckoutCacheError({
         detail: `${worktreePath} is not a linked worktree`,
       });
     }
-    return path.resolve(worktreePath, gitDir.trim());
+    return path.resolve(worktreePath, gitDir);
   });
 
   // A cached file changed after Git wrote it; never hand it out again.
