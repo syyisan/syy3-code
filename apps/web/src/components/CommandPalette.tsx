@@ -1150,6 +1150,8 @@ function OpenCommandPaletteDialog(props: {
   const popView = useStableCallback((): void => {
     viewGeneration.current += 1;
     browseNavigation.invalidate();
+    cloneLookupGeneration.current += 1;
+    setIsRemoteProjectLookingUp(false);
     setPendingBrowseItemValue(null);
     setAddProjectCloneFlow(null);
     setNewProjectFlow(null);

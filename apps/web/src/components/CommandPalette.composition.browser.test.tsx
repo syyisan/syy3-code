@@ -23,6 +23,8 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { makeThreadFixture } from "../test-fixtures";
 import { usePluginManagerStore } from "./m3PluginManagerStore";
 import { threadToolsDialog } from "./chat/threadToolsDialogState";
+import { sourceControlEnvironment } from "../state/sourceControl";
+import { AsyncResult } from "effect/reactivity";
 
 const scopes = vi.hoisted(() => ({
   denied: undefined as string | undefined,
@@ -36,6 +38,7 @@ const scopes = vi.hoisted(() => ({
   activeThread: null as unknown,
   serverConfigs: new Map<string, unknown>(),
   isBrowsePending: false,
+  lookupRepository: vi.fn(),
 }));
 const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = false) => {
   scopes.denied = deniedScope;
@@ -123,7 +126,8 @@ vi.mock("../state/use-atom-command", () => ({
 }));
 vi.mock("../state/use-atom-query-runner", () => ({
   // Doubles as the add-project folder scan, which finds nothing to track.
-  useAtomQueryRunner: () => scopes.browse,
+  useAtomQueryRunner: (family: unknown) =>
+    family === sourceControlEnvironment.repository ? scopes.lookupRepository : scopes.browse,
 }));
 vi.mock("../state/environments", async (original) => ({
   ...(await original<typeof import("../state/environments")>()),
@@ -499,4 +503,32 @@ describe("thread tools", () => {
     await using _screen = await openWith(agentTools, denied);
     await expect.element(row).not.toBeInTheDocument();
   });
+});
+
+it("keeps the source list visible after a dismissed repository lookup succeeds", async () => {
+  setup(undefined, githubAvailable);
+  const repository = AsyncResult.success({
+    provider: "github",
+    nameWithOwner: "example/slow",
+    url: "https://github.com/example/slow",
+    sshUrl: "git@github.com:example/slow.git",
+  });
+  const lookup = Promise.withResolvers<typeof repository>();
+  scopes.lookupRepository.mockReset().mockReturnValue(lookup.promise);
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByRole("option", { name: /^GitHub repository/ }).click();
+  await page.getByRole("combobox").fill("example/slow");
+  await userEvent.keyboard("{Enter}");
+  expect(scopes.lookupRepository).toHaveBeenCalledOnce();
+  await page.getByRole("combobox").fill("");
+  await userEvent.keyboard("{Backspace}");
+  const sources = page.getByText("Git URL", { exact: true });
+  await expect.element(sources).toBeVisible();
+
+  await act(async () => {
+    lookup.resolve(repository);
+    await lookup.promise;
+  });
+  expect(sources.element()).toBeVisible();
 });
