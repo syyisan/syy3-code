@@ -25,6 +25,7 @@ import {
 } from "../../speech/microphoneOrder";
 import { useEnvironmentLabel } from "../../state/environments";
 import { AuthSettingsWriteScope } from "@t3tools/contracts";
+import { speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { useEnvironmentScope } from "../../state/session";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
@@ -93,7 +94,9 @@ export const VoiceInputSetup = memo(function VoiceInputSetup(props: {
   const status = props.status?.supported ? props.status : null;
   const model = props.model;
   const progress =
-    model?.downloaded === undefined ? null : Math.round((model.downloaded / model.size) * 100);
+    model?.downloaded === undefined
+      ? null
+      : speechModelDownloadPercent(model.downloaded, model.size);
   const openSettings = (hash: string) => {
     props.onOpenChange(false);
     void navigate({ to: "/settings/voice", hash });
