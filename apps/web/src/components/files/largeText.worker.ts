@@ -80,6 +80,7 @@ async function page(index: number) {
         maxColumns: LARGE_TEXT_MAX_COLUMNS,
         maxCellLength: 1024 * 1024,
         detectCsv: false,
+        stripBom: false,
       }).rows
     : text
         .replace(/\r?\n$|\r$/, "")
@@ -156,7 +157,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
         }
       }
       prefix = new Uint8Array(await new Blob(parts).arrayBuffer());
-      delimiter = csvPreviewDelimiter(new TextDecoder().decode(prefix));
+      delimiter = csvPreviewDelimiter(new TextDecoder().decode(prefix), false);
     }
     while (true) {
       const next = prefix ? { value: prefix, done: false as const } : await reader.read();

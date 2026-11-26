@@ -1,3 +1,4 @@
+import { parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import { expect, it, vi } from "vite-plus/test";
 
 import {
@@ -164,6 +165,23 @@ it("cancels the body of a rejected download", async () => {
       "file-load-failed",
     );
     expect(cancel).toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  ["without a file BOM", `${"a\tb\n".repeat(PREVIEW_PAGE_ROWS)}\uFEFF"kept"\tlast\n`],
+  [
+    "with a file BOM",
+    `\uFEFF"header"\tvalue\n${"a\tb\n".repeat(PREVIEW_PAGE_ROWS - 1)}\uFEFF"kept"\tlast\n`,
+  ],
+])("pages a TSV %s the same way as parsing it whole", async (_name, text) => {
+  try {
+    const expected = parseDelimitedPreview(text, "\t").rows;
+    const page = await openWorker({ text, delimiter: "\t" });
+    expect(await page(0)).toEqual(expected.slice(0, PREVIEW_PAGE_ROWS));
+    expect(await page(1)).toEqual([['\uFEFF"kept"', "last"]]);
   } finally {
     vi.unstubAllGlobals();
   }
