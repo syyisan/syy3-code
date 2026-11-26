@@ -1296,6 +1296,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         status={prStatus}
         onOpenList={openLinkedItems}
         onOpenPullRequest={handlePrClick}
+        side="right"
       />
     ) : null;
   const issueBadge =
@@ -1313,6 +1314,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         onActivate={() => {
           if (!props.isRouteThread) onThreadActivate(threadRef);
         }}
+        side="right"
       />
     ) : null;
   const terminalStatusIcon = (

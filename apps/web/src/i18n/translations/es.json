@@ -14300,5 +14300,23 @@
   "7de40e4d22dc9db4": "Esta conexión no está cifrada. Otras personas en la red podrían leer la clave mientras se envía.",
   "049eb3c9ceeb1888": "Frontend personalizado",
   "6c7afc4f4fea3f33": "Configurar…",
-  "a018308159b9f941": "Restaurar el frontend incluido"
+  "a018308159b9f941": "Restaurar el frontend incluido",
+  "06d3fe3e6b255d15": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " más"
+  ],
+  "f1b18820c0ab93ac": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " más en Elementos vinculados"
+  ]
 }

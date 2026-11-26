@@ -14304,5 +14304,23 @@
   "7de40e4d22dc9db4": "Cette connexion n’est pas chiffrée. D’autres personnes sur le réseau pourraient lire la clé pendant son envoi.",
   "049eb3c9ceeb1888": "Frontend personnalisé",
   "6c7afc4f4fea3f33": "Configurer…",
-  "a018308159b9f941": "Restaurer le frontend intégré"
+  "a018308159b9f941": "Restaurer le frontend intégré",
+  "06d3fe3e6b255d15": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de plus"
+  ],
+  "f1b18820c0ab93ac": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de plus dans Éléments associés"
+  ]
 }

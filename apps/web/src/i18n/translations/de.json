@@ -14305,5 +14305,23 @@
   "7de40e4d22dc9db4": "Diese Verbindung ist nicht verschlüsselt. Andere im Netzwerk könnten den Schlüssel beim Senden mitlesen.",
   "049eb3c9ceeb1888": "Eigenes Frontend",
   "6c7afc4f4fea3f33": "Konfigurieren…",
-  "a018308159b9f941": "Mitgeliefertes Frontend wiederherstellen"
+  "a018308159b9f941": "Mitgeliefertes Frontend wiederherstellen",
+  "06d3fe3e6b255d15": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " weitere"
+  ],
+  "f1b18820c0ab93ac": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " weitere unter Verknüpfte Elemente"
+  ]
 }
