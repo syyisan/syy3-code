@@ -148,6 +148,9 @@ function collectMentionTokens(text: string): ComposerInlineToken[] {
       (_match, escaped?: string, code?: string) => escaped ?? (code === "1" ? "[" : "]"),
     );
     const { encodedPath } = match;
+    if (encodedPath.startsWith("//")) {
+      continue;
+    }
     let path = encodedPath;
     try {
       path = decodeURIComponent(encodedPath);
