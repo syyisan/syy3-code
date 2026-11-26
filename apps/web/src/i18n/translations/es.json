@@ -13674,5 +13674,8 @@
   "302953e0c6e1da31": "derecho lateral panel diff cambios navegador redimensionar tamaño cada todos hilos",
   "58bb48988d5d5c9c": "Usa un mismo ancho para el panel derecho en todos los hilos. Si está desactivado, cada hilo conserva su propio ancho.",
   "692c57ea47ecfac8": "Restablecer el ancho de panel compartido al valor predeterminado",
-  "b910f8e02f202295": "Usar el mismo ancho del panel derecho en todos los hilos"
+  "b910f8e02f202295": "Usar el mismo ancho del panel derecho en todos los hilos",
+  "381ceed77cb8b2b3": "Detener {name}",
+  "5b9fda36b610d25c": "Detener",
+  "1d372f6d555dde3c": "Detener todos los dispositivos"
 }

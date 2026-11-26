@@ -13678,5 +13678,8 @@
   "302953e0c6e1da31": "direito lateral painel diff alterações navegador redimensionar tamanho cada todas threads",
   "58bb48988d5d5c9c": "Usa uma única largura do painel direito em todas as threads. Quando desativado, cada thread mantém sua própria largura.",
   "692c57ea47ecfac8": "Redefinir a largura de painel compartilhada para o padrão",
-  "b910f8e02f202295": "Usar a mesma largura do painel direito em todas as threads"
+  "b910f8e02f202295": "Usar a mesma largura do painel direito em todas as threads",
+  "381ceed77cb8b2b3": "Parar {name}",
+  "5b9fda36b610d25c": "Parar",
+  "1d372f6d555dde3c": "Parar todos os dispositivos"
 }

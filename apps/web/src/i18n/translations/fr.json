@@ -13678,5 +13678,8 @@
   "302953e0c6e1da31": "droite latéral panneau diff modifications navigateur redimensionner taille chaque tous fils",
   "58bb48988d5d5c9c": "Utilise la même largeur de panneau de droite dans chaque fil. Si désactivé, chaque fil conserve sa propre largeur.",
   "692c57ea47ecfac8": "Réinitialiser la largeur de panneau partagée à la valeur par défaut",
-  "b910f8e02f202295": "Utiliser la même largeur de panneau de droite dans chaque fil"
+  "b910f8e02f202295": "Utiliser la même largeur de panneau de droite dans chaque fil",
+  "381ceed77cb8b2b3": "Arrêter {name}",
+  "5b9fda36b610d25c": "Arrêter",
+  "1d372f6d555dde3c": "Arrêter tous les appareils"
 }
