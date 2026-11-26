@@ -9,6 +9,7 @@ export const ARCHIVE_MAX_RATIO = 200;
 
 const INFLATE_CHUNK_BYTES = 16_384;
 const LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
+const UTF8_FLAG = 0x0800;
 const ARRAY_INDEX_KEY = /^(?:0|[1-9]\d*)$/;
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -157,10 +158,14 @@ function resolveLocalEntries(
     }
     const rawName = new Uint8Array(bytes, localNameStart, localNameLength);
     let name: string;
-    try {
-      name = utf8.decode(rawName);
-    } catch {
-      return null;
+    if ((entry.flags & UTF8_FLAG) !== 0) {
+      try {
+        name = utf8.decode(rawName);
+      } catch {
+        return null;
+      }
+    } else {
+      name = decodeFileName(rawName);
     }
     if (!isSafeLocalName(name)) {
       return null;
@@ -313,7 +318,7 @@ export async function boundedZip(
     const nativeFiles = await tryNativeBoundedZip(bytes, directoryEntries, entryLimit, limits);
     if (nativeFiles !== null) return nativeFiles;
   }
-  const zip = await JSZip.loadAsync(bytes);
+  const zip = await JSZip.loadAsync(bytes, { decodeFileName });
   const entries = Object.values(zip.files);
   if (entries.length > ARCHIVE_MAX_ENTRIES)
     throw new ZipError({ code: "archive-too-many-entries" });

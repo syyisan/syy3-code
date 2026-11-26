@@ -1,7 +1,7 @@
 import * as NodeZlib from "node:zlib";
 import * as DateTime from "effect/DateTime";
 import JSZip from "jszip";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { boundedZip } from "./boundedZip.ts";
 
 interface SyntheticZipEntry {
@@ -258,7 +258,7 @@ it("falls back to JSZip for trailing deflate junk and missing DecompressionStrea
   }
 });
 
-it("asks for the password of an encrypted archive and leaves names that are not UTF-8 to JSZip", async () => {
+it("asks for the password of an encrypted archive", async () => {
   const data = new TextEncoder().encode("content");
 
   const encrypted = buildZip([{ name: "a.txt", data }]);
@@ -269,12 +269,6 @@ it("asks for the password of an encrypted archive and leaves names that are not 
   await expect(boundedZip(encrypted)).rejects.toMatchObject({
     code: "password-required",
   });
-
-  const legacyName = buildZip([{ name: "a.txt", data }]);
-  const legacyView = new DataView(legacyName);
-  legacyView.setUint8(30, 0x82);
-  legacyView.setUint8(legacyView.getUint32(legacyName.byteLength - 6, true) + 46, 0x82);
-  expect(summarize(await boundedZip(legacyName))).toEqual(await readWithJsZip(legacyName));
 });
 
 it.each([false, true])("opens a password-protected ZIP (ZipCrypto: %s)", async (zipCrypto) => {
@@ -323,5 +317,44 @@ it("rejects an encrypted ZIP whose Unicode path field exceeds the filename limit
   const bytes = (await writer.close()).buffer;
   await expect(boundedZip(bytes, undefined, { password: "open me" })).rejects.toMatchObject({
     code: "archive-path-too-long",
+  });
+});
+
+// Writes each name as raw bytes with no UTF-8 flag, as legacy and macOS archivers do.
+async function zipWithRawNames(entries: ReadonlyArray<readonly [number[], string]>) {
+  const placeholders = entries.map(([raw], index) => String(index).padStart(raw.length, "_"));
+  const bytes = new Uint8Array(
+    await entries
+      .reduce((zip, [, content], index) => zip.file(placeholders[index]!, content), new JSZip())
+      .generateAsync({ type: "arraybuffer", compression: "STORE" }),
+  );
+  const text = new TextDecoder("latin1").decode(bytes);
+  entries.forEach(([raw], index) => {
+    for (const match of text.matchAll(new RegExp(placeholders[index]!, "g")))
+      bytes.set(raw, match.index);
+  });
+  return bytes.buffer;
+}
+
+const ascii = (text: string) => Array.from(text, (char) => char.charCodeAt(0));
+
+describe("boundedZip", () => {
+  it("decodes unflagged names as UTF-8, else CP437, without merging entries", async () => {
+    const files = await boundedZip(
+      await zipWithRawNames([
+        [[...ascii("caf"), 0x82, ...ascii(".txt")], "CP437 e-acute"],
+        [[...ascii("caf"), 0x8a, ...ascii(".txt")], "CP437 e-grave"],
+        [[...ascii("na"), 0xc3, 0xaf, ...ascii("ve.txt")], "UTF-8"],
+        [[0xef, 0xbb, 0xbf, ...ascii("a.txt")], "UTF-8 with BOM"],
+        [ascii("a.txt"), "ASCII"],
+      ]),
+    );
+    expect([...files].map(([name, file]) => [name, new TextDecoder().decode(file.bytes)])).toEqual([
+      ["café.txt", "CP437 e-acute"],
+      ["cafè.txt", "CP437 e-grave"],
+      ["naïve.txt", "UTF-8"],
+      ["\uFEFFa.txt", "UTF-8 with BOM"],
+      ["a.txt", "ASCII"],
+    ]);
   });
 });
