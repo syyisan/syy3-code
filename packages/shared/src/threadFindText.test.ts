@@ -205,15 +205,17 @@ it("searches displayed prose and file-chip labels without hidden paths", () => {
 it("indexes the folders of angle-bracket file links that end in a literal space", () => {
   const image = "![a](https://example.com/a.png)";
   const encoded = assistantSegments(
-    `[${image}](/tmp/one/a.ts%20) and [${image}](/tmp/two/a.ts%20)`,
+    `[${image}](/tmp/one/a.ts%20) and [${image}](/tmp/two/a.ts%20) here`,
   );
-  expect(encoded).toEqual(["a.ts  · tmp/one and a.ts  · tmp/two"]);
+  expect(encoded).toEqual(["a.ts  · tmp/one and a.ts  · tmp/two here"]);
   expect(
-    assistantSegments(`[${image}](</tmp/one/a.ts >) and [${image}](</tmp/two/a.ts >)`),
+    assistantSegments(`[${image}](</tmp/one/a.ts >) and [${image}](</tmp/two/a.ts >) here`),
   ).toEqual(encoded);
   expect(
-    assistantSegments(`[${image}](</tmp/one/a&percnt;.ts >) and [${image}](/tmp/two/a%25.ts%2520)`),
-  ).toEqual(["a%.ts  and a%.ts%20"]);
+    assistantSegments(
+      `[${image}](</tmp/one/a&percnt;.ts >) and [${image}](/tmp/two/a%25.ts%2520) here`,
+    ),
+  ).toEqual(["a%.ts  and a%.ts%20 here"]);
 });
 
 it("keeps fence paths literal and indexes file-chip labels in user messages", () => {
