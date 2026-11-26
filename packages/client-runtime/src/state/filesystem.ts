@@ -8,6 +8,7 @@ import {
 import { request } from "../rpc/client.ts";
 import { foldSearchText } from "@t3tools/shared/path";
 import { scoreQueryMatch } from "@t3tools/shared/searchRanking";
+import { graphemeCutIndex } from "@t3tools/shared/String";
 import { Atom } from "effect/reactivity";
 
 import { mFallback, msg } from "gt-i18n";
@@ -175,24 +176,73 @@ export function getFilesystemBrowseTabCompletion(
   const [first, ...rest] = prefixEntries;
   if (first === undefined) return null;
   if (rest.length === 0) return { name: first.name, isComplete: true };
-  // Decomposed and composed accents share a prefix only in one form.
-  const spell = (name: string) => (foldAccents ? name.normalize("NFC") : name);
-  let prefix = Array.from(spell(first.name));
+  const extendsFolded = (name: string) => {
+    const foldedName = foldSearchText(name);
+    return (
+      foldAccents && foldedName.length > foldedQuery.length && foldedName.startsWith(foldedQuery)
+    );
+  };
+  const rawName = sharedNamePrefix(prefixEntries, lowerQuery, (entryName) => entryName);
+  if (rawName !== null) {
+    const lowerNormalizedRawName = rawName.normalize("NFC").toLowerCase();
+    if (
+      rawName.toLowerCase().startsWith(lowerQuery) ||
+      (lowerNormalizedRawName.length > lowerNormalizedQuery.length &&
+        lowerNormalizedRawName.startsWith(lowerNormalizedQuery)) ||
+      extendsFolded(rawName)
+    )
+      return { name: rawName, isComplete: false };
+  }
+  // A shared accented prefix spelled decomposed (macOS) and composed has no raw match;
+  // compare composed forms, which must still extend the composed query.
+  const composedName = sharedNamePrefix(prefixEntries, lowerNormalizedQuery, (entryName) =>
+    entryName.normalize("NFC"),
+  );
+  return composedName !== null &&
+    (composedName.toLowerCase().startsWith(lowerNormalizedQuery) || extendsFolded(composedName))
+    ? { name: composedName, isComplete: false }
+    : null;
+}
+
+function sharedNamePrefix(
+  entries: ReadonlyArray<FilesystemBrowseEntry>,
+  lowerQuery: string,
+  spell: (name: string) => string,
+): string | null {
+  const [first, ...rest] = entries;
+  if (first === undefined) return null;
+  const firstCharacters = Array.from(spell(first.name));
+  const allCharacters = [firstCharacters];
+  let length = firstCharacters.length;
   for (const entry of rest) {
     const characters = Array.from(spell(entry.name));
-    let length = 0;
+    allCharacters.push(characters);
+    let common = 0;
     while (
-      length < prefix.length &&
-      prefix[length]?.toLowerCase() === characters[length]?.toLowerCase()
+      common < length &&
+      firstCharacters[common]?.toLowerCase() === characters[common]?.toLowerCase()
     )
-      length += 1;
-    prefix = prefix.slice(0, length);
+      common += 1;
+    length = common;
+    if (length === 0) return null;
   }
-  const name = prefix.join("");
+  let settled = false;
+  while (!settled && length > 0) {
+    settled = true;
+    for (const characters of allCharacters) {
+      const cut = graphemeCutIndex(characters, length);
+      if (cut < length) {
+        length = cut;
+        if (length === 0) return null;
+        settled = false;
+      }
+    }
+  }
+  const name = firstCharacters.slice(0, length).join("");
   const lowerName = name.toLowerCase();
   return lowerName.length > lowerQuery.length &&
-    prefixEntries.every((entry) => spell(entry.name).toLowerCase().startsWith(lowerName))
-    ? { name, isComplete: false }
+    entries.every((entry) => spell(entry.name).toLowerCase().startsWith(lowerName))
+    ? name
     : null;
 }
 
