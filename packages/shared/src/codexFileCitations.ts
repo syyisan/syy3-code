@@ -41,7 +41,8 @@ function markdownDestinationPath(path: string, isEncoded: boolean): string {
   // An encoded URI's `%` escapes are part of its spelling; escaping them again names a different file.
   const destination = (isEncoded ? path : path.replaceAll("%", "%25"))
     .replaceAll("#", "%23")
-    .replaceAll("?", "%3F");
+    .replaceAll("?", "%3F")
+    .replace(/^\s+|\s+$/g, (whitespace) => encodeURIComponent(whitespace));
   if (/^\/\/[^/\\]+[\\/][^/\\]/.test(path)) {
     return `\\\\${destination.slice(2).replaceAll("/", "\\")}`;
   }
@@ -60,8 +61,8 @@ function markdownDestinationPath(path: string, isEncoded: boolean): string {
 export function resolveCodexFileCitationLink(
   attributes: CodexFileCitationAttributes | null | undefined,
 ): CodexFileCitationLink | null {
-  const path = attributes?.path?.trim();
-  if (!path) return null;
+  const path = attributes?.path;
+  if (!path?.trim()) return null;
 
   const lineRangeStart = positiveInteger(attributes?.line_range_start);
   const decodedUriPath = decodeUriPath(path);
