@@ -287,6 +287,7 @@ describe("searchSettings", () => {
       ["24-hour", "time-format"],
       ["Source control providers", "source-control"],
       ["Shadow home path", "providers"],
+      ["Your dictionary", "speech-dictionary"],
     ] as const) {
       expect(searchSettings(title)[0]?.id, title).toBe(id);
     }
