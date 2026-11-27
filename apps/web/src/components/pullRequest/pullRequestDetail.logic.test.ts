@@ -361,6 +361,18 @@ describe("pull request timeline", () => {
       kind: "comment",
       excerpt: "Looks good, see run()",
     });
+    expect(
+      pullRequestLinkSubject(`${pr}#issuecomment-5`, {
+        comments: [
+          {
+            ...activity.comments[0]!,
+            body: "Checked the cache first[^1] and it was stale.\n\n[^1]: Redis TTL is 60s.",
+          },
+        ],
+        reviewThreads: [],
+        commits: [],
+      }),
+    ).toMatchObject({ excerpt: "Checked the cache first and it was stale." });
     // A review with no text of its own is shown through the comment it posted.
     expect(pullRequestLinkSubject(`${pr}#pullrequestreview-9`, activity)).toMatchObject({
       kind: "comment",

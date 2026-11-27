@@ -743,6 +743,12 @@ function markdownExcerpt(body: string, githubEmoji: boolean): string | null {
       words.push(githubEmoji && !inCode ? expandGithubEmojiAliases(node.value) : node.value);
     }
     if (node.type === "element" && node.tagName === "pre") return;
+    // Footnote markers and the footnote list are not part of the comment's prose.
+    if (
+      node.type === "element" &&
+      (node.properties.dataFootnotes !== undefined || node.properties.dataFootnoteRef !== undefined)
+    )
+      return;
     const code = inCode || (node.type === "element" && node.tagName === "code");
     if ("children" in node) for (const child of node.children) visit(child, code);
   };
