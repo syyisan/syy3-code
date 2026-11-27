@@ -11961,8 +11961,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A side chat's "Context from" divider already marks its copied context.
     const activeHandoff =
       (sideChatFork ? null : portableForkHandoff) ??
-      mergeBackHandoff ??
       providerSwitchHandoff ??
+      mergeBackHandoff ??
       legacyImportRecoveryHandoff;
     const handoffSourceRuns =
       portableForkHandoff !== null
