@@ -942,11 +942,8 @@ export const make = Effect.gen(function* () {
       // The run that started this settlement's script dequeues it once its command is written.
       if (settleActions.get(threadId)?.at === settledAtMs) return;
       // The parent's worktree belongs to the parent; shared-worktree children
-      // skip duplicate cleanup there.
-      if (
-        thread.lineage.relationshipToParent === "subagent" &&
-        thread.lineage.parentThreadId !== null
-      ) {
+      // (subagents, forks, side chats) skip duplicate cleanup there.
+      if (thread.lineage.parentThreadId !== null) {
         const parent = yield* projections.getThread(thread.lineage.parentThreadId).pipe(
           Effect.catchTags({
             ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
