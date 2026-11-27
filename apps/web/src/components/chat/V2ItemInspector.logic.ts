@@ -1,6 +1,8 @@
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type { OrchestrationV2FileChangeDetail, OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { isHostPath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { collectToolFilePaths } from "@t3tools/shared/toolActivity";
+
+import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 
 export function fileReadNotFoundText(
   item: OrchestrationV2TurnItem,
@@ -38,4 +40,19 @@ export function labelNamesFile(label: string, filePath: string): boolean {
     start = slash + 1;
   }
   return false;
+}
+
+export function formatFileChangeLine(
+  change: OrchestrationV2FileChangeDetail,
+  workspaceRoot: string | undefined,
+): string {
+  const path = formatWorkspaceRelativePath(change.path, workspaceRoot);
+  const oldPath = change.oldPath
+    ? `${formatWorkspaceRelativePath(change.oldPath, workspaceRoot)} → `
+    : "";
+  const fileType =
+    change.fileType || change.mimeType
+      ? ` (${[change.fileType, change.mimeType].filter(Boolean).join(", ")})`
+      : "";
+  return `${change.operation} ${oldPath}${path}${fileType}`;
 }
