@@ -6,6 +6,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 import {
+  joinMarkdownChunks,
   LARGE_MARKDOWN_CHUNK_MAX_CHARS,
   type MarkdownChunk,
   withMarkdownDefinitions,
@@ -174,7 +175,7 @@ export function ChunkedMarkdown(props: {
         // Native Select All selects the whole page, so the copy event fires outside the preview.
         const { ownerDocument } = node;
         const copyWholeFile = (event: ClipboardEvent) =>
-          copyEnclosedMarkdown(event, node, chunks.map((chunk) => chunk.text).join("\n"));
+          copyEnclosedMarkdown(event, node, joinMarkdownChunks(chunks));
         ownerDocument.addEventListener("copy", copyWholeFile);
         return () => ownerDocument.removeEventListener("copy", copyWholeFile);
       }}
