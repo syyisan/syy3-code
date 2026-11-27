@@ -13,6 +13,26 @@ const ARRAY_INDEX_KEY = /^(?:0|[1-9]\d*)$/;
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+const CP437_HIGH_BYTES =
+  "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒ" +
+  "áíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
+  "└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀" +
+  "αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0";
+
+// JSZip only calls this for names without the UTF-8 flag or a Unicode path field. Many
+// archivers still write UTF-8 there, so CP437 (the ZIP spec's default) is the fallback;
+// replacing invalid bytes instead would collapse distinct legacy names into one key.
+function decodeFileName(name: string[] | Uint8Array) {
+  const raw = Array.isArray(name) ? Uint8Array.from(name, (char) => char.charCodeAt(0)) : name;
+  try {
+    return utf8.decode(raw);
+  } catch {
+    return Array.from(raw, (byte) =>
+      byte < 128 ? String.fromCharCode(byte) : CP437_HIGH_BYTES[byte - 128],
+    ).join("");
+  }
+}
+
 type ZipFilesMap = Map<string, { bytes: Uint8Array<ArrayBuffer>; date: Date; directory: boolean }>;
 
 interface BoundedZipLimits {
@@ -20,6 +40,7 @@ interface BoundedZipLimits {
   xmlLimit?: number;
   ratioFloor?: number;
   markupLimit?: number;
+  password?: string | undefined;
 }
 
 interface ZipBudget {
@@ -273,7 +294,21 @@ export async function boundedZip(
   limits: BoundedZipLimits = {},
 ) {
   if (bytes.byteLength > ARCHIVE_MAX_BYTES) throw new ZipError({ code: "file-too-large" });
-  const directoryEntries = checkZipDirectory(bytes, ARCHIVE_MAX_ENTRIES);
+  const { encrypted, entries: directoryEntries } = checkZipDirectory(bytes, ARCHIVE_MAX_ENTRIES);
+  if (encrypted) {
+    if (limits.password === undefined) throw new ZipError({ code: "password-required" });
+    const { readEncryptedZip } = await import("./encryptedZip.ts");
+    return readEncryptedZip(bytes, limits.password, {
+      entryLimit,
+      totalLimit: Math.min(
+        limits.totalLimit ?? ARCHIVE_MAX_BYTES,
+        Math.max(limits.ratioFloor ?? 0, bytes.byteLength * ARCHIVE_MAX_RATIO),
+      ),
+      xmlLimit: limits.xmlLimit ?? 8 * 1024 * 1024,
+      markupLimit: limits.markupLimit,
+      decodeFileName,
+    });
+  }
   if (directoryEntries !== null) {
     const nativeFiles = await tryNativeBoundedZip(bytes, directoryEntries, entryLimit, limits);
     if (nativeFiles !== null) return nativeFiles;

@@ -10,6 +10,12 @@ export interface ZipDirectoryEntry {
   readonly hasDirBit: boolean;
 }
 
+export interface ZipDirectoryInfo {
+  readonly encrypted: boolean;
+  /** Null for an archive that only JSZip reads the way it always has. */
+  readonly entries: readonly ZipDirectoryEntry[] | null;
+}
+
 const UNIX_FILE_TYPE_MASK = 0o170000;
 const UNIX_REGULAR_FILE = 0o100000;
 const UNIX_DIRECTORY = 0o040000;
@@ -29,11 +35,7 @@ function hasUnsupportedExtraField(view: DataView, start: number, end: number): b
   return false;
 }
 
-/** The entries, or null for an archive that only JSZip reads the way it always has. */
-export function checkZipDirectory(
-  bytes: ArrayBuffer,
-  entryLimit = 2048,
-): readonly ZipDirectoryEntry[] | null {
+export function checkZipDirectory(bytes: ArrayBuffer, entryLimit = 2048): ZipDirectoryInfo {
   // Reject oversized directories before JSZip allocates objects for their entries.
   const view = new DataView(bytes);
   let directoryEnd = -1;
@@ -112,11 +114,13 @@ export function checkZipDirectory(
     throw new ZipError({ code: "zip-unreadable" });
   let records = 0;
   let entries: ZipDirectoryEntry[] | null = fastPathEligible ? [] : null;
+  let encrypted = false;
   for (let offset = directoryEnd - directorySize; offset < directoryEnd;) {
     if (offset + 46 > directoryEnd || view.getUint32(offset, true) !== 0x02014b50)
       throw new ZipError({ code: "zip-directory-damaged" });
     if (++records > entryLimit) throw new ZipError({ code: "archive-too-many-entries" });
     const flags = view.getUint16(offset + 8, true);
+    encrypted ||= (flags & 1) !== 0;
     const nameLength = view.getUint16(offset + 28, true);
     if (nameLength > 1024) throw new ZipError({ code: "archive-path-too-long" });
     const extraLength = view.getUint16(offset + 30, true);
@@ -143,7 +147,7 @@ export function checkZipDirectory(
       const extraStart = offset + 46 + nameLength;
 
       if (
-        (flags & 1) !== 0 ||
+        encrypted ||
         (method !== 0 && method !== 8) ||
         (method === 0 && compSize !== uncompSize) ||
         diskNumberStart !== 0 ||
@@ -170,5 +174,5 @@ export function checkZipDirectory(
 
     offset = nextOffset;
   }
-  return records === expectedCount ? entries : null;
+  return { encrypted, entries: records === expectedCount ? entries : null };
 }

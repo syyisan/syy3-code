@@ -1,3 +1,4 @@
+import type { PreviewPassword, PreviewUnlock } from "./previewUnlock";
 import type { OfficePreviewKind } from "@t3tools/shared/filePreview";
 import type { PreviewFailure } from "./previewFailure";
 
@@ -14,6 +15,7 @@ export type WorkbookView = {
 };
 
 export type OfficeWorkerRequest =
+  | PreviewUnlock
   | { readonly type: "open"; readonly kind: OfficePreviewKind; readonly bytes: ArrayBuffer }
   | { readonly type: "epub-page"; readonly index: number }
   | { readonly type: "sheet-page"; readonly sheet: number; readonly index: number }
@@ -51,6 +53,7 @@ export type EpubPage = {
 };
 
 export type OfficeWorkerResult =
+  | PreviewPassword
   | {
       readonly type: "epub";
       /** The same for the same file wherever it is opened from. */

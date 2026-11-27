@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { openRtf, openNotebook, openDocument } from "./extendedDocumentPreview";
+import { unlockOpenDocument } from "./openDocumentEncryption";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { ProjectReadFileError } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -188,6 +189,25 @@ describe("document preview contents", () => {
       expect(result.pages[0]!.html).toBe("<p>Hello</p>");
     },
   );
+
+  it("reports the aggregate OpenDocument decryption limit for supported encryption", async () => {
+    const parts = Array.from(
+      { length: 3 },
+      (_, index) => `<m:file-entry m:full-path="part-${index}.xml" m:size="1">
+        <m:encryption-data m:checksum-type="SHA1/1K" m:checksum="AA==">
+          <m:algorithm m:algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc" m:initialisation-vector="AA=="/>
+          <m:key-derivation m:key-derivation-name="PBKDF2" m:iteration-count="1000000" m:salt="AA=="/>
+        </m:encryption-data>
+      </m:file-entry>`,
+    );
+    const archive = new JSZip().file(
+      "META-INF/manifest.xml",
+      `<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">${parts.join("")}</m:manifest>`,
+    );
+    await expect(unlockOpenDocument(archive, "open me")).rejects.toMatchObject({
+      code: "office-decryption-limit",
+    });
+  });
 
   it("decodes rich text formatting and Unicode without showing hidden destinations", () => {
     const result = openRtf(
