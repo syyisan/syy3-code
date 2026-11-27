@@ -21,6 +21,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { agentDeviceQuickStart } from "./toolkits/device/handlers.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
 
 const environmentId = EnvironmentId.make("environment-device-test");
@@ -341,6 +342,31 @@ it.effect("device_open reports a failed host's setup error instead of no devices
       ),
     ),
   );
+});
+
+describe("Simlock quick start", () => {
+  const quickStart = (physical: boolean) =>
+    agentDeviceQuickStart(
+      {
+        hostId: "pool",
+        id: DeviceId.make("lease-1"),
+        platform: "ios",
+        name: "iPhone",
+        version: "iOS 27",
+        booted: true,
+        physical,
+      },
+      [],
+      "agent-device",
+      { kind: "simlock", installDirectory: "/pool" },
+      "linux",
+    );
+
+  it("does not tell the agent that an enrolled phone is returned wiped", () => {
+    expect(quickStart(false)).toContain("returns it to the pool, wiped");
+    expect(quickStart(true)).not.toContain("wiped");
+    expect(quickStart(true)).toContain("only when run from /pool");
+  });
 });
 
 describe("device targeting across hosts", () => {

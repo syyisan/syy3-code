@@ -58,7 +58,10 @@ export function agentDeviceQuickStart(
   const platformNotes =
     host?.kind === "simlock"
       ? [
-          `This device is leased from a Simlock pool (alpha in ${APP_NAME}). The lease returns it to the pool, wiped, when it ends, so call device_close with shutdown: true when you are done. It starts with no apps installed.`,
+          // An enrolled phone is not wiped and keeps its apps, so this would be wrong for one.
+          device.physical
+            ? ""
+            : `This device is leased from a Simlock pool (alpha in ${APP_NAME}). The lease returns it to the pool, wiped, when it ends, so call device_close with shutdown: true when you are done. It starts with no apps installed.`,
           host.installDirectory
             ? `agent-device accepts install for this lease only when run from ${host.installDirectory}.`
             : "",
