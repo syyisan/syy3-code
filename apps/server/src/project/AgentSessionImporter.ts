@@ -136,6 +136,38 @@ const messageEvents = (input: {
   readonly message: ImportedHistory.ImportedHistoryMessage;
 }) => ImportedHistory.importedMessageEvents({ prefix: IMPORT_EVENT_PREFIX, ...input });
 
+function historyTruncatedEvent(input: {
+  readonly threadId: ThreadId;
+  readonly at: DateTime.Utc;
+  readonly omittedMessageCount: number;
+}): OrchestrationV2DomainEvent {
+  const { threadId, at, omittedMessageCount } = input;
+  return {
+    id: EventId.make(`${IMPORT_EVENT_PREFIX}:history-truncated:${threadId}`),
+    type: "turn-item.updated",
+    threadId,
+    occurredAt: at,
+    payload: {
+      id: TurnItemId.make(`${IMPORT_EVENT_PREFIX}:history-truncated:${threadId}`),
+      threadId,
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "completed",
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+      type: "system_notice",
+      message: `${omittedMessageCount} earlier ${omittedMessageCount === 1 ? "message was" : "messages were"} not imported. This thread keeps the first user message and the most recent history. The original session transcript is unchanged.`,
+    },
+  };
+}
+
 const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const scanner = yield* AgentSessionScanner.AgentSessionScanner;
@@ -304,30 +336,11 @@ const make = Effect.gen(function* () {
       },
       ...(thread.omittedMessageCount > 0
         ? [
-            {
-              id: EventId.make(`${IMPORT_EVENT_PREFIX}:history-truncated:${threadId}`),
-              type: "turn-item.updated" as const,
+            historyTruncatedEvent({
               threadId,
-              occurredAt: createdAt,
-              payload: {
-                id: TurnItemId.make(`${IMPORT_EVENT_PREFIX}:history-truncated:${threadId}`),
-                threadId,
-                runId: null,
-                nodeId: null,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                ordinal: 0,
-                status: "completed" as const,
-                title: null,
-                startedAt: createdAt,
-                completedAt: createdAt,
-                updatedAt: createdAt,
-                type: "system_notice" as const,
-                message: `${thread.omittedMessageCount} earlier ${thread.omittedMessageCount === 1 ? "message was" : "messages were"} not imported. This thread keeps the first user message and the most recent history. The original session transcript is unchanged.`,
-              },
-            },
+              at: createdAt,
+              omittedMessageCount: thread.omittedMessageCount,
+            }),
           ]
         : []),
       ...thread.messages.flatMap((message, index) => messageEvents({ threadId, index, message })),
@@ -571,9 +584,7 @@ const make = Effect.gen(function* () {
           const thread = outcome.thread;
           const session = yield* importedSession(outcome, project, runtimeMode);
           const persistRuntime = runtimes.upsert(session.runtime, { onConflict: "ignore" });
-          const existing = yield* Effect.option(
-            orchestrator.getThreadRecords(threadId, ["messages"]),
-          );
+          const existing = yield* Effect.option(orchestrator.getThreadRecords(threadId, []));
           if (Option.isSome(existing)) {
             if (existing.value.thread.projectId !== input.projectId) {
               return yield* new AgentSessionThreadProjectConflictError({
@@ -585,30 +596,80 @@ const make = Effect.gen(function* () {
             if (existing.value.thread.historyOrigin !== "v1_import") {
               return yield* new AgentSessionThreadModifiedError({ threadId });
             }
-            // A transcript can change after the import, so record it only when the thread
-            // already holds exactly its messages. Turns run here shift positions against a
-            // capped transcript window, so only messages the thread lacks in that order
-            // count as skipped.
-            const stored = existing.value.messages;
-            if (
-              stored.length !== thread.messages.length ||
-              stored.some(
-                (message, index) =>
-                  message.role !== thread.messages[index]?.role ||
-                  message.text !== thread.messages[index]?.text,
-              )
-            ) {
-              let matched = 0;
-              for (const { role, text } of stored) {
-                const next = thread.messages[matched];
-                if (next?.role === role && next.text === text) matched += 1;
-              }
-              return matched === thread.messages.length
-                ? ("existing" as const)
-                : ("thread-diverged" as const);
-            }
-            yield* persistRuntime;
-            yield* runtimes.recordImportedTranscript({ threadId, source });
+            // A transcript can change after the import. Record it only once the thread holds
+            // exactly its messages.
+            const current = yield* threadCommands.withLock(
+              threadId,
+              Effect.gen(function* () {
+                const records = yield* orchestrator.getThreadRecords(threadId, [
+                  "messages",
+                  "runs",
+                  "turnItems",
+                ]);
+                const stored = records.messages;
+                const holdsTranscript =
+                  stored.length === thread.messages.length &&
+                  stored.every(
+                    (message, index) =>
+                      message.role === thread.messages[index]?.role &&
+                      message.text === thread.messages[index]?.text,
+                  );
+                if (!holdsTranscript) {
+                  // Turns run here shift positions against a capped transcript window, so only
+                  // messages the thread lacks in that order count as skipped.
+                  let matched = 0;
+                  for (const { role, text } of stored) {
+                    const next = thread.messages[matched];
+                    if (next?.role === role && next.text === text) matched += 1;
+                  }
+                  if (matched === thread.messages.length) return "existing" as const;
+                  // Threads continued in V1 have no runs either, but hold items of other origins.
+                  const holdsOnlyImport =
+                    records.thread.deletedAt === null &&
+                    records.thread.historyOrigin === "v1_import" &&
+                    records.runs.length === 0 &&
+                    records.turnItems.every((item) => item.id.startsWith(IMPORT_EVENT_PREFIX));
+                  if (!holdsOnlyImport || stored.length > thread.messages.length) {
+                    return "thread-diverged" as const;
+                  }
+                  const storedById = new Map(stored.map((message) => [message.id, message]));
+                  const changed = thread.messages.flatMap((message, index) => {
+                    const events = messageEvents({ threadId, index, message });
+                    const isStored = events.some((event) => {
+                      if (event.type !== "message.updated") return false;
+                      const slot = storedById.get(event.payload.id);
+                      return slot?.role === message.role && slot.text === message.text;
+                    });
+                    return isStored ? [] : events;
+                  });
+                  const events = [
+                    ...(thread.omittedMessageCount > 0
+                      ? [
+                          historyTruncatedEvent({
+                            threadId,
+                            at: records.thread.createdAt,
+                            omittedMessageCount: thread.omittedMessageCount,
+                          }),
+                        ]
+                      : []),
+                    ...changed,
+                  ];
+                  // Import event ids name a message slot, and a slot's later revisions need their own.
+                  yield* eventSink.write({
+                    events: yield* Effect.forEach(events, (event) =>
+                      Effect.map(idAllocator.allocate.event({ threadId }), (id) => ({
+                        ...event,
+                        id,
+                      })),
+                    ),
+                  });
+                }
+                yield* persistRuntime;
+                yield* runtimes.recordImportedTranscript({ threadId, source });
+                return "recorded" as const;
+              }),
+            );
+            if (current !== "recorded") return current;
             importedThreadIds.add(threadId);
             return "existing" as const;
           }
