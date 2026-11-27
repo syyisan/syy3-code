@@ -16,6 +16,7 @@ import {
 } from "../../themePalette";
 import {
   humanizeThemeName,
+  numberedThemeName,
   pairVsCodeThemes,
   parseThemeImport,
   resolveThemeLabelCollisions,
@@ -379,10 +380,7 @@ function ThemeImportBody({
       if (!isCopyNameTaken(candidate)) return candidate;
     }
     for (let copy = 1; copy < 100; copy += 1) {
-      const candidate = renameTheme(
-        theme,
-        `${theme.label.slice(0, 48 - ` (${copy})`.length)} (${copy})`,
-      );
+      const candidate = renameTheme(theme, numberedThemeName(theme.label, ` (${copy})`));
       if (!isCopyNameTaken(candidate)) return candidate;
     }
     throw new Error(m(msg('Too many copies of "{label}".', { label: theme.label })));
