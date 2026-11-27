@@ -88,7 +88,7 @@ describe("HtmlRender", () => {
       const svg = path.join(directory, "logo.svg");
       const encodedPng = path.join(directory, "sh%6Ft.png");
       const literalPercent = path.join(directory, "100%25.png");
-      const commented = `<!-- <img src="/t3-missing/shot.png"> -->`;
+      const commented = `<!-- 📸\r\n<img src="/t3-missing/shot.png"> -->`;
       yield* fileSystem.writeFile(png, PNG_BYTES);
       yield* fileSystem.writeFile(literalPercent, PNG_BYTES);
       yield* fileSystem.writeFileString(svg, "<svg/>");
