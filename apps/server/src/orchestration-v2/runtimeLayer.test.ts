@@ -15836,6 +15836,7 @@ const layerWorkflowAgentThreads = WorkflowAgentThreads.layer.pipe(
       Layer.mock(GitWorkflow.GitWorkflowService)({
         currentBranch: () => Effect.succeed(null),
       }),
+      layerServerConfig.pipe(Layer.provide(NodeServices.layer)),
       NodeServices.layer,
     ),
   ),
