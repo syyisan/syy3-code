@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { composerTargetKey, DraftId } from "../../composerDraftStore";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 
-function setup(prompt: string) {
+function setup(prompt: string, composerRichTextEnabled = true) {
   const applyPromptReplacement = vi.fn(() => true);
   const submitComposer = vi.fn();
   const input: Parameters<typeof composerCommandKeyHandler>[0] = {
@@ -18,6 +18,7 @@ function setup(prompt: string) {
       isDesktop: false,
     }),
     sendShortcut: "enter",
+    composerRichTextEnabled,
     routeKind: "draft",
     phase: "ready",
     canSteer: true,
@@ -239,4 +240,17 @@ describe("composer menu arrows", () => {
       expect(onSelectComposerItem).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe.each([false, true])("composer list keys (rich text: %s)", (richText) => {
+  it.each([
+    { prompt: "1. item", key: "Enter", shift: true },
+    { prompt: "1. item", key: "Tab", shift: false },
+    { prompt: "  1. item", key: "Tab", shift: true },
+  ])("edits lists only in rich text for $key on $prompt", ({ prompt, key, shift }) => {
+    const { onKey, applyPromptReplacement, submitComposer } = setup(prompt, richText);
+    onKey(key, keyEvent(key, shift));
+    expect(applyPromptReplacement).toHaveBeenCalledTimes(richText ? 1 : 0);
+    expect(submitComposer).not.toHaveBeenCalled();
+  });
 });
