@@ -1,10 +1,10 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useRef } from "react";
 
 import { Spinner } from "~/components/ui/spinner";
-import { isMacPlatform } from "~/lib/utils";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
+import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 import {
   LARGE_MARKDOWN_CHUNK_MAX_CHARS,
   type MarkdownChunk,
@@ -21,25 +21,6 @@ interface ChunkItem {
   readonly index: number;
   readonly start: number;
   readonly chunk: MarkdownChunk;
-}
-
-function selectRenderedContentOnSelectAll(event: ReactKeyboardEvent<HTMLElement>) {
-  const mac = isMacPlatform(navigator.platform);
-  const selectAll =
-    event.key.toLowerCase() === "a" &&
-    (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
-    !event.shiftKey &&
-    !event.altKey;
-  // React bubbles keys from portaled children (the image dialog) through this surface.
-  if (
-    !selectAll ||
-    !(event.target instanceof Node) ||
-    !event.currentTarget.contains(event.target)
-  ) {
-    return;
-  }
-  event.preventDefault();
-  event.currentTarget.ownerDocument.getSelection()?.selectAllChildren(event.currentTarget);
 }
 
 /** Renders Markdown pieces in a virtualized list; task offsets are file offsets. */
