@@ -35,8 +35,9 @@ const scopes = vi.hoisted(() => ({
   addProject: vi.fn(),
   activeThread: null as unknown,
   serverConfigs: new Map<string, unknown>(),
+  isBrowsePending: false,
 }));
-const setup = (deniedScope?: string, sourceControl?: unknown) => {
+const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = false) => {
   scopes.denied = deniedScope;
   scopes.sourceControl = sourceControl;
   scopes.hasRemote = false;
@@ -47,6 +48,7 @@ const setup = (deniedScope?: string, sourceControl?: unknown) => {
   scopes.addProject.mockReset();
   scopes.activeThread = null;
   scopes.serverConfigs = new Map();
+  scopes.isBrowsePending = isBrowsePending;
 };
 const githubAvailable = {
   versionControlSystems: [],
@@ -204,7 +206,7 @@ vi.mock("../state/query", async (original) => ({
         : scopes.hasRemote && atom === remoteBrowse("/remote/app/")
           ? { parentPath: "/remote/app", entries: [] }
           : scopes.sourceControl;
-    return { data, isLoading: false };
+    return { data, isLoading: false, isPending: scopes.isBrowsePending };
   },
 }));
 vi.mock("./settings/useAvailableSettingsSearchItems", () => ({
@@ -344,6 +346,27 @@ it("rejects a picked POSIX folder whose name ends in a space instead of adding i
 });
 
 it.each([
+  { isBrowsePending: false, leavesInput: true },
+  { isBrowsePending: true, leavesInput: false },
+])(
+  "Tab with nothing to complete in the folder path: %j",
+  async ({ isBrowsePending, leavesInput }) => {
+    setup(undefined, undefined, isBrowsePending);
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await act(() => openCommandPalette({ open: "add-project" }));
+    await page.getByText("Local folder", { exact: true }).click();
+    const input = page.getByRole("combobox");
+    await input.fill("/workspace/zzz");
+    await userEvent.keyboard("{Tab}");
+    if (leavesInput) {
+      await expect.element(input).not.toHaveFocus();
+      expect(page.getByRole("dialog").element().contains(document.activeElement)).toBe(true);
+    } else await expect.element(input).toHaveFocus();
+    await expect.element(input).toHaveValue("/workspace/zzz");
+  },
+);
+
+it.each([
   { step: "folder", source: "Local folder", keys: "", description: /^(?!.*(Ctrl|⌘)).*Add.*Enter/ },
   {
     step: "highlighted folder",
@@ -398,6 +421,7 @@ it.each([
   { flow: "Git URL", value: "https://github.com/pingdotgg/t3code.git", submit: "Continue (Enter)" },
   { flow: "New project", value: "demo-tab-order", submit: /^Create \(/ },
 ])("moves focus from the $flow input to its enabled submit button on Tab", async (step) => {
+  setup();
   await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
   await act(() => openCommandPalette({ open: "add-project" }));
   await page.getByText(step.flow, { exact: true }).click();
