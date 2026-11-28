@@ -7,7 +7,7 @@ import * as Context from "effect/Context";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
-import { isWildcardHost, listensOnLoopback } from "./hostClassification.ts";
+import { isWildcardHost, listensOnLoopback, normalizeHostname } from "./hostClassification.ts";
 import * as HostProcess from "./HostProcess.ts";
 
 const WILDCARD_PORT_ATTEMPTS = 8;
@@ -42,6 +42,11 @@ const isErrnoExceptionWithCode = (
 export const unwrapBracketedIpv6Host = (host: string): string => {
   const inner = /^\s*\[(.*)\]\s*$/u.exec(host)?.[1];
   return inner !== undefined && NodeNet.isIPv6(inner) ? inner : host;
+};
+
+const isOptionalIpv6ProbeHost = (host: string): boolean => {
+  const normalized = normalizeHostname(host);
+  return normalized === "::1" || normalized === "::";
 };
 
 const closeServer = (server: NodeNet.Server) => {
@@ -94,7 +99,10 @@ export const make = () => {
       server.once("error", (cause) => {
         const code = isErrnoExceptionWithCode(cause) ? cause.code : "UNKNOWN";
         // Missing IPv6 addresses or kernel support do not mean the port is occupied.
-        if (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT") {
+        if (
+          (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT") &&
+          isOptionalIpv6ProbeHost(host)
+        ) {
           settle(Effect.succeed(true));
           return;
         }
