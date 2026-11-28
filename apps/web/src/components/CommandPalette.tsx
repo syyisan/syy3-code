@@ -2688,6 +2688,8 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
+    const paletteAtStart = useCommandPaletteStore.getState();
+    const isCloneViewCurrent = captureProjectViewCurrent();
     setIsRemoteProjectCloning(true);
     const startResult = await startProjectClone({
       environmentId: addProjectCloneFlow.environmentId,
@@ -2712,16 +2714,22 @@ function OpenCommandPaletteDialog(props: {
       }
       return;
     }
-    setOpen(false);
     void suggestAppAccessForRemote(
       addProjectCloneFlow.environmentId,
       addProjectCloneFlow.remoteUrl,
     );
+    const palette = useCommandPaletteStore.getState();
+    if (palette.session !== paletteAtStart.session || (palette.open && !isCloneViewCurrent())) {
+      return;
+    }
+    if (palette.open) setOpen(false);
     const projectRef = scopeProjectRef(
       addProjectCloneFlow.environmentId,
       startResult.value.projectId,
     );
     await waitForProject(projectRef, 3_000).catch(() => null);
+    const paletteAfterSync = useCommandPaletteStore.getState();
+    if (paletteAfterSync.open || paletteAfterSync.session !== paletteAtStart.session) return;
     const navigationResult = await settlePromise(() => handleNewThread(projectRef));
     if (navigationResult._tag === "Failure") {
       const error = squashAtomCommandFailure(navigationResult);
@@ -3305,9 +3313,9 @@ function OpenCommandPaletteDialog(props: {
     }
 
     const closeProjectView = captureProjectViewClose();
-    const paletteAtPick = useCommandPaletteStore.getState();
+    const isPickViewCurrent = captureProjectViewCurrent();
     const folderSelectionIsStale = () =>
-      workspaceFolder !== null && useCommandPaletteStore.getState() !== paletteAtPick;
+      (workspaceFolder !== null || addProjectCloneFlow?.step === "confirm") && !isPickViewCurrent();
 
     setIsPickingProjectFolder(true);
     let pickedPath: string | null = null;
