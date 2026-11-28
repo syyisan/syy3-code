@@ -5,6 +5,13 @@ import { useGT, useLocale } from "gt-react";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 
+export function compareLanguageLabels(left: string, right: string, locale: string): number {
+  return speechLanguageLabel(left, locale).localeCompare(
+    speechLanguageLabel(right, locale),
+    locale,
+  );
+}
+
 type ModelLanguages = Pick<
   Extract<EnvironmentSpeechStatus, { supported: true }>,
   "languages" | "supportsLanguageDetection"
@@ -61,9 +68,7 @@ export function SpeechLanguageSelect({
           </SelectItem>
         ) : null}
         {languages
-          .toSorted((left, right) =>
-            speechLanguageLabel(left, locale).localeCompare(speechLanguageLabel(right, locale)),
-          )
+          .toSorted((left, right) => compareLanguageLabels(left, right, locale))
           .map((code) => (
             <SelectItem key={code} value={code}>
               {speechLanguageLabel(code, locale)}
