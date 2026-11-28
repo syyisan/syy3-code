@@ -119,7 +119,8 @@ function workEntryIsActiveTurnActivity(entry: WorkLogEntry): boolean {
   );
 }
 
-function singleToolCallLabel(entry: WorkLogEntry, resolve: MessageResolver): string {
+// Undefined leaves the label to the row, which knows the workspace root to shorten paths with.
+function singleToolCallLabel(entry: WorkLogEntry, resolve: MessageResolver): string | undefined {
   if (entry.itemType === "reasoning") {
     return entry.detail?.trim().replace(/\s+/g, " ") || resolve(msg("Thought"));
   }
@@ -132,7 +133,7 @@ function singleToolCallLabel(entry: WorkLogEntry, resolve: MessageResolver): str
       : null;
   if (title) return title;
   if (entry.itemType === "web_search") return entry.toolTitle ?? resolve(msg("Web search"));
-  return workEntryDisplayLabel(entry, undefined, resolve);
+  return undefined;
 }
 
 function workEntryToolDataRecord(entry: WorkLogEntry): Record<string, unknown> | undefined {
@@ -2560,16 +2561,17 @@ export function deriveMessagesTimelineRows(
             visibleGroupedEntries[0]!.itemType === "notification")
         ) {
           const singleEntry = visibleGroupedEntries[0]!;
+          const displayLabel =
+            toolGroupAction(singleEntry) === "edit" && !workEntryFileAction(singleEntry)
+              ? summarizeToolGroup(visibleGroupedEntries, resolve, input.locale).summary
+              : singleToolCallLabel(singleEntry, resolve);
           nextRows.push({
             kind: "work",
             id: timelineEntry.id,
             createdAt: timelineEntry.createdAt,
             groupedEntries: visibleGroupedEntries,
             isExpandedToolGroup: false,
-            displayLabel:
-              toolGroupAction(singleEntry) === "edit" && !workEntryFileAction(singleEntry)
-                ? summarizeToolGroup(visibleGroupedEntries, resolve, input.locale).summary
-                : singleToolCallLabel(singleEntry, resolve),
+            ...(displayLabel === undefined ? {} : { displayLabel }),
           });
         } else {
           const groupId = workGroupId(timelineEntry.id);
