@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
   writeFile: vi.fn(),
   assetUrl: { _tag: "Loading" } as import("~/assets/assetUrls").AssetUrlState,
   assetResources: [] as Array<import("@t3tools/contracts").AssetResource>,
+  assetRevisions: [] as Array<string | null>,
   mintUrl: vi.fn<() => Promise<string | null>>(),
   browserAssetMints: 0,
   openedBrowserUrls: [] as string[],
@@ -82,8 +83,12 @@ vi.mock(import("~/assets/assetUrls"), async (original) => ({
   useAssetUrlState: (
     _environmentId: unknown,
     resource: import("@t3tools/contracts").AssetResource | null,
+    revision?: string | null,
   ) => {
-    if (resource) state.assetResources.push(resource);
+    if (resource) {
+      state.assetResources.push(resource);
+      state.assetRevisions.push(revision ?? null);
+    }
     return state.assetUrl;
   },
 }));
@@ -230,6 +235,7 @@ function setup() {
   useRightPanelStore.setState({ byThreadKey: {} });
   state.assetUrl = { _tag: "Loading" };
   state.assetResources = [];
+  state.assetRevisions = [];
   state.openedBrowserUrls = [];
   state.diffWorkersReady = true;
   let mints = 0;
@@ -1223,6 +1229,23 @@ describe("workspace image previews", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Refresh workspace files" }));
     await vi.waitFor(() => expect(image()).not.toBe(loaded));
+  });
+});
+
+describe("rendered Markdown image refresh", () => {
+  it("re-mints embedded workspace images when workspace files refresh", async () => {
+    using _settings = setup();
+    localStorage.setItem("t3code.fileExplorerOpen", "true");
+    await using screen = await render(markdownPreview(false, "![diagram](diagram.png)\n"));
+    await vi.waitFor(() => expect(state.assetRevisions).not.toHaveLength(0));
+    const loaded = state.assetRevisions.at(-1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workspace files" }));
+
+    await vi.waitFor(() => {
+      expect(state.assetRevisions.at(-1)).toEqual(expect.any(String));
+      expect(state.assetRevisions.at(-1)).not.toBe(loaded);
+    });
   });
 });
 
