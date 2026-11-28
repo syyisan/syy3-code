@@ -977,6 +977,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                     installedVersion?.replace(/^v/, "") !== targetVersion)
                 );
               });
+            const startupFailure = verifiedProviders
+              .find((verifiedProvider) => isBrokenProvider(verifiedProvider))
+              ?.message?.trim();
             const stillOutdated =
               targetVersion === undefined &&
               verifiedProviders.some((verifiedProvider) => isOutdatedProvider(verifiedProvider));
@@ -986,7 +989,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 startedAt,
                 finishedAt,
                 message: couldNotVerify
-                  ? `Update command completed, but ${APP_NAME} could not verify the provider version.`
+                  ? startupFailure
+                    ? `Update command completed, but the provider cannot start: ${startupFailure}`
+                    : `Update command completed, but ${APP_NAME} could not verify the provider version.`
                   : stillOutdated
                     ? `Update command completed, but ${APP_NAME} still detects an outdated provider version.`
                     : needsOpenCodeServerRestart(verifiedProviders)
