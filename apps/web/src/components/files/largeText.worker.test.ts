@@ -186,3 +186,29 @@ it.each([
     vi.unstubAllGlobals();
   }
 });
+
+it("detects a semicolon CSV streamed with quotes and line breaks across chunks", async () => {
+  const parts = [
+    "Name, full;Role\r",
+    '\nDoe, Jane;Engineer\r\nPri"nce;"Writer\r\nand "',
+    '"artist"""',
+  ];
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      for (const part of parts) controller.enqueue(encoder.encode(part));
+      controller.close();
+    },
+  });
+  vi.stubGlobal("fetch", async () => new Response(body));
+  try {
+    const page = await openWorker({ src: "/people.csv", delimiter: "," });
+    expect(await page(0)).toEqual([
+      ["Name, full", "Role"],
+      ["Doe, Jane", "Engineer"],
+      ['Pri"nce', 'Writer\r\nand "artist"'],
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
