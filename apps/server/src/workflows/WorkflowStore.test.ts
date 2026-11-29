@@ -27,6 +27,7 @@ import WorkflowStepMessageMigration from "../persistence/Migrations/191_Workflow
 import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/196_WorkflowOpenedRunReceipts.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import { KeyValues, layerKeyValues } from "./stepServices.ts";
 
 const withStore = <A, E>(
   use: Effect.Effect<
@@ -1366,5 +1367,23 @@ it.effect("pruning keeps the key of every skipped run it deletes", () =>
         true,
       ]);
     }),
+  ),
+);
+
+it.effect("store key prefixes match keys whose next character is the highest code point", () =>
+  withStore(
+    Effect.gen(function* () {
+      const keyValues = yield* KeyValues;
+      const maxScalar = String.fromCodePoint(0x10ffff);
+      for (const key of ["case/abc", `case/${maxScalar}tail`, "case0", `${maxScalar}x`]) {
+        yield* keyValues.set(key, "1");
+      }
+      const keys = (prefix: string) =>
+        Effect.map(keyValues.list(prefix), (rows) => rows.map((row) => row.key));
+
+      assert.deepStrictEqual(yield* keys("case/"), ["case/abc", `case/${maxScalar}tail`]);
+      assert.deepStrictEqual(yield* keys(maxScalar), [`${maxScalar}x`]);
+      assert.include(yield* keys(""), `${maxScalar}x`);
+    }).pipe(Effect.provide(layerKeyValues)),
   ),
 );
