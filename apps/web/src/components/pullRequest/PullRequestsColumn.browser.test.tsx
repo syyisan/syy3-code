@@ -88,6 +88,7 @@ import { act, render } from "../../../test/render";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
 import { PullRequestSearchInput } from "./PullRequestListFilters";
 import { PullRequestsColumn } from "./PullRequestsColumn";
 import { PullRequestsPage } from "./PullRequestsPage";
@@ -524,5 +525,34 @@ describe("PullRequestsPage search", () => {
       expect.anything(),
       expect.objectContaining({ repository: "acme/web", number: 7, projectId: "project-1", url }),
     );
+  });
+});
+
+describe("PullRequestChecksPopover", () => {
+  it("keeps clicks inside the popover from selecting the parent row", async () => {
+    const onSelect = vi.fn();
+    await using screen = await render(
+      <button type="button" onClick={onSelect}>
+        <span>Open PR</span>
+        <PullRequestChecksPopover
+          checksState="failing"
+          checks={[
+            { name: "Lint", status: "failure", description: null, url: null },
+            { name: "Test", status: "success", description: null, url: null },
+          ]}
+        />
+      </button>,
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Checks: Some checks were not successful" }),
+    );
+    await userEvent.click(page.getByRole("button", { name: "Show all" }));
+    await expect.element(page.getByText("Test", { exact: true })).toBeInTheDocument();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByText("Open PR", { exact: true }));
+    expect(onSelect).toHaveBeenCalledOnce();
   });
 });
