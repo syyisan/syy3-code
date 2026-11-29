@@ -1,6 +1,6 @@
 import type { CodeViewItem, File as FileInstance, FileDiff, PostRenderPhase } from "@pierre/diffs";
 import type { FileOptions } from "@pierre/diffs/react";
-import { type ClipboardEvent, useEffect, useRef, useState } from "react";
+import { type ClipboardEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import { StyledDiffCodeView } from "~/components/diffs/StyledDiffCodeView";
 import { useClientSettings } from "~/hooks/useSettings";
@@ -9,8 +9,28 @@ import { resolveDiffThemeName } from "~/lib/diffRendering";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 
-import { FILE_LINK_REVEAL_UNSAFE_CSS } from "./fileSurfaceChrome";
+import { FILE_LINK_REVEAL_UNSAFE_CSS, isScopedSelectAllEvent } from "./fileSurfaceChrome";
 import { SourceSelection } from "./sourceSelection";
+
+function isEditableElement(node: EventTarget) {
+  return (
+    node instanceof Element &&
+    (node.matches("input, textarea") || (node instanceof HTMLElement && node.isContentEditable))
+  );
+}
+
+function isEditableTarget(event: Event) {
+  return event.composedPath().some(isEditableElement);
+}
+
+function isEditableOrSearchTarget(event: Event) {
+  return event
+    .composedPath()
+    .some(
+      (node) =>
+        isEditableElement(node) || (node instanceof Element && node.matches("[data-search-panel]")),
+    );
+}
 
 // The diff surface fades a file in as it mounts; a preview appears at once, as the editable view does.
 const READ_ONLY_SOURCE_UNSAFE_CSS = `${FILE_LINK_REVEAL_UNSAFE_CSS}
@@ -74,13 +94,24 @@ export default function ReadOnlySourcePreview(props: {
     };
   }, [selection, text]);
   const copySelection = (event: ClipboardEvent<HTMLDivElement>) => {
-    const root = isElementOfAnyWindow(event.target)
-      ? event.target.closest("diffs-container")?.shadowRoot
-      : undefined;
+    if (isEditableOrSearchTarget(event.nativeEvent)) return;
+    const root =
+      (isElementOfAnyWindow(event.target)
+        ? event.target.closest("diffs-container")?.shadowRoot
+        : undefined) ?? wrapper.current?.querySelector("diffs-container")?.shadowRoot;
     const copied = root ? selection.copy(root, text) : undefined;
     if (copied === undefined) return;
     event.clipboardData.setData("text/plain", copied);
     event.preventDefault();
+  };
+  const selectAllSource = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!isScopedSelectAllEvent(event) || isEditableTarget(event.nativeEvent)) return;
+    event.preventDefault();
+    const root = wrapper.current?.querySelector("diffs-container")?.shadowRoot;
+    const pre = root?.querySelector("pre");
+    if (!root || !pre || pre.childNodes.length === 0) return;
+    event.currentTarget.ownerDocument.getSelection()?.selectAllChildren(pre);
+    selection.sync(root, text);
   };
   const drawSelection = (
     node: HTMLElement,
@@ -108,6 +139,7 @@ export default function ReadOnlySourcePreview(props: {
       className="contents"
       aria-keyshortcuts="Space Shift+Space"
       onCopy={copySelection}
+      onKeyDown={selectAllSource}
       onPointerDown={(event) => {
         if (isElementOfAnyWindow(event.target) && event.target.closest("[data-search-panel]")) {
           return;
