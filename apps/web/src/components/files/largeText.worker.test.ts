@@ -212,3 +212,21 @@ it("detects a semicolon CSV streamed with quotes and line breaks across chunks",
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  [1024 * 1024, ""],
+  [1024 * 1024, "\n"],
+  [1024 * 1024 + 1, ""],
+  [1024 * 1024 + 1, "\n"],
+])("limits a %i-byte TSV record ending with %j", async (length, terminator) => {
+  try {
+    const opened = openWorker({ text: "a".repeat(length) + terminator, delimiter: "\t" });
+    if (length > 1024 * 1024) {
+      await expect(opened).rejects.toThrow("text-line-too-long");
+    } else {
+      expect((await (await opened)(0))[0]![0]).toHaveLength(length);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

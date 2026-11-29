@@ -25,6 +25,7 @@ let columns = 1;
 let encoding: "utf-8" | LegacyTextEncoding = "utf-8";
 // Sent or asked for so far; they are sent again when more bytes change the encoding.
 const wantedPages = new Set<number>();
+const MAX_RECORD_BYTES = 1024 * 1024;
 function reply(value: TextPreviewResult) {
   self.postMessage(value, { transfer: [] });
 }
@@ -78,7 +79,7 @@ async function page(index: number) {
     ? parseDelimitedPreview(text, delimiter, {
         maxRows: PREVIEW_PAGE_ROWS,
         maxColumns: LARGE_TEXT_MAX_COLUMNS,
-        maxCellLength: 1024 * 1024,
+        maxCellLength: MAX_RECORD_BYTES,
         detectCsv: false,
         stripBom: false,
       }).rows
@@ -180,7 +181,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
           fieldStart = false;
         }
         if (byte === 0) throw new PreviewError({ code: "text-binary" });
-        if (pos - at(entries - 1) > 1024 * 1024)
+        if (pos - at(entries - 1) > MAX_RECORD_BYTES)
           throw new PreviewError({ code: "text-line-too-long" });
         if (cr) {
           cr = false;
@@ -231,6 +232,8 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
     await checkEncoding();
     if (total > 0 && size !== total) throw new PreviewError({ code: "text-download-incomplete" });
     if (size > at(entries - 1)) {
+      if (size - at(entries - 1) > MAX_RECORD_BYTES)
+        throw new PreviewError({ code: "text-line-too-long" });
       if (entries > LARGE_TEXT_MAX_ROWS) throw new PreviewError({ code: "text-too-many-rows" });
       set(entries++, size);
       columns = Math.max(columns, rowColumns);
