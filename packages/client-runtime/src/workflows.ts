@@ -939,7 +939,7 @@ export function workflowOneLine(text: string): string {
   let indented: string | undefined;
   const line =
     text
-      .split("\n")
+      .split(/\r\n?|\n/)
       .find((candidate) => {
         const quote = /^(?: {0,3}>[ \t]?)+/.exec(candidate)?.[0] ?? "";
         const quoteDepth = quote.replace(/[^>]/g, "").length;
@@ -950,7 +950,7 @@ export function workflowOneLine(text: string): string {
           if (
             quoteDepth === fenceQuoteDepth &&
             marker?.startsWith(fence) &&
-            /^[ \t]*\r?$/.test(rest ?? "")
+            /^[ \t]*$/.test(rest ?? "")
           ) {
             fence = null;
           }
@@ -963,7 +963,7 @@ export function workflowOneLine(text: string): string {
         }
         if (
           /^\s*$/.test(content) ||
-          /^ {0,3}#{1,6}(?:[ \t]|\r?$)/.test(content) ||
+          /^ {0,3}#{1,6}(?:[ \t]|$)/.test(content) ||
           /^[ \t]*\|/.test(candidate)
         )
           return false;
