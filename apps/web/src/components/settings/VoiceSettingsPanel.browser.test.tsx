@@ -1258,3 +1258,38 @@ it("returns to the word field after the Add button adds a word", async () => {
   expect(getClientSettings().speechCustomWords).toEqual([{ term: "GitHub", aliases: [] }]);
   await expect.element(words).toHaveFocus();
 });
+
+it("keeps a newer microphone list when an older refresh finishes last", async () => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  __setClientSettingsForTests({ ...previous, voiceMicrophone: "usb", voiceMicrophones: [] });
+  const input = (deviceId: string, label: string) =>
+    ({ deviceId, label, groupId: deviceId, kind: "audioinput" }) as MediaDeviceInfo;
+  const usb = input("usb", "USB microphone");
+  const internal = input("internal", "Internal microphone");
+  using devices = vi
+    .spyOn(navigator.mediaDevices, "enumerateDevices")
+    .mockResolvedValue([usb, internal]);
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
+  const row = screen
+    .getByRole("list", { name: "Microphones, preferred first" })
+    .getByRole("listitem")
+    .nth(0);
+  await expect.element(row).toHaveTextContent("1USB microphoneIn use");
+
+  const olderScan = Promise.withResolvers<MediaDeviceInfo[]>();
+  devices.mockReturnValueOnce(olderScan.promise);
+  await userEvent.click(screen.getByRole("button", { name: "Refresh microphones" }));
+  devices.mockResolvedValue([internal]);
+  navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
+  await expect.element(row).toHaveTextContent("1USB microphoneNot connected");
+
+  await act(async () => olderScan.resolve([usb, internal]));
+  expect(row.element()).toHaveTextContent("1USB microphoneNot connected");
+});
