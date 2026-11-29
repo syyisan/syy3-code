@@ -414,6 +414,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   );
   const slotCorrections = makeSlotCorrections();
   let schedulesSweptAt: DateTime.DateTime | undefined;
+  const unrepresentableSchedules = new Set<string>();
   /** Start what each schedule is due for, once, however long ago that was. */
   const fireSchedules = Effect.gen(function* () {
     const now = yield* localNow;
@@ -477,9 +478,18 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           if (!missed) intervalDueAt = dueAt;
         }
         const next = nextScheduledRunAt(trigger.schedule, nextAfter, intervalDueAt);
-        if (next !== null) {
-          yield* store.triggerSet(id, DateTime.formatIso(DateTime.toUtc(next)));
+        if (next === null) continue;
+        const nextAt = DateTime.toDateUtc(next);
+        if (Number.isNaN(nextAt.getTime())) {
+          if (!unrepresentableSchedules.has(id)) {
+            unrepresentableSchedules.add(id);
+            yield* Effect.logWarning("A scheduled workflow's next run time is out of range", {
+              trigger: id,
+            });
+          }
+          continue;
         }
+        yield* store.triggerSet(id, nextAt.toISOString());
       }
     }
     schedulesSweptAt = now;

@@ -3429,6 +3429,37 @@ it.effect("a pull request in a temporarily unreadable repository still starts a 
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("an unrepresentable workflow interval does not block a healthy schedule", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-01-01T00:00:00Z"));
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const swept = yield* Effect.exit(workflows.sweep);
+        assert.isTrue(
+          Exit.isSuccess(swept),
+          Exit.isFailure(swept) ? Cause.pretty(swept.cause) : "",
+        );
+        yield* TestClock.adjust("2 minutes");
+        yield* workflows.sweep;
+        assert.deepStrictEqual(
+          new Set((yield* workflows.list()).map((run) => run.workflow)),
+          new Set(["healthy"]),
+        );
+      }),
+      (
+        [
+          ["oversized", every("20000000 weeks")],
+          ["healthy", every("1 minute")],
+        ] as const
+      ).map(([name, trigger]) =>
+        workflow(name, { version: 1, payload: Tick, triggers: [trigger] }, () => Effect.void),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a wait on a pull request ends when its checks have, and says how", () =>
   Effect.gen(function* () {
     const { boot, forge } = yield* harness();
@@ -3564,9 +3595,10 @@ it("hooks of different workflows never share an id", () => {
   assert.equal(Workflows.hookId("inbound", "push"), "wf-inbound.push");
 });
 
-it("every accepts bigint nanoseconds and names short ones in its error", () => {
+it("every accepts bigint nanoseconds and rejects short or infinite workflow intervals", () => {
   assert.deepStrictEqual(every(60_000_000_000n), every("1 minute"));
   assert.throws(() => every(1_000n), /^every\(1000n\) is shorter than the shortest, one minute\.$/);
+  assert.throws(() => every("Infinity"), /^every\("Infinity"\) needs a finite interval\.$/);
 });
 
 it.effect("the sweep deletes skipped runs past the number the settings keep", () =>
