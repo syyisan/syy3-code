@@ -1057,6 +1057,9 @@ const make = Effect.gen(function* () {
     return (yield* startAt(defaultBranch)) ?? { refName: "HEAD", baseRefName: "HEAD" };
   });
 
+  /** One key per checkout: on Windows, Git and the record can differ in letter case. */
+  const checkoutKey = (target: string) => normalizePathForGuard(path, target, hostPlatform);
+
   /**
    * Stands in for a folder that is not a repository: every entry links to the original, so
    * nothing is copied, except the folders that lead to a tracked repository, which are real so a
@@ -1066,14 +1069,14 @@ const make = Effect.gen(function* () {
     source: string,
     target: string,
     trackedRepositories: ReadonlyArray<string>,
-    skip?: string,
   ) => Effect.Effect<void, PlatformError.PlatformError> = Effect.fnUntraced(
-    function* (source, target, trackedRepositories, skip) {
+    function* (source, target, trackedRepositories) {
+      const trackedKeys = new Set(trackedRepositories.map(checkoutKey));
       yield* fileSystem.makeDirectory(target, { recursive: true });
       for (const name of yield* fileSystem.readDirectory(source)) {
         const entry = path.join(source, name);
         const link = path.join(target, name);
-        if (name === ".git" || name === skip || trackedRepositories.includes(entry)) continue;
+        if (name === ".git" || trackedKeys.has(checkoutKey(entry))) continue;
         // Windows looks at what an entry leads to when it makes a link to it.
         if (yield* leadsToShare(source, name)) continue;
         if (yield* exists(link)) continue;
@@ -1095,6 +1098,7 @@ const make = Effect.gen(function* () {
     target: string,
     relative: string,
   ) {
+    const destination = path.join(source, relative);
     const segments = relative.split(path.sep);
     for (const [index, segment] of segments.entries()) {
       source = path.join(source, segment);
@@ -1104,7 +1108,7 @@ const make = Effect.gen(function* () {
       if (Option.isSome(link)) {
         if (path.resolve(path.dirname(target), link.value) !== source) return false;
         yield* fileSystem.remove(target);
-        if (!last) yield* linkFolder(source, target, [], segments[index + 1]);
+        if (!last) yield* linkFolder(source, target, [destination]);
       } else if (!last) {
         yield* fileSystem.makeDirectory(target, { recursive: true });
       }
@@ -1130,9 +1134,6 @@ const make = Effect.gen(function* () {
       }
       return empty && (yield* removeEmptyDirectory(target));
     });
-
-  /** One key per checkout: on Windows, Git and the record can differ in letter case. */
-  const checkoutKey = (target: string) => normalizePathForGuard(path, target, hostPlatform);
 
   /**
    * Whether `removeLinks` would leave nothing: only links and folders of links are inside.
