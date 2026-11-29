@@ -39,9 +39,10 @@ export function AppRouteModal({
   const [open, setOpen] = useState(true);
   // Text selection that ends on the backdrop is not a dismissal.
   const backdropPressRef = useRef(false);
+  const closeReasonRef = useRef<DialogPrimitive.Root.ChangeEventReason | null>(null);
   // Focus the surface, not its first control: no stray focus ring, no phone keyboard.
-  // On close, return focus to the opener only after a keyboard close; after a pointer close it
-  // would paint a focus ring.
+  // On close, return focus to the opener only after a keyboard close (Esc, or a shortcut that
+  // closes through `actionsRef`); after a pointer close it would paint a focus ring.
   const popupRef = useRef<HTMLDivElement>(null);
   const [opener] = useState(
     () =>
@@ -103,6 +104,7 @@ export function AppRouteModal({
         // Closing unmounts a focused field without a blur, so commit-on-blur rows would
         // drop what was typed. Blur first so they commit.
         blurFocusedWithin(popupRef.current);
+        closeReasonRef.current = eventDetails.reason;
         setOpen(false);
       }}
       onOpenChangeComplete={(nextOpen) => {
@@ -139,7 +141,9 @@ export function AppRouteModal({
             ref={popupRef}
             initialFocus={popupRef}
             finalFocus={(closeType) => {
-              if (closeType !== "keyboard") return false;
+              const keyboardClose =
+                closeType === "keyboard" || closeReasonRef.current === "imperative-action";
+              if (!keyboardClose) return false;
               if (!opener?.isConnected || opener === document.body) {
                 // Dismissing a popup on open can remove its focused control.
                 requestWorkspaceContentFocus();
