@@ -1813,6 +1813,50 @@ it("copies every indexed line rather than the mounted preview rows", async () =>
   expect(screen.container.querySelector('[role="alert"]')).toBeNull();
 });
 
+it("copies the whole CSV after Select All, also when the browser refuses the async write", async () => {
+  const csv = `Event,Status\n${Array.from({ length: 5_000 }, (_, i) => `Event ${i + 1},complete`).join("\n")}\n`;
+  const src = URL.createObjectURL(new Blob([csv]));
+  try {
+    await using screen = await render(
+      <ToastProvider timeout={0}>
+        <div style={{ display: "flex", height: 400, width: 600 }}>
+          <LargeTextViewer name="events.csv" src={src} delimiter="," />
+        </div>
+      </ToastProvider>,
+    );
+    using write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
+    const row = screen.getByText("Event 1", { exact: true });
+    await expect.element(row).toBeVisible();
+    const copy = () => {
+      const event = new ClipboardEvent("copy", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: new DataTransfer(),
+      });
+      row.element().dispatchEvent(event);
+      return event;
+    };
+
+    await userEvent.click(row);
+    await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
+    expect(copy().defaultPrevented).toBe(true);
+    const [item] = write.mock.calls[0]![0];
+    expect(await (await item!.getType("text/plain")).text()).toBe(csv);
+
+    write.mockRejectedValue(new DOMException("Clipboard write denied", "NotAllowedError"));
+    copy();
+    await expect
+      .element(page.getByText("File ready to copy. Press Copy again.", { exact: true }).first())
+      .toBeVisible();
+    expect(copy().clipboardData!.getData("text/plain")).toBe(csv);
+
+    window.getSelection()!.selectAllChildren(row.element());
+    expect(copy().defaultPrevented).toBe(false);
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+});
+
 it.each([
   ["one.csv", "text/csv", "name\nAda\n", "1 row · 1 column ·"],
   ["two.csv", "text/csv", "name,count\nAda,1\nGrace,2\n", "2 rows · 2 columns ·"],
