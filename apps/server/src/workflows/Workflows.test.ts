@@ -3643,6 +3643,21 @@ it("every accepts bigint nanoseconds and rejects short or infinite workflow inte
   assert.throws(() => every("Infinity"), /^every\("Infinity"\) needs a finite interval\.$/);
 });
 
+it("a workflow refuses two issue triggers whose labels differ only by repetition", () => {
+  assert.throws(
+    () =>
+      checkTriggers("triage", [
+        issues.opened({ project: "p", labels: ["bug"] }),
+        issues.opened({ project: "p", labels: ["bug", "bug"] }),
+      ]),
+    /^workflow\("triage"\) lists the same trigger twice\. List it once\.$/,
+  );
+  checkTriggers("triage", [
+    issues.opened({ project: "p", labels: ["bug"] }),
+    issues.opened({ project: "p", labels: ["bug", "ui"] }),
+  ]);
+});
+
 it.effect("the sweep deletes skipped runs past the number the settings keep", () =>
   Effect.gen(function* () {
     const exposed = exposedStore();
