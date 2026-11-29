@@ -364,6 +364,20 @@ export const make = Effect.gen(function* () {
         Effect.mapError(fail("getChangeRequestChecks")),
       ),
 
+    getCheckLogs: (input) => cli.readCheckLogs(input).pipe(Effect.mapError(fail("getCheckLogs"))),
+
+    rerunChecks: (input) => {
+      const invalidate = forgetChangeRequestReads({
+        repository: input.repository,
+        host: input.host,
+      });
+      return invalidate.pipe(
+        Effect.andThen(cli.rerunChecks(input)),
+        Effect.ensuring(invalidate),
+        Effect.mapError(fail("rerunChecks")),
+      );
+    },
+
     // Merge settings only affect the detail panel's actions.
     getChangeRequestPreview: (input) =>
       cli
