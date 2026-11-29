@@ -75,6 +75,9 @@ function ExpandableSearch({
   );
 }
 
+const FIND_BLOCKER_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [data-keybinding-capture]';
+
 export function PullRequestsColumn({
   refreshing,
   onRefresh,
@@ -147,6 +150,7 @@ export function PullRequestsColumn({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (!isPullRequestSearchShortcut(event)) return;
+      if (event.target instanceof Element && event.target.closest(FIND_BLOCKER_SELECTOR)) return;
       event.preventDefault();
       // A closed topbar search has no input yet; opening it mounts one that focuses itself.
       if (condensed) setSearchOpen(true);
