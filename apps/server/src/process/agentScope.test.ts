@@ -86,24 +86,29 @@ const withFakeSystemd = <A, E>(
     stopFails = false,
     leftovers = false,
     liveOwner = false,
+    noBinSh = false,
     noScopes = false,
     slow = false,
+    relativePath = false,
   }: {
     readonly oomPolicy?: boolean;
     readonly stopFails?: boolean;
     readonly leftovers?: boolean;
     readonly liveOwner?: boolean;
+    readonly noBinSh?: boolean;
     readonly noScopes?: boolean;
     /** Every systemd call takes a second on the test clock, which runs alongside `body`. */
     readonly slow?: boolean;
+    readonly relativePath?: boolean;
   } = {},
 ) =>
   Effect.gen(function* () {
     const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-agent-scope-"));
-    for (const name of ["systemd-run", "systemctl", "agent"]) {
+    for (const name of ["systemd-run", "systemctl", "agent", "sh"]) {
       NodeFS.writeFileSync(NodePath.join(bin, name), "", { mode: 0o755 });
     }
     const cgroupRoot = NodePath.join(bin, "cgroup");
+    const searchPath = relativePath ? NodePath.relative(process.cwd(), bin) : bin;
     const units = new Map<string, FakeUnit>();
     const calls: Array<ReadonlyArray<string>> = [];
     const completed: Array<ReadonlyArray<string>> = [];
@@ -165,10 +170,12 @@ const withFakeSystemd = <A, E>(
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(
         HostProcess.Environment,
-        noScopes ? { PATH: bin } : { PATH: bin, XDG_RUNTIME_DIR: "/run/user/1" },
+        noScopes ? { PATH: searchPath } : { PATH: searchPath, XDG_RUNTIME_DIR: "/run/user/1" },
       ),
       Effect.provideService(FileSystem.FileSystem, {
         ...fileSystem,
+        exists: (path) =>
+          noBinSh && path === "/bin/sh" ? Effect.succeed(false) : fileSystem.exists(path),
         // Synchronous, so TestClock.adjust runs a stop from its sleep to its next one.
         readFileString: (path) =>
           Effect.sync(() => {
@@ -286,6 +293,29 @@ const launchCodex = (
   );
 
 describe("AgentScope service", () => {
+  it.effect.skipIf(windowsHost)("launches through sh from PATH when the host has no /bin/sh", () =>
+    Effect.gen(function* () {
+      const withScopes = yield* withFakeSystemd(({ scope }) =>
+        scope.wrap({ command: "agent", args: [], name: "t" }),
+      );
+      expect(withScopes.command).toBe("/bin/sh");
+      for (const noScopes of [false, true]) {
+        for (const relativePath of [false, true]) {
+          const launch = yield* withFakeSystemd(
+            ({ scope }) => scope.wrap({ command: "agent", args: [], name: "t" }),
+            { noBinSh: true, noScopes, relativePath },
+          );
+          expect(NodePath.basename(launch.command)).toBe("sh");
+          expect(launch.command).not.toBe("/bin/sh");
+          expect(NodePath.isAbsolute(launch.command)).toBe(true);
+          expect(launch.shell).toBe(launch.command);
+          expect(NodePath.basename(String(launch.args.at(-1)))).toBe("agent");
+          if (noScopes) expect(launch.args).not.toContain("--scope");
+        }
+      }
+    }),
+  );
+
   it.effect("labels a thread from its newest scope until its next session clears it", () =>
     withFakeSystemd(({ scope, units }) =>
       Effect.gen(function* () {

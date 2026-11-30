@@ -196,6 +196,17 @@ export const make = Effect.gen(function* () {
       Effect.provideService(HostProcess.Platform, platform),
     );
 
+  // systemd-run does not search the caller's cwd, so anchor a relative path to it. Keep ".."
+  // as spelled: collapsing it would skip a symlinked parent directory.
+  const anchor = (resolved: string) =>
+    path.isAbsolute(resolved) ? resolved : `${process.cwd()}${path.sep}${resolved}`;
+
+  // Termux and similar hosts have no /bin/sh, only an `sh` on PATH. Launcher
+  // scripts put it in a shebang, which needs an absolute path.
+  const shell = (yield* fileSystem.exists("/bin/sh").pipe(Effect.orElseSucceed(() => false)))
+    ? "/bin/sh"
+    : anchor((yield* resolve("sh", hostEnvironment)) ?? "/bin/sh");
+
   const run = (command: string, args: ReadonlyArray<string>) =>
     runner.run({ command, args, timeout: "5 seconds" }).pipe(Effect.option);
 
@@ -680,7 +691,7 @@ export const make = Effect.gen(function* () {
       const resolved = yield* resolve(command, env ?? hostEnvironment);
       if (resolved === null) return { command, args };
       const scope = yield* systemd;
-      if (scope === undefined) return agentScopeCommand({ command: resolved, args });
+      if (scope === undefined) return agentScopeCommand({ command: resolved, args, shell });
       yield* scope.applyMemoryLimits;
       const unit = unitName(name, "scope");
       // An agent outlives a tool's OOM kill. Terminals and preview browsers have no agent to spare.
@@ -705,20 +716,23 @@ export const make = Effect.gen(function* () {
           ...(owned ? [] : ["--collect"]),
         ],
       };
-      // systemd-run does not search the caller's cwd, so anchor a relative path to it. Keep ".."
-      // as spelled: collapsing it would skip a symlinked parent directory.
-      const executable = path.isAbsolute(resolved)
-        ? resolved
-        : `${process.cwd()}${path.sep}${resolved}`;
       return {
         ...agentScopeCommand({
           ...(owned && continuing
             ? {
-                command: "/bin/sh",
-                args: ["-c", HOLD_SCRIPT, "t3-agent", String(process.pid), executable, ...args],
+                command: shell,
+                args: [
+                  "-c",
+                  HOLD_SCRIPT,
+                  "t3-agent",
+                  String(process.pid),
+                  anchor(resolved),
+                  ...args,
+                ],
               }
-            : { command: executable, args }),
+            : { command: anchor(resolved), args }),
           scope: systemdScope,
+          shell,
         }),
         unit,
       };
