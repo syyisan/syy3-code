@@ -448,7 +448,7 @@ export function scheduledTaskDefaultModel(
   );
   const isHidden = (instanceId: ProviderInstanceId, model: string, isCustom = false) =>
     !isCustom &&
-    settings.providerModelPreferences?.[instanceId]?.hiddenModels.includes(model) === true;
+    settings.providerModelPreferences?.[instanceId]?.hiddenModels?.includes(model) === true;
   const configured = resolveProjectSettings(settings, project?.id ?? null, project).settings
     .defaultModelSelection;
   let hiddenDefaultInstanceId: ProviderInstanceId | null = null;
