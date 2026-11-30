@@ -8,8 +8,10 @@ import { cn } from "../../lib/utils";
 import {
   getCustomThemes,
   installCustomTheme,
+  isReservedThemeId,
   removeCustomTheme,
   renameTheme,
+  themeIdFromName,
   updateCustomTheme,
   withInstalledThemeId,
   type ThemeDefinition,
@@ -377,7 +379,11 @@ function ThemeImportBody({
     preferredName?: string | null,
   ): ThemeDefinition => {
     // renameTheme leaves the collection behind: updating a collection replaces every theme in it.
-    if (preferredName && preferredName.toLowerCase() !== theme.label.toLowerCase()) {
+    if (
+      preferredName &&
+      preferredName.toLowerCase() !== theme.label.toLowerCase() &&
+      !isReservedThemeId(themeIdFromName(preferredName.slice(0, 48)))
+    ) {
       const candidate = renameTheme(theme, preferredName.slice(0, 48));
       if (!isCopyNameTaken(candidate)) return candidate;
     }
