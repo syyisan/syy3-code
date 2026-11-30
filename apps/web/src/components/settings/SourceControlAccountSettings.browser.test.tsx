@@ -1,4 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
@@ -14,6 +15,7 @@ vi.mock(import("../../hooks/useBroadcastMode"), async (original) => ({
 }));
 
 import { SourceControlAccountSettings } from "./SourceControlAccountSettings";
+import { DiscoveryItemRow } from "./SourceControlSettings";
 
 const account = "demo-user";
 const label = "Toggle source control account visibility";
@@ -61,4 +63,24 @@ it("keeps the account hidden in Broadcast mode", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Reveal GitHub accounts" }));
 
   expect(document.body.innerHTML).not.toContain(account);
+});
+
+it("names the Git availability switch in the UI language", async () => {
+  const translations = await getTranslationsSnapshot("de");
+  await using screen = await render(
+    <GTProvider locale="de" translations={translations}>
+      <DiscoveryItemRow
+        item={{
+          kind: "git",
+          implemented: true,
+          label: "Git",
+          status: "available",
+          version: Option.some("2.47.0"),
+          installHint: "Install Git",
+          detail: Option.none(),
+        }}
+      />
+    </GTProvider>,
+  );
+  await expect.element(screen.getByRole("switch")).toHaveAccessibleName("Verfügbarkeit von Git");
 });
