@@ -4,16 +4,24 @@ import {
   type PullRequestRef,
   type PullRequestReviewGuide,
 } from "@t3tools/contracts";
+import type { FileDiffMetadata } from "@pierre/diffs";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+const guideDiffFiles = vi.hoisted(() => new Map<string, FileDiffMetadata>());
 vi.mock(import("./guide/useReviewGuideWriter"), () => ({ useReviewGuideWriter: vi.fn() }));
 vi.mock(import("./guide/useGuideDiffFiles"), () => ({
-  useGuideDiffFiles: () => ({ files: new Map(), loading: false, error: null, retry: () => {} }),
+  useGuideDiffFiles: () => ({
+    files: guideDiffFiles,
+    loading: false,
+    error: null,
+    retry: () => {},
+  }),
 }));
 
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 
+import { getRenderablePatch } from "~/lib/diffRendering";
 import { render } from "../../../test/render";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "../../state/server";
@@ -253,4 +261,55 @@ it("leaves a non-Latin key to a shortcut configured on it", async () => {
   nextStop.dispatchEvent(russianJ);
   expect(russianJ.defaultPrevented).toBe(false);
   await expect.element(screen.getByText("Prose for the first stop.")).toBeVisible();
+});
+
+it("counts a one-line excerpt as one diff line", async () => {
+  for (const [path, patch] of [
+    [
+      "hello.txt",
+      "diff --git a/hello.txt b/hello.txt\nnew file mode 100644\n--- /dev/null\n+++ b/hello.txt\n@@ -0,0 +1 @@\n+hello\n",
+    ],
+    [
+      "bye.txt",
+      "diff --git a/bye.txt b/bye.txt\ndeleted file mode 100644\n--- a/bye.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n",
+    ],
+  ] as const) {
+    const parsed = getRenderablePatch(patch, `guide-${path}`);
+    if (parsed?.kind !== "files") throw new Error("Expected a parsed patch.");
+    guideDiffFiles.set(path, parsed.files[0]!);
+  }
+  const stop = threeStopGuide.stops[0]!;
+  await using screen = await render(
+    <GuideTour
+      environmentId={EnvironmentId.make("environment")}
+      reference={{ ...reference, number: 3 }}
+      guide={{
+        ...threeStopGuide,
+        stops: [
+          {
+            ...stop,
+            excerpts: [
+              { path: "hello.txt", side: "new", start: 1, end: 1, caption: "" },
+              { path: "bye.txt", side: "old", start: 1, end: 1, caption: "" },
+            ],
+          },
+        ],
+      }}
+      banner={null}
+      active
+      commenting={null}
+      onAsk={null}
+      onFinish={null}
+      onOpenFile={() => {}}
+    />,
+  );
+
+  for (const [prefix, expected] of [
+    [/^showing 1 of 1 diff/, "showing 1 of 1 diff line"],
+    [/^removed code, showing 1 of 1 diff/, "removed code, showing 1 of 1 diff line"],
+  ] as const) {
+    const header = screen.getByText(prefix);
+    await expect.element(header).toBeVisible();
+    expect(header.element().textContent).toBe(expected);
+  }
 });
