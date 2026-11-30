@@ -12620,6 +12620,7 @@
   "c83d07c5cf498ba7": "모양 모드",
   "4a95d9870eaddfa3": "시스템 모양 따르기",
   "989cf9d373380272": "Use {appearance} appearance",
+  "e5096c7976a98844": "{label} 사본",
   "b55aba60a91dc142": "{count, plural, =1 {{label} 업데이트됨} other {테마 {count}개 업데이트됨}}",
   "9f7a18baae788a4a": "{count, plural, =1 {{label} 추가됨} other {테마 {count}개 추가됨}}",
   "dfbfb4b6afd8bf91": "{label} 추가됨",

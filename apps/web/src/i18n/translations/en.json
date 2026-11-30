@@ -12671,6 +12671,7 @@
   "c83d07c5cf498ba7": "Appearance mode",
   "4a95d9870eaddfa3": "Follow the system appearance",
   "989cf9d373380272": "Use {appearance} appearance",
+  "e5096c7976a98844": "{label} copy",
   "b55aba60a91dc142": "{count, plural, =1 {{label} updated} other {{count} themes updated}}",
   "9f7a18baae788a4a": "{count, plural, =1 {{label} added} other {{count} themes added}}",
   "dfbfb4b6afd8bf91": "{label} added",

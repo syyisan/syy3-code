@@ -12682,6 +12682,7 @@
   "c83d07c5cf498ba7": "外观模式",
   "4a95d9870eaddfa3": "跟随系统外观",
   "989cf9d373380272": "Use {appearance} appearance",
+  "e5096c7976a98844": "{label} 副本",
   "b55aba60a91dc142": "{count, plural, =1 {已更新 {label}} other {已更新 {count} 个主题}}",
   "9f7a18baae788a4a": "{count, plural, =1 {已添加 {label}} other {已添加 {count} 个主题}}",
   "dfbfb4b6afd8bf91": "已添加 {label}",

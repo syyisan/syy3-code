@@ -12655,6 +12655,7 @@
   "c83d07c5cf498ba7": "Modo de apariencia",
   "4a95d9870eaddfa3": "Seguir la apariencia del sistema",
   "989cf9d373380272": "Use {appearance} appearance",
+  "e5096c7976a98844": "Copia de {label}",
   "b55aba60a91dc142": "{count, plural, =1 {{label} actualizado} other {{count} temas actualizados}}",
   "9f7a18baae788a4a": "{count, plural, =1 {{label} añadido} other {{count} temas añadidos}}",
   "dfbfb4b6afd8bf91": "{label} añadido",
