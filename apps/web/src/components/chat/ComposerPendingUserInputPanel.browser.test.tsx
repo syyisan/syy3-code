@@ -311,3 +311,26 @@ it("shows the next question from the top after the previous one was scrolled", a
   const current = document.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
   expect(current.scrollTop).toBe(0);
 });
+
+it("holding a digit key toggles its option once", async () => {
+  const onToggleOption = vi.fn();
+  await using screen = await render(
+    <>
+      <button type="button" aria-label="Focused" />
+      {panel(onToggleOption)}
+    </>,
+  );
+  await expect.element(screen.getByText("Incremental")).toBeVisible();
+  const focused = screen.getByLabelText("Focused").element();
+  focused.focus();
+
+  const consumed = [false, true, true].map(
+    (repeat) =>
+      !focused.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "1", repeat, bubbles: true, cancelable: true }),
+      ),
+  );
+
+  expect(onToggleOption.mock.calls).toEqual([["question", "Incremental"]]);
+  expect(consumed).toEqual([true, true, true]);
+});
