@@ -291,6 +291,24 @@ it("loads a host image through the page's own route when there is no environment
   );
 });
 
+it("opens a file URL and a Codex citation to an extensionless file outside known roots as files", async () => {
+  setup();
+  await using screen = await render(
+    <ChatMarkdown
+      cwd="/project"
+      text={
+        '[tool](file:///nix/store/test/bin/tool) and :codex-file-citation{path="/project/config"} and [page](/project/config)'
+      }
+    />,
+  );
+  await expect.element(screen.getByText("page")).toBeVisible();
+  expect(
+    [...screen.container.querySelectorAll(".chat-markdown-file-link")].map(
+      (chip) => chip.textContent,
+    ),
+  ).toEqual(["tool", "config"]);
+});
+
 it("treats a thread link on the app's own origin as a thread, not a web page", async () => {
   setup();
   const origin = window.location.origin;
