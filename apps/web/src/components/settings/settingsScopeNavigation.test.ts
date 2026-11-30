@@ -15,6 +15,7 @@ import {
   redirectSettingsEntry,
 } from "./settingsScopeNavigation";
 
+import { Route as ProvidersRoute } from "../../routes/_chat.settings.providers";
 import { validateScheduledTasksSearch } from "./scheduledTasksSettings.logic";
 
 const checkoutSearch = {
@@ -43,14 +44,7 @@ function createSettingsRouter(initialEntry = "/settings/general") {
   const providers = createRoute({
     getParentRoute: () => settings,
     path: "providers",
-    validateSearch: (raw: Record<string, unknown>) => ({
-      ...(typeof raw.environmentId === "string" && raw.environmentId.trim()
-        ? { environmentId: EnvironmentId.make(raw.environmentId) }
-        : {}),
-      ...(typeof raw.instanceId === "string" && raw.instanceId.trim()
-        ? { instanceId: ProviderInstanceId.make(raw.instanceId) }
-        : {}),
-    }),
+    validateSearch: ProvidersRoute.options.validateSearch,
   });
   const scheduledTasks = createRoute({
     getParentRoute: () => settings,
@@ -217,6 +211,22 @@ describe("settings scope navigation", () => {
     await router.navigate({ to: "/settings/general" });
     expect(router.state.location.search).toEqual({ machine: "provider-server" });
   });
+
+  it.each(["my%20codex", "1codex"])(
+    "ignores the invalid provider instance id %s instead of erroring the page",
+    async (instanceId) => {
+      const router = createSettingsRouter();
+      await router.navigate({
+        href: `/settings/providers?environmentId=provider-server&instanceId=${instanceId}`,
+      });
+      const match = router.state.matches.at(-1);
+      expect(match).toMatchObject({ status: "success", error: undefined });
+      expect(match?.search).toEqual({
+        machine: "provider-server",
+        environmentId: "provider-server",
+      });
+    },
+  );
 
   it("retains an explicit unavailable target rather than reviving the previous environment", async () => {
     const router = createSettingsRouter();
