@@ -403,6 +403,8 @@ export function openCodeToolTurnItem(
     case "file_search": {
       const pattern = recordString(input, "pattern", "query", "path", "filePath");
       const searchRoot = (recordString(input, "path", "filePath") ?? pattern)?.trim();
+      // Glob lists paths, and a filename like `rules:12:strict.ts` reads as a grep match.
+      const isListing = tool.name.toLowerCase().includes("glob");
       return {
         ...base,
         title:
@@ -414,7 +416,7 @@ export function openCodeToolTurnItem(
           ? {}
           : {
               results: [
-                ...(parseGrepOutput(output, searchRoot) ?? [
+                ...((isListing ? undefined : parseGrepOutput(output, searchRoot)) ?? [
                   { fileName: searchRoot, preview: searchPreview(output) },
                 ]),
               ],
