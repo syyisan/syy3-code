@@ -1221,7 +1221,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       );
       return { attached: Deferred.await(attached), terminal: Fiber.join(terminal) };
     });
-  it.effect.each([false, true, "thread", "failed", "burst", "poll", "stream"] as const)(
+  it.effect.each([false, true, "thread", "failed", "burst", "unicode", "poll", "stream"] as const)(
     "tracks native background shells through launch, retained output, stop=%s",
     (stop) =>
       Effect.gen(function* () {
@@ -1356,13 +1356,28 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
                 ]).flat()
               : stop === "stream"
                 ? readShell("done\n", 34)
-                : [
-                    out("shell.output", "<any>"),
-                    reply("shell.output", {
-                      location: { directory: WORK },
-                      data: { output: "", cursor: 9, size: 9, truncated: false },
-                    }),
-                  ]),
+                : stop === "unicode"
+                  ? ["😀" + "a".repeat(65532), ...Array(3).fill("a".repeat(65536)), "aaa"]
+                      .map((output, page) => [
+                        out("shell.output", { cursor: String(9 + page * 65536) }),
+                        reply("shell.output", {
+                          location: { directory: WORK },
+                          data: {
+                            output,
+                            cursor: 9 + Math.min((page + 1) * 65536, 262147),
+                            size: 9 + 262147,
+                            truncated: false,
+                          },
+                        }),
+                      ])
+                      .flat()
+                  : [
+                      out("shell.output", "<any>"),
+                      reply("shell.output", {
+                        location: { directory: WORK },
+                        data: { output: "", cursor: 9, size: 9, truncated: false },
+                      }),
+                    ]),
             ...(stopped
               ? [
                   out("shell.remove", { id: shellID, "location[directory]": WORK }),
@@ -1505,7 +1520,9 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
               ? "x".repeat(262127) + "FINAL DIAGNOSTIC\n"
               : stop === "stream"
                 ? "retained\nreconnected\npolled\nagain\ndone\n"
-                : "retained\n",
+                : stop === "unicode"
+                  ? "a".repeat(262143)
+                  : "retained\n",
         });
         assert.deepEqual(
           deltas.map(({ itemId, chunk, replace }) => ({ itemId, chunk, replace })),
