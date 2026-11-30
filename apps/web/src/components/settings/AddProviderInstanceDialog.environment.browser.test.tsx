@@ -310,4 +310,20 @@ describe("AddProviderInstanceDialog environment routing", () => {
     await screen.rerender(dialog());
     expect(button("Add instance").disabled).toBe(true);
   });
+
+  it("derives a fallback instance ID for non-Latin labels and advances to Config", async () => {
+    setup();
+    settingsHooks.read.mockReturnValue({
+      providerInstances: { codex: { driver: "codex", enabled: true } },
+    });
+    await using _screen = await render(dialog());
+    await chooseCodex();
+    await click("Configure manually");
+    await type("#add-provider-label", "Работа");
+
+    expect(input("#add-provider-instance-id").value).toBe("codex_2");
+    await click("Next");
+    expect(document.querySelector("#add-provider-instance-id-error")).toBeNull();
+    expect(button("Add instance")).toBeDefined();
+  });
 });
