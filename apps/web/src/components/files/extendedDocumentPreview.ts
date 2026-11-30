@@ -13,6 +13,7 @@ import {
 
 import { type OfficeWorkerResult, type NotebookCell } from "./officePreviewProtocol";
 import { isPreviewError, PreviewError } from "./previewFailure";
+import { isSignedNumberDisplay } from "./office/sheet-cells";
 
 const TABLE_PREVIEW_MAX_ROWS = 500;
 const TABLE_PREVIEW_MAX_COLUMNS = 50;
@@ -384,10 +385,19 @@ async function readHiddenLayers(archive: JSZip): Promise<Set<string>> {
   }
   return hidden;
 }
+
+export type ParsedOdsWorkbook = {
+  readonly type: "ods";
+  readonly sheets: (Extract<OfficeWorkerResult, { type: "ods" }>["sheets"][number] & {
+    /** Visible row and column offsets of signed numeric values. */
+    readonly signedNumberColumns: Partial<Record<number, number[]>>;
+  })[];
+};
+
 export async function openDocument(
   archive: JSZip,
   kind: "odt" | "ods" | "odp",
-): Promise<OfficeWorkerResult> {
+): Promise<Extract<OfficeWorkerResult, { type: "document" }> | ParsedOdsWorkbook> {
   markupBytes = 0;
   const source = await archive.file("content.xml")?.async("string");
   if (!source) throw new PreviewError({ code: "odf-no-content" });
@@ -400,10 +410,12 @@ export async function openDocument(
       type: "ods",
       sheets: tables.map((table) => {
         const rows: string[][] = [];
+        const signedNumberColumns: Record<number, number[]> = {};
         let truncated = false;
         let pendingEmptyRows = 0;
         for (const row of find(table, "table:table-row")) {
           const cells: string[] = [];
+          const signedColumns: number[] = [];
           for (const cell of row.children.filter((child) =>
             ["table:table-cell", "table:covered-table-cell"].includes(child.name),
           )) {
@@ -421,9 +433,14 @@ export async function openDocument(
               cell.attrs["table:number-columns-repeated"],
               TABLE_PREVIEW_MAX_COLUMNS + 1,
             );
+            const type = cell.attrs["office:value-type"];
+            const signedNumber =
+              (type === "float" || type === "percentage" || type === "currency") &&
+              isSignedNumberDisplay(value);
             if (value && cells.length + count > TABLE_PREVIEW_MAX_COLUMNS) truncated = true;
             for (let i = 0; i < count && cells.length < TABLE_PREVIEW_MAX_COLUMNS; i++) {
               if (value.length > 10_000) throw new PreviewError({ code: "ods-cell-too-large" });
+              if (signedNumber) signedColumns.push(cells.length);
               cells.push(value);
             }
           }
@@ -443,12 +460,14 @@ export async function openDocument(
           for (let i = 0; i < count && rows.length < TABLE_PREVIEW_MAX_ROWS; i++) {
             cellBytes += cells.reduce((size, cell) => size + cell.length, 0);
             if (cellBytes > 8 * 1024 * 1024) throw new PreviewError({ code: "ods-too-much-text" });
+            if (signedColumns.length) signedNumberColumns[rows.length] = signedColumns;
             rows.push(cells);
           }
         }
         return {
           name: table.attrs["table:name"] || undefined,
           rows,
+          signedNumberColumns,
           rowCount: rows.length,
           columns: rows.reduce((columns, row) => Math.max(columns, row.length), 1),
           truncated,
