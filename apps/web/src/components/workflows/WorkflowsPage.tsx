@@ -45,11 +45,11 @@ const COPY_PATH = "copy-path";
 const WorkflowDefinitionEditor = lazy(() => import("./WorkflowDefinitionEditor"));
 
 export interface WorkflowsSearch extends WorkflowPaneState {
-  readonly env?: string;
-  readonly run?: string;
+  readonly env?: string | undefined;
+  readonly run?: string | undefined;
   /** The list to return to from a file, which always opens on its own server. */
   readonly definitions?: boolean | "all";
-  readonly file?: string;
+  readonly file?: string | undefined;
 }
 
 export function WorkflowsPage() {
