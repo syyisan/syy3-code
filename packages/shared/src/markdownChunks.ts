@@ -14,6 +14,8 @@ const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|\r?$)/;
 // A thematic break, or a "---" setext underline; no paragraph stays open after either. A lone
 // "===" is paragraph text unless it underlines one, so it is left out.
 const THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})\r?$/;
+const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*\r?$/;
+const TABLE_DELIMITER = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?\r?$/;
 // A column-0 paragraph, quote or table after a blank line closes any open list, quote or table.
 const BLOCK_START = /^[\p{L}\p{N}`[!|>]/u;
 const LIST_ITEM = /^( {0,3}(?:[-*+]|\d{1,9}[.)]))([ \t]+|(?=\r?$))/;
@@ -479,6 +481,9 @@ function splitMarkdownBlocks(
   let listMarker = "";
   let emptyListItem = false;
   let paragraphOpen = false;
+  let inTable = false;
+  // Prose after a quote line may be its lazy continuation, which an underline cannot end.
+  let afterQuote = false;
   let definitionChars = 0;
   let footnoteChars = 0;
   let footnoteCapExceeded = false;
@@ -554,6 +559,7 @@ function splitMarkdownBlocks(
     let interruptedFootnote = false;
     let closedBlock = false;
     let plainProse = false;
+    let setextHeading = false;
 
     if (closes !== null) {
       if (closes(line)) {
@@ -643,10 +649,29 @@ function splitMarkdownBlocks(
           openedFence = false;
           handledAsFootnote = true;
         } else {
+          const continuesTable: boolean =
+            paragraphOpen &&
+            (inTable ||
+              (line.includes("|") &&
+                sourceLines[lineIndex - 1]!.includes("|") &&
+                TABLE_DELIMITER.test(line)));
+          // An underline below a table row or a list item's lazy continuation is just text.
+          setextHeading =
+            !ambiguousHtml &&
+            paragraphOpen &&
+            !continuesTable &&
+            !afterQuote &&
+            listContentIndent === Infinity &&
+            SETEXT_UNDERLINE.test(line);
           const closer = blockCloser(line);
           closes = closer ?? null;
           closedBlock = closer === null;
-          if (closer === null || ATX_HEADING.test(line) || THEMATIC_BREAK.test(line)) {
+          if (
+            closer === null ||
+            setextHeading ||
+            ATX_HEADING.test(line) ||
+            THEMATIC_BREAK.test(line)
+          ) {
             resetFlow(lineIndex + 1);
           } else if (closer === undefined && HTML_STANDALONE_TAG.test(line)) {
             // Type-7 HTML cannot interrupt prose. Keep ambiguous tags beyond the parse
@@ -774,6 +799,7 @@ function splitMarkdownBlocks(
           paragraphOpen =
             !blank &&
             !isDefinition &&
+            !setextHeading &&
             closes === null &&
             (canStartBlock || paragraphOpen) &&
             (item && opensItem
@@ -781,6 +807,8 @@ function splitMarkdownBlocks(
                 !startsIndentedCode &&
                 !opensNonParagraph(itemContent)
               : !opensNonParagraph(line));
+          inTable = continuesTable && paragraphOpen;
+          afterQuote = BLOCK_QUOTE.test(line) || (afterQuote && paragraphOpen);
           if (
             isBodyLine !== null &&
             closes === null &&
@@ -817,7 +845,7 @@ function splitMarkdownBlocks(
     afterHeading =
       !handledAsFootnote &&
       closes === null &&
-      (openedFence || ATX_HEADING.test(line) || THEMATIC_BREAK.test(line));
+      (openedFence || setextHeading || ATX_HEADING.test(line) || THEMATIC_BREAK.test(line));
   }
   if (inFootnoteDef) finishFootnoteDef();
   flush(sourceLines.length);
