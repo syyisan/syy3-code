@@ -47,7 +47,7 @@ import {
   makeThreadTriageOutboxStore,
   ThreadTriageOutboxStore,
 } from "../platform/threadTriageOutboxStore.ts";
-import type { EnvironmentShellStatus } from "./shell.ts";
+import type { EnvironmentShellState, EnvironmentShellStatus } from "./shell.ts";
 import { createThreadEnvironmentAtoms } from "./threadCommands.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 
@@ -220,7 +220,8 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   const statusAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<EnvironmentShellStatus>(options?.connected === false ? "cached" : "live"),
   );
-  const commands = createThreadEnvironmentAtoms(runtime, snapshotAtom, statusAtom);
+  const history = Atom.family(() => Atom.make<EnvironmentShellState["commandHistory"]>(undefined));
+  const commands = createThreadEnvironmentAtoms(runtime, snapshotAtom, statusAtom, history);
   const registry = AtomRegistry.make();
   yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
   const visibleAtom = commands.snapshotAtom(ENVIRONMENT_ID);
@@ -240,6 +241,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     disconnect,
     snapshotAtom,
     statusAtom,
+    history,
     visibleAtom,
     pendingSyncAtom,
     reconnect,
@@ -663,6 +665,35 @@ describe("remote thread lifecycle commands", () => {
       ).toBe(error);
       expect(h.registry.get(h.visibleAtom)).toBe(SNAPSHOT);
     }),
+  );
+
+  it.effect.each(["early", "late", "resume"])("shows restored placement after %s", (when) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const source = h.snapshotAtom(ENVIRONMENT_ID);
+        h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 10 });
+        const settle = yield* Effect.forkChild(
+          h.commands.settle.run(h.registry, {
+            environmentId: ENVIRONMENT_ID,
+            input: { threadId: THREAD_ID },
+          }),
+          { startImmediately: true },
+        );
+        const request = yield* Queue.take(h.requests);
+        expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBe("settled");
+        if (when === "late") h.registry.set(source, SNAPSHOT);
+        yield* Deferred.succeed(request.reply, { sequence: 11 });
+        yield* Fiber.join(settle);
+
+        h.registry.set(h.statusAtom(ENVIRONMENT_ID), "synchronizing");
+        if (when !== "resume") h.registry.set(source, SNAPSHOT);
+        else h.registry.set(h.history(ENVIRONMENT_ID), { synchronizedSession: {} as RpcSession });
+        h.registry.set(h.statusAtom(ENVIRONMENT_ID), "live");
+
+        expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();
+      }),
+    ),
   );
 
   it.effect("restamps snoozedAt when re-snoozing to the same wake time", () =>

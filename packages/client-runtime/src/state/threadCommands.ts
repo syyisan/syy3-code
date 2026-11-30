@@ -15,7 +15,12 @@ import {
 import { translatableMessage } from "../errors/translatable.ts";
 import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/client.ts";
 import { createOptimisticThreadLifecycle } from "./threadLifecycle.ts";
-import type { EnvironmentShellStatus } from "./shell.ts";
+import {
+  type EnvironmentShellState,
+  type EnvironmentShellStatus,
+  type ShellCommandReceipt,
+  shellCommandHistoryInvalidated,
+} from "./shell.ts";
 import { createThreadTriageOutbox } from "./threadTriageOutbox.ts";
 import * as DateTime from "effect/DateTime";
 
@@ -73,6 +78,7 @@ import {
   unsnoozeThread,
   updateThreadMetadata,
   promoteSideChat,
+  withCommandDispatch,
   visitThread,
   watchThreadPullRequest,
 } from "../operations/commands.ts";
@@ -169,6 +175,9 @@ export function createThreadEnvironmentAtoms<R, E>(
   snapshotAtom: (environmentId: EnvironmentId) => Atom.Atom<OrchestrationV2ShellSnapshot | null>,
   /** Offline settle and snooze are sent once this reports a synchronized shell. */
   shellStatusAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellStatus>,
+  commandHistoryAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<EnvironmentShellState["commandHistory"]>,
 ) {
   const scheduler = createAtomCommandScheduler();
   const concurrency = {
@@ -287,10 +296,18 @@ export function createThreadEnvironmentAtoms<R, E>(
     input: { readonly threadId: ThreadId; readonly server: string; readonly noticeAt: number },
   ) =>
     mcpNoticeSignedInFamily(JSON.stringify([mcpSignInKey(environmentId, input), input.noticeAt]));
+  const withShellReceipt =
+    <I, A, E, R2>(execute: (input: I) => Effect.Effect<A, E, R2>) =>
+    (input: I, registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
+      withCommandDispatch(execute(input), (session) => ({
+        session,
+        history: registry.get(commandHistoryAtom(environmentId)),
+      }));
+
   const sent = {
     armTitleRegeneration: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:regenerate-title",
-      execute: armTitleRegeneration,
+      execute: withShellReceipt(armTitleRegeneration),
       scheduler,
       concurrency,
     }),
@@ -303,7 +320,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     delete: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:delete",
-      execute: deleteThread,
+      execute: withShellReceipt(deleteThread),
       scheduler,
       concurrency,
     }),
@@ -321,7 +338,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     archive: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:archive",
-      execute: archiveThread,
+      execute: withShellReceipt(archiveThread),
       scheduler,
       concurrency,
     }),
@@ -333,55 +350,55 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     settle: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:settle",
-      execute: settleThread,
+      execute: withShellReceipt(settleThread),
       scheduler,
       concurrency,
     }),
     unsettle: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:unsettle",
-      execute: unsettleThread,
+      execute: withShellReceipt(unsettleThread),
       scheduler,
       concurrency,
     }),
     snooze: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:snooze",
-      execute: snoozeThread,
+      execute: withShellReceipt(snoozeThread),
       scheduler,
       concurrency,
     }),
     unsnooze: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:unsnooze",
-      execute: unsnoozeThread,
+      execute: withShellReceipt(unsnoozeThread),
       scheduler,
       concurrency,
     }),
     pin: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:pin",
-      execute: pinThread,
+      execute: withShellReceipt(pinThread),
       scheduler,
       concurrency,
     }),
     unpin: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:unpin",
-      execute: unpinThread,
+      execute: withShellReceipt(unpinThread),
       scheduler,
       concurrency,
     }),
     reorderPin: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:reorder-pin",
-      execute: reorderPinnedThread,
+      execute: withShellReceipt(reorderPinnedThread),
       scheduler,
       concurrency,
     }),
     setAutoSettle: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-auto-settle",
-      execute: setThreadAutoSettle,
+      execute: withShellReceipt(setThreadAutoSettle),
       scheduler,
       concurrency,
     }),
     reorderActive: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:reorder-active",
-      execute: reorderActiveThread,
+      execute: withShellReceipt(reorderActiveThread),
       scheduler,
       concurrency,
     }),
@@ -393,7 +410,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     markUnread: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:mark-unread",
-      execute: markThreadUnread,
+      execute: withShellReceipt(markThreadUnread),
       scheduler,
       concurrency,
     }),
@@ -405,7 +422,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     updateMetadata: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:update-metadata",
-      execute: updateThreadMetadata,
+      execute: withShellReceipt(updateThreadMetadata),
       scheduler,
       concurrency,
     }),
@@ -429,8 +446,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     setModelSelection: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-model-selection",
-      execute: (input: UpdateThreadMetadataInput & { readonly modelSelection: ModelSelection }) =>
-        updateThreadMetadata(input),
+      execute: withShellReceipt(
+        (input: UpdateThreadMetadataInput & { readonly modelSelection: ModelSelection }) =>
+          updateThreadMetadata(input),
+      ),
       scheduler,
       concurrency,
     }),
@@ -460,7 +479,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     setGroup: createGuardedEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-group",
-      execute: setThreadGroup,
+      execute: withShellReceipt(setThreadGroup),
       scheduler,
       concurrency,
     }),
@@ -637,7 +656,7 @@ export function createThreadEnvironmentAtoms<R, E>(
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
     }),
   });
-  const optimistic = createOptimisticThreadLifecycle(triage.snapshotAtom);
+  const optimistic = createOptimisticThreadLifecycle(triage.snapshotAtom, commandHistoryAtom);
   const settle = optimistic.wrap(commands.settle, (thread, _input, now, accepted) =>
     applySettle(thread, now, accepted),
   );
@@ -651,7 +670,7 @@ export function createThreadEnvironmentAtoms<R, E>(
   const early = <Input extends { readonly threadId: ThreadId }, CE>(
     command: AtomCommand<
       { readonly environmentId: EnvironmentId; readonly input: Input },
-      { readonly sequence: number },
+      ShellCommandReceipt,
       CE
     >,
     apply: Parameters<typeof optimistic.wrap<Input, CE>>[1],
@@ -696,14 +715,20 @@ export function createThreadEnvironmentAtoms<R, E>(
       target: { readonly environmentId: EnvironmentId; readonly input: { threadId: ThreadId } },
     ) =>
       commands.armTitleRegeneration.run(registry, target).pipe(
-        Effect.flatMap((armed) =>
+        Effect.flatMap(({ dispatched, value }) =>
           waitForTitleRegenerationOutcome(
             registry,
             {
               snapshot: snapshotAtom(target.environmentId),
               disconnected: disconnectedAtom(target.environmentId),
+              historyInvalidated: Atom.make((get) =>
+                shellCommandHistoryInvalidated(
+                  dispatched,
+                  get(commandHistoryAtom(target.environmentId)),
+                ),
+              ),
             },
-            { threadId: target.input.threadId, ...armed },
+            { threadId: target.input.threadId, ...value },
           ),
         ),
       ),
@@ -793,10 +818,9 @@ export function createThreadEnvironmentAtoms<R, E>(
           readonly input: UpdateThreadMetadataInput;
         },
       ) =>
-        (target.input.title === undefined ? commands.updateMetadata : renameMetadata).run(
-          registry,
-          target,
-        ),
+        target.input.title === undefined
+          ? commands.updateMetadata.run(registry, target).pipe(Effect.map(({ value }) => value))
+          : renameMetadata.run(registry, target),
     },
     // Shown at once, so a composer that releases its accepted pick keeps showing it.
     setModelSelection: optimistic.wrap(commands.setModelSelection, (thread, input) => ({
