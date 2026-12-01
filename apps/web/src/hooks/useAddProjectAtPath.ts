@@ -73,7 +73,7 @@ export function resolveAddProjectPath(
   if (isExplicitRelativeProjectPath(trimmed) && !input.currentProjectCwd) {
     return { kind: "invalid", message: m(msg("Relative paths require an active project.")) };
   }
-  const cwd = resolveProjectPathForDispatch(input.rawCwd, input.currentProjectCwd);
+  const cwd = resolveProjectPathForDispatch(input.rawCwd, input.currentProjectCwd, input.platform);
   return cwd.length === 0 ? { kind: "empty" } : { kind: "path", cwd };
 }
 
