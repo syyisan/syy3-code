@@ -2,7 +2,9 @@ import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
+  UsageLimitSourceId,
   type ScopedThreadRef,
   ThreadIssueLink,
   type ThreadPullRequestLink,
@@ -10,7 +12,7 @@ import {
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { ComponentProps } from "react";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 const decodeIssueLink = Schema.decodeUnknownSync(ThreadIssueLink);
@@ -116,7 +118,7 @@ import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
 import { ThreadDetailsPanel } from "./ThreadDetailsPanel";
-import { ThreadDetailsContext } from "./ThreadDetailsUsage";
+import { ThreadDetailsContext, ThreadDetailsUsage } from "./ThreadDetailsUsage";
 
 const threadRef: ScopedThreadRef = {
   environmentId: EnvironmentId.make("environment"),
@@ -476,4 +478,42 @@ it("gives screen readers the context row's details in its name, on an element wi
   // NVDA browse mode ignores the name of an element without a role.
   await expect.element(row).toHaveAttribute("role");
   await expect.element(row).toHaveAccessibleName(/91\.?\d*k of 1m tokens.*compacts/i);
+});
+
+it("gives screen readers a usage row's pace, reset time and account in its name", async () => {
+  const instanceId = ProviderInstanceId.make("codex");
+  vi.setSystemTime("2026-12-24T09:00:00.000Z");
+  onTestFinished(() => void vi.useRealTimers());
+  const resetsAt = "2026-12-24T12:00:00.000Z";
+  await using _screen = await render(
+    <ThreadDetailsUsage
+      environmentId={EnvironmentId.make("environment")}
+      providerInstanceId={instanceId}
+      model={null}
+      cwd={null}
+      sources={[
+        {
+          id: UsageLimitSourceId.make("quota"),
+          kind: "http",
+          label: "Quota server",
+          checkedAt: "2026-12-24T09:00:00.000Z",
+          accounts: [],
+          quotaAccounts: [
+            {
+              id: "bound",
+              label: "Work plan",
+              providerInstanceId: instanceId,
+              windows: [
+                { id: "5h", label: "5h", usedPercent: 40, windowDurationMins: 300, resetsAt },
+              ],
+            },
+          ],
+        },
+      ]}
+    />,
+  );
+
+  await expect
+    .element(page.getByRole("link", { name: /^5h: 60% left/ }))
+    .toHaveAccessibleName(/of the window left\. Resets in .*\. Work plan$/);
 });
