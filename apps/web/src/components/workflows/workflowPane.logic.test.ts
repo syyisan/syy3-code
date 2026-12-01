@@ -1,3 +1,4 @@
+import { defaultParseSearch, defaultStringifySearch } from "@tanstack/react-router";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -37,6 +38,20 @@ describe("the pane beside a run", () => {
       expect(activeWorkflowPaneTab(state)).toEqual(pullRequest);
     }
     expect(readWorkflowPane("nope", 0)).toEqual({});
+  });
+
+  it.each([
+    ["skips an earlier duplicate", [issue, issue, pullRequest, transcript], 2, pullRequest],
+    ["selects the retained copy of a duplicate", [issue, issue, pullRequest], 1, issue],
+    [
+      "falls back when the selected tab is blank",
+      [{ thread: " " }, issue, pullRequest],
+      0,
+      pullRequest,
+    ],
+  ])("%s when opening a link", (_description, pane, tab, expected) => {
+    const raw: Record<string, unknown> = defaultParseSearch(defaultStringifySearch({ pane, tab }));
+    expect(activeWorkflowPaneTab(readWorkflowPane(raw.pane, raw.tab))).toEqual(expected);
   });
 
   it("opens a tab once, shows it, and closing one shows the tab beside it", () => {
