@@ -246,6 +246,7 @@ const basicAuthorization = (password: string | Redacted.Redacted) => {
 };
 
 const MESSAGE_LIST_URL = /\/api\/session\/[^/?#]+\/message(?:[?#]|$)/;
+const MESSAGE_GET_URL = /\/api\/session\/[^/?#]+\/message\/[^/?#]+(?:[?#]|$)/;
 
 /** Reads only the page's shape; each message stays opaque for the real schema to judge. */
 const MessagePage = Schema.fromJsonString(
@@ -255,6 +256,13 @@ const MessagePage = Schema.fromJsonString(
 );
 const decodePage = Schema.decodeUnknownOption(MessagePage);
 const encodePage = Schema.encodeSync(MessagePage);
+const MessageEnvelope = Schema.fromJsonString(
+  Schema.StructWithRest(Schema.Struct({ data: Schema.Unknown }), [
+    Schema.Record(Schema.String, Schema.Unknown),
+  ]),
+);
+const decodeMessage = Schema.decodeUnknownOption(MessageEnvelope);
+const encodeMessage = Schema.encodeSync(MessageEnvelope);
 
 const CompactionWithRecent = Schema.Struct({
   type: Schema.Literal("compaction"),
@@ -269,18 +277,24 @@ const fillCompactionRecent = (message: unknown) =>
     ? { ...message, recent: isLegacyMetadata(message.metadata) ? message.metadata.recent : "" }
     : message;
 
-const fillCompactionBody = (text: string): string | undefined => {
+const fillCompactionBody = (text: string, list: boolean): string | undefined => {
   // Valid JSON may spell the type with escapes, so only skip decoding when it can't.
   if (!text.includes('"compaction"') && !text.includes("\\u")) return undefined;
-  const page = decodePage(text);
-  if (Option.isNone(page)) return undefined;
-  let changed = false;
-  const data = page.value.data.map((message) => {
-    const next = fillCompactionRecent(message);
-    if (next !== message) changed = true;
-    return next;
-  });
-  return changed ? encodePage({ ...page.value, data }) : undefined;
+  if (list) {
+    const page = decodePage(text);
+    if (Option.isNone(page)) return undefined;
+    let changed = false;
+    const data = page.value.data.map((message) => {
+      const next = fillCompactionRecent(message);
+      if (next !== message) changed = true;
+      return next;
+    });
+    return changed ? encodePage({ ...page.value, data }) : undefined;
+  }
+  const envelope = decodeMessage(text);
+  if (Option.isNone(envelope)) return undefined;
+  const data = fillCompactionRecent(envelope.value.data);
+  return data !== envelope.value.data ? encodeMessage({ ...envelope.value, data }) : undefined;
 };
 
 /**
@@ -294,15 +308,16 @@ const fillCompactionRecents = HttpClient.transformResponse(
   ) {
     const response = yield* pending;
     const { request } = response;
+    const list = MESSAGE_LIST_URL.test(request.url);
     if (
       request.method !== "GET" ||
       response.status !== 200 ||
-      !MESSAGE_LIST_URL.test(request.url)
+      (!list && !MESSAGE_GET_URL.test(request.url))
     ) {
       return response;
     }
     const text = yield* response.text;
-    const filled = fillCompactionBody(text);
+    const filled = fillCompactionBody(text, list);
     // The response caches its body, so the untouched one still decodes downstream.
     if (filled === undefined) return response;
     // The filled body is longer than the one the server measured.
