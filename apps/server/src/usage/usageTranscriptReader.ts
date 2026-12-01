@@ -26,8 +26,10 @@ export interface TranscriptFile {
   readonly mtimeMs: number;
 }
 
-/** Resume only if bytes before resumeOffset match the guard hash; rewritten files would corrupt totals. */
+/** Resume only if the same file's bytes before resumeOffset match the guard hash; rewritten files would corrupt totals. */
 export interface TranscriptParsePosition {
+  /** Device and inode, so a file renamed over the path never resumes on a matching guard. */
+  readonly fileId?: string;
   readonly resumeOffset: number;
   readonly guardLength: number;
   readonly guardHash: number;
@@ -475,6 +477,8 @@ export async function readTranscriptRecords<State>(
     const decodeState = codec === undefined ? undefined : Schema.decodeUnknownOption(codec.schema);
     const encodeState = codec === undefined ? undefined : Schema.encodeSync(codec.schema);
     let state = codec === undefined ? (undefined as State) : codec.initial();
+    const stats = await handle.stat({ bigint: true });
+    const fileId = `${stats.dev}:${stats.ino}`;
     let resumed = false;
     let start = 0;
     const savedState =
@@ -484,6 +488,7 @@ export async function readTranscriptRecords<State>(
     if (
       !compressed &&
       resumeFrom !== undefined &&
+      resumeFrom.fileId === fileId &&
       resumeFrom.resumeOffset > 0 &&
       (codec === undefined || Option.isSome(savedState)) &&
       (await guardMatches(handle, resumeFrom))
@@ -595,6 +600,7 @@ export async function readTranscriptRecords<State>(
       tailRecords,
       malformedRecords: format.readMalformedRecords?.(tailState) ?? [],
       position: {
+        fileId,
         resumeOffset: compressed ? 0 : resumeOffset,
         guardLength,
         guardHash,
