@@ -85,7 +85,11 @@ vi.mock(import("~/state/pullRequests"), async (original) => ({
 }));
 
 import { act, render } from "../../../test/render";
-import { useRightPanelStore } from "../../rightPanelStore";
+import {
+  PULL_REQUESTS_PANEL_REF,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
@@ -554,5 +558,51 @@ describe("PullRequestChecksPopover", () => {
     await userEvent.keyboard("{Escape}");
     await userEvent.click(screen.getByText("Open PR", { exact: true }));
     expect(onSelect).toHaveBeenCalledOnce();
+  });
+});
+
+describe("PullRequestsPage shortcuts", () => {
+  it("ignores right panel shortcuts while a menu is open", async () => {
+    useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
+    useRightPanelStore.getState().openPullRequest(PULL_REQUESTS_PANEL_REF, {
+      environmentId: "env-1",
+      projectId: "project-1",
+      repository: "owner/repo",
+      number: 7,
+    });
+    using _cleanup = {
+      [Symbol.dispose]: () =>
+        useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} }),
+    };
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(<PullRequestsPage />);
+    const panelState = () =>
+      selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        PULL_REQUESTS_PANEL_REF,
+      );
+    await vi.waitFor(() => expect(panelState().isOpen).toBe(true));
+
+    await userEvent.click(screen.getByRole("button", { name: /^Sort pull requests:/ }));
+    const menu = page.getByRole("menu");
+    await expect.element(menu).toBeVisible();
+
+    await act(() => {
+      for (const init of [
+        { key: "b", ctrlKey: true, altKey: true },
+        { key: "w", ctrlKey: true },
+      ]) {
+        document.body.dispatchEvent(
+          new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }),
+        );
+      }
+    });
+
+    await expect.element(menu).toBeVisible();
+    await vi.waitFor(() => {
+      const panel = panelState();
+      expect(panel.isOpen).toBe(true);
+      expect(panel.surfaces).toHaveLength(1);
+    });
   });
 });
