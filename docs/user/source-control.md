@@ -150,7 +150,8 @@ kept in the server's secret store, applies right away, and is used before `CAFE_
 sent to `git.cafe`; `CAFE_TOKEN` follows `CAFE_HOST` if you set it. Repositories on
 `staging.git.cafe` need their own login with `--host https://staging.git.cafe/api`.
 
-Line comments are not available for GitCafe pull requests yet.
+Line comments are not available for GitCafe pull requests yet. GitCafe issues are read-only: you can
+browse, filter, and link them to a thread, but comment on or change them on GitCafe.
 Merging a stack lands it through GitCafe, and updating a branch restacks the layers above it.
 
 ### TanStack Source
@@ -443,7 +444,7 @@ out from the matching organization and repository.
 ## Issues
 
 The Issues page lists the issues of every project whose remote is on GitHub, GitLab, Azure
-DevOps or Forgejo, grouped per tracker account. Open it from the sidebar's utility row or with
+DevOps, Forgejo or GitCafe, grouped per tracker account. Open it from the sidebar's utility row or with
 **Open issues** in the command palette. Filter by open or closed, by your involvement
 (assigned, opened by you, mentioning you), and by tracker. Under **Projects**, uncheck the
 projects you do not want to see; the list remembers them, and a project you add later shows.
