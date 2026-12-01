@@ -399,11 +399,6 @@ export function WorkflowRunsView({
                 </SelectPopup>
               </Select>
             )}
-            {kinds.length === 0 || kind !== EVERY_KIND ? null : (
-              <p className="px-1 text-xs text-muted-foreground">
-                {kinds.map((candidate) => `${kindLabel(candidate)} ${candidate.count}`).join(" · ")}
-              </p>
-            )}
             {section === null ? null : (
               <p className="px-1 text-xs text-muted-foreground">
                 {workflowTriggerLine(section, m)}
