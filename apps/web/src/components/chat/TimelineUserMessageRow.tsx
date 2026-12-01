@@ -659,7 +659,13 @@ function UserTimelineRow({
     senderTitle || gt("Agent", { $context: "sender of a message from another agent" });
   const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
   const body = splitUserMessageFileQuotes(resolvedContext.text, resolvedContext.records);
-  const previewImages = userImages.filter((image) => image.name.startsWith("preview-annotation-"));
+  const annotationRecordIds = resolvedContext.records
+    .filter((record) => record.kind === "preview-annotation")
+    .map((record) => record.contextId);
+  // Only a message that carries an annotation owns its screenshots; elsewhere the name is the user's.
+  const isAnnotationScreenshot = (image: { readonly name: string }) =>
+    annotationRecordIds.length > 0 && image.name.startsWith("preview-annotation-");
+  const previewImages = userImages.filter(isAnnotationScreenshot);
   const revertTurnCount = row.revertTurnCount;
   const attachmentReferences = collectComposerContextReferences(resolvedContext.text).flatMap(
     (occurrence) => {
@@ -678,7 +684,7 @@ function UserTimelineRow({
   const chippedAttachmentIds = new Set(
     attachmentReferences.map((reference) => reference.attachmentId),
   );
-  const regularImages = userImages.filter((image) => !image.name.startsWith("preview-annotation-"));
+  const regularImages = userImages.filter((image) => !isAnnotationScreenshot(image));
   const unchippedFiles = otherUserFiles.filter((file) => !chippedAttachmentIds.has(file.id));
   // Images or videos sent without words show as media, not as a bubble around them.
   const mediaOnly =
@@ -739,9 +745,6 @@ function UserTimelineRow({
         ? ""
         : reference.label,
     ).trim() === "";
-  const annotationRecordIds = resolvedContext.records
-    .filter((record) => record.kind === "preview-annotation")
-    .map((record) => record.contextId);
   const plainText = replaceComposerContextReferences(
     resolvedContext.text,
     (reference) => reference.label,
