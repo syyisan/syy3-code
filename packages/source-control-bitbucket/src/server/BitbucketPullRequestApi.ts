@@ -129,6 +129,12 @@ const DIFF_MAX_BYTES = 8 * 1024 * 1024;
 /** Must expire before the caller's version cache so refreshes reach Bitbucket. */
 const REVISION_PATCH_TTL = Duration.seconds(5);
 const REVISION_PATCH_CAPACITY = 16;
+/** The members endpoint has no search, so a reviewer query reuses one walk of every page. */
+const WORKSPACE_MEMBERS_TTL = Duration.minutes(1);
+const WORKSPACE_MEMBERS_CAPACITY = 4;
+const encodeMembersKey = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])),
+);
 const encodeRevisionKey = Schema.encodeSync(
   Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.Number])),
 );
@@ -216,6 +222,7 @@ export class BitbucketPullRequestApi extends Context.Service<
     readonly listReviewerCandidates: (input: {
       readonly repository: string;
       readonly number: number;
+      readonly query?: string | undefined;
     }) => Effect.Effect<PullRequestReviewerCandidateList, BitbucketPullRequestApiError>;
 
     readonly setReviewerRequest: (input: {
@@ -541,6 +548,9 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const membersUrl = (workspace: string) =>
+    `/workspaces/${encodeURIComponent(workspace)}/members?pagelen=${MAX_PAGE_SIZE}`;
+
   const readViewer = (decode: typeof decodeViewerJson) =>
     Effect.suspend(() => bitbucket.request({ method: "GET", url: "/user" })).pipe(
       Effect.flatMap((response): Effect.Effect<string, BitbucketPullRequestApiError> => {
@@ -557,6 +567,24 @@ export const make = Effect.gen(function* () {
     );
   const viewer = readViewer(decodeViewerJson);
   const viewerAccount = readViewer(decodeViewerAccountJson);
+
+  const allMembers = (workspace: string) =>
+    itemPages({
+      operation: "listReviewerCandidates",
+      url: membersUrl(workspace),
+      decode: decodeWorkspaceMembersJson,
+      items: [],
+      prepend: false,
+    });
+
+  // Keyed by account too: credentials can change while the server runs.
+  const workspaceMembers = yield* Cache.makeWith(
+    (key: string) => allMembers((JSON.parse(key) as [string, string])[1]),
+    {
+      capacity: WORKSPACE_MEMBERS_CAPACITY,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? WORKSPACE_MEMBERS_TTL : Duration.zero),
+    },
+  );
 
   return BitbucketPullRequestApi.of({
     getViewer: Effect.fn("BitbucketPullRequestApi.getViewer")(function () {
@@ -697,6 +725,7 @@ export const make = Effect.gen(function* () {
 
     listReviewerCandidates: Effect.fn("BitbucketPullRequestApi.listReviewerCandidates")(
       function (input) {
+        const query = input.query?.trim().toLowerCase() ?? "";
         return withRepository(input.repository, (path, workspace) =>
           Effect.all(
             [
@@ -705,11 +734,21 @@ export const make = Effect.gen(function* () {
                 url: `${path}/pullrequests/${input.number}`,
                 decode: decodePullRequestJson,
               }),
-              readPage({
-                operation: "listReviewerCandidates",
-                url: `/workspaces/${encodeURIComponent(workspace)}/members?pagelen=${MAX_PAGE_SIZE}`,
-                decode: decodeWorkspaceMembersJson,
-              }),
+              query.length === 0
+                ? readPage({
+                    operation: "listReviewerCandidates",
+                    url: membersUrl(workspace),
+                    decode: decodeWorkspaceMembersJson,
+                  })
+                : viewerAccount.pipe(
+                    Effect.matchEffect({
+                      // Without an account to key the cache by, walk uncached.
+                      onFailure: () => allMembers(workspace),
+                      onSuccess: (account) =>
+                        Cache.get(workspaceMembers, encodeMembersKey([account, workspace])),
+                    }),
+                    Effect.map((items) => ({ items, next: null })),
+                  ),
             ],
             { concurrency: 2 },
           ).pipe(
@@ -718,11 +757,19 @@ export const make = Effect.gen(function* () {
               const author = pullRequest.author?.login;
               return {
                 // Bitbucket forbids requesting a review from the PR author.
-                candidates: members.items.flatMap((candidate) =>
-                  candidate.login === author
+                candidates: members.items.flatMap(({ accountId, ...candidate }) => {
+                  if (candidate.login === author) return [];
+                  const isRequested = requested.has(candidate.id);
+                  // Shown as the login so callers that match logins accept it; writes keep the UUID.
+                  if (accountId !== null && accountId.toLowerCase() === query)
+                    return [{ ...candidate, login: accountId, isRequested }];
+                  return query.length > 0 &&
+                    !candidate.login.toLowerCase().includes(query) &&
+                    !candidate.name?.toLowerCase().includes(query) &&
+                    candidate.id.toLowerCase() !== query
                     ? []
-                    : [{ ...candidate, isRequested: requested.has(candidate.id) }],
-                ),
+                    : [{ ...candidate, isRequested }];
+                }),
                 truncated: members.next !== null,
               };
             }),
