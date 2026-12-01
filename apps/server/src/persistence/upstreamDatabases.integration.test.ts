@@ -984,6 +984,36 @@ describe("databases upstream releases created", () => {
   );
 
   it.effect(
+    "keeps the pruned workflow runs upstream 122 recorded, also where adoption dropped its row",
+    () =>
+      Effect.gen(function* () {
+        const { file } = yield* upstreamDatabase(newest, (db) => {
+          db.exec("INSERT INTO workflow_opened_run_receipts VALUES ('triage', 'trigger:1')");
+        });
+        const receipts = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.isFalse(yield* hasPendingMigrations());
+          const ledger = yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+          assert.deepEqual(
+            ledger.map((row) => [row.migration_id, row.name]),
+            migrationManifest.map(([id, name]) => [id, name]),
+          );
+          return yield* sql`SELECT * FROM workflow_opened_run_receipts`;
+        }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+        const kept = [{ workflow: "triage", idempotency_key: "trigger:1" }];
+        assert.deepEqual(yield* receipts, kept);
+        assert.deepEqual(yield* receipts, kept);
+
+        // An earlier build dropped upstream 122 as unused and left its table behind.
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 196`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file })));
+        assert.deepEqual(yield* receipts, kept);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "keeps the CLI releases upstream 177 recorded, also where adoption dropped its row",
     () =>
       Effect.gen(function* () {

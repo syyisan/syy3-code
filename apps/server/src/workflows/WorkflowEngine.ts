@@ -501,6 +501,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const turnedDown = new Set<string>();
   const millisOf = (at: string) =>
     Option.match(DateTime.make(at), { onNone: () => undefined, onSome: DateTime.toEpochMillis });
+  const openedPoll = yield* Semaphore.make(1);
   /**
    * Pull request listings put the most recently updated first, so a new one can sit behind any
    * number of older ones updated since. One is never updated before it was created. A page merges
@@ -608,7 +609,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                 if (
                   !excludedByQuery?.has(entry) &&
                   !turnedDown.has(key) &&
-                  (yield* store.runByKey(definition.name, key)) === undefined
+                  !(yield* store.openedRunSeen(definition.name, key))
                 ) {
                   yield* start(definition.name, entry, { idempotencyKey: key }).pipe(
                     // What started the run is the first thing it touched.
@@ -647,7 +648,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         );
       }
     }
-  }).pipe(Effect.withSpan("Workflows.fireOpened"));
+  }).pipe(openedPoll.withPermits(1), Effect.withSpan("Workflows.fireOpened"));
 
   const noChecksSince = new Map<string, number>();
   /** End each wait on a pull request that has got where the wait wanted it. */
