@@ -499,8 +499,9 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
       left.id === thread?.projectId ? -1 : right.id === thread?.projectId ? 1 : 0,
     );
   // Derive lines before later hooks to preserve compiler caching and avoid LegendList renders.
-  const links = visibleThreadPullRequests(thread?.pullRequests ?? []);
-  const lines = pullRequestListLines(resolveThreadPullRequestChains(links));
+  const rawLinks = thread?.pullRequests ?? [];
+  const links = visibleThreadPullRequests(rawLinks);
+  const lines = pullRequestListLines(resolveThreadPullRequestChains(rawLinks));
   const openCount = useAtomValue(
     linkedOpenCountAtom(
       JSON.stringify([
