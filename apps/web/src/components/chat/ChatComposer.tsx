@@ -4273,7 +4273,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const plainText = clipboardData.getData("text/plain");
     const paste = readClipboard(bypassAutoAttachment);
     const pastedContext = Boolean(paste.context?.records.length);
-    const canAttachFiles = !pastedContext && activeThreadId !== null && files.length > 0;
+    // A copied draft brings its pictures and files as records; the clipboard's copies would repeat them.
+    const pastedContextHasFiles = Boolean(
+      paste.context?.records.some((record) => record.kind === "image" || record.kind === "file"),
+    );
+    const canAttachFiles = !pastedContextHasFiles && activeThreadId !== null && files.length > 0;
     const htmlImageContent =
       canAttachFiles && plainText.length > 0
         ? clipboardHtmlImageContent(clipboardData.getData("text/html"))
@@ -4281,6 +4285,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (
       folders.length > 0 ||
       (canAttachFiles &&
+        !pastedContext &&
         shouldHandleComposerAttachmentPaste({
           files,
           plainText,
@@ -4310,12 +4315,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         clipboardData,
         appendAtEnd ? null : readLiveComposerSelection(),
       );
-    if (!pastedContext) {
+    if (!pastedContextHasFiles) {
       const imagesBesideText = imagesToAttachBesidePastedText({
         files,
         plainText,
         bypassAutoAttachment,
-        htmlHasImageAndText: htmlImageContent === "image-and-text",
+        // Text that resolved to chips is the message, not the URL a Copy Image puts beside its <img>.
+        htmlHasImageAndText:
+          htmlImageContent === "image-and-text" ||
+          (pastedContext && htmlImageContent === "only-image"),
       });
       if (imagesBesideText.length > 0) {
         if (appendAtEnd) composerEditorRef.current?.focusAtEnd();
