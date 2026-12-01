@@ -17,6 +17,7 @@ import { resolveDiffThemeName, type DiffThemeName } from "../../lib/diffRenderin
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import { GhosttyTerminalSurface } from "@t3tools/terminal-ghostty/surface";
 import { webGhosttyHost } from "~/terminal/ghostty/host";
+import { hasCommandForKeyDown } from "~/shortcuts/dispatcher";
 import { Skeleton } from "../ui/skeleton";
 
 const PREVIEW_SKILLS: ReadonlyArray<ServerProviderSkill> = [
@@ -226,7 +227,8 @@ export function TerminalFontPreview({ family, size }: { family: string; size: nu
       onReply: noop,
       onResize: noop,
       onSelectionChange: noop,
-      beforeKey: (event) => event.key !== "Tab",
+      beforeKey: (event) =>
+        event.key !== "Tab" && event.key !== "Escape" && !hasCommandForKeyDown(event),
       onLinkActivate: noop,
     }).then((next) => {
       if (cancelled) {
