@@ -268,6 +268,7 @@ function PanelContent({
         previewKey: null,
         measureDetailsCard: noop,
         detailsCardTopInset: 0,
+        detailsCardWidth: 280,
         preferredDetailsCard: placement,
         detailsCardPlacement: popover ? null : placement,
       }}

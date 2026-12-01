@@ -11,7 +11,6 @@ import {
   movePreviewBesideDetailsPopover,
   resolveThreadDetailsCardLayout,
   THREAD_DETAILS_CARD_GAP,
-  THREAD_DETAILS_CARD_WIDTH,
 } from "./threadDetailsCardLayout";
 
 interface CanvasEdges {
@@ -42,6 +41,7 @@ export interface ChatCanvasMeasurements {
   readonly maxChatWidth: number;
   readonly maxHtmlPreviewWidth: number;
   readonly minChatWidth: number;
+  readonly detailsCardWidth: number;
   readonly composerHeight: number;
   readonly timelineGutter: number;
   /** The find bar's box in canvas coordinates while it is shown. */
@@ -71,6 +71,7 @@ const INITIAL_MEASUREMENTS: ChatCanvasMeasurements = {
   maxChatWidth: 768,
   maxHtmlPreviewWidth: 768,
   minChatWidth: 640,
+  detailsCardWidth: 280,
   composerHeight: 0,
   timelineGutter: 0,
   findBar: null,
@@ -92,6 +93,7 @@ const sameMeasurements = (a: ChatCanvasMeasurements, b: ChatCanvasMeasurements) 
   a.maxChatWidth === b.maxChatWidth &&
   a.maxHtmlPreviewWidth === b.maxHtmlPreviewWidth &&
   a.minChatWidth === b.minChatWidth &&
+  a.detailsCardWidth === b.detailsCardWidth &&
   a.composerHeight === b.composerHeight &&
   a.timelineGutter === b.timelineGutter &&
   sameEdges(a.findBar, b.findBar);
@@ -138,12 +140,13 @@ function popoverCardHeight(
   threadRef: ScopedThreadRef | null,
   measurement: DetailsCardMeasurement | null,
   containerHeight: number,
+  cardWidth: number,
 ) {
   return threadRef !== null &&
     measurement !== null &&
     measurement.threadRef.environmentId === threadRef.environmentId &&
     measurement.threadRef.threadId === threadRef.threadId &&
-    measurement.width === THREAD_DETAILS_CARD_WIDTH
+    measurement.width === cardWidth
     ? measurement.fullContentHeight
     : containerHeight;
 }
@@ -173,6 +176,7 @@ export function resolveChatCanvasModel({
   const preferredDetailsCard = resolveThreadDetailsCardLayout({
     container,
     narrowestWidth: measurements.narrowestWidth ?? measurements.width,
+    width: measurements.detailsCardWidth,
     lane,
     frame: null,
     topInset: detailsCardTopInset,
@@ -236,6 +240,7 @@ export function resolveChatCanvasModel({
   const detailsCardPlacement = resolveThreadDetailsCardLayout({
     container,
     narrowestWidth: measurements.narrowestWidth ?? measurements.width,
+    width: measurements.detailsCardWidth,
     lane,
     frame: openLayout.frame,
     overlapsDetailsCard: openLayout.overlapsDetailsCard,
@@ -245,19 +250,25 @@ export function resolveChatCanvasModel({
   // The popover opens over the preview, which steps aside until it closes.
   const frame =
     layout.frame && detailsCardMode === "popover" && detailsCardPopoverOpen
-      ? movePreviewBesideDetailsPopover(
-          layout.frame,
-          container,
-          detailsCardTopInset +
+      ? movePreviewBesideDetailsPopover(layout.frame, container, {
+          width: measurements.detailsCardWidth,
+          bottom:
+            detailsCardTopInset +
             THREAD_DETAILS_CARD_GAP +
-            popoverCardHeight(threadRef, detailsCardMeasurement, container.height),
-        )
+            popoverCardHeight(
+              threadRef,
+              detailsCardMeasurement,
+              container.height,
+              measurements.detailsCardWidth,
+            ),
+        })
       : layout.frame;
   return {
     container,
     lane,
     layout: frame === layout.frame ? layout : { ...layout, frame },
     detailsCardTopInset,
+    detailsCardWidth: measurements.detailsCardWidth,
     preferredDetailsCard,
     detailsCardPlacement,
     detailsCardMode,
@@ -279,7 +290,7 @@ function layoutBesideCard(
     minChatWidth: measurements.minChatWidth,
     detailsCard: {
       left: width - cardReserve,
-      right: width - cardReserve + THREAD_DETAILS_CARD_WIDTH,
+      right: width - cardReserve + measurements.detailsCardWidth,
       bottom: 0,
     },
   });
@@ -290,6 +301,7 @@ function layoutBesideCard(
 function settledCardLane(measurements: ChatCanvasMeasurements, width: number): CardLaneAnchor {
   const card = resolveThreadDetailsCardLayout({
     container: { width, height: measurements.height },
+    width: measurements.detailsCardWidth,
     lane: { padding: measurements.padding, minChatWidth: measurements.minChatWidth },
     frame: null,
     topInset: measurements.findBar?.bottom ?? 0,
