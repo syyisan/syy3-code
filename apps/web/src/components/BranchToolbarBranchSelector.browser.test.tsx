@@ -155,3 +155,44 @@ it("keeps a draft in its new project when an earlier checkout completes", async 
     branch: "new-main",
   });
 });
+
+it.each(["worktree", "local"] as const)(
+  "starts from an empty search after a branch was chosen with Enter in %s mode",
+  async (envMode) => {
+    const draftId = DraftId.make(`draft-enter-${envMode}`);
+    const threadId = ThreadId.make(`thread-enter-${envMode}`);
+    switchRef.mockReset().mockResolvedValue({ _tag: "Success", value: { refName: "release" } });
+    useComposerDraftStore
+      .getState()
+      .setLogicalProjectDraftThreadId("repo", scopeProjectRef(environmentId, projectId), draftId, {
+        threadId,
+        envMode,
+        branch: "main",
+      });
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <BranchToolbarBranchSelector
+          environmentId={environmentId}
+          threadId={threadId}
+          draftId={draftId}
+          envLocked={false}
+          startFromOrigin={false}
+          onStartFromOriginChange={() => {}}
+        />
+      </AppAtomRegistryProvider>,
+    );
+    const trigger = screen.getByRole("combobox");
+    const search = page.getByPlaceholder("Search refs...");
+
+    await userEvent.click(trigger);
+    await userEvent.type(search, "release");
+    await expect
+      .element(page.getByRole("option").filter({ hasText: "release" }).first())
+      .toHaveAttribute("data-highlighted");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(search).not.toBeInTheDocument();
+
+    await userEvent.click(trigger);
+    await expect.element(search).toHaveValue("");
+  },
+);
