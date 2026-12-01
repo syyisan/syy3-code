@@ -2,6 +2,7 @@
 // to, and truncates real transcript files byte-exactly, mirroring the reader's
 // own deliberate node:fs usage.
 import * as NodeCrypto from "node:crypto";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -9,6 +10,7 @@ import * as NodeZlib from "node:zlib";
 
 import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest";
 import { totalTokens, type TranscriptUsageFormat } from "@t3tools/provider-core/server/usage";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Schema from "effect/Schema";
 import { vi } from "vite-plus/test";
 
@@ -152,6 +154,21 @@ describe("compressed transcripts", () => {
       [NodePath.join(archived, "one.jsonl")],
     );
   });
+  it.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "skips transcript-named entries that are not regular files",
+    async () => {
+      const ordinary = NodePath.join(dir, "ordinary.jsonl");
+      await NodeFSP.writeFile(ordinary, claudeLine(1, 5));
+      // Opening a FIFO without a writer blocks forever, so a queued one hangs the scan.
+      NodeChildProcess.execFileSync("mkfifo", [NodePath.join(dir, "session.jsonl")]);
+
+      const listed = await listTranscriptFiles([dir], 0);
+      assert.deepStrictEqual(
+        listed.files.map((file) => file.path),
+        [ordinary],
+      );
+    },
+  );
 
   it("lists files in directory order when more directories wait than it reads at once", async () => {
     for (let index = 0; index < 40; index += 1) {
