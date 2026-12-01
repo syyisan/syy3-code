@@ -10,12 +10,15 @@ import {
   type DeviceSummary,
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -250,6 +253,40 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
   return candidates.find((device) => device.booted) ?? candidates[0]!;
 });
 
+/**
+ * agent-device refuses a device another session holds, and a thread keeps its session after its
+ * run ends. Releases the claims of threads that are no longer running.
+ */
+const releaseIdleClaims = Effect.fn("handlers.releaseIdleClaims")(function* (opened: {
+  readonly threadId: ThreadId;
+  readonly hostId: DeviceHostId;
+  readonly deviceId: DeviceId;
+}) {
+  const devices = yield* DeviceService.DeviceService;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  for (const claim of yield* devices.agentClaims(opened)) {
+    // Read once the device lifecycle lock is held, so a holder that resumed while the release
+    // queued for the lock keeps its session. An unreadable thread is treated as running.
+    const idle = threads.getThreadShell(claim.threadId).pipe(
+      Effect.map(
+        (thread) =>
+          !thread ||
+          // Work the thread resumes after keeps the device; a dev server left running does not.
+          (thread.activeRunId === null &&
+            !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+    yield* devices
+      .releaseIdleClaim(claim, idle)
+      .pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not release an idle thread's device claim", { cause }),
+        ),
+      );
+  }
+});
+
 const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
 
 const handlers = {
@@ -342,6 +379,7 @@ const handlers = {
         hostId: session.hostId,
         deviceId: session.deviceId,
       };
+      yield* releaseIdleClaims(opened);
       const agent = yield* devices.agentTarget(opened);
       const hostKind = after.hosts.find((host) => host.id === device.hostId)?.kind;
       const targetArgs = [
