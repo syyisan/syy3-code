@@ -7,6 +7,7 @@ const FENCE_PATTERN = /^ {0,3}(`{3,}(?![^`\n]*`)|~{3,})/;
 // Raw HTML that closes or scopes a paragraph in wordsHast can stay open past the next blank line.
 const UNCLOSED_HTML_PATTERN =
   /<(?:address|applet|article|aside|blockquote|button|caption|center|d[dlt]|details|dialog|dir|div|fieldset|fig(?:caption|ure)|footer|form|h[1-6]|header|hgroup|hr|li|listing|main|marquee|menu|nav|object|ol|p|plaintext|pre|search|section|summary|t[dh]|table|template|ul|xmp)(?![\w:-])/i;
+const BLANK_LINE_PATTERN = /^[ \t]*$/;
 // After a blank line these still continue the previous block: a list item or indented content.
 const CONTINUATION_PATTERN = /^(?:[ \t]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/;
 // Claude insight fences render as one callout, so they stay in one block until the closing rule.
@@ -94,14 +95,14 @@ export function splitMarkdownBlocks(text: string): string[] | null {
         opener &&
         opener[0] === fence[0] &&
         opener.length >= fence.length &&
-        line.trim() === opener
+        BLANK_LINE_PATTERN.test(line.slice(line.indexOf(opener) + opener.length))
       ) {
         fence = null;
       }
     } else if (insightIndent !== null && INSIGHT_CLOSE_PATTERN.exec(line)?.[1] === insightIndent) {
       insightIndent = null;
       afterBlankLine = false;
-    } else if (line.trim() === "") {
+    } else if (BLANK_LINE_PATTERN.test(line)) {
       afterBlankLine = true;
     } else {
       // A trailing dash below a dash item starts its sibling. Keep the whole document for
