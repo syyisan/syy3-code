@@ -78,7 +78,7 @@ const lastPrintedLines = (output: string): string => {
     .slice(-MAX_LOGIN_OUTPUT_LINES)
     .join(" ");
   return lines.length > MAX_ERROR_MESSAGE_LENGTH
-    ? `…${graphemeSuffix(lines, MAX_ERROR_MESSAGE_LENGTH).trimStart()}`
+    ? `…${graphemeSuffix(lines, MAX_ERROR_MESSAGE_LENGTH - 1).trimStart()}`
     : lines;
 };
 
