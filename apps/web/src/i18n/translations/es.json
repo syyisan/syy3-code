@@ -6012,6 +6012,7 @@
   "44cd752b50fa6673": "Las vistas previas de bases de datos están limitadas a 100 tablas.",
   "0d852e1031754606": "Las vistas previas de texto admiten archivos de hasta 256 MB.",
   "0ccd680aca408274": "Este archivo contiene datos binarios.",
+  "e7881b28c1acad7d": "Este archivo no es texto UTF-8. Ábrelo en otra aplicación para ver su contenido.",
   "db5f3d5a0ced90a7": "Una línea o registro supera el límite de vista previa de 1 MB.",
   "271674459e9a4b71": "Las vistas previas de texto admiten hasta 5 millones de filas.",
   "516b00f7ec06dfca": "La descarga del archivo quedó incompleta. Ciérralo y vuelve a intentarlo.",
