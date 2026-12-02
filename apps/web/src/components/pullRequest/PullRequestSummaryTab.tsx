@@ -115,7 +115,7 @@ import { sectionCollapseAnchorScrollTop } from "./pullRequestSummaryScroll.logic
 
 import { changeRequestTermKind } from "./changeRequestTerm";
 import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
-import { useRetainedDisclosures } from "./savedDisclosures";
+import { useRetainedDisclosures, useSavedDisclosure } from "./savedDisclosures";
 import { markdownProseDirection } from "~/textDirection";
 
 function reviewerKey(login: string): string {
@@ -312,6 +312,7 @@ function CollapsedComment({
   replies = null,
   moreReplies = null,
   onAddToChat,
+  conversationId,
 }: {
   comment: PullRequestComment;
   editing: CommentEditing;
@@ -325,9 +326,10 @@ function CollapsedComment({
   replies?: ReactNode;
   moreReplies?: ReactNode;
   onAddToChat?: (() => void) | undefined;
+  conversationId: string;
 }) {
   const gt = useGT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useSavedDisclosure(editing.viewKey, `conversation:${conversationId}`);
   const statusTriggerRef = useRef<HTMLButtonElement>(null);
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -911,7 +913,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       const chat = chatSubject(comment, thread);
       return (
         <CollapsedComment
-          key={`${detail.url}:${item.kind}:${item.id}`}
+          key={`${viewKey}:${item.kind}:${item.id}`}
           comment={comment}
           editing={commentEditing}
           detail={detail}
@@ -928,6 +930,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
           onAddToChat={onAddToChat && chat !== null ? () => onAddToChat(chat) : undefined}
           reactionBar={reactionBarFor(comment)}
           resolveButton={resolveButtonFor(thread)}
+          conversationId={`${item.kind}:${item.id}`}
         />
       );
     }
