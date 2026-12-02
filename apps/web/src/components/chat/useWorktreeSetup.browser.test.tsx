@@ -59,7 +59,7 @@ it("clears held running setup when the open subscription emits null", async () =
       activityRun: null,
       localPreparing: false,
       sendQueuesBehindSetup: false,
-      followUpSent: false,
+      userMessages: [],
     });
     return <div data-testid="phase">{snapshot?.phase ?? "absent"}</div>;
   }
@@ -125,7 +125,7 @@ it("keeps a finished setup that a cached subscription answers on the switch rend
       activityRun: null,
       localPreparing: false,
       sendQueuesBehindSetup: false,
-      followUpSent: false,
+      userMessages: [],
     });
     return <div data-testid="phase">{snapshot?.phase ?? "absent"}</div>;
   }
