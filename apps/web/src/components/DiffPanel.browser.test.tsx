@@ -165,6 +165,7 @@ function setup(failedBaseRef: string | null) {
       byThreadKey: {},
       defaultScope: "branch",
       branchBaseRefByThreadKey: {},
+      gitRepositoryPathByThreadKey: {},
     });
     useDiffPanelSessionStore.setState({ collapsedFileKeysByScopeKey: {} });
     useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
