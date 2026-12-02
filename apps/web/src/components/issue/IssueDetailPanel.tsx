@@ -65,6 +65,7 @@ import { holdScrollTop } from "../pullRequest/holdLinkedNodeInView";
 import { toastManager } from "../ui/toast";
 import { PullRequestCandidatePicker } from "../pullRequest/PullRequestCandidatePicker";
 import { PullRequestCommentBody } from "../pullRequest/PullRequestCommentBody";
+import { useRetainedDisclosures } from "../pullRequest/savedDisclosures";
 import { PullRequestDetailTitleRow } from "../pullRequest/PullRequestDetailLayout";
 import { PullRequestEditButton } from "../pullRequest/PullRequestEditButton";
 import {
@@ -489,6 +490,8 @@ export function IssueDetailPanel({
           reference.projectId,
           detail.url,
         ]);
+  const viewKey = `${environmentId}:${detail?.url}`;
+  useRetainedDisclosures(detail === null ? null : viewKey);
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoringScroll = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the issue scroller before paint, including when detail loads after a remount
@@ -1029,6 +1032,9 @@ export function IssueDetailPanel({
                   </h3>
                   <PullRequestMarkdownContext value={markdownContext}>
                     <PullRequestCommentBody
+                      key={viewKey}
+                      viewKey={viewKey}
+                      commentId={item.comment.id}
                       text={item.comment.body}
                       cwd={cwd}
                       environmentId={environmentId}

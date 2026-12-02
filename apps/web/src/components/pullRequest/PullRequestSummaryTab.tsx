@@ -115,6 +115,7 @@ import { sectionCollapseAnchorScrollTop } from "./pullRequestSummaryScroll.logic
 
 import { changeRequestTermKind } from "./changeRequestTerm";
 import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
+import { useRetainedDisclosures } from "./savedDisclosures";
 import { markdownProseDirection } from "~/textDirection";
 
 function reviewerKey(login: string): string {
@@ -207,6 +208,7 @@ function reviewStateLabel(state: string, resolve: MessageResolver): string {
 }
 
 interface CommentEditing {
+  readonly viewKey: string;
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly completionScope: PullRequestCompletionScope | null;
@@ -247,7 +249,9 @@ function CommentBody({
   return (
     <div className={cn("flex items-start gap-1", className)}>
       <PullRequestCommentBody
-        key={comment.id}
+        key={`${editing.viewKey}:${comment.id}`}
+        viewKey={editing.viewKey}
+        commentId={comment.id}
         className="min-w-0 flex-1"
         text={comment.body}
         cwd={editing.cwd}
@@ -542,6 +546,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
   const terminology = sourceControlClients.get(detail.provider).changeRequest;
   const viewKey = `${environmentId}:${detail.url}`;
   useRetainedViewState(summaryViewByScopeKey, viewKey);
+  useRetainedDisclosures(viewKey);
   const rememberView = (patch: Partial<SummaryView>) => {
     const view = summaryViewByScopeKey.get(viewKey) ?? {
       shown: COMMENT_PAGE,
@@ -763,6 +768,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
 
   const completionScope = pullRequestCompletionScope(detail, environmentId, reference);
   const commentEditing: CommentEditing = {
+    viewKey,
     cwd: detail.workspaceRoot,
     environmentId,
     completionScope,
