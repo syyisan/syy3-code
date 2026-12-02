@@ -12,6 +12,7 @@ import {
   pairVsCodeThemes,
   parseVsCodeThemeFile,
   resolveThemeLabelCollisions,
+  truncateThemeName,
 } from "./vscodeThemeImport";
 
 const OPEN_VSX_SEARCH_URL = "https://open-vsx.org/api/-/search";
@@ -858,7 +859,7 @@ export async function importOpenVsxThemeExtension(
   });
   const collection = {
     id: extension.collectionId,
-    label: extension.name.slice(0, 48),
+    label: truncateThemeName(extension.name).trim() || extension.collectionId.slice(0, 48),
   };
   return {
     themes: themes.map((theme) => ({ ...theme, collection })),
