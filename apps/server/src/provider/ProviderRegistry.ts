@@ -965,6 +965,7 @@ export const layer = Layer.effect(
     });
 
     interface RefreshAllPass {
+      readonly cacheGeneration: number;
       readonly completion: Deferred.Deferred<ReadonlyArray<ServerProvider>>;
       readonly automatic: boolean;
     }
@@ -1000,12 +1001,14 @@ export const layer = Layer.effect(
       ),
       Effect.cachedWithTTL(Duration.seconds(10)),
     );
+    const cacheGenerationRef = yield* Ref.make(0);
     const refreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllPass>>(Option.none());
 
     // What the last full pass could see; a later manifest fetch does not reach providers by itself.
     const probedManifestUpdatedAt = yield* Ref.make(initialManifest.updatedAt);
 
     const joinRefreshAll = Effect.fnUntraced(function* (automatic: boolean) {
+      const cacheGeneration = yield* Ref.get(cacheGenerationRef);
       const claimed = yield* Ref.modify(
         refreshAllInFlightRef,
         (
@@ -1020,6 +1023,7 @@ export const layer = Layer.effect(
           const pass = {
             completion: Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>(),
             automatic,
+            cacheGeneration,
           };
           return [{ owner: true, pass }, Option.some(pass)];
         },
@@ -1055,9 +1059,12 @@ export const layer = Layer.effect(
     const refreshAll = Effect.fn("refreshAll")(function* () {
       yield* refreshHostPath;
       const automatic = yield* AutomaticCheck;
+      const requiredGeneration = yield* Ref.get(cacheGenerationRef);
       while (true) {
         const { owner, pass } = yield* joinRefreshAll(automatic);
         const exit = yield* Deferred.await(pass.completion).pipe(Effect.exit);
+        // A pass started before `invalidateModelCaches` may have read stale caches.
+        if (!owner && pass.cacheGeneration < requiredGeneration) continue;
         // An automatic pass may have read no usage limits, so a user's refresh runs after it.
         if (owner || automatic || !pass.automatic) return yield* exit;
       }
@@ -1716,6 +1723,7 @@ export const layer = Layer.effect(
         latestVersions.invalidate,
         { discard: true },
       );
+      yield* Ref.update(cacheGenerationRef, (generation) => generation + 1);
     });
 
     const refreshModelCatalog = Effect.fn("ProviderRegistry.refreshModelCatalog")(function* () {
@@ -1725,6 +1733,7 @@ export const layer = Layer.effect(
         if ((yield* Ref.get(probedManifestUpdatedAt)) === updatedAt) return;
         // A new model usually ships with the CLI release that supports it.
         yield* latestVersions.invalidateAll;
+        yield* Ref.update(cacheGenerationRef, (generation) => generation + 1);
         yield* refreshAll().pipe(Effect.provideService(AutomaticCheck, true));
       }
     });

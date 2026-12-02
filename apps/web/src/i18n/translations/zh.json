@@ -13210,6 +13210,7 @@
   "66985b1a22e981f8": "已更新 {providers, plural, other {{providers} 个提供方}}",
   "d13e6ed5f93fc0a0": "更新 {items}",
   "e7f35f60e6229cf5": "桌面应用",
+  "16203ae7ad6bf2e4": "没有可更新的内容",
   "77be1b7e2a1d3d31": "{count, plural, other {更新 {count} 台机器？}}",
   "e4892b21e88abb60": "{count, plural, other {{count} 个提供方更新}}",
   "36d530903a763a14": "正在检查更多…",
