@@ -40,6 +40,8 @@ interface SharedTooltipContent {
 interface SharedTooltipState extends SharedTooltipContent {
   readonly anchor: HTMLElement;
   readonly open: boolean;
+  /** Jump to the new anchor instead of sliding there from the previous one. */
+  readonly instant: boolean;
 }
 
 interface SharedTooltipApi {
@@ -51,6 +53,12 @@ interface SharedTooltipApi {
   /** An unmounting trigger drops its own pending open and closes the popup only if it is its. */
   release(anchor: HTMLElement): void;
   holdOpen(): void;
+}
+
+// Sliding between unlike tooltips (a row's side card and its button's label) sweeps the popup across
+// the row under the pointer, stealing its hover; only like tooltips, as in a toolbar, glide.
+function isLikePlacement(a: SharedTooltipContent, b: SharedTooltipContent) {
+  return a.side === b.side && a.align === b.align && a.variant === b.variant;
 }
 
 const SharedTooltipContext = createContext<SharedTooltipApi | null>(null);
@@ -79,15 +87,21 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
   const [api] = useState<SharedTooltipApi>(() => ({
     show(anchor, content, immediate) {
       clearTimer();
+      const active = current.current?.open ? current.current : null;
+      const next = {
+        ...content,
+        anchor,
+        open: true,
+        instant: active !== null && active.anchor !== anchor && !isLikePlacement(active, content),
+      };
       // A Root that mounts open skips Base UI's mount transition, so the popup would slide in from (0,0).
-      if (!current.current) flushSync(() => commit({ ...content, anchor, open: false }));
-      const open = current.current?.open === true;
+      if (!current.current) flushSync(() => commit({ ...next, open: false }));
       const reopen = performance.now() - lastClosedAt.current < REOPEN_WINDOW_MS;
-      if (immediate || open || reopen) {
-        commit({ ...content, anchor, open: true });
+      if (immediate || active || reopen) {
+        commit(next);
         return;
       }
-      pending.current = { ...content, anchor, open: true };
+      pending.current = next;
       timer.current = setTimeout(() => {
         const next = pending.current;
         pending.current = null;
@@ -162,6 +176,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
             side={state.side ?? "top"}
             align={state.align ?? "center"}
             variant={state.variant ?? "default"}
+            instantPosition={state.instant}
             className="pointer-events-auto"
             onMouseEnter={() => api.holdOpen()}
             onMouseLeave={() => api.hide(state.anchor)}
