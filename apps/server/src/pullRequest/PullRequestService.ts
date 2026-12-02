@@ -1605,8 +1605,14 @@ export const make = Effect.gen(function* () {
                           : `${project.repository} could not be read. ${error.accessHint}`,
                   },
                 ],
-                truncated: false,
-                nextCursor: null,
+                // A continuation keeps its cursor so the next load retries the slice that failed.
+                ...(cursor === undefined
+                  ? { truncated: false, nextCursor: null }
+                  : {
+                      truncated: true,
+                      nextCursor: input.cursors?.[key] ?? null,
+                      refillFailed: true,
+                    }),
               }),
             ),
           );
@@ -1625,6 +1631,7 @@ export const make = Effect.gen(function* () {
         if (
           (input.filters === undefined && batch.thinned !== true) ||
           cursor === null ||
+          batch.errors.length > 0 ||
           batch.entries.length >= limit ||
           reads >= FILTERED_LIST_READS
         ) {
@@ -1843,6 +1850,12 @@ export const make = Effect.gen(function* () {
     }
 
     const nextCursors: Record<string, string> = {};
+    // A repository whose host could not be read this time is retried from where it stopped.
+    for (const { host, cursorKey } of selected) {
+      const cursor = input.cursors?.[cursorKey];
+      if (viewers[host] === undefined && cursor !== undefined) nextCursors[cursorKey] = cursor;
+    }
+    const hostUnread = Object.keys(nextCursors).length > 0;
     for (const batch of batches) {
       if (batch.nextCursor !== null) nextCursors[batch.key] = batch.nextCursor;
     }
@@ -1866,9 +1879,12 @@ export const make = Effect.gen(function* () {
       providers,
       entries,
       errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
-      truncated: batches.some((batch) => batch.truncated),
+      truncated: hostUnread || batches.some((batch) => batch.truncated),
       nextCursors,
-      ...(batches.some((batch) => batch.refillFailed) ? { [refillFailed]: true } : {}),
+      // A failed continuation is retried with the same cursors, so it must read again.
+      ...(hostUnread || batches.some((batch) => batch.refillFailed)
+        ? { [refillFailed]: true }
+        : {}),
     };
   });
 
