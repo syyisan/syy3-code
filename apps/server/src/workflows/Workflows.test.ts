@@ -3635,11 +3635,59 @@ it.effect("the sweep deletes skipped runs past the number the settings keep", ()
         yield* workflows.sweep;
         assert.isUndefined(yield* store.run(ping.runId));
         assert.isDefined(yield* store.run(hello.runId));
+        // A retry of the deleted run says so and starts nothing.
+        const before = (yield* store.runs(undefined)).length;
+        const retried = yield* workflows
+          .deliver({
+            hookId: hookId!,
+            token: token!,
+            request: { method: "POST", headers: { "x-delivery": "d1" }, query: "", body: "ping" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(retried._tag, "WorkflowInputError");
+        assert.lengthOf(yield* store.runs(undefined), before);
       }),
     ).pipe(
       Effect.provide(
         ServerSettings.ServerSettingsService.layerTest({ workflowSkippedRunsKept: 0 }),
       ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a schedule moves past a time whose skipped run was deleted", () =>
+  Effect.gen(function* () {
+    const exposed = exposedStore();
+    const { boot } = yield* harness(exposed.layer);
+    const trigger = every("1 minute");
+    if (trigger.kind !== "schedule") throw new Error("every is a schedule");
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const store = yield* exposed.store;
+        const id = `minutely/${trigger.id}`;
+        yield* workflows.sweep;
+        const due = yield* store.triggerNext(id);
+        const runId = "skipped-run";
+        yield* store.runStarted({
+          runId,
+          workflow: "minutely",
+          version: 1,
+          engineTag: "minutely@1",
+          idempotencyKey: `trigger:${id}:${due}`,
+          input: { scheduledAt: due },
+        });
+        yield* store.runEnded(runId, "skipped", "nothing to do", null);
+        yield* store.enginePruned(runId);
+        yield* store.pruneSkipped(0, 100);
+        yield* TestClock.adjust("1 minute");
+        yield* workflows.sweep;
+        assert.lengthOf(yield* workflows.list(), 0);
+        yield* TestClock.adjust("1 minute");
+        yield* workflows.sweep;
+        assert.lengthOf(yield* workflows.list(), 1);
+      }),
+      [workflow("minutely", { version: 1, payload: Tick, triggers: [trigger] }, () => Effect.void)],
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

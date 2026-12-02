@@ -1311,7 +1311,7 @@ it("cuts a long detail between grapheme clusters", () => {
   assert.strictEqual(WorkflowStore.detailCut("a".repeat(2001)), "a".repeat(2000));
 });
 
-it.effect("pruning keeps the keys of runs opened issues and pull requests started", () =>
+it.effect("pruning keeps the key of every skipped run it deletes", () =>
   withStore(
     Effect.gen(function* () {
       const store = yield* WorkflowStore.WorkflowStore;
@@ -1328,10 +1328,12 @@ it.effect("pruning keeps the keys of runs opened issues and pull requests starte
       }
       assert.equal(yield* store.pruneSkipped(0, 100), keys.length);
       assert.deepStrictEqual(yield* store.runs(undefined), []);
-      assert.deepStrictEqual(
-        yield* Effect.forEach(keys, (key) => store.openedRunSeen("intake", key)),
-        [true, true, false, false],
-      );
+      assert.deepStrictEqual(yield* Effect.forEach(keys, (key) => store.runSeen("intake", key)), [
+        true,
+        true,
+        true,
+        true,
+      ]);
     }),
   ),
 );

@@ -358,6 +358,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ) {
         return yield* other(earlier);
       }
+      // A pruned run has no row to answer with, and its work must not start again. A live row
+      // another start just wrote is not a receipt: it goes on to the holder check below.
+      if (earlier === undefined && (yield* store.runPruned(name, options.idempotencyKey))) {
+        return yield* new WorkflowInputError({
+          problem: `The run of ${name} under this key was skipped and has since been deleted, so it is not started again. Give the start a key of its own.`,
+        });
+      }
       const payloadCodec = Schema.toCodecJson(definition.payload);
       const encode = Schema.encodeUnknownEffect(payloadCodec);
       const encoded = yield* encode(input).pipe(
@@ -443,7 +450,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           const rezoned = rezonedFixedTimeSlot(trigger.schedule, dueAt, now);
           if (rezoned !== null) {
             // A crash can leave a time saved whose run has started: its new time is that same run.
-            if ((yield* store.runByKey(definition.name, `trigger:${id}:${due}`)) === undefined) {
+            if (!(yield* store.runSeen(definition.name, `trigger:${id}:${due}`))) {
               yield* store.triggerSet(id, DateTime.formatIso(rezoned));
               continue;
             }
@@ -456,11 +463,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           if (slot !== null) {
             const scheduledAt = missed ? DateTime.formatIso(slot) : due;
             // The key is the time it was due, so a crash before the next line starts no second run.
-            const started = yield* start(
-              definition.name,
-              { scheduledAt },
-              { idempotencyKey: `trigger:${id}:${scheduledAt}` },
-            ).pipe(
+            const idempotencyKey = `trigger:${id}:${scheduledAt}`;
+            const started = yield* start(definition.name, { scheduledAt }, { idempotencyKey }).pipe(
               Effect.as(true),
               Effect.catch((error) =>
                 Effect.as(
@@ -472,8 +476,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                 ),
               ),
             );
-            // Not moved past a time it has not started: the next sweep tries that one again.
-            if (!started) continue;
+            // Not moved past a time it has not started: the next sweep tries that one again. One
+            // whose skipped run was deleted can come due again after the clock steps back.
+            if (!started && !(yield* store.runPruned(definition.name, idempotencyKey))) continue;
           }
           if (!missed) intervalDueAt = dueAt;
         }
@@ -609,7 +614,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                 if (
                   !excludedByQuery?.has(entry) &&
                   !turnedDown.has(key) &&
-                  !(yield* store.openedRunSeen(definition.name, key))
+                  !(yield* store.runSeen(definition.name, key))
                 ) {
                   yield* start(definition.name, entry, { idempotencyKey: key }).pipe(
                     // What started the run is the first thing it touched.
@@ -740,7 +745,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         (yield* random.uuidV4());
       const idempotencyKey = `hook:${hook.hookId}:${key}`;
       // A retry of a run that exists starts nothing, so it takes none of the minute.
-      if ((yield* store.runByKey(hook.workflow, idempotencyKey)) === undefined) {
+      if (!(yield* store.runSeen(hook.workflow, idempotencyKey))) {
         const now = DateTime.toEpochMillis(yield* DateTime.now);
         const recent = (hookStarts.get(hook.hookId) ?? []).filter((at) => now - at < 60_000);
         if (recent.length >= HOOK_RUNS_PER_MINUTE) {
