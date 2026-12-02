@@ -560,6 +560,8 @@ describe("pull request list answers across a reload", () => {
       environmentId: remote,
       message: "Relay could not reach the environment endpoint (endpoint_request_failed).",
     });
+    // The page keeps this read listed when it loads more, so Retry can still repeat it.
+    expect(view.failed).toEqual([{ environmentId: remote, input }]);
   });
 
   it("retries only the environment whose list failed, leaving one still loading to finish", () => {

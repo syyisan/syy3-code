@@ -633,10 +633,12 @@ interface EnvironmentQueryError {
   readonly message: string;
 }
 
-interface MergedEnvironmentQueryView<A> {
+interface MergedEnvironmentQueryView<Input, A> {
   readonly observations: ReadonlyArray<readonly [EnvironmentId, A, number]>;
   readonly values: ReadonlyArray<readonly [EnvironmentId, A]>;
   readonly error: EnvironmentQueryError | null;
+  /** Targets whose latest read failed, even when an earlier answer is still shown. */
+  readonly failed: ReadonlyArray<EnvironmentQueryTarget<Input>>;
   readonly isPending: boolean;
   /** A target is reading and has not failed; a retry after a failure is pending but not this. */
   readonly awaitingFirstAnswer: boolean;
@@ -673,11 +675,12 @@ function createMergedEnvironmentQuery<Input, A>(
   ) => { readonly value: A; readonly observedAt: number } | undefined,
 ) {
   const family = Atom.family((key: string) =>
-    Atom.make((get): MergedEnvironmentQueryView<A> => {
+    Atom.make((get): MergedEnvironmentQueryView<Input, A> => {
       const targets = JSON.parse(key) as ReadonlyArray<EnvironmentQueryTarget<Input>>;
       const values: Array<readonly [EnvironmentId, A]> = [];
       const observations: Array<readonly [EnvironmentId, A, number]> = [];
       const pendingEnvironments = new Set<EnvironmentId>();
+      const failed: Array<EnvironmentQueryTarget<Input>> = [];
       let error: EnvironmentQueryError | null = null;
       let isPending = false;
       let awaitingFirstAnswer = false;
@@ -694,6 +697,7 @@ function createMergedEnvironmentQuery<Input, A>(
         }
         const value = AsyncResult.getOrElse(result, () => null);
         if (value !== null) values.push([target.environmentId, value]);
+        if (result._tag === "Failure") failed.push(target);
         if (result._tag === "Success") {
           observations.push([target.environmentId, result.value, result.timestamp]);
         } else if (result._tag === "Failure") {
@@ -706,6 +710,7 @@ function createMergedEnvironmentQuery<Input, A>(
       return {
         values,
         error,
+        failed,
         isPending,
         awaitingFirstAnswer,
         // Another batch can still find a readable checkout on this environment.
@@ -715,10 +720,11 @@ function createMergedEnvironmentQuery<Input, A>(
       };
     }).pipe(Atom.withLabel(`${label}:${key}`)),
   );
-  const empty = Atom.make<MergedEnvironmentQueryView<A>>({
+  const empty = Atom.make<MergedEnvironmentQueryView<Input, A>>({
     observations: [],
     values: [],
     error: null,
+    failed: [],
     isPending: false,
     awaitingFirstAnswer: false,
   }).pipe(Atom.withLabel(`${label}:empty`));
@@ -790,6 +796,7 @@ export function usePullRequestTurnRefresh(environmentId: EnvironmentId): number 
 export interface MergedPullRequestListView {
   readonly data: MergedPullRequestList | null;
   readonly error: EnvironmentQueryError | null;
+  readonly failed: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>>;
   readonly isPending: boolean;
   readonly awaitingFirstAnswer: boolean;
   readonly observations: ReadonlyArray<readonly [EnvironmentId, PullRequestListResult, number]>;
@@ -807,6 +814,7 @@ export function usePullRequestList(
   return {
     data,
     error: query.error,
+    failed: query.failed,
     isPending: query.isPending,
     awaitingFirstAnswer: query.awaitingFirstAnswer,
     observations: query.observations,
@@ -823,6 +831,7 @@ export function usePullRequestHostList(
   return {
     data,
     error: query.error,
+    failed: query.failed,
     isPending: query.isPending,
     awaitingFirstAnswer: query.awaitingFirstAnswer,
     observations: query.observations,
