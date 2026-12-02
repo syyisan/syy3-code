@@ -507,6 +507,17 @@ function providerDetail(
   return unavailableRequirement(requirementOf, error) ?? error.detail;
 }
 
+/**
+ * Whether a write may have changed the change request: a host can apply part of a write it then
+ * rejects, while a refusal before any host call carries no provider error.
+ */
+function mayHaveWritten(exit: Exit.Exit<unknown, PullRequestError>): boolean {
+  if (Exit.isSuccess(exit) || Cause.hasInterrupts(exit.cause)) return true;
+  return Option.exists(Cause.findErrorOption(exit.cause), (error) =>
+    isPullRequestProviderError(error.cause),
+  );
+}
+
 function toPullRequestErrorWith(
   requirementOf: UnavailableRequirementOf,
 ): (operation: string) => (error: PullRequestProviderError) => PullRequestError {
@@ -4166,13 +4177,10 @@ export const make = Effect.gen(function* () {
         });
         return yield* readCache.invalidate(refScope(ref)).pipe(
           Effect.andThen(method(input)),
-          Effect.ensuring(readCache.invalidate(refScope(ref))),
-          Effect.tap(() => changed),
-          // A review that failed partway still left comments every reader has to see.
-          Effect.tapError((error) =>
-            error._tag === "PullRequestOperationError" && error.postedReview !== undefined
-              ? changed
-              : Effect.void,
+          Effect.onExit((exit) =>
+            readCache
+              .invalidate(refScope(ref))
+              .pipe(Effect.andThen(mayHaveWritten(exit) ? changed : Effect.void)),
           ),
         );
       });
