@@ -239,8 +239,8 @@ export interface ComposerPromptEditorProps {
   onPageScrollKeyUp?: (key: string) => void;
   onPageScrollRelease?: () => void;
   onCitationSubmitAndSend?: () => boolean;
-  /** Saves unsaved citation text into replacedValue when a controlled rewrite replaces the document. */
-  onCitationDraftSave?: (replacedValue: string, savedValue: string) => void;
+  /** Saves unsaved citation text into draftKey's replacedValue when a rewrite or draft switch replaces the document. */
+  onCitationDraftSave?: (replacedValue: string, savedValue: string, draftKey: string) => void;
   onPaste: (
     event: React.ClipboardEvent<HTMLElement>,
     readClipboard: (plainTextOnly: boolean) => PastedComposerClipboard,
@@ -1924,35 +1924,43 @@ function ComposerPromptEditorTiptapInner(
   };
 
   // Save citation drafts before controlled rewrites unmount their node views.
-  const saveCitationDraft = useEffectEvent((current: TiptapEditor, replacedValue: string) => {
-    const draft = citationDraftRef.current;
-    citationDraftRef.current = null;
-    if (!draft || !onCitationDraftSave) return;
-    const [target] = findChildren(
-      current.state.doc,
-      (node) => node.type.name === "composer-citation" && node.attrs.citeKey === draft.key,
-    );
-    if (!target) return;
-    const { node, pos } = target;
-    const citation = node.attrs.citation as AssistantCitation;
-    const dismissal = resolveAssistantCitationCommentDismissal({
-      reason: "none",
-      draft: draft.comment,
-      savedComment: citation.comment,
-    });
-    if (dismissal.kind !== "commit") return;
-    const next = withAssistantCitationComment(citation, dismissal.comment);
-    current.view.dispatch(
-      current.state.tr
+  const saveCitationDraft = useEffectEvent(
+    (
+      current: TiptapEditor,
+      replaced: string,
+      key: string,
+      applyMode: "none" | "state" | "view" = "none",
+    ): EditorState => {
+      const draft = citationDraftRef.current;
+      citationDraftRef.current = null;
+      if (!draft || !onCitationDraftSave) return current.state;
+      const [target] = findChildren(
+        current.state.doc,
+        (node) => node.type.name === "composer-citation" && node.attrs.citeKey === draft.key,
+      );
+      if (!target) return current.state;
+      const { node, pos } = target;
+      const citation = node.attrs.citation as AssistantCitation;
+      const dismissal = resolveAssistantCitationCommentDismissal({
+        reason: "none",
+        draft: draft.comment,
+        savedComment: citation.comment,
+      });
+      if (dismissal.kind !== "commit") return current.state;
+      const next = withAssistantCitationComment(citation, dismissal.comment);
+      const tr = current.state.tr
         .setNodeMarkup(pos, undefined, {
           ...node.attrs,
           citation: next,
           source: serializeAssistantCitation(next),
         })
-        .setMeta("addToHistory", false),
-    );
-    onCitationDraftSave(replacedValue, serializeEditorDoc(current.state.doc).value);
-  });
+        .setMeta("addToHistory", false);
+      const nextState = applyMode === "state" ? current.state.apply(tr) : current.state;
+      if (applyMode === "view") current.view.dispatch(tr);
+      onCitationDraftSave(replaced, serializeEditorDoc(tr.doc).value, key);
+      return applyMode === "view" ? current.state : nextState;
+    },
+  );
 
   // The one place the controlled value reaches the editor. Imperative handlers compare against
   // the committed value, so it is recorded here even before the editor exists.
@@ -2005,8 +2013,13 @@ function ComposerPromptEditorTiptapInner(
         : null;
     if (draftChanged) {
       citationRequestRef.current = null;
-      citationDraftRef.current = null;
-      if (!literalText) saveComposerDraftEditorState(previousDraftKey, editor.state, editorMode);
+      const outgoingState = saveCitationDraft(
+        editor,
+        previousSnapshot.value,
+        previousDraftKey,
+        literalText ? "none" : "state",
+      );
+      if (!literalText) saveComposerDraftEditorState(previousDraftKey, outgoingState, editorMode);
     }
     if (initialSelection) {
       // A question answer borrows the draft's key, so the draft's own history waits for it to end.
@@ -2038,7 +2051,7 @@ function ComposerPromptEditorTiptapInner(
         );
       }
     } else if (previousSnapshot.value !== value) {
-      saveCitationDraft(editor, previousSnapshot.value);
+      saveCitationDraft(editor, previousSnapshot.value, draftKey);
       editor.commands.setContent(
         buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
         {
@@ -2093,15 +2106,24 @@ function ComposerPromptEditorTiptapInner(
     value,
   ]);
 
-  // Moving between a new-thread draft and a thread remounts the composer, so the outgoing draft's
-  // undo history is saved before this editor goes.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves the outgoing draft's undo history when the editor unmounts
+  const saveOutgoingDraftOnUnmount = useEffectEvent((current: TiptapEditor) => {
+    const outgoingKey = appliedDraftKeyRef.current;
+    const outgoingState = saveCitationDraft(
+      current,
+      snapshotRef.current.value,
+      outgoingKey,
+      literalText ? "none" : "state",
+    );
+    if (!literalText) saveComposerDraftEditorState(outgoingKey, outgoingState, editorMode);
+  });
+  // Moving between a new-thread draft and a thread remounts the composer, so an open citation
+  // comment and the outgoing draft's undo history are saved before this editor goes.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves open citation text and undo history for the outgoing draft when the editor unmounts
   useLayoutEffect(
     () => () => {
-      if (!editor || editor.isDestroyed || literalText) return;
-      saveComposerDraftEditorState(appliedDraftKeyRef.current, editor.state, editorMode);
+      if (editor && !editor.isDestroyed) saveOutgoingDraftOnUnmount(editor);
     },
-    [editor, editorMode, literalText],
+    [editor],
   );
 
   // Reconcile loaded or switched provider skills and models without rebuilding citation node views.
