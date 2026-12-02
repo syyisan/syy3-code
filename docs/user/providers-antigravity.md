@@ -57,8 +57,9 @@ Leave the field blank to use the managed runtime, or a compatible executable on
 
 ## Update the managed runtime
 
-In web or desktop provider settings, choose **Update Antigravity** when an update
-is available. T3 checks Google's CLI release channel while provider update checks
+An outdated managed runtime updates with your other providers from the sidebar
+**Update** button (see [Updating](updating.md)), or with **Update Antigravity** in
+web or desktop provider settings. T3 checks Google's CLI release channel while provider update checks
 are enabled. Installing or reinstalling also checks that channel. Updates keep
 your profile and existing runtime available if the new release fails validation.
 
