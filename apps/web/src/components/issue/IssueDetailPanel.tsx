@@ -847,7 +847,9 @@ export function IssueDetailPanel({
         </div>
 
         <PullRequestSection
-          key={`description:${detail.url}`}
+          key={`description:${viewKey}`}
+          viewKey={viewKey}
+          sectionId="description"
           title={gt("Description")}
           keepMounted
           actions={
@@ -954,7 +956,12 @@ export function IssueDetailPanel({
         </div>
 
         {detail.linkedPullRequests.length > 0 ? (
-          <PullRequestSection key={`linked:${detail.url}`} title={gt("Linked pull requests")}>
+          <PullRequestSection
+            key={`linked:${viewKey}`}
+            viewKey={viewKey}
+            sectionId="linked"
+            title={gt("Linked pull requests")}
+          >
             <div className="flex flex-col gap-1">
               {detail.linkedPullRequests.map((link) => (
                 <LinkedPullRequestRow
@@ -979,7 +986,9 @@ export function IssueDetailPanel({
         ) : null}
 
         <PullRequestSection
-          key={`activity:${detail.url}`}
+          key={`activity:${viewKey}`}
+          viewKey={viewKey}
+          sectionId="activity"
           title={
             detail.commentCount > 0
               ? gt("Activity ({count})", { count: formatCount(detail.commentCount, locale) })
