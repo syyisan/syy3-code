@@ -522,13 +522,18 @@ const publishSnapshots = () => {
   }
 };
 const serverConfigSubscribers = new Set<Queue.Queue<ServerConfigStreamEvent>>();
-const subscribeConfig = () =>
+const configStream = () =>
   subscribe<ServerConfigStreamEvent>([configSnapshot()], (queue) => {
     serverConfigSubscribers.add(queue);
     return () => {
       serverConfigSubscribers.delete(queue);
     };
   });
+let configGate: Deferred.Deferred<void> | null = null;
+const awaitConfig = Effect.suspend(() =>
+  configGate === null ? Effect.void : Deferred.await(configGate),
+);
+const subscribeConfig = () => Stream.unwrap(awaitConfig.pipe(Effect.map(configStream)));
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
@@ -650,9 +655,9 @@ const client = new Proxy(handlers, {
 
 const session: EnvironmentConnectionLease["session"] = {
   client: client as unknown as WsRpcProtocolClient,
-  initialConfig: Effect.sync(serverConfig),
+  initialConfig: awaitConfig.pipe(Effect.map(serverConfig)),
   subscribeServerConfig: subscribeConfig,
-  ready: Effect.void,
+  ready: awaitConfig,
   probe: Effect.void,
   inboundFrames: Effect.succeed(0),
   awaitingReply: Effect.succeed(false),
@@ -711,9 +716,11 @@ export function installFakeEnvironment(
     /** Serves each folder's skills and commands only in replies to a provider refresh. */
     readonly providerWorkspaceSnapshotsOnDemand?: boolean;
     readonly pastedSecretFiles?: boolean;
+    readonly holdConfig?: boolean;
   },
 ): Disposable {
   threads = fixtures;
+  configGate = options?.holdConfig === true ? Deferred.makeUnsafe<void>() : null;
   baseServerConfig = {
     ...makeServerConfig(
       options?.providers ?? [CODEX_PROVIDER],
@@ -765,11 +772,19 @@ export function installFakeEnvironment(
       acceptCommands = false;
       projects = [project];
       holdCommand = () => false;
+      configGate = null;
       pendingDispatches = [];
       pendingAssetUrls = [];
       publishSnapshots();
     },
   };
+}
+
+export async function releaseConfig(): Promise<void> {
+  const gate = configGate;
+  if (gate === null) throw new Error("No held config");
+  configGate = null;
+  await Effect.runPromise(Deferred.succeed(gate, undefined));
 }
 
 /** Answers the oldest unanswered command with the server's rejection. */
