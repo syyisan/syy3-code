@@ -66,6 +66,7 @@ const state = vi.hoisted(() => ({
   detailError: null as string | null,
   /** Runs the list leaves out or sends cut short, as the server reads one on its own. */
   unlisted: {} as Record<string, unknown>,
+  detailPending: false,
   linked: [] as ReadonlyArray<string>,
 }));
 const canOperate = Atom.make(true);
@@ -83,6 +84,7 @@ function setup(
   state.permitted = true;
   state.detailError = null;
   state.unlisted = {};
+  state.detailPending = false;
   state.linked = [];
 }
 
@@ -116,6 +118,7 @@ vi.mock(import("../../state/query"), async (original) => ({
     const listed = state.snapshot.runs.find(
       (candidate) => (candidate as { readonly runId: string }).runId === runId,
     );
+    if (state.detailPending) return answered(null);
     const known = listed ?? state.unlisted[runId];
     if (state.detailError !== null || known === undefined) {
       const message = state.detailError ?? `Workflow run ${runId} was not found.`;
@@ -257,6 +260,28 @@ describe("WorkflowRunsView", () => {
         ],
       ]),
     );
+  });
+
+  it("keeps a waiting question's focus when its steps arrive", async () => {
+    setup(
+      {
+        runs: [run({ runId: "ship", title: "Release 1.2", status: "waiting", detail: "approve" })],
+        questions: [question],
+      },
+      { ship: [step({ name: "approve", kind: "ask", status: "running", endedAt: null })] },
+    );
+    state.detailPending = true;
+    await using _desktop = await desktop();
+    await using screen = await render(page("ship"));
+    await expect.element(screen.getByText("Loading steps…")).toBeVisible();
+    const hold = screen.getByRole("button", { name: "Hold", exact: true }).element();
+    if (!(hold instanceof HTMLElement)) throw new Error("Hold is not a button");
+    hold.focus();
+
+    state.detailPending = false;
+    await screen.rerender(page("ship"));
+    await expect.element(screen.getByRole("navigation", { name: "Steps so far" })).toBeVisible();
+    expect(document.activeElement).toBe(hold);
   });
 
   it("answers a question whose steps did not load, and says a linked run is not here", async () => {
@@ -716,6 +741,35 @@ describe("WorkflowRunsView", () => {
       .element(screen.getByRole("combobox", { name: "Kind of question" }))
       .toMatchTextContent("Feature wanted? 0");
     localStorage.removeItem(KIND_KEY);
+  });
+
+  it("shows the quick steps that led up to a question when no other step did", async () => {
+    setup(
+      {
+        runs: [run({ runId: "ship", title: "Release 1.2", status: "waiting", detail: "approve" })],
+        questions: [question],
+      },
+      {
+        ship: [
+          step({ name: "lint", kind: "step", startedAt: at(1), endedAt: at(1) }),
+          step({ name: "build", kind: "step", startedAt: at(2), endedAt: at(2) }),
+          step({
+            name: "approve",
+            kind: "ask",
+            status: "running",
+            startedAt: at(3),
+            endedAt: null,
+          }),
+        ],
+      },
+    );
+    await using _desktop = await desktop();
+    await using screen = await render(page("ship"));
+
+    await expect.element(screen.getByText("The diff touches the installer.")).toBeVisible();
+    await expect
+      .element(screen.getByRole("region", { name: "What happened" }))
+      .toMatchTextContent(/lint.*build/);
   });
 
   it("lists a question of a kind its workflow does not declare under Other, with those of no kind", async () => {
