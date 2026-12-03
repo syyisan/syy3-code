@@ -465,3 +465,22 @@ it("loads a PDF from its new URL when the connection comes back, and keeps one t
     URL.revokeObjectURL(later);
   }
 });
+
+it("keeps keyboard focus in the PDF region when Next page reaches the last page", async () => {
+  const url = URL.createObjectURL(testPdf());
+  try {
+    await using screen = await render(
+      <div className="flex h-[300px] w-[320px]">
+        <PdfViewer src={url} title="Paged PDF" />
+      </div>,
+    );
+    await expect.element(screen.getByText("1 / 2 pages")).toBeVisible();
+    const next = screen.getByRole("button", { name: "Next page", exact: true });
+    (next.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(next).toBeDisabled();
+    await expect.element(screen.getByRole("region", { name: "Paged PDF" })).toHaveFocus();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+});
