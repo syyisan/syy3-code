@@ -853,6 +853,40 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
+    "gives agy the user's global MCP servers but not one T3's settings turn off",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-mcp-home-" });
+        const userConfig = path.join(home, ".gemini", "config", "mcp_config.json");
+        yield* fs.makeDirectory(path.dirname(userConfig), { recursive: true });
+        yield* fs.writeFileString(
+          userConfig,
+          '{"mcpServers":{"hub":{"serverUrl":"x"},"docs":{"command":"y"}}}',
+        );
+        const host = yield* ProviderHost.ProviderHost;
+        const settings = {
+          ...(yield* host.settings.get),
+          mcpServers: {
+            hub: { enabled: false, transport: { type: "http", url: "x", headers: [] } },
+          },
+        } as const;
+        const h = yield* makeHarness({ environment: [{ name: "HOME", value: home }] }).pipe(
+          Effect.provideService(ProviderHost.ProviderHost, {
+            ...host,
+            settings: { ...host.settings, get: Effect.succeed(settings) },
+          }),
+        );
+        yield* h.refresh();
+        expect(
+          yield* fs.readFileString(path.join(h.profileDirectory, "config", "mcp_config.json")),
+        ).toBe('{"mcpServers":{"docs":{"command":"y"}}}');
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
     "clears and restores the managed version advisory when update checks are toggled",
     () =>
       Effect.gen(function* () {

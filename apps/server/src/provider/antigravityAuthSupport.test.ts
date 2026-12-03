@@ -6,7 +6,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId, ServerSettings } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -34,6 +34,7 @@ import {
   makeAntigravityStdoutTransform,
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
+  configuredMcpServerNames,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
 } from "./antigravityAuthSupport.ts";
@@ -46,6 +47,7 @@ const authLine = `${ANTIGRAVITY_AUTH_STDOUT_PREFIX}${authorizationUrl}\n`;
 const encode = (text: string) => new TextEncoder().encode(text);
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
+const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 describe("Antigravity process environment", () => {
@@ -828,6 +830,66 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       expect(yield* fs.exists(profileSkillsJson)).toBe(false);
     }),
   );
+
+  it.effect.each(["linux", "win32"] as const)(
+    "copies the user's global MCP servers except the ones T3 configures on %s",
+    (platform) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const userConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
+        const profileConfig = path.join(profileDirectory, "config", "mcp_config.json");
+        const prepare = (userMcpServersExcept?: ReadonlyArray<string>) =>
+          prepareAntigravityProfile({ profileDirectory, userHome, platform, userMcpServersExcept });
+        const read = Effect.map(fs.readFileString(profileConfig), decodeJson);
+        yield* fs.makeDirectory(path.dirname(userConfig), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(profileConfig), { recursive: true });
+        const servers = '{"mcpServers":{"hub":{"serverUrl":"x"},"docs":{"command":"y"}}}';
+        yield* fs.writeFileString(userConfig, servers);
+        // The CLI's empty placeholder is not the profile's own configuration.
+        yield* fs.writeFileString(profileConfig, "");
+
+        yield* prepare([]);
+        expect(yield* fs.readFileString(profileConfig)).toBe(servers);
+        // Turned off for a thread or not, a server T3 configures reaches a session only through T3.
+        yield* prepare(["hub"]);
+        expect(yield* read).toEqual({ mcpServers: { docs: { command: "y" } } });
+        yield* prepare();
+        expect(yield* fs.exists(profileConfig)).toBe(false);
+
+        yield* prepare([]);
+        yield* fs.writeFileString(userConfig, "not json");
+        yield* prepare([]);
+        expect(yield* fs.exists(profileConfig)).toBe(false);
+
+        const own = '{"mcpServers":{"own":{"command":"z"}}}';
+        yield* fs.writeFileString(profileConfig, own);
+        yield* fs.writeFileString(userConfig, servers);
+        yield* prepare([]);
+        expect(yield* fs.readFileString(profileConfig)).toBe(own);
+        expect(yield* fs.readFileString(userConfig)).toBe(servers);
+      }),
+  );
+
+  it("names the MCP servers T3 configures for the environment and any project, on or off", () => {
+    const settings = decodeServerSettings({
+      mcpServers: {
+        hub: { transport: { type: "http", url: "https://hub.example/mcp" }, enabled: false },
+      },
+      projectSettingsOverrides: {
+        "project-1": {
+          mcpServers: {
+            hub: { enabled: true },
+            tracker: { transport: { type: "stdio", command: "tracker" } },
+          },
+        },
+      },
+    });
+    expect(configuredMcpServerNames(settings)).toEqual(["hub", "tracker"]);
+  });
 
   it.effect("rewrites the GCP block on every launch and never stores the API key", () =>
     Effect.gen(function* () {
