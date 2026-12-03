@@ -29,6 +29,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { ArchiveIcon, ArrowLeftIcon, ArrowUpRightIcon, SquareIcon, XIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { useClosedViewStore } from "../../closedViewStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -315,6 +316,7 @@ export default function SideThreadPane(props: {
       releaseComposerDraftUploads(threadRef);
       useComposerDraftStore.getState().clearDraftThread(threadRef);
       useRightPanelStore.getState().closeSurface(parentRef, surface.id);
+      useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: parentRef, surface });
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
