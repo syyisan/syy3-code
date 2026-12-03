@@ -96,8 +96,9 @@ export default function LargeTextViewer(props: {
   readonly wordWrap?: boolean;
 }) {
   const gt = useGT();
+  const locale = useFormattingLocale();
   const view = useOwnerWindow();
-  const countFormat = new Intl.NumberFormat(useFormattingLocale());
+  const countFormat = new Intl.NumberFormat(locale);
   const messages = useMessages();
   const handleLoad = useEffectEvent(() => props.onLoad?.());
   const handleDownloadError = useEffectEvent(() => props.onDownloadError?.());
@@ -383,7 +384,7 @@ export default function LargeTextViewer(props: {
                 formatted: countFormat.format(meta.count),
               })}
         {meta.complete && meta.sizeBytes !== undefined
-          ? ` · ${meta.sizeBytes === 0 ? gt("0 bytes") : formatAttachmentSize(meta.sizeBytes, messages)}`
+          ? ` · ${meta.sizeBytes === 0 ? gt("0 bytes") : formatAttachmentSize(meta.sizeBytes, messages, locale)}`
           : null}
       </div>
       {!meta.complete ? (
