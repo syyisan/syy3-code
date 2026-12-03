@@ -116,6 +116,14 @@ legacy `.agent/skills` directory. Among these project locations, the first copy
 wins in this order: `.gemini/skills`, `.agents/skills`, `.agent/skills`. See
 [commands and skills](./composer.md#commands-and-skills) for invoking them.
 
+## MCP servers
+
+Servers in `~/.gemini/config/mcp_config.json` are available in Antigravity threads.
+A new session waits up to 5 seconds for them to start before the first turn, so a
+broken server delays it. While that file lists servers, Antigravity does not write
+titles or commit messages, so syy3code uses another provider for them when one is
+ready.
+
 Skills for every project go in `~/.gemini/config/skills` or
 `~/.gemini/antigravity-cli/skills`. Antigravity does not read `~/.agents/skills`
 on its own; to share a folder like that one, list it in `~/.gemini/config/skills.json`
