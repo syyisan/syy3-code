@@ -21,7 +21,8 @@ const boundedOpaqueValue = (value: string, maximumLength: number): string | unde
 
 // Longer than MAX_TEXT_LENGTH, so no advertised value is ever offered under this ID.
 export const ACP_LITERAL_EMPTY_OPTION_VALUE = `${ACP_EMPTY_OPTION_VALUE}/`.padEnd(257, "_");
-const choiceId = (value: string): string | undefined =>
+/** The T3 choice ID for an ACP select value, or undefined when T3 cannot offer it. */
+export const acpChoiceId = (value: string): string | undefined =>
   value === ""
     ? ACP_EMPTY_OPTION_VALUE
     : value === ACP_EMPTY_OPTION_VALUE
@@ -52,7 +53,7 @@ function selectChoices(
   const seen = new Set<string>();
   const choices: Array<ProviderOptionChoice> = [];
   for (const candidate of candidates) {
-    const id = choiceId(candidate.value);
+    const id = acpChoiceId(candidate.value);
     if (id === undefined || seen.has(id)) continue;
     // Past the cap only the active choice is added, as one extra row: replacing a row
     // would make a saved pick of it unknown.
@@ -123,7 +124,7 @@ export function acpProviderOptionDescriptors(input: {
       continue;
     }
     const currentValue =
-      option.currentValue === undefined ? undefined : choiceId(option.currentValue);
+      option.currentValue === undefined ? undefined : acpChoiceId(option.currentValue);
     const choices = selectChoices(flattenSelectChoices(option.options), currentValue);
     if (choices.length === 0) {
       seen.delete(id);
@@ -152,7 +153,7 @@ export function acpProviderOptionDescriptors(input: {
 
   const modeState = input.modeState;
   if (modeState !== undefined && !hasModeCategory) {
-    const currentValue = choiceId(modeState.currentModeId);
+    const currentValue = acpChoiceId(modeState.currentModeId);
     const choices = selectChoices(
       modeState.availableModes.map((mode) => ({
         value: mode.id,
