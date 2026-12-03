@@ -20,7 +20,7 @@ import {
   type RateTable,
 } from "./usagePricing.ts";
 
-export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) => string {
+export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) => string | null {
   let format: Intl.DateTimeFormat;
   try {
     format = new Intl.DateTimeFormat("en-CA", {
@@ -83,14 +83,17 @@ export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) =
     return label;
   };
   return (timestampMs) => {
+    if (!Number.isFinite(timestampMs) || Math.abs(timestampMs) > MAX_DATE_MS) {
+      return null;
+    }
     const slot = Math.floor(timestampMs / slotMs);
     let day = days.get(slot);
     if (day === undefined && slotMs === QUARTER_HOUR_MS) {
       day = fillLocalDay(slot);
     }
     if (day === undefined) {
-      const first = formatUsageDay(format, slot * slotMs);
-      const last = formatUsageDay(format, (slot + 1) * slotMs - 1);
+      const first = formatUsageDay(format, Math.max(-MAX_DATE_MS, slot * slotMs));
+      const last = formatUsageDay(format, Math.min(MAX_DATE_MS, (slot + 1) * slotMs - 1));
       day = first === last ? first : null;
       days.set(slot, day);
     }
@@ -148,7 +151,7 @@ export function usageTimestampFilter(
       return timestampMs >= options.sinceTimeMs && timestampMs < options.untilTimeMs;
     }
     const day = toDay(timestampMs);
-    return day >= options.sinceDay && day <= options.untilDay;
+    return day !== null && day >= options.sinceDay && day <= options.untilDay;
   };
 }
 
@@ -305,7 +308,7 @@ interface Contribution {
 export class UsageAggregator {
   readonly #buckets = new Map<string, MutableBucket>();
   readonly #seen = new Map<string, Contribution>();
-  readonly #toDay: (timestampMs: number) => string;
+  readonly #toDay: (timestampMs: number) => string | null;
   readonly #hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null;
   readonly #options: AggregateOptions;
   #lastBucket: {
@@ -378,8 +381,9 @@ export class UsageAggregator {
 
     const day = this.#toDay(record.timestampMs);
     if (
-      this.#hourlyWindow === null &&
-      (day < this.#options.sinceDay || day > this.#options.untilDay)
+      day === null ||
+      (this.#hourlyWindow === null &&
+        (day < this.#options.sinceDay || day > this.#options.untilDay))
     ) {
       return null;
     }
