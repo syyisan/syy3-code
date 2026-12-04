@@ -2588,9 +2588,24 @@ const make = Effect.gen(function* () {
           detail: `${checkout.worktreePath} holds a checkout that is not a worktree of ${checkout.repositoryPath}. Move it away to restore the thread's worktree.`,
         });
       }
+      // Going on would forget a checkout on a drive that is away, as `recreate` prunes it first.
       yield* fileSystem
         .makeDirectory(path.dirname(checkout.worktreePath), { recursive: true })
-        .pipe(Effect.mapError(restoreFailed));
+        .pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("failed to create the folder of a missing worktree", {
+              worktreePath: checkout.worktreePath,
+              cause,
+            }),
+          ),
+          Effect.mapError(
+            () =>
+              new TaskFolderError({
+                operation: "create",
+                detail: `The folder that holds ${checkout.worktreePath} could not be created. Check that its drive is connected and that no file is in its place, then try again.`,
+              }),
+          ),
+        );
       yield* recreate(checkout);
     });
     if (taskFolder.projectIsWorktree) {

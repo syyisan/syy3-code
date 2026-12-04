@@ -507,6 +507,15 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
                   branch,
                 }),
               ),
+              Effect.mapError((cause) =>
+                cause._tag === "WorktreeRecreateNoBaseError"
+                  ? cause
+                  : new WorktreeRecreateError({
+                      worktreePath: checkout.worktreePath,
+                      branch,
+                      cause,
+                    }),
+              ),
             ),
         })
         .pipe(
@@ -527,7 +536,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
           ),
           Effect.tapError(() => (removed ? markRetainedCheckout(worktreePath) : Effect.void)),
           Effect.mapError((cause) =>
-            cause._tag === "WorktreeRecreateNoBaseError"
+            cause._tag === "WorktreeRecreateError" || cause._tag === "WorktreeRecreateNoBaseError"
               ? cause
               : new WorktreeRecreateError({ worktreePath, branch, cause }),
           ),
