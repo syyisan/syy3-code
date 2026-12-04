@@ -2007,6 +2007,7 @@
   "bbbce20ad5d6790d": "{count, plural, one {{count} en file d’attente} other {{count} en file d’attente}}",
   "2d3ad1215c5d8a52": "Cette connexion ne peut pas modifier les fils.",
   "0a0d49b37a1127f8": "Dossier de travail introuvable",
+  "cf7cc95525b84666": "Ce worktree n’a pas pu être recréé. Corrigez la cause indiquée ci-dessous, puis envoyez un message pour réessayer.",
   "86860f420c3af36a": "Préparation de la machine",
   "36232b4aa998700b": "Retour en arrière dans la conversation",
   "abb59f572874d3b4": "Chargement des messages",

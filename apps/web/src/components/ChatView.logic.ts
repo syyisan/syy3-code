@@ -7,6 +7,8 @@ import {
   findProviderHandoffAtRewindBoundary,
   type OrchestrationV2ProviderTurn,
   type RunAttemptId,
+  missingWorkspacePath,
+  WORKSPACE_MISSING_ERROR_CODE,
 } from "@t3tools/contracts";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
@@ -1867,6 +1869,41 @@ export function isThreadEnvironmentLocked(input: {
   readonly activeProviderThreadId: ProviderThreadId | null;
 }): boolean {
   return input.messageCount > 0 || input.hasRuntime || input.activeProviderThreadId !== null;
+}
+
+/**
+ * The folder the last error says is missing, when it is still this thread's. `reason` is why the
+ * server could not recreate the thread's worktree, and null for a folder nothing recreates.
+ */
+export function missingWorkspaceFailure(input: {
+  readonly workspacePath: string | undefined;
+  readonly worktreePath: string | null;
+  readonly lastError: string | null;
+  readonly lastErrorCode: string | null;
+}): { readonly path: string; readonly reason: string | null } | null {
+  const { workspacePath, worktreePath, lastError, lastErrorCode } = input;
+  if (workspacePath === undefined || lastError === null) return null;
+  const missingPath = missingWorkspacePath(lastError);
+  if (missingPath !== undefined) {
+    return missingPath === workspacePath ? { path: workspacePath, reason: null } : null;
+  }
+  return worktreePath !== null && lastErrorCode === WORKSPACE_MISSING_ERROR_CODE
+    ? { path: worktreePath, reason: lastError }
+    : null;
+}
+
+/** Whether the check of the folder leaves it missing, so its repair card shows. */
+export function showsWorkspaceRecovery(
+  failure: { readonly reason: string | null },
+  check: {
+    readonly error: string | null;
+    readonly entries: ReadonlyArray<{ readonly kind: string } | null> | undefined;
+  },
+): boolean {
+  // A failed check, such as on a connection without filesystem read, must not block sending.
+  if (check.error !== null || check.entries?.[0]?.kind === "directory") return false;
+  // A failed worktree's error can be about a folder this thread has since left.
+  return failure.reason === null || check.entries !== undefined;
 }
 
 // The repair card replaces the missing-folder banner only when it is actually rendered. A failed
