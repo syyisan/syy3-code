@@ -33,7 +33,7 @@ const project = {
   scripts: [],
 } satisfies EnvironmentProject;
 
-it("re-reads the folders while no repository has a commit", async () => {
+it("re-reads the folders when it is offered while no repository has a commit", async () => {
   mocks.choices = null;
   mocks.refresh.mockClear();
   await using screen = await render(
@@ -56,9 +56,6 @@ it("re-reads the folders while no repository has a commit", async () => {
   );
   expect(mocks.refresh).toHaveBeenCalledOnce();
   expect(screen.container.textContent).toBe("");
-
-  window.dispatchEvent(new FocusEvent("focus"));
-  expect(mocks.refresh).toHaveBeenCalledTimes(2);
 });
 
 it("finds repositories typed without their accents or in Japanese", async () => {

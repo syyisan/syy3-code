@@ -12,7 +12,6 @@ import { Fragment, memo, useEffect, useState } from "react";
 
 import { type ComposerThreadTarget, useComposerDraftStore } from "../composerDraftStore";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
-import { subscribeDocumentReturn } from "../lib/documentActivity";
 import {
   rememberWorktreeRepositories,
   setWorktreeBaseBranch,
@@ -71,11 +70,9 @@ export const WorktreeRepositoriesControl = memo(function WorktreeRepositoriesCon
   const gt = useGT();
   const messages = useMessages();
   const refreshWhenEmpty = choices?.length === 0 ? refresh : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a hidden picker has no menu to open; re-read the folders when it is offered or the user returns, as a repository may have had its first commit since
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a hidden picker has no menu to open; re-read the folders when it is offered, as a repository may have had its first commit since. The chat view re-reads them when the user returns.
   useEffect(() => {
-    if (refreshWhenEmpty === null) return;
-    refreshWhenEmpty();
-    return subscribeDocumentReturn(refreshWhenEmpty);
+    refreshWhenEmpty?.();
   }, [refreshWhenEmpty]);
 
   if (choices === null || choices.length === 0) return null;
