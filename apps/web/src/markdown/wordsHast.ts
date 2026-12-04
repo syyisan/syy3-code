@@ -245,9 +245,24 @@ function tokenize(
   let svgDepth = 0;
   let last = 0;
   // rehypePreserveBareAnchorPlaceholders: an `<a>` with no attributes that never closes is text.
-  const anchors: Array<{ element: Element; parent: Root | Element; tag: string } | null> = [];
-  // Bare anchors never closed: each opening tag stays as text.
+  // One that does close also closed the attributed anchor it opened in (`nested`), as `<a>` does.
+  const anchors: Array<{
+    element: Element;
+    parent: Root | Element;
+    tag: string;
+    nested: boolean;
+  } | null> = [];
+  // Where `anchors` holds attributed ones (`null`), so finding the last is not a scan.
+  const links: number[] = [];
+  const popAnchor = () => {
+    const anchor = anchors.pop();
+    if (links.at(-1) === anchors.length) links.pop();
+    return anchor;
+  };
+  // Bare anchors never closed, or closed by a later attributed one: each opening tag stays as text.
   const unclosed = new Map<Element, { tag: string; parent: Root | Element }>();
+  // The attributed anchor opened last, which the next attributed `<a>` closes.
+  let link: Element | undefined;
   const text = (end: number) => {
     if (end <= last) return;
     const parent = stack.at(-1)!;
@@ -264,7 +279,7 @@ function tokenize(
     // An HTML parser reads `</br>` as `<br>`, without its attributes.
     const endBreak = Boolean(match[1]) && tagName === "br" && svgDepth === 0;
     if (match[1] && !endBreak) {
-      if (tagName === "a") anchors.pop();
+      const anchor = tagName === "a" ? popAnchor() : undefined;
       if (tagName === "p" && openParagraph(stack) < 0) {
         // A stray `</p>` is an empty paragraph to an HTML parser.
         (stack.at(-1)!.children as ElementContent[]).push({
@@ -287,6 +302,17 @@ function tokenize(
           if ((stack[index] as Element).tagName === "svg") svgDepth--;
         }
         stack.length = at;
+      }
+      if (anchor?.nested) {
+        popAnchor();
+        const outer = stack.findLastIndex(
+          (node) => node.type === "element" && node.tagName === "a",
+        );
+        if (outer > 0) {
+          stack.length = outer;
+          anchor.parent.children.splice(anchor.parent.children.indexOf(anchor.element), 1);
+          (stack.at(-1)!.children as ElementContent[]).push(anchor.element);
+        }
       }
       continue;
     }
@@ -345,6 +371,16 @@ function tokenize(
     if (!inSvg && HEADING.test(tagName) && current.type === "element") {
       if (HEADING.test(current.tagName)) stack.length--;
     }
+    const attributed = !endBreak && Boolean(match[3]?.trim());
+    const outer = !inSvg && attributed && tagName === "a" ? (links.pop() ?? -1) : -1;
+    if (outer >= 0) {
+      // Bare anchors opened inside the attributed one close with it and stay text.
+      for (const anchor of anchors.splice(outer)) {
+        if (anchor) unclosed.set(anchor.element, anchor);
+      }
+      const at = link ? stack.indexOf(link) : -1;
+      if (at > 0) stack.length = at;
+    }
     const element: Element = {
       type: "element",
       // SVG keeps its children's camelCase names; the svg element itself is `svg` in any case.
@@ -374,7 +410,11 @@ function tokenize(
       hardBreaks.push({ element, raw: match[0] !== "<br />" });
     }
     if (tagName === "a") {
-      anchors.push(match[3]?.trim() ? null : { element, parent, tag: match[0] });
+      if (attributed && !inSvg) link = element;
+      if (attributed) links.push(anchors.length);
+      anchors.push(
+        attributed ? null : { element, parent, tag: match[0], nested: anchors.at(-1) === null },
+      );
     }
     // The HTML parser ignores `/>` on elements that are not void, such as `<a/>`.
     if (!VOID.has(tagName) && (!match[4] || !inSvg)) {
