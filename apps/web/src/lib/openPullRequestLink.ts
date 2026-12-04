@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
@@ -98,12 +99,13 @@ export function useOpenChangeRequestLink(
   const openLink = useOpenLink(threadRef);
   return (event, targetUrl, targetThreadRef, targetEnvironmentId, onCommitUnavailable) => {
     if (!openInApp || shouldOpenPullRequestExternally(event)) return false;
-    const resolvedThreadRef = targetThreadRef ?? threadRef;
+    const clickedThreadRef = targetThreadRef ?? threadRef;
+    const resolvedThreadRef = clickedThreadRef ? rightPanelHostRef(clickedThreadRef) : undefined;
     const resolvedPanelRef = panelRef ?? resolvedThreadRef;
     const openPullRequest = () => {
       const target = pullRequestLinkPanelTarget({
         url: targetUrl,
-        environmentId: resolvedThreadRef?.environmentId ?? targetEnvironmentId,
+        environmentId: clickedThreadRef?.environmentId ?? targetEnvironmentId,
         primaryEnvironmentId,
         lendHostProject: resolvedPanelRef !== undefined,
       });
@@ -179,6 +181,7 @@ export function useOpenChangeRequestLink(
     if (
       parsedCommit !== null &&
       commitThread &&
+      clickedThreadRef &&
       resolvedThreadRef &&
       commitProject?.environmentId === resolvedThreadRef.environmentId &&
       identity &&
@@ -188,6 +191,7 @@ export function useOpenChangeRequestLink(
       const commit = parsedCommit.link;
       event.preventDefault();
       event.stopPropagation();
+      const hostKey = scopedThreadKey(resolvedThreadRef);
       const userActionRevision = useRightPanelStore.getState().markUserAction(resolvedThreadRef);
       // Leaving the thread cancels the open for good, so returning before the lookup ends cannot revive it.
       let leftThread = false;
@@ -213,6 +217,7 @@ export function useOpenChangeRequestLink(
           if (
             leftThread ||
             !isLatestOpen() ||
+            scopedThreadKey(rightPanelHostRef(clickedThreadRef)) !== hostKey ||
             useRightPanelStore.getState().getUserActionRevision(resolvedThreadRef) !==
               userActionRevision ||
             selectThreadDiffPanelSelection(useDiffPanelStore.getState(), resolvedThreadRef) !==
