@@ -776,6 +776,7 @@ for (const [replacement, verb, handler, target, expected] of [
     () =>
       Effect.gen(function* () {
         let spawned: ChildProcess.StandardCommand | undefined;
+        let nativeReveal: string | undefined;
         yield* Effect.gen(function* () {
           const launcher = yield* ExternalLauncher.ExternalLauncher;
           yield* launcher.launchEditor({
@@ -784,17 +785,32 @@ for (const [replacement, verb, handler, target, expected] of [
             reveal: true,
           });
         }).pipe(
+          Effect.provideService(WindowsVerbatimSpawn, (command, args) =>
+            Effect.sync(() => {
+              nativeReveal = `${command.split("\\").at(-1)} ${args.join(" ")}`;
+            }),
+          ),
           Effect.provide(
             layerTest({
               platform: "win32",
               env: { PATH: "C:\\Windows", PATHEXT: ".EXE" },
               existingPaths: [target],
               onSpawn: (command) => {
-                spawned = command;
+                if (!command.command.endsWith("\\reg.exe")) spawned = command;
+              },
+              spawnResult: (command) => {
+                if (!command.command.endsWith("\\reg.exe")) return undefined;
+                const key = command.args[1];
+                const defaultVerb = key === `HKCR\\${replacement}\\shell` ? verb : "none";
+                return { stdout: `    (Default)    REG_SZ    ${defaultVerb}\r\n` };
               },
             }),
           ),
         );
+        if (nativeReveal !== undefined) {
+          assert.equal(nativeReveal, expected, "Reveal used the wrong file manager");
+          return;
+        }
         assert.ok(spawned);
         const source = Buffer.from(String(spawned.args.at(-1) ?? ""), "base64").toString("utf16le");
         const stubs = `function Get-ItemProperty { param($LiteralPath, $ErrorAction) @{ '(default)' = if ($LiteralPath -eq 'Registry::HKEY_CLASSES_ROOT\\${replacement}\\shell') { '${verb}' } elseif ($LiteralPath -eq 'Registry::HKEY_CLASSES_ROOT\\${replacement}\\shell\\${verb}\\command') { '${handler}' } else { 'none' }; DelegateExecute = if ('${handler}' -eq 'ExplorerDelegate') { '{11dbb47c-a525-400b-9e80-a54615a090c0}' } else { '' } } }; function Invoke-Item { param($LiteralPath) Write-Output "shell:$LiteralPath" }; function Start-Process { param($FilePath, $ArgumentList) Write-Output "$FilePath $ArgumentList" }; `;
@@ -869,13 +885,20 @@ it.effect.skipIf(windowsHost)(
 
 const STOCK_FOLDER_VERB =
   "\r\nHKEY_CLASSES_ROOT\\Directory\\shell\r\n    (Default)    REG_SZ    none\r\n\r\n";
+// reg.exe's answer for Folder\shell on stock Windows, which has no default verb.
+const STOCK_FOLDER_UNSET =
+  "\r\nHKEY_CLASSES_ROOT\\Folder\\shell\r\n    (Default)    REG_SZ    (value not set)\r\n\r\n";
+const stockShellVerb = (command: ChildProcess.StandardCommand) => ({
+  stdout: command.args[1] === "HKCR\\Folder\\shell" ? STOCK_FOLDER_UNSET : STOCK_FOLDER_VERB,
+});
 
 it.effect.each([
-  ["selects the file with Explorer on stock Windows", { stdout: STOCK_FOLDER_VERB }, true],
+  ["selects the file with Explorer on stock Windows", undefined, true],
   [
     "selects the file through the desktop app that hosts the server",
-    { stdout: STOCK_FOLDER_VERB },
+    undefined,
     true,
+    undefined,
     true,
   ],
   [
@@ -883,8 +906,14 @@ it.effect.each([
     { stdout: "    (Default)    REG_SZ    open\r\n" },
     false,
   ],
+  [
+    "keeps the PowerShell reveal for a replacement registered only under Folder",
+    { stdout: "    (Default)    REG_SZ    openindopus\r\n" },
+    false,
+    "Folder",
+  ],
   ["keeps the PowerShell reveal when the registry lookup fails", { exitCode: 1 }, false],
-] as const)("%s", ([, registry, native, desktopHosted = false]) =>
+] as const)("%s", ([, registry, native, only, desktopHosted = false]) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -916,14 +945,20 @@ it.effect.each([
             desktopReveals.push(path);
             return desktopHosted;
           },
-          spawnResult: (command) => (command.command.endsWith("reg.exe") ? registry : undefined),
+          spawnResult: (command) =>
+            !command.command.endsWith("reg.exe")
+              ? undefined
+              : registry !== undefined &&
+                  (only === undefined || command.args[1] === `HKCR\\${only}\\shell`)
+                ? registry
+                : stockShellVerb(command),
         }),
       ),
     );
 
     assert.deepEqual(
       spawned.map((command) => command.command),
-      ["C:\\Windows\\System32\\reg.exe"],
+      Array(3).fill("C:\\Windows\\System32\\reg.exe"),
     );
     if (native) {
       assert.isTrue(Exit.isSuccess(exit));
@@ -974,7 +1009,7 @@ it.effect("does not ask Explorer to select a file that does not exist", () =>
           platform: "win32",
           env: { PATH: binDir, PATHEXT: ".COM;.EXE;.BAT;.CMD", SYSTEMROOT: "C:\\Windows" },
           spawnResult: (command) =>
-            command.command.endsWith("reg.exe") ? { stdout: STOCK_FOLDER_VERB } : undefined,
+            command.command.endsWith("reg.exe") ? stockShellVerb(command) : undefined,
         }),
       ),
     );
