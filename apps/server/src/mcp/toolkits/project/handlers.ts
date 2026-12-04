@@ -89,13 +89,17 @@ function worktreeCheckHint(
     | ThreadLaunch.ThreadLaunchBranchExistsError
     | ThreadLaunch.ThreadLaunchBranchConflictError
     | ThreadLaunch.ThreadLaunchNotRepositoryError
+    | ThreadLaunch.ThreadLaunchRepositoryUnusableError
     | ThreadLaunch.ThreadLaunchNestedRepositoriesError
     | TaskFolderError,
   strategy: { readonly startFromOrigin?: boolean | undefined },
   delegated: boolean,
 ) {
+  const noRepository =
+    error._tag === "ThreadLaunchNotRepositoryError" ||
+    error._tag === "ThreadLaunchRepositoryUnusableError";
   // The agent that reads these called delegate_task, which has no base or strategy to change.
-  if (delegated && error._tag === "ThreadLaunchNotRepositoryError")
+  if (delegated && noRepository)
     return "Omit isolation, or pass the target.projectId of a Git repository there.";
   if (error._tag === "ThreadLaunchNestedRepositoriesError")
     return "Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy to accept that.";
@@ -105,7 +109,7 @@ function worktreeCheckHint(
     return "It is the calling thread's current commit, and fetching that project's remotes did not bring it. Push it to a branch there and retry, or use t3_thread_launch with environmentId and a base that exists there.";
   if (error._tag === "TaskFolderError")
     return "Pass `repositories` paths from the project's tracked Git folders.";
-  if (error._tag === "ThreadLaunchNotRepositoryError")
+  if (noRepository)
     return `Use workspaceStrategy: {type: "root"}, or pass the projectId of a Git repository.`;
   if (error._tag === "ThreadLaunchBranchExistsError")
     return "Pass a branch name that does not exist yet, or omit branch to get a generated name.";
