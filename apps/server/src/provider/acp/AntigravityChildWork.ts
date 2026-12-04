@@ -1376,18 +1376,19 @@ const isStopNotice = (message: ChildMessage) =>
   STOP_NOTICE_REASONS.some((reason) => message.content?.includes(reason));
 
 /**
- * Every sender that reported into the parent's inbox, and when agy last told the parent that it
- * stopped all of its subagents.
+ * The latest report of every sender in the parent's inbox, and when agy last told the parent that it
+ * stopped all of its subagents. An undated report counts as the latest.
  */
 async function readParentInbox(profileRoot: string, rootSessionId: string) {
-  const reported = new Set<string | undefined>();
+  const reported = new Map<string | undefined, number>();
   let stoppedAt: number | undefined;
   await forEachInboxMessage(profileRoot, rootSessionId, (message) => {
     // A child that ends its turn without send_message is reported by the runtime's
     // "has gone idle" notice, which names the child only in its metadata.
-    reported.add(
-      message.sender === "system" ? message.sourceMetadata?.conversationId : message.sender,
-    );
+    const childId =
+      message.sender === "system" ? message.sourceMetadata?.conversationId : message.sender;
+    const time = messageTime(message, Number.POSITIVE_INFINITY);
+    reported.set(childId, Math.max(reported.get(childId) ?? Number.NEGATIVE_INFINITY, time));
     const noticeAt = isStopNotice(message) ? messageTime(message, Number.NaN) : Number.NaN;
     if (!Number.isNaN(noticeAt)) stoppedAt = Math.max(stoppedAt ?? noticeAt, noticeAt);
   });
@@ -1395,6 +1396,22 @@ async function readParentInbox(profileRoot: string, rootSessionId: string) {
 }
 
 type ParentInbox = Awaited<ReturnType<typeof readParentInbox>>;
+
+/** A reported child is at work again once the parent writes to it (e.g. `send_message`) after its report. */
+function instructedSinceReport(
+  reported: ReadonlyMap<string | undefined, number>,
+  childId: string,
+  childInbox: ReadonlyArray<ChildMessage>,
+  rootSessionId: string,
+) {
+  const lastReport = reported.get(childId);
+  if (lastReport === undefined) return true;
+  return childInbox.some(
+    (message) =>
+      message.sender === rootSessionId &&
+      messageTime(message, Number.NEGATIVE_INFINITY) > lastReport,
+  );
+}
 
 const MAX_DESCENDANT_DEPTH = 4;
 
@@ -1419,7 +1436,8 @@ async function hasDescendantAtWork(
     const childInbox = await readInbox(profileRoot, childId).catch(() => undefined);
     if (childInbox === undefined) continue;
     const working =
-      !parent.reported.has(childId) || (await hasDescendantAtWork(profileRoot, childId, depth + 1));
+      instructedSinceReport(parent.reported, childId, childInbox, parentId) ||
+      (await hasDescendantAtWork(profileRoot, childId, depth + 1));
     if (working && !(await stoppedByNotice(profileRoot, childId, childInbox, parent.stoppedAt))) {
       return true;
     }
@@ -1885,6 +1903,7 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
         ) {
           continue;
         }
+        let childMessages: ReadonlyArray<ChildMessage> | undefined;
         // `manage_subagents` kill only marks the record; a killed child never reports.
         const subagent = await readDetachedSubagent(profileRoot, input.rootSessionId, childId);
         if (subagent?.state === "SUBAGENT_STATE_KILLED") continue;
@@ -1894,20 +1913,28 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
         if (swarmMember === undefined) {
           const parentInbox = await getParent();
           if (parentInbox === null) continue;
-          if (
-            parentInbox.reported.has(childId) &&
-            !(await hasDescendantAtWork(profileRoot, childId).catch(() => false))
-          ) {
-            continue;
+          if (parentInbox.reported.has(childId) || parentInbox.stoppedAt !== undefined) {
+            childMessages = await readInbox(profileRoot, childId).catch(() => undefined);
           }
-          if (parentInbox.stoppedAt !== undefined) {
-            const inbox = await readInbox(profileRoot, childId).catch(() => undefined);
+          if (parentInbox.reported.has(childId)) {
+            if (childMessages === undefined) continue;
             if (
-              inbox !== undefined &&
-              (await stoppedByNotice(profileRoot, childId, inbox, parentInbox.stoppedAt))
+              !instructedSinceReport(
+                parentInbox.reported,
+                childId,
+                childMessages,
+                input.rootSessionId,
+              ) &&
+              !(await hasDescendantAtWork(profileRoot, childId).catch(() => false))
             ) {
               continue;
             }
+          }
+          if (
+            childMessages !== undefined &&
+            (await stoppedByNotice(profileRoot, childId, childMessages, parentInbox.stoppedAt))
+          ) {
+            continue;
           }
         }
         let matchedDirectly = false;
@@ -1921,11 +1948,12 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
           matchedDirectly = true;
         }
         if (swarmMember !== undefined && matchedDirectly) continue;
-        let childMessages: ReadonlyArray<ChildMessage>;
-        try {
-          childMessages = await readInbox(profileRoot, childId);
-        } catch {
-          continue;
+        if (childMessages === undefined) {
+          try {
+            childMessages = await readInbox(profileRoot, childId);
+          } catch {
+            continue;
+          }
         }
         for (const message of childMessages) {
           const launch = detachedLaunchCall(message, input.rootSessionId);
@@ -1942,3 +1970,70 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
     }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
   },
 );
+
+/**
+ * `invoke_subagent` children of the session still at work, keyed by their launching tool call id.
+ * Children outlive T3's process and the run that launched them; agy resumes them after a restart
+ * and wakes them on `send_message`, so a later run adopts them from these records.
+ */
+export const readAntigravityDetachedChildrenAtWork = Effect.fn(
+  "readAntigravityDetachedChildrenAtWork",
+)(function* (input: { readonly profileDirectory: string; readonly rootSessionId: string }) {
+  if (!NATIVE_ID.test(input.rootSessionId)) return [];
+  const read = async () => {
+    const children: Array<{
+      readonly nativeTaskId: string;
+      readonly childSessionId: string;
+      readonly title: string;
+      readonly prompt: string;
+    }> = [];
+    const profileRoot = await antigravityProfileRoot(input.profileDirectory);
+    if (profileRoot === undefined) return children;
+    const childIds = await listDetachedChildIds(profileRoot, input.rootSessionId);
+    if (childIds === undefined || childIds.length === 0) return children;
+    const swarmMembers = await readDiskSwarmMembersByConversationId(
+      profileRoot,
+      input.rootSessionId,
+    );
+    const parent = await readParentInbox(profileRoot, input.rootSessionId);
+    for (const childId of childIds) {
+      // The roster decides for swarm workers; board posts are not completion notices.
+      if (swarmMembers.has(childId)) continue;
+      const record = await readDetachedSubagent(profileRoot, input.rootSessionId, childId);
+      if (record === undefined || record.state === "SUBAGENT_STATE_KILLED") continue;
+      const childInbox = await readInbox(profileRoot, childId).catch(() => undefined);
+      if (childInbox === undefined) continue;
+      if (
+        !instructedSinceReport(parent.reported, childId, childInbox, input.rootSessionId) &&
+        !(await hasDescendantAtWork(profileRoot, childId).catch(() => false))
+      )
+        continue;
+      if (await stoppedByNotice(profileRoot, childId, childInbox, parent.stoppedAt)) continue;
+      const launchMessage = childInbox.find(
+        (message) => detachedLaunchCall(message, input.rootSessionId)?.name === "invoke_subagent",
+      );
+      const call = launchMessage?.sourceMetadata?.tool?.toolCall;
+      if (launchMessage === undefined || call === undefined) continue;
+      const args =
+        call.argumentsJson === undefined
+          ? undefined
+          : Option.getOrUndefined(decodeArgument(call.argumentsJson));
+      const launches = antigravitySubagentLaunches(args) ?? [
+        {
+          role: record.subagentDescriptor?.role ?? ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
+          prompt: launchMessage.content ?? "",
+        },
+      ];
+      children.push({
+        nativeTaskId: call.id,
+        childSessionId: childId,
+        ...describeAntigravitySubagentLaunches(launches),
+      });
+    }
+    return children;
+  };
+  return yield* Effect.tryPromise({
+    try: read,
+    catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+  }).pipe(Effect.orElseSucceed(() => []));
+});
