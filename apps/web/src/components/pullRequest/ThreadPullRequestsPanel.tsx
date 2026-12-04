@@ -35,6 +35,7 @@ import { usePullRequestIntentPrefetch } from "./usePullRequestIntentPrefetch";
 import { cn } from "~/lib/utils";
 import { useShortcutModifierState } from "~/shortcutModifierState";
 import { useProjects, useServerConfigs, useQuietThreadShell } from "~/state/entities";
+import { useSharedPullRequestSummary } from "~/state/pullRequests";
 import { PullRequestChangeBreakdownStat } from "./PullRequestChangeBreakdownStat";
 import { PullRequestsUnavailableState } from "./PullRequestsUnavailableState";
 import { threadEnvironment } from "~/state/threads";
@@ -60,7 +61,7 @@ import {
   pullRequestChecksStatePresentation,
 } from "./pullRequestPresentation";
 import { PullRequestGlyph } from "./pullRequestIcons";
-import { pullRequestQuickActions } from "./pullRequestList.logic";
+import { linkedPullRequestRowDetails, pullRequestQuickActions } from "./pullRequestList.logic";
 import { PullRequestSpeedActions, PullRequestSpeedModeContext } from "./PullRequestSpeedActions";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
@@ -123,21 +124,27 @@ function LinkRowImpl({
     : undefined;
   const { link, depth, stack } = line;
   const snapshot = link.snapshot;
-  const open = snapshot === null || snapshot.state === "open";
+  const reference =
+    projectId === null
+      ? null
+      : { projectId, host: link.host, repository: link.repository, number: link.number };
+  const summary = useSharedPullRequestSummary(threadRef.environmentId, reference);
+  const status = summary ?? snapshot;
+  const isDraft = status?.isDraft ?? snapshot?.isDraft ?? false;
+  const open = status === null || status.state === "open";
+  const { checksState, reviewDecision, additions, deletions, author, updatedAt } =
+    linkedPullRequestRowDetails(summary, snapshot);
   const watching = link.watch !== undefined;
   const linkHost =
     sourceControlClients.findByChangeRequestUrl(link.url) ?? UNKNOWN_SOURCE_CONTROL_CLIENT;
   const linkHostActions = linkHost.changeRequestActions;
   const actionEntry =
-    projectId !== null && snapshot !== null && snapshot.state !== "merged"
+    reference !== null && status !== null && status.state !== "merged"
       ? {
+          ...reference,
           environmentId: threadRef.environmentId,
-          projectId,
-          host: link.host,
-          repository: link.repository,
-          number: link.number,
-          state: snapshot.state,
-          isDraft: snapshot.isDraft,
+          state: status.state,
+          isDraft,
           ...(link.stack === null ? {} : { stack: link.stack }),
         }
       : null;
@@ -163,17 +170,17 @@ function LinkRowImpl({
       style={{ paddingLeft: `${0.5 + Math.min(depth, 3) * 1.25}rem` }}
     >
       {depth > 0 ? <span aria-hidden className="-ml-2 h-6 w-px shrink-0 bg-border/70" /> : null}
-      {snapshot === null ? (
+      {status === null ? (
         <PullRequestGlyph.pullRequest
           aria-label={gt("Waiting for host state")}
           className="size-4 shrink-0 text-muted-foreground"
         />
       ) : (
         <PullRequestRowGlyph
-          state={snapshot.state}
-          isDraft={snapshot.isDraft}
-          mergeability={snapshot.mergeability}
-          baseBranch={snapshot.baseBranch}
+          state={status.state}
+          isDraft={isDraft}
+          mergeability={status.mergeability ?? snapshot?.mergeability}
+          baseBranch={status.baseBranch}
         />
       )}
       <a
@@ -181,19 +188,19 @@ function LinkRowImpl({
         onClick={(event) => openPrLink(event, link.url, threadRef)}
         // Outside drops use the URL; the composer uses this context-chip payload.
         onDragStart={
-          snapshot === null
+          status === null
             ? undefined
             : (event) =>
                 event.dataTransfer.setData(
                   COMPOSER_PULL_REQUEST_DRAG_TYPE,
                   encodePullRequestDragPayload({
                     number: link.number,
-                    title: snapshot.title,
+                    title: status.title,
                     url: link.url,
-                    headBranch: snapshot.headBranch,
-                    baseBranch: snapshot.baseBranch,
-                    state: snapshot.state,
-                    isDraft: snapshot.isDraft,
+                    headBranch: status.headBranch,
+                    baseBranch: status.baseBranch,
+                    state: status.state,
+                    isDraft,
                   }),
                 )
         }
@@ -210,7 +217,7 @@ function LinkRowImpl({
               </TooltipPopup>
             </Tooltip>
           }
-          title={snapshot?.title ?? link.repository}
+          title={status?.title ?? link.repository}
           signals={
             open ? (
               <>
@@ -227,31 +234,26 @@ function LinkRowImpl({
                     </TooltipPopup>
                   </Tooltip>
                 ) : null}
-                {snapshot?.checksState ? <ChecksGlyph state={snapshot.checksState} /> : null}
-                {snapshot?.reviewDecision ? (
-                  <PullRequestReviewDecisionGlyph decision={snapshot.reviewDecision} />
+                {checksState ? <ChecksGlyph state={checksState} /> : null}
+                {reviewDecision ? (
+                  <PullRequestReviewDecisionGlyph decision={reviewDecision} />
                 ) : null}
               </>
             ) : null
           }
           status={
-            projectId === null ? (
+            reference === null ? (
               <PullRequestDiffStat
-                additions={snapshot?.additions ?? 0}
-                deletions={snapshot?.deletions ?? 0}
+                additions={additions}
+                deletions={deletions}
                 className="font-mono"
               />
             ) : (
               <PullRequestChangeBreakdownStat
                 environmentId={threadRef.environmentId}
-                reference={{
-                  projectId,
-                  host: link.host,
-                  repository: link.repository,
-                  number: link.number,
-                }}
-                additions={snapshot?.additions ?? 0}
-                deletions={snapshot?.deletions ?? 0}
+                reference={reference}
+                additions={additions}
+                deletions={deletions}
                 className="font-mono"
               />
             )
@@ -284,14 +286,14 @@ function LinkRowImpl({
                   </TooltipPopup>
                 </Tooltip>
               ) : null}
-              {snapshot?.author ? (
+              {author ? (
                 <PullRequestRowAuthor
-                  actor={snapshot.author}
+                  actor={author}
                   className="shrink-0"
                   labelClassName="max-w-28"
                 />
               ) : null}
-              {snapshot !== null ? (
+              {status !== null ? (
                 <>
                   <Tooltip>
                     <TooltipTrigger render={<span className="flex min-w-0 max-w-32 font-mono" />}>
@@ -308,7 +310,7 @@ function LinkRowImpl({
               )}
             </>
           }
-          updatedAt={snapshot?.updatedAt}
+          updatedAt={updatedAt}
         />
       </a>
       {actionEntry !== null ? (
