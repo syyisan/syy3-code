@@ -13,7 +13,7 @@ import * as SchemaAST from "effect/SchemaAST";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Activity, DurableClock, DurableDeferred, Workflow, WorkflowEngine } from "effect/workflow";
 
-import { checkOptions, durationOf } from "./options.ts";
+import { checkOptions, durationOf, unreadableDuration } from "./options.ts";
 import {
   EngineLink,
   forStep,
@@ -354,6 +354,10 @@ export const sleep = Effect.fn("workflow.sleep")(function* (
   duration: Duration.Input,
 ): Effect.fn.Return<void, never, InRun> {
   const length = durationOf(`sleep("${name}")`, duration);
+  if (!Duration.isFinite(length)) {
+    // As text: JSON would spell an infinite number as null.
+    throw unreadableDuration(`sleep("${name}")`, String(duration));
+  }
   const run = yield* claim(name);
   // Listed like any step, with when it wakes, so a run that sleeps for days says so.
   yield* Activity.make({
