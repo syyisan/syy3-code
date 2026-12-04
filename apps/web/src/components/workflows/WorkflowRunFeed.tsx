@@ -43,6 +43,7 @@ import { useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
 import { visibleClock } from "../../lib/visibleClock";
 import { useQuietThreadShellSelector, useThreadModelSelection } from "../../state/entities";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { type MessageResolver } from "../../i18n/messages";
 import { useEnvironmentQuery } from "../../state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
@@ -967,6 +968,8 @@ function WorkflowTimeline({
 }) {
   const gt = useGT();
   const m = useMessages();
+  // Undefined follows the host, like `Intl`.
+  const locale = useFormattingLocale() ?? navigator.language;
   const completed = node.run.status === "completed";
   const ask = (asked: WorkflowQuestion) => (
     <div className="ms-8 mt-1 mb-2">
@@ -1020,7 +1023,7 @@ function WorkflowTimeline({
                     count: names.length - 2,
                   })
             }
-            duration={workflowStepTime(Math.max(0, row.endMs - row.startMs), m)}
+            duration={workflowStepTime(Math.max(0, row.endMs - row.startMs), m, locale)}
             selected={focus === key}
             current={current === key}
             onPick={() => onPick(key)}
@@ -1077,7 +1080,11 @@ function WorkflowTimeline({
                 </span>
               ) : null}
               <span className="min-w-12 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
-                {workflowStepTime(running > 0 ? wholeSeconds(endMs - startMs) : endMs - startMs, m)}
+                {workflowStepTime(
+                  running > 0 ? wholeSeconds(endMs - startMs) : endMs - startMs,
+                  m,
+                  locale,
+                )}
               </span>
               <span aria-hidden className="hidden w-3 shrink-0 @2xl/feed:block" />
             </div>
@@ -1240,6 +1247,8 @@ function WorkflowBeatRow({
 }) {
   const gt = useGT();
   const m = useMessages();
+  // Undefined follows the host, like `Intl`.
+  const locale = useFormattingLocale() ?? navigator.language;
   const threadEnvironmentId =
     beat.thread?.environmentId == null
       ? environmentId
@@ -1362,7 +1371,7 @@ function WorkflowBeatRow({
       }
       aside={aside}
       {...(failed ? { asideTone: "failed" as const } : {})}
-      duration={workflowStepTime(elapsedOf(beat), m)}
+      duration={workflowStepTime(elapsedOf(beat), m, locale)}
       selected={selected}
       current={current}
       onPick={onPick}
