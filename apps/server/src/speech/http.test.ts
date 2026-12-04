@@ -86,6 +86,7 @@ effectIt.live("transcribes chunked audio longer than five minutes", () =>
         Layer.succeed(SpeechService.SpeechService, {
           status: Effect.succeed({ supported: false as const, reason: "test" }),
           prepareModel: Effect.void,
+          unloadModel: () => Effect.die("Settings write scope is required"),
           models: () => Effect.succeed({ models: [] }),
           downloadModel: () => Effect.succeed({ models: [], cancelled: false }),
           linkModels: () => Effect.succeed({ models: [] }),
@@ -114,6 +115,10 @@ effectIt.live("transcribes chunked audio longer than five minutes", () =>
         }),
       );
       expect(select.status).toBe(403);
+      const unload = yield* Effect.promise(() =>
+        fetch(new URL("models/unload", url), { method: "POST" }),
+      );
+      expect(unload.status).toBe(403);
       const changeKey = yield* Effect.promise(() =>
         fetch(new URL("cloud/xai/key", url), {
           method: "POST",
@@ -338,6 +343,7 @@ effectIt.effect.each([
       const service = Layer.succeed(SpeechService.SpeechService, {
         status: Effect.succeed({ supported: false as const, reason: "test" }),
         prepareModel: Effect.void,
+        unloadModel: () => Effect.fail(error),
         models: () => Effect.succeed({ models: [] }),
         downloadModel: () => Effect.fail(error),
         linkModels: () => Effect.fail(error),
@@ -386,6 +392,40 @@ effectIt.effect.each([
         reason,
       });
     }),
+);
+
+effectIt.effect("unloads the model for a settings writer, and says when the engine is busy", () =>
+  Effect.gen(function* () {
+    const unloadModel = vi.fn((): Effect.Effect<void, SpeechService.SpeechError> => Effect.void);
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      HttpApiBuilder.layer(HttpApi.make("environment").add(EnvironmentVoiceHttpApi)).pipe(
+        Layer.provide(speechHttpApiLayer),
+        Layer.provide(principal(AuthOrchestrationOperateScope, AuthSettingsWriteScope)),
+        Layer.provide(Layer.mock(SpeechService.SpeechService)({ unloadModel })),
+        Layer.provide(HttpServer.layerServices),
+        Layer.provide(dependencies),
+        Layer.provide(NodeServices.layer),
+      ),
+      { disableLogger: true },
+    );
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const context = yield* Layer.build(Layer.mergeAll(dependencies, NodeServices.layer));
+    const unload = () =>
+      Effect.promise(() =>
+        handler(
+          new Request("http://localhost/api/voice/models/unload", { method: "POST" }),
+          context,
+        ),
+      );
+    expect((yield* unload()).ok).toBe(true);
+    expect(unloadModel).toHaveBeenCalledOnce();
+    unloadModel.mockReturnValueOnce(
+      Effect.fail(new SpeechService.SpeechBusyError({ operation: "model unload" })),
+    );
+    const busy = yield* unload();
+    expect(busy.status).toBe(400);
+    expect(yield* Effect.promise(() => busy.json())).toMatchObject({ reason: "speech_busy" });
+  }),
 );
 
 effectIt.effect("tells the client why transcript cleanup failed", () =>

@@ -30,6 +30,7 @@ export {
   speechModelDownloadErrorDetail,
   prewarmEnvironmentSpeech,
   transcribeEnvironmentPcm,
+  unloadEnvironmentSpeechModel,
   updateEnvironmentSpeechAcceleration,
   updateEnvironmentSpeechModelUnloadTimeout,
 } from "./environment.ts";

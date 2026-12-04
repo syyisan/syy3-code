@@ -795,7 +795,77 @@ it.effect("unloads after the chosen idle period and reloads on the next recordin
     expect(native.dispose).not.toHaveBeenCalled();
     yield* TestClock.adjust(1);
     expect(native.dispose).toHaveBeenCalledOnce();
+    expect(yield* speech.status).toMatchObject({ modelLoadState: "unloaded" });
     yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
+    expect(loadNative).toHaveBeenCalledTimes(2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "manually unloads the worker and keeps the selected model installed for the next run",
+  () =>
+    Effect.gen(function* () {
+      const speech = yield* SpeechService.SpeechService;
+      yield* speech.updateModelUnloadTimeout("never");
+      yield* speech.selectModel("fallback-model");
+      yield* speech.prepareModel;
+      expect(yield* speech.status).toMatchObject({ modelLoadState: "loaded" });
+
+      yield* speech.unloadModel();
+      yield* speech.unloadModel();
+      expect(native.dispose).toHaveBeenCalledOnce();
+      expect(yield* speech.status).toMatchObject({
+        state: "ready",
+        modelId: "fallback-model",
+        modelLoadState: "unloaded",
+        modelUnloadTimeout: "never",
+      });
+      expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("hello");
+      expect(loadNative).toHaveBeenCalledTimes(2);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("refuses a manual unload while a recording is transcribed", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const started = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<{ text: string }>();
+    native.transcribe.mockImplementationOnce(() => {
+      started.resolve();
+      return result.promise;
+    });
+    const request = yield* speech
+      .transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)
+      .pipe(Effect.forkChild);
+    yield* Effect.promise(() => started.promise);
+    expect(yield* speech.status).toMatchObject({ modelLoadState: "busy" });
+    expect(yield* Effect.flip(speech.unloadModel())).toMatchObject({ _tag: "SpeechBusyError" });
+    result.resolve({ text: "kept" });
+    expect(yield* Fiber.join(request)).toBe("kept");
+    expect(native.dispose).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a manual unload cancels a preparation in flight, which cannot load it back", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const started = Promise.withResolvers<AbortSignal>();
+    const late = Promise.withResolvers<typeof native>();
+    const disposed = Promise.withResolvers<void>();
+    loadNative.mockImplementationOnce((_path, signal) => {
+      started.resolve(signal);
+      return late.promise;
+    });
+    const request = yield* speech.prepareModel.pipe(Effect.forkChild);
+    const signal = yield* Effect.promise(() => started.promise);
+    expect(yield* speech.status).toMatchObject({ modelLoadState: "busy" });
+    yield* speech.unloadModel();
+    expect(signal.aborted).toBe(true);
+    late.resolve({ ...native, dispose: vi.fn(async () => disposed.resolve()) });
+    yield* Effect.promise(() => disposed.promise);
+    yield* Fiber.join(request);
+    expect(yield* speech.status).toMatchObject({ state: "ready", modelLoadState: "unloaded" });
+    expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("hello");
     expect(loadNative).toHaveBeenCalledTimes(2);
   }).pipe(Effect.provide(layer)),
 );
@@ -884,6 +954,9 @@ it.effect("holds model ownership until the stream scope closes and preserves sil
       const stream = yield* speech.startStream(DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
       const busy = yield* Effect.result(speech.selectModel("fallback-model"));
       expect(Result.isFailure(busy) && busy.failure).toMatchObject({ _tag: "SpeechBusyError" });
+      expect(yield* speech.status).toMatchObject({ modelLoadState: "busy" });
+      const unload = yield* Effect.result(speech.unloadModel());
+      expect(Result.isFailure(unload) && unload.failure).toMatchObject({ _tag: "SpeechBusyError" });
       yield* speech.updateAcceleration("cpu");
       const prewarm = yield* Effect.result(speech.prepareModel);
       expect(Result.isFailure(prewarm) && prewarm.failure).toMatchObject({

@@ -23,6 +23,7 @@ import {
   speechModelDownloadErrorDetail,
   transcribeCloudPcm,
   transcribeEnvironmentPcm,
+  unloadEnvironmentSpeechModel,
   updateEnvironmentSpeechAcceleration,
 } from "./environment.ts";
 
@@ -254,6 +255,28 @@ describe("prewarmEnvironmentSpeech", () => {
       yield* hover(prepared);
       expect(requests.filter((path) => path.endsWith("/prepare"))).toHaveLength(2);
     }).pipe(Effect.provide(http));
+  });
+
+  it.effect("unloads only the chosen environment, and loads it again on the next hover", () => {
+    const chosen = environment();
+    const other = environment();
+    return Effect.gen(function* () {
+      yield* hover(chosen.prepared).pipe(Effect.provide(chosen.http));
+      yield* hover(other.prepared).pipe(Effect.provide(other.http));
+      yield* Effect.exit(unloadEnvironmentSpeechModel(chosen.prepared)).pipe(
+        Effect.provide(chosen.http),
+      );
+      yield* hover(chosen.prepared).pipe(Effect.provide(chosen.http));
+      yield* hover(other.prepared).pipe(Effect.provide(other.http));
+      expect(chosen.requests).toEqual([
+        "/api/voice/status",
+        "/api/voice/models/prepare",
+        "/api/voice/models/unload",
+        "/api/voice/status",
+        "/api/voice/models/prepare",
+      ]);
+      expect(other.requests).toEqual(["/api/voice/status", "/api/voice/models/prepare"]);
+    });
   });
 
   it.effect("asks for nothing once dictation is off, even between the status and the load", () => {

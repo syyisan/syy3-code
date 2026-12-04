@@ -231,6 +231,94 @@ it.each([{ cpu: null, accelerated: 2.1 }, { cpu: 5, accelerated: null }, { accel
   },
 );
 
+it("unloads only the chosen environment's model, once its engine is idle", async () => {
+  const connect = (name: string): PreparedConnection => ({
+    environmentId: EnvironmentId.make(name),
+    label: name,
+    httpBaseUrl: `https://${name}.example.test`,
+    socketUrl: `wss://${name}.example.test/ws`,
+    httpAuthorization: { _tag: "Bearer", token: "test-token" },
+    target: new BearerConnectionTarget({
+      environmentId: EnvironmentId.make(name),
+      label: name,
+      connectionId: name,
+    }),
+  });
+  const desk = connect("voice-desk");
+  const rack = connect("voice-rack");
+  let prepared = desk;
+  const states: Record<string, "unloaded" | "loaded" | "busy"> = {
+    [new URL(desk.httpBaseUrl).origin]: "busy",
+    [new URL(rack.httpBaseUrl).origin]: "loaded",
+  };
+  const unloads: string[] = [];
+  const fetch = globalThis.fetch;
+  using _network = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input, window.location.href);
+    if (url.pathname === "/api/voice/models/unload") {
+      unloads.push(url.origin);
+      states[url.origin] = "unloaded";
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    if (url.pathname === "/api/voice/status")
+      return Promise.resolve(
+        Response.json({
+          supported: true,
+          state: "ready",
+          modelId: "tiny",
+          model: "Tiny",
+          size: 100,
+          supportsStreaming: false,
+          supportsTranslation: false,
+          acceleration: "cpu",
+          benchmarkTier: "cpu",
+          modelUnloadTimeout: "never",
+          modelLoadState: states[url.origin]!,
+          gpuDevices: [],
+        } satisfies EnvironmentSpeechStatus),
+      );
+    if (url.pathname === "/api/voice/models") return Promise.resolve(Response.json({ models: [] }));
+    return fetch(input, init);
+  });
+  let canManage = true;
+  using _scope = vi.mocked(useEnvironmentScope).mockImplementation(() => canManage);
+  await vi.mocked(useVoiceTranscriptionDestination).withImplementation(
+    () => ({
+      environmentId: prepared.environmentId,
+      label: prepared.label,
+      grantId: "test",
+      prepared,
+    }),
+    async () => {
+      const panel = () => (
+        <SettingsScopeProvider search={{}} onChange={() => {}}>
+          <VoiceSettingsPanel />
+        </SettingsScopeProvider>
+      );
+      await using screen = await render(panel());
+      await userEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
+      const unload = screen.getByRole("button", { name: "Unload now" });
+      await expect.element(screen.getByText("The speech engine is busy.")).toBeVisible();
+      await expect.element(unload).toBeDisabled();
+
+      prepared = rack;
+      await screen.rerender(panel());
+      await expect.element(unload).toBeEnabled();
+      await userEvent.click(unload);
+      await expect.element(screen.getByText("No speech model is loaded.")).toBeVisible();
+      await expect.element(unload).toBeDisabled();
+      expect(unloads).toEqual(["https://voice-rack.example.test"]);
+
+      // The next recording loads it again, which the open row picks up by itself.
+      states["https://voice-rack.example.test"] = "loaded";
+      await expect.element(unload).toBeEnabled();
+      canManage = false;
+      await screen.rerender(panel());
+      await expect.element(unload).toBeDisabled();
+    },
+  );
+});
+
 it("tests the selected model after download and preserves its transcript across filters", async () => {
   const target = new PrimaryConnectionTarget({
     environmentId: EnvironmentId.make("voice-filter"),

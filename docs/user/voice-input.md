@@ -93,7 +93,10 @@ focusing the microphone loads the model ahead, so dictation starts sooner; set t
 to **Immediately** to load it only for a recording. With hardware set to
 **Auto**, a recording that fails on the GPU is retried once on that same
 environment's CPU; a GPU you picked yourself reports the error instead. Nothing
-is ever retried on another environment. Models marked **Live preview** show
+is ever retried on another environment. **Unload now** beside **Model memory** frees the loaded
+model from the environment's memory while nothing is being transcribed. The model stays downloaded
+and selected, and loads again when you next dictate, or sooner if you point at or focus the
+microphone. Models marked **Live preview** show
 text while you speak. On web and desktop, turn off **Streaming transcription** there
 to transcribe with the same model after stopping instead. This may help when live
 transcription falls behind. The preference is saved on this device and only applies

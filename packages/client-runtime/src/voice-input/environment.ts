@@ -424,3 +424,16 @@ export function prewarmEnvironmentSpeech(
       if (!settled && isCurrent()) prewarms.delete(prepared);
     });
 }
+
+export const unloadEnvironmentSpeechModel = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.unloadModel(),
+    run: ({ client, headers }) => {
+      // A hover still waiting for status or credentials must not undo this unload.
+      prewarms.delete(prepared);
+      return client.unloadModel({ headers });
+    },
+  });

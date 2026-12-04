@@ -182,6 +182,7 @@ export class SpeechService extends Context.Service<
     /** Uses catalog model files already on this machine, from a file or folder path. */
     readonly linkModels: (source: string) => Effect.Effect<SpeechModels, SpeechError>;
     readonly prepareModel: Effect.Effect<void, SpeechError>;
+    readonly unloadModel: () => Effect.Effect<void, SpeechError>;
     readonly transcribe: (
       pcmBytes: Uint8Array,
       options: SpeechTranscriptionOptions,
@@ -547,6 +548,8 @@ const make = Effect.gen(function* () {
           ? "cpu"
           : "accelerated",
       modelUnloadTimeout: settings.speechModelUnloadTimeout,
+      modelLoadState:
+        activeOperation || downloading || loading ? "busy" : model ? "loaded" : "unloaded",
       gpuDevices,
     };
   });
@@ -1029,6 +1032,16 @@ const make = Effect.gen(function* () {
     status: freshStatus("status"),
     models: readModels,
     prepareModel,
+    unloadModel: Effect.fn("SpeechService.unloadModel")(() =>
+      exclusive(
+        "model unload",
+        requireSupported.pipe(
+          // Cancels a preparation in flight too, so it cannot load the model back afterwards.
+          Effect.andThen(attempt("model unload", unloadModel)),
+          Effect.uninterruptible,
+        ),
+      ),
+    ),
     transcribe,
     startStream: Effect.fn("SpeechService.startStream")(function* (
       options,
