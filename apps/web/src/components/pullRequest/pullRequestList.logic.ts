@@ -602,9 +602,13 @@ export const pullRequestDiffStatKey = (row: {
   readonly number: number;
 }) => `${row.environmentId} ${row.projectId} ${row.repository.toLowerCase()} ${row.number}`;
 
+export const pullRequestProjectRefKey = (environmentId: EnvironmentId, projectId: ProjectId) =>
+  JSON.stringify([environmentId, projectId]);
+
 export interface MergedPullRequestList {
   readonly viewers: PullRequestViewers;
   readonly providers: PullRequestListResult["providers"];
+  readonly refinedProjectKeys: ReadonlySet<string>;
   readonly entries: ReadonlyArray<EnvironmentPullRequestEntry>;
   readonly errors: ReadonlyArray<EnvironmentPullRequestError>;
   readonly truncated: boolean;
@@ -619,6 +623,7 @@ export function mergePullRequestLists(
   const viewers: Record<string, string> = {};
   const truncatedEnvironments = new Set<string>();
   const providers = new Map<string, PullRequestListResult["providers"][number]>();
+  const refinedProjectKeys = new Set<string>();
   const entries = new Map<string, EnvironmentPullRequestEntry>();
   const errors: EnvironmentPullRequestError[] = [];
   const nextCursors: Record<string, PullRequestListCursors> = {};
@@ -628,6 +633,8 @@ export function mergePullRequestLists(
       viewers[`${environmentId} ${host}`] = login;
     }
     for (const provider of answer.providers) {
+      for (const id of provider.projectIds ?? [])
+        refinedProjectKeys.add(pullRequestProjectRefKey(environmentId, id));
       const held = providers.get(provider.host);
       providers.set(
         provider.host,
@@ -661,6 +668,7 @@ export function mergePullRequestLists(
   return {
     viewers,
     providers: [...providers.values()],
+    refinedProjectKeys,
     entries: [...entries.values()].toSorted(comparePullRequestsByRecency),
     errors,
     truncated,
