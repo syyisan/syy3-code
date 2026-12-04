@@ -13,10 +13,12 @@ function toolCallPatch(
   let patch = item.diffStr;
   if (!patch) return patch;
   const change = item.changes?.[0];
-  // OpenCode records a multi-file patch with an `Index:` line before each file.
-  const openCodePatch = (item.changes?.length ?? 0) > 1 && patch.startsWith("Index: ");
+  // Multi-file `Index:` (OpenCode) and `diff --git` (Codex) patches are never raw file contents.
+  const multiFilePatch =
+    (item.changes?.length ?? 0) > 1 &&
+    (patch.startsWith("Index: ") || patch.startsWith("diff --git "));
   const rawFileOperation =
-    !openCodePatch && (change?.operation === "add" || change?.operation === "delete");
+    !multiFilePatch && (change?.operation === "add" || change?.operation === "delete");
   // OpenCode 1 omits lone add/delete changes; OpenCode 2 keeps one `added`/`deleted` entry.
   const added = item.operation === "create";
   const op = added ? "added" : item.operation === "delete" ? "deleted" : "";
@@ -148,9 +150,21 @@ export function toolCallDiff(
   const emptyContent = diff.text === "" ? "" : undefined;
   const before = recordedText(item.oldStr ?? (operation === "delete" ? emptyContent : undefined));
   const after = recordedText(item.newStr ?? (operation === "add" ? emptyContent : undefined));
+  // A cut inside a later file's header leaves a section without a hunk, which parses as a nameless file.
+  const lastHeader = Math.max(
+    diff.text?.lastIndexOf("\ndiff --git ") ?? -1,
+    diff.text?.lastIndexOf("\nIndex: ") ?? -1,
+  );
+  const diffText =
+    diff.truncated &&
+    (item.changes?.length ?? 0) > 1 &&
+    lastHeader >= 0 &&
+    !diff.text?.includes("\n@@", lastHeader)
+      ? diff.text?.slice(0, lastHeader + 1)
+      : diff.text;
   return {
     patch: relativeHeaderPaths(
-      toolCallPatch({ ...item, ...(diff.text === undefined ? {} : { diffStr: diff.text }) }),
+      toolCallPatch({ ...item, ...(diffText === undefined ? {} : { diffStr: diffText }) }),
       workspaceRoot,
     ),
     content: diff.text?.trim()
