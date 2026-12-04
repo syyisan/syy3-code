@@ -6493,6 +6493,9 @@ interface ClaudeLiveQueryContext {
   // The CLI may fall back from the requested mode on its first init frame.
   openedPermissionMode: PermissionMode;
   receivedInit: boolean;
+  // Resumed, or answered since: Claude may hold this conversation, so it must be resumed, never
+  // recreated. A fresh CLI writes its session only after init.
+  mayHaveSession: boolean;
   // Until this process ends a turn, an init can belong to its report of work that ended before it.
   endedTurn: boolean;
   // Such an init, until a frame shows that Claude started a turn.
@@ -11767,6 +11770,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly failure?: OrchestrationV2ProviderFailure;
           readonly threadDisposition?: "reusable" | "broken";
           readonly result?: SDKResultMessage;
+          readonly promptDropped?: boolean;
         }) {
           // A turn stopped by the retry budget settles as failed with the retry's error.
           const retryBudgetFailure = requested.context.retryBudgetFailure;
@@ -12000,6 +12004,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           const threadDisposition = input.threadDisposition ?? "reusable";
+          const promptDropped =
+            input.status !== "completed" && input.promptDropped === true
+              ? { promptDropped: true as const }
+              : {};
           const terminalEvent: ProviderAdapter.ProviderAdapterV2Event =
             input.status === "failed"
               ? {
@@ -12021,6 +12029,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         retryStartedAt: providerRetry.startedAt,
                       }),
                   threadDisposition,
+                  ...promptDropped,
                   ...(agentsContinue && runningChildThreadIds.size > 0
                     ? { childTurnsContinue: true as const }
                     : {}),
@@ -12034,6 +12043,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   status: input.status,
                   failure: null,
                   threadDisposition,
+                  ...promptDropped,
                 };
           yield* Effect.all(
             [
@@ -12046,6 +12056,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     status: input.status,
                     completedAt: input.completedAt,
                   }),
+                  ...promptDropped,
                   turnTokenUsage: normalizeClaudeTurnTokenUsage(
                     input.result,
                     input.context.subagentsByTaskId.size > 0 ||
@@ -12325,6 +12336,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context,
               status: interrupted ? "interrupted" : "failed",
               completedAt: yield* DateTime.now,
+              promptDropped: !closedQuery.mayHaveSession,
               ...(interrupted
                 ? {}
                 : {
@@ -15067,12 +15079,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
               return;
             }
+            const preInitFailure =
+              status === "failed" && message.num_turns === 0 && !liveQuery.mayHaveSession;
+            if (preInitFailure) {
+              // The next turn starts a new process even if this one is slow to exit.
+              liveQuery.stopping = true;
+              yield* Ref.update(queryContext, (current) =>
+                current?.query === liveQuery.query ? null : current,
+              );
+              yield* liveQuery.query.close.pipe(Effect.ignore);
+            }
             yield* finalizeActiveTurn({
               context,
               status,
               completedAt,
               result: message,
               ...(terminalFailure === null ? {} : { failure: terminalFailure }),
+              promptDropped: preInitFailure,
             });
           }
         });
@@ -16589,15 +16612,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : Effect.void,
             ),
           );
-          // Mark only successful opens; retries must not resume sessions that failed to create.
-          yield* Ref.update(openedNativeThreads, (current) => {
-            if (current.has(nativeThreadId)) {
-              return current;
-            }
-            const updated = new Set(current);
-            updated.add(nativeThreadId);
-            return updated;
-          });
           // A new session's spawn applied this turn's title. A resume keeps the session's stored
           // title, so the last applied one stays authoritative until a turn compares again.
           if (!shouldResume) {
@@ -16631,6 +16645,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             requestedPermissionMode: queryOptions.permissionMode,
             openedPermissionMode: queryOptions.permissionMode,
             receivedInit: false,
+            mayHaveSession: shouldResume,
             endedTurn: false,
             unprovenInit: undefined,
             canRetryMcp,
@@ -16670,6 +16685,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return context;
           });
+          // A new session is marked once Claude answers; a retry must not resume one it never created.
+          if (shouldResume) yield* markOpenedNativeThread(nativeThreadId);
           const newestTaskRuns = new Map<string, string>();
           yield* querySession.messages.pipe(
             Stream.runForEach((message) =>
@@ -16701,6 +16718,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     message.session_id !== context.nativeThreadId
                   ) {
                     yield* adoptNativeSessionId(context, message.session_id);
+                  }
+                  if (
+                    !context.mayHaveSession &&
+                    isClaudeRootTurnFrame(message) &&
+                    !isClaudeLocalCommandEcho(message)
+                  ) {
+                    // Also while stopping: the session it leaves behind still has to be resumed.
+                    context.mayHaveSession = true;
+                    yield* markOpenedNativeThread(context.nativeThreadId);
                   }
                   if (
                     !context.stopping &&
