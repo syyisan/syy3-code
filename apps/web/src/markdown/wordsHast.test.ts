@@ -497,6 +497,12 @@ describe("wordsHast", () => {
     );
   });
 
+  it("keeps an uppercase mailto link", () => {
+    expect(wordsHtml("[mail](MAILTO:Hello@Example.com)")).toContain(
+      '<a href="mailto:Hello@Example.com">mail</a>',
+    );
+  });
+
   it("gives elements the source positions components read", () => {
     // A wide item's text is parsed again on its own, so its link has no place in the message.
     const markdown =
