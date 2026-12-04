@@ -95,7 +95,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { type AnyRouter, useRouter } from "@tanstack/react-router";
+import { type AnyRouter, type HistoryState, useRouter } from "@tanstack/react-router";
 
 import {
   isAtomCommandInterrupted,
@@ -288,6 +288,7 @@ import {
   useSetThreadGroups,
 } from "./ThreadGroupDialog";
 import { SidebarThreadGroup, useSidebarOutlines } from "./sidebar/SidebarThreadGroup";
+import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipProvider } from "./ui/tooltip";
@@ -319,6 +320,14 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    sidebarFileDropId?: string;
+  }
+}
+
+let nextFileDropNavigationId = 0;
 
 function sameSidebarProviderEntries(
   left: ReadonlyMap<string, SidebarProviderEntry>,
@@ -1657,7 +1666,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return mapping;
   })();
 
-  const navigateToThread = (threadRef: ScopedThreadRef) => {
+  const navigateToThread = (threadRef: ScopedThreadRef, state?: HistoryState) => {
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
       clearSelection();
     }
@@ -1668,33 +1677,57 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return router.navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(threadRef),
+      ...(state ? { state } : {}),
     });
   };
 
-  const navigateToDraft = (draftId: DraftId) => {
+  const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
     clearSelection();
     if (isMobile) {
       setOpenMobile(false);
     }
-    return router.navigate({ to: "/draft/$draftId", params: { draftId } });
+    return router.navigate({
+      to: "/draft/$draftId",
+      params: { draftId },
+      ...(state ? { state } : {}),
+    });
   };
 
   const handleFileDrop = async (target: ScopedThreadRef | DraftId, files: File[]) => {
-    const dropId = queuePendingFileDrop({ target, files });
     const location =
       typeof target === "string"
         ? ({ to: "/draft/$draftId", params: { draftId: target } } as const)
         : ({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(target) } as const);
-    const hasLanded = () =>
-      router.buildLocation(location).pathname === router.state.location.pathname;
-    if (hasLanded()) return;
-
-    try {
-      await (typeof target === "string" ? navigateToDraft(target) : navigateToThread(target));
-      if (!hasLanded()) clearPendingFileDrop(dropId);
-    } catch {
-      clearPendingFileDrop(dropId);
+    const landedBefore = router.buildLocation(location).pathname === router.state.location.pathname;
+    if (landedBefore) {
+      queuePendingFileDrop({ target, files });
+      return;
     }
+
+    // Hand files to the composer only once this drop's own history entry commits. Wait on that
+    // entry, not navigate: TanStack leaves navigate pending when a blocker declines the push,
+    // and settles it early when a later navigation starts.
+    const navigationId = `sidebar-file-drop-${(nextFileDropNavigationId += 1)}`;
+    const settled = Promise.withResolvers<void>();
+    let queuedId: string | null = null;
+    const unsubscribeCommit = router.history.subscribe(({ location }) => {
+      if (location.state.sidebarFileDropId !== navigationId) return;
+      if (queuedId === null) queuedId = queuePendingFileDrop({ target, files });
+      settled.resolve();
+    });
+    const unsubscribeBlocked = onNavigationBlocked(router.history, (state) => {
+      if (state.sidebarFileDropId === navigationId) settled.resolve();
+    });
+    const state = { sidebarFileDropId: navigationId };
+    const navigation =
+      typeof target === "string" ? navigateToDraft(target, state) : navigateToThread(target, state);
+    navigation.catch(() => {
+      if (queuedId !== null) clearPendingFileDrop(queuedId);
+      settled.resolve();
+    });
+    await settled.promise;
+    unsubscribeCommit();
+    unsubscribeBlocked();
   };
 
   const clearThreadSearch = () => {
