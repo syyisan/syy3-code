@@ -739,7 +739,10 @@ function UsageOverview({
                   <PopoverPopup side="top" tooltipStyle>
                     <T>
                       API estimate excludes{" "}
-                      <Var>{formatPercent(merged.costQuality.unpricedShare)}</Var> unpriced records.
+                      <Var>
+                        {formatPercent(merged.costQuality.unpricedShare, undefined, locale)}
+                      </Var>{" "}
+                      unpriced records.
                     </T>
                   </PopoverPopup>
                 </Popover>
@@ -813,11 +816,11 @@ function UsageOverview({
                 >
                   {metric === "cost"
                     ? gt("{share} of cost · {tokens} tokens", {
-                        share: formatPercent(share),
+                        share: formatPercent(share, undefined, locale),
                         tokens: formatTokens(totals?.totalTokens ?? 0),
                       })
                     : gt("{share} of tokens · {cost}", {
-                        share: formatPercent(share),
+                        share: formatPercent(share, undefined, locale),
                         cost: formatUsd(totals?.costUsd ?? 0, locale),
                       })}
                 </p>
@@ -1033,7 +1036,7 @@ function UsageOverview({
                         )}
                       </td>
                       <td className={cn("hidden py-2.5 pl-6 sm:table-cell", rowFigures)}>
-                        {share === null ? "" : formatPercent(share)}
+                        {share === null ? "" : formatPercent(share, undefined, locale)}
                       </td>
                       <td className={cn("py-2.5 pr-2 pl-6", rowFigures)}>
                         {formatTokens(model.totalTokens)}
