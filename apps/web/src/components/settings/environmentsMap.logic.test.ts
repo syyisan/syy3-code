@@ -760,6 +760,13 @@ describe("selecting and finding machines", () => {
     expect(fleetNameMatches("Büro-Mac", "buro")).toBe(true);
     expect(fleetNameMatches("Büro-Mac", "kitchen")).toBe(false);
   });
+
+  it("finds accented names whether the query or the name uses decomposed accents", () => {
+    const graph = build([environment("Pr\u00e9prod"), environment("Pre\u0301view")]);
+    expect(fleetSearch(graph, "Pre\u0301prod")).toEqual([node("Pr\u00e9prod")]);
+    expect(fleetSearch(graph, "pr\u00e9view")).toEqual([node("Pre\u0301view")]);
+    expect(fleetNameMatches("Pr\u00e9prod", " pre\u0301 ")).toBe(true);
+  });
 });
 
 describe("fleetNeighborhood", () => {
