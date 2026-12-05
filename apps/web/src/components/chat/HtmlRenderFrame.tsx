@@ -1,6 +1,7 @@
 import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
+  HTML_RENDER_FULLSCREEN_PARAM,
   htmlRenderFileName,
   htmlRenderFrameHeight,
   type HtmlRenderReference,
@@ -35,6 +36,12 @@ function rememberContentHeight(attachmentId: string, height: number) {
   }
 }
 
+function fullscreenSrc(url: string) {
+  const src = new URL(url, window.location.href);
+  src.searchParams.set(HTML_RENDER_FULLSCREEN_PARAM, "");
+  return src.href;
+}
+
 /** The full-screen page. One that a dropped connection left unfinished loads again afterwards. */
 function ExpandedHtmlRender(
   props: Omit<ComponentProps<typeof HtmlRenderDialog>, "onComplete"> & {
@@ -47,7 +54,7 @@ function ExpandedHtmlRender(
   const [page, setPage] = useState({ src: props.src, reconnects });
   const [completeSrc, setCompleteSrc] = useState<string | null>(null);
   if (page.reconnects !== reconnects && page.src !== completeSrc && assetUrl._tag === "Success") {
-    setPage({ src: assetUrl.url, reconnects });
+    setPage({ src: fullscreenSrc(assetUrl.url), reconnects });
   }
   return (
     <HtmlRenderDialog {...dialog} src={page.src} onComplete={() => setCompleteSrc(page.src)} />
@@ -132,8 +139,9 @@ export function HtmlRenderFrame(props: {
                         loaded !== null && loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
                           ? src
                           : await refresh().catch(() => null);
-                      if (url !== null) setExpandedSrc(url);
-                      else
+                      if (url !== null) {
+                        setExpandedSrc(fullscreenSrc(url));
+                      } else
                         toastManager.add({
                           type: "error",
                           title: gt("Page unavailable"),
