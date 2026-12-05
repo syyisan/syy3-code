@@ -36,6 +36,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { APP_BASE_NAME } from "~/branding";
+import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
+import * as Duration from "effect/Duration";
+import { backgroundActivityOverrideSettings } from "./SettingsPanels.logic";
 
 const hook = vi.hoisted(() => ({
   settings: null as ServerSettings | null,
@@ -363,7 +366,7 @@ describe("scoped settings writes", () => {
       }));
     const outcome = async (
       plan: ReturnType<typeof planScopedSettingsPatch>,
-      persistServer: ReturnType<typeof upgradedLaptop>,
+      persistServer: Parameters<typeof persistScopedSettingsPatch>[1],
     ) => {
       const result = await persistScopedSettingsPatch(plan, persistServer, vi.fn());
       return {
@@ -432,6 +435,65 @@ describe("scoped settings writes", () => {
       );
       expect(result.failed).toHaveLength(1);
       expect(result.failed[0]!.message).not.toContain(`Update ${APP_BASE_NAME} on it`);
+    });
+
+    it("compares Advanced background activity edits by their effective values", async () => {
+      const custom: ServerSettings = {
+        ...DEFAULT_SERVER_SETTINGS,
+        backgroundActivity: {
+          schemaVersion: 1,
+          profile: "custom",
+          baseProfile: "balanced",
+          overrides: { pauseWhenHostLocked: false, pauseWhenOnBattery: true },
+        },
+      };
+      const edit = (
+        initial: ServerSettings,
+        overrides: Parameters<typeof backgroundActivityOverrideSettings>[2],
+      ) => {
+        const targets = [
+          environment("Laptop", { settings: initial }),
+          environment("Server", { settings: initial }),
+        ];
+        const patch = backgroundActivityOverrideSettings(
+          initial.backgroundActivity,
+          resolveServerBackgroundActivitySettings(initial),
+          overrides,
+        );
+        return (serverSaves: (patch: ServerSettingsPatch) => ServerSettings) =>
+          outcome(
+            planScopedSettingsPatch(resolveSettingsScope({}, [], targets), targets, patch),
+            vi.fn(async ({ environmentId, input }) => ({
+              _tag: "Success" as const,
+              value:
+                environmentId === laptop.environmentId
+                  ? applyServerSettingsPatch(initial, input.patch)
+                  : serverSaves(input.patch),
+            })),
+          );
+      };
+      const fetchEveryMinute = { automaticGitFetchInterval: Duration.seconds(60) };
+      const saved = { saved: [laptop.label, server.label], failed: [] };
+      const dropped = { saved: [laptop.label], failed: unsupported };
+
+      const fromDefaults = edit(DEFAULT_SERVER_SETTINGS, fetchEveryMinute);
+      expect(
+        await fromDefaults((patch) => applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, patch)),
+      ).toEqual(saved);
+      expect(await fromDefaults(() => DEFAULT_SERVER_SETTINGS)).toEqual(dropped);
+
+      const resetOne = edit(custom, { ...fetchEveryMinute, pauseWhenHostLocked: undefined });
+      expect(await resetOne((patch) => applyServerSettingsPatch(custom, patch))).toEqual(saved);
+      expect(
+        await resetOne(() =>
+          applyServerSettingsPatch(custom, {
+            backgroundActivity: {
+              ...custom.backgroundActivity,
+              overrides: { ...custom.backgroundActivity.overrides, ...fetchEveryMinute },
+            },
+          }),
+        ),
+      ).toEqual(dropped);
     });
   });
 
