@@ -582,21 +582,27 @@ function markdownLinkDestinationScanner(markdown: string) {
 }
 
 // Labels may nest balanced brackets (`[the [docs] guide](...)`), and the composer escapes them
-// (`[\[id\].tsx](...)`), so `\[` and `\]` never count. A blank line ends the paragraph and its labels.
+// (`[\[id\].tsx](...)`), so `\[` and `\]` never count. A blank line, heading or rule ends the
+// paragraph and its labels.
+const LINK_LABEL_TOKEN = new RegExp(
+  String.raw`[[\]\\]|\n[ \t\r]*\n|(?<![^\n])(?:[ \t]{0,3}>)*[ \t]{0,3}(?:#{1,6}(?=[ \t\r\n]|$)|(?:=+|-+|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})[ \t\r]*(?=\n|$))`,
+  "g",
+);
+
 function visitLinkTails(
   markdown: string,
   visit: (href: string, start: number, end: number) => void,
 ) {
   const scanDestination = markdownLinkDestinationScanner(markdown);
-  const bracket = /[[\]\\]|\n[ \t\r]*\n/g;
+  const bracket = new RegExp(LINK_LABEL_TOKEN);
   let openBrackets = 0;
   for (let match = bracket.exec(markdown); match; match = bracket.exec(markdown)) {
     if (match[0] === "\\") {
       bracket.lastIndex = match.index + 2;
-    } else if (match[0].startsWith("\n")) {
-      openBrackets = 0;
     } else if (match[0] === "[") {
       openBrackets += 1;
+    } else if (match[0] !== "]") {
+      openBrackets = 0;
     } else if (openBrackets > 0) {
       openBrackets -= 1;
       const destination = scanDestination(match.index + 1);
