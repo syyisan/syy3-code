@@ -4877,7 +4877,8 @@ export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): vo
       }
     }
     for (const threadKey of Object.keys(state.draftsByThreadKey)) {
-      if (parseScopedThreadKey(threadKey)?.environmentId === environmentId) {
+      const ref = queuedRunEditThreadRef(threadKey) ?? parseScopedThreadKey(threadKey);
+      if (ref?.environmentId === environmentId) {
         removedThreadKeys.add(threadKey);
       }
     }
