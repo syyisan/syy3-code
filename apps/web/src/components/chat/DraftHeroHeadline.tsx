@@ -180,7 +180,7 @@ export function DraftHeroHeadline({
       : null;
   };
   // Retargeting an empty draft would overwrite the project's draft and strand browser tabs.
-  const selectProject = (project: (typeof projects)[number], logicalProjectKey: string) => {
+  const selectProject = async (project: (typeof projects)[number], logicalProjectKey: string) => {
     if (!draftId) {
       return;
     }
@@ -191,7 +191,7 @@ export function DraftHeroHeadline({
       countPreparingComposerImages(draftId) === 0
     ) {
       const group = useComposerDraftStore.getState().getDraftSession(draftId)?.group;
-      void (group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef));
+      await (group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef));
       return;
     }
     setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId);
@@ -209,7 +209,10 @@ export function DraftHeroHeadline({
       return false;
     }
     pendingScratchRef.current = null;
-    selectProject(project, deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings));
+    await selectProject(
+      project,
+      deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings),
+    );
     return true;
   };
 
@@ -240,7 +243,7 @@ export function DraftHeroHeadline({
         if (!entry || item.value === activeProjectKey) {
           return;
         }
-        selectProject(entry.targetProject, entry.group.projectKey);
+        void selectProject(entry.targetProject, entry.group.projectKey);
       }}
     >
       <Tooltip>
