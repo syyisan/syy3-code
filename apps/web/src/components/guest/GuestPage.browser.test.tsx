@@ -23,7 +23,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { GuestPage } from "./GuestPage";
 
@@ -694,5 +694,36 @@ describe("GuestPage", () => {
     await userEvent.click(loadButton);
     await expect.element(screen.getByText("Deep earlier prompt")).toBeInTheDocument();
     expect(cursors).toEqual([...expectedFirst, "cursor-2", "cursor-1"]);
+  });
+
+  it("keeps the same text retyped while the send is pending", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    const post = Promise.withResolvers<Response>();
+    using fetchSpy = vi
+      .spyOn(window, "fetch")
+      .mockImplementation((url) =>
+        url === `/api/guest/messages?share=${SHARE_ID}`
+          ? post.promise
+          : Promise.resolve(new Response(null, { status: 204 })),
+      );
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(fakeEventSource(opening([run("run-1", 1, "completed")], items)) as never);
+    await using screen = await render(<GuestPage />);
+
+    const composer = screen.getByRole("textbox");
+    await userEvent.fill(composer, "Same text");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await vi.waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        `/api/guest/messages?share=${SHARE_ID}`,
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    await userEvent.clear(composer);
+    await userEvent.fill(composer, "Same text");
+
+    await act(() => post.resolve(new Response(null, { status: 204 })));
+    await expect.element(composer).toHaveValue("Same text");
   });
 });
