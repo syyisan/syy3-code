@@ -99,6 +99,19 @@ describe("getProviderSlashCommandsForSlashMenu", () => {
     expect(dedupeSlashMenuItems([skillItem, commandItem])).toEqual([commandItem]);
     expect(dedupeSlashMenuItems([skillItem])).toEqual([skillItem]);
   });
+
+  // Claude Code reports each user-invocable skill both as a skill and as a native command.
+  const skills = [
+    { name: "pstack:bro", path: "/plugins/pstack/skills/bro/SKILL.md", enabled: true },
+  ];
+  const slashCommands = [{ name: "pstack:bro", description: "(pstack) bro" }, { name: "compact" }];
+
+  it("hides a skill's same-named command when skills are hidden from the slash menu", () => {
+    expect(getProviderSkillsForSlashMenu(skills, false)).toEqual([]);
+    expect(
+      getProviderSlashCommandsForSlashMenu(slashCommands, skills).map((command) => command.name),
+    ).toEqual(["compact"]);
+  });
 });
 
 describe("workspace provider snapshots", () => {
