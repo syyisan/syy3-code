@@ -1082,17 +1082,15 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.orDie);
     }),
     mailNext: Effect.fn("WorkflowStore.mailNext")(function* (addresses, passed = new Set()) {
-      for (const address of addresses) {
-        const rows = yield* sql<{ signal_id: string; value_json: string }>`
-          SELECT signal_id, value_json FROM workflow_mail
-          WHERE address = ${mailAddress(address)} ORDER BY rowid
-        `.pipe(Effect.orDie);
-        const mail = rows.find((row) => !passed.has(row.signal_id));
-        if (mail !== undefined) {
-          return { signalId: mail.signal_id, valueJson: mail.value_json, address };
-        }
-      }
-      return undefined;
+      // One query, so a newer signal to one address does not go before an older one to another.
+      const rows = yield* sql<{ signal_id: string; address: string; value_json: string }>`
+        SELECT signal_id, address, value_json FROM workflow_mail
+        WHERE ${sql.in("address", addresses.map(mailAddress))} ORDER BY rowid
+      `.pipe(Effect.orDie);
+      const mail = rows.find((row) => !passed.has(row.signal_id));
+      const address = addresses.find((each) => mailAddress(each) === mail?.address);
+      if (mail === undefined || address === undefined) return undefined;
+      return { signalId: mail.signal_id, valueJson: mail.value_json, address };
     }),
     mailDelete: Effect.fn("WorkflowStore.mailDelete")(function* (signalId) {
       yield* sql`DELETE FROM workflow_mail WHERE signal_id = ${signalId}`.pipe(Effect.orDie);
