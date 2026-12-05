@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   codexDirectiveSources,
+  escapeAsterisksOutsideMath,
   markdownReferenceDefinitions,
   wordsHast,
   type WordsHastOptions,
@@ -263,6 +264,19 @@ describe("wordsHast", () => {
     );
     expect(wordsHtml("x".repeat(30), options)).toBe("x".repeat(24));
     expect(wordsHtml("<!-- only -->", options)).toBe("Thinking");
+  });
+
+  it("keeps escaped asterisks literal in a preview without touching formulas", () => {
+    const options = {
+      math: true,
+      extensions: { preview: { fallback: "Thinking", maxLength: 120 } },
+    };
+    const plain = "Compare **/foo/**, build\\** and 2**3 * 4.";
+    expect(wordsHtml(plain, options)).not.toBe(plain);
+    expect(wordsHtml(escapeAsterisksOutsideMath(plain), options)).toBe(plain);
+    expect(wordsHtml(escapeAsterisksOutsideMath("**x** $a*b$"), options)).toMatch(
+      /^\*\*x\*\* <span[^>]* data-markdown-math="inline"[^>]*><svg [^>]*aria-label="a\*b"/,
+    );
   });
 
   it("makes a saved file's Markdown inert", () => {
