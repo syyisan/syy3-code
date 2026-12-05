@@ -163,6 +163,8 @@ const FETCHED_OBJECTS_REPACK_TIMEOUT = Duration.minutes(5);
 // Git's defaults for `gc.autoPackLimit` and `gc.auto`.
 const FETCHED_OBJECTS_PACK_LIMIT = 50;
 const FETCHED_OBJECTS_LOOSE_LIMIT = 6_700;
+// Asking the remote for its HEAD is one more round trip, so the background poll does it less often.
+const REMOTE_HEAD_REFRESH_INTERVAL = Duration.minutes(5);
 
 const STATUS_UPSTREAM_REFRESH_FAILURE_BASE_COOLDOWN = Duration.seconds(30);
 const STATUS_UPSTREAM_REFRESH_FAILURE_MAX_COOLDOWN = Duration.minutes(15);
@@ -1112,6 +1114,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const statusFetchProcesses = yield* Semaphore.make(4);
   const fetchedObjectsRepackNotBefore = new Map<string, number>();
   const fetchedObjectsRepacks = yield* Semaphore.make(1);
+  const remoteHeadRefreshedAt = new Map<string, number>();
 
   // Git runs these around a push: `pre-push`, and `reference-transaction` as it records the
   // pushed ref. Server-side hooks run in the remote, and automatic maintenance is off here.
@@ -2090,6 +2093,49 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  // Fetch never moves an existing `<remote>/HEAD` (before Git 2.48 nothing can make it), so a
+  // remote that changed its default branch kept the old one here. Only the background poll is
+  // throttled; an explicit fetch always asks.
+  const refreshRemoteHead = Effect.fn("GitVcsDriver.refreshRemoteHead")(
+    function* (gitCommonDir: string, remoteName: string, backgroundSshEnv?: NodeJS.ProcessEnv) {
+      const key = `${gitCommonDir}\0${remoteName}`;
+      const now = yield* Clock.currentTimeMillis;
+      const last = remoteHeadRefreshedAt.get(key);
+      if (
+        backgroundSshEnv !== undefined &&
+        last !== undefined &&
+        now - last < Duration.toMillis(REMOTE_HEAD_REFRESH_INTERVAL)
+      ) {
+        return;
+      }
+      remoteHeadRefreshedAt.delete(key);
+      remoteHeadRefreshedAt.set(key, now);
+      if (remoteHeadRefreshedAt.size > STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
+        const oldestKey = remoteHeadRefreshedAt.keys().next().value;
+        if (oldestKey !== undefined) remoteHeadRefreshedAt.delete(oldestKey);
+      }
+      const fetchCwd =
+        path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
+      const gitDirArgs = ["--git-dir", gitCommonDir];
+      const before = yield* resolveDefaultBranchName(fetchCwd, remoteName, gitDirArgs);
+      // Fails without writing when the remote's new default has not been fetched yet.
+      yield* executeGit(
+        "GitVcsDriver.refreshRemoteHead",
+        fetchCwd,
+        [...gitDirArgs, "remote", "set-head", "--auto", "--", remoteName],
+        {
+          allowNonZeroExit: true,
+          env: { ...STATUS_UPSTREAM_REFRESH_ENV, ...backgroundSshEnv },
+          timeoutMs: Duration.toMillis(STATUS_UPSTREAM_REFRESH_TIMEOUT),
+        },
+      );
+      if ((yield* resolveDefaultBranchName(fetchCwd, remoteName, gitDirArgs)) === before) return;
+      yield* invalidateListRefsSnapshots(gitCommonDir, currentListRefsGeneration(gitCommonDir));
+      yield* Cache.invalidate(defaultBranchCache, gitCommonDir);
+    },
+    (effect) => Effect.ignore(effect),
+  );
+
   const fetchRemoteForStatus = Effect.fn("GitVcsDriver.fetchRemoteForStatus.wait")(function* (
     gitCommonDir: string,
     remoteName: string,
@@ -2149,7 +2195,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         );
         yield* adoptPrivateObjects(privateObjects, objectsPath);
         // A dry run names each ref it would move on stderr and is silent when none would.
-        if (stderr.trim() === "") return;
+        if (stderr.trim() === "") return sshEnv;
         // This fetch may only move refs to objects the repository now holds. If the remote moved
         // on since the dry run it would download, so it gets an object directory where `pack` is
         // a file and every transfer is a pack: it then fails, moves nothing, and the next poll
@@ -2173,6 +2219,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ),
           ),
         );
+        return sshEnv;
       }),
       (privateObjects) =>
         fileSystem
@@ -2186,6 +2233,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ),
           ),
     ).pipe(
+      Effect.tap((sshEnv) => refreshRemoteHead(gitCommonDir, remoteName, sshEnv)),
+      Effect.asVoid,
       // A background poll must not start the repository's hooks (e.g. reference-transaction).
       Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }),
       Effect.mapError((error) =>
@@ -8571,7 +8620,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ),
     );
     if (input.refName === undefined) {
-      return yield* fetchAll.pipe(Effect.as(true));
+      yield* fetchAll;
+      yield* resolveGitCommonDir(input.cwd).pipe(
+        Effect.flatMap((gitCommonDir) => refreshRemoteHead(gitCommonDir, input.remoteName)),
+        Effect.ignore,
+      );
+      return true;
     }
     const branch =
       parseRemoteRefWithRemoteNames(input.refName, [input.remoteName])?.branchName ?? input.refName;
