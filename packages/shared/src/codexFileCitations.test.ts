@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { codexFileCitationMarkdown, resolveCodexFileCitationLink } from "./codexFileCitations.ts";
+import { renderCodexInlineDirectivesAsMarkdown } from "./codexMarkdownDirectives.ts";
 import { sanitizeChatHast } from "./markdownHast.ts";
 import {
   extractMarkdownLinkHrefs,
@@ -8,6 +9,7 @@ import {
   parseMarkdownFileLink,
   resolveMarkdownFileLink,
 } from "./markdownLinks.ts";
+import { parseMarkdownWithMath } from "./markdownMath.ts";
 
 describe("resolveCodexFileCitationLink", () => {
   it("resolves the attributes emitted by Codex", () => {
@@ -179,4 +181,26 @@ describe("codexFileCitationMarkdown", () => {
       "[\\*draft\\*\\_\\[copy\\]\\`\\<\\&.txt](<./reports/*draft*_[copy]`%3C%26.txt>)",
     );
   });
+
+  it.each(["/project/config", "file:///project/config", "/project/a b#1"])(
+    "opens extensionless absolute citations outside known roots: %s",
+    (path) => {
+      const source = `:codex-file-citation{path="${path}" line_range_start="7"}`;
+      const citation = resolveCodexFileCitationLink({ path, line_range_start: "7" });
+      const filePath = path.replace(/^file:\/\//, "");
+      for (const markdown of [
+        renderCodexInlineDirectivesAsMarkdown(source),
+        citation ? codexFileCitationMarkdown(citation) : "",
+      ]) {
+        const tree = parseMarkdownWithMath(markdown);
+        const link =
+          tree.children[0]?.type === "paragraph" ? tree.children[0].children[0] : undefined;
+        const url = link?.type === "link" ? link.url : undefined;
+        expect(resolveMarkdownFileLink(url, "/project")).toMatchObject({
+          targetPath: `${filePath}:7`,
+          position: { path: filePath, line: 7 },
+        });
+      }
+    },
+  );
 });
