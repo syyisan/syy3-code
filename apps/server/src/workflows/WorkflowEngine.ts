@@ -916,7 +916,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         );
         if (DateTime.isLessThan(at, due)) continue;
       }
-      if (!link.inFlight.busy(row.run_id)) yield* endCancelled(row);
+      if (!cancelling.has(row.run_id) && !link.inFlight.busy(row.run_id)) {
+        // Forked: a cleanup can wait minutes, and the sweep delivers every other run's timeouts.
+        yield* Effect.forkIn(
+          endCancelled(row).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not clean up a cancelled workflow run", cause),
+            ),
+          ),
+          scope,
+        );
+      }
     }
     const possiblyEnded = new Set(dispatched);
     for (const status of ["running", "waiting", "paused"] as const) {
