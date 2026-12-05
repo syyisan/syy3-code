@@ -27,6 +27,7 @@ import {
   type FileTabMode,
   type RightPanelSurface,
   useRightPanelStore,
+  withPullRequestUrlHost,
 } from "../../rightPanelStore";
 import { closeRightPanel } from "../../lib/closeRightPanel";
 import { requestWorkspaceContentFocus, requestWorkspaceFocus } from "../../lib/workspaceFocus";
@@ -325,7 +326,9 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const addPullRequestSurface = () => {
     if (!supportsPullRequests || activeThreadRef === null || pullRequestPanelTarget === null)
       return;
-    useRightPanelStore.getState().openPullRequest(activeThreadRef, pullRequestPanelTarget);
+    useRightPanelStore
+      .getState()
+      .openPullRequest(activeThreadRef, withPullRequestUrlHost(pullRequestPanelTarget));
   };
   const addPullRequestSurfaceStable = useStableCallback(addPullRequestSurface);
   const onOpenToolDiffStable = useStableCallback((target: ToolCallDiffTarget) => {

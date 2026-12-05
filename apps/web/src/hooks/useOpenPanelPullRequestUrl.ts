@@ -3,10 +3,10 @@ import { EnvironmentId, ProjectId, type ScopedThreadRef } from "@t3tools/contrac
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 
 import {
+  pullRequestReferenceHostTarget,
   readPullRequestDetailSnapshot,
   resolvePullRequestReferenceHost,
 } from "../components/pullRequest/pullRequestDetail.logic";
-import { projectChangeRequestUrl } from "@t3tools/client-runtime/change-request-links";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { useProject } from "../state/entities";
@@ -73,7 +73,7 @@ export function useOpenPanelPullRequestUrl(threadRef: ScopedThreadRef | null) {
       : null;
   const fallbackUrl = reference
     ? (requestedReference?.url ??
-      projectChangeRequestUrl(project?.repositoryIdentity, reference.repository, reference.number))
+      pullRequestReferenceHostTarget(reference, project?.repositoryIdentity).url)
     : undefined;
   const detail = useEnvironmentQuery(
     reference && environmentId
@@ -120,7 +120,7 @@ export function readOpenPanelPullRequestUrl(
   );
   const fallbackUrl =
     requestedReference.url ??
-    projectChangeRequestUrl(project?.repositoryIdentity, reference.repository, reference.number);
+    pullRequestReferenceHostTarget(reference, project?.repositoryIdentity).url;
   const detail = AsyncResult.getOrElse(
     registry.get(
       pullRequestEnvironment.detail({
