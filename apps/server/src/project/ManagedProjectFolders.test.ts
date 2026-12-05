@@ -9,8 +9,10 @@ import {
   VcsProcessTimeoutError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -659,6 +661,92 @@ it.effect("removes the folder when the create is cancelled before the project ex
           readConfigValue: () => Effect.succeed(null),
           execute: () =>
             Deferred.succeed(scaffolding, undefined).pipe(Effect.andThen(Effect.never)),
+        }),
+      },
+    );
+  }),
+);
+
+it.effect(
+  "removes an unowned named project folder on interrupt before commit so retry reuses the slug",
+  () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      let attempts = 0;
+      yield* withScratch(
+        ({ baseDir }) =>
+          withGitEnv(
+            TEST_IDENTITY,
+            Effect.gen(function* () {
+              const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+              const fileSystem = yield* FileSystem.FileSystem;
+              const path = yield* Path.Path;
+              const expectedFolder = path.resolve(baseDir, "projects", "pinball-stats");
+
+              const fiber = yield* folders
+                .createNamedProject({ name: "Pinball Stats" })
+                .pipe(Effect.forkChild);
+              yield* Deferred.await(entered);
+              yield* Fiber.interrupt(fiber);
+
+              const exit = yield* Fiber.await(fiber);
+              assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
+              assert.isFalse(yield* fileSystem.exists(expectedFolder));
+
+              const retried = yield* folders.createNamedProject({ name: "Pinball Stats" });
+              assert.equal(retried.workspaceRoot, expectedFolder);
+              assert.isTrue(yield* fileSystem.exists(expectedFolder));
+            }),
+          ),
+        {
+          projects: (real) => ({
+            ...real,
+            create: (input) => {
+              attempts += 1;
+              return attempts === 1
+                ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
+                : real.create(input);
+            },
+          }),
+        },
+      );
+    }),
+);
+
+it.effect("preserves an owned named project folder when interrupted after commit", () =>
+  Effect.gen(function* () {
+    const committed = yield* Deferred.make<void>();
+    yield* withScratch(
+      ({ baseDir }) =>
+        withGitEnv(
+          TEST_IDENTITY,
+          Effect.gen(function* () {
+            const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+            const projects = yield* ProjectService.ProjectService;
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const expectedFolder = path.resolve(baseDir, "projects", "pinball-stats");
+
+            const fiber = yield* folders
+              .createNamedProject({ name: "Pinball Stats" })
+              .pipe(Effect.forkChild);
+            yield* Deferred.await(committed);
+            yield* Fiber.interrupt(fiber);
+
+            const exit = yield* Fiber.await(fiber);
+            assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
+            assert.isTrue(yield* fileSystem.exists(expectedFolder));
+            assert.isTrue(Option.isSome(yield* projects.getByWorkspaceRoot(expectedFolder)));
+          }),
+        ),
+      {
+        projects: (real) => ({
+          ...real,
+          create: (input) =>
+            real.create(input).pipe(
+              Effect.tap(() => Deferred.succeed(committed, undefined)),
+              Effect.andThen(Effect.never),
+            ),
         }),
       },
     );
