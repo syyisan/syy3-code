@@ -187,6 +187,18 @@ describe("serializeRenderedMarkdownFragment", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    ["H1", [new FakeText("one\ntwo")], "# one two", "one two"],
+    ["H2", [new FakeText("a"), new FakeElement("BR"), new FakeText("b")], "## a b", "a b"],
+  ])("keeps a multi-line %s as one copied heading", (tag, children, copied, text) => {
+    const heading = new FakeElement(tag).append(...children);
+    const markdown = serializeRenderedMarkdownFragment(
+      asNode(new FakeElement("DIV").append(heading)),
+    );
+    expect(markdown).toBe(copied);
+    expect(inline(readBack(markdown))).toEqual([tag.toLowerCase(), text]);
+  });
+
   it("copies the complete quote, source, and comment instead of the comment-only chip label", () => {
     const citation = {
       version: 1 as const,
