@@ -149,6 +149,7 @@ export const migrationManifest = [
   [169, "WebhookTaskDueIndex"],
   [170, "TaskFolderBaseBranch"],
   [171, "WorkflowStepThreadIndexes"],
+  [172, "WorkflowRunResultPreviews"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -170,8 +171,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // Rebuilt the message search index without archived, deleted, delegated and workflow-step threads,
   // and added two thread triggers that keep it so. Migration 159 drops them and rebuilds the index.
   [130, "CleanMessageSearchIndex"],
-  // Only a workflow_run_result_previews table, whose rows go with their run.
-  [131, "WorkflowRunResultPreviews"],
   // Only drops idx_orch_command_receipts_sequence, which no query here uses.
   [132, "DropCommandReceiptSequenceIndex"],
   // Stored search_text with more of a link label's escapes undone; search here reads what is stored.

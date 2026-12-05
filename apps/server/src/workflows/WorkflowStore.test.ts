@@ -17,6 +17,7 @@ import WorkflowSkippedRunsMigration from "../persistence/Migrations/136_Workflow
 import WorkflowRunIndexesMigration from "../persistence/Migrations/137_WorkflowRunIndexes.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/138_WorkflowRunTags.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/145_WorkflowRunTagIndex.ts";
+import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/172_WorkflowRunResultPreviews.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -37,6 +38,7 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowRunIndexesMigration),
         Effect.andThen(WorkflowRunTagsMigration),
         Effect.andThen(WorkflowRunTagIndexMigration),
+        Effect.andThen(WorkflowRunResultPreviewsMigration),
       ),
     );
     return yield* Effect.provide(

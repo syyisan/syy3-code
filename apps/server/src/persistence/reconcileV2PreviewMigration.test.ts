@@ -130,6 +130,7 @@ describe("V2 preview upgrade", () => {
         [169, "WebhookTaskDueIndex"],
         [170, "TaskFolderBaseBranch"],
         [171, "WorkflowStepThreadIndexes"],
+        [172, "WorkflowRunResultPreviews"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -303,6 +304,7 @@ describe("V2 preview upgrade", () => {
         [169, "WebhookTaskDueIndex"],
         [170, "TaskFolderBaseBranch"],
         [171, "WorkflowStepThreadIndexes"],
+        [172, "WorkflowRunResultPreviews"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

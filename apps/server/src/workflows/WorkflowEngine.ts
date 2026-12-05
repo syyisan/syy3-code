@@ -1003,7 +1003,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   );
   const snapshot = Effect.all({
     workflows: Effect.succeed(summaries),
-    runs: Effect.map(store.runs(undefined), (rows) => rows.map(toRun)),
+    runs: Effect.map(store.runs(undefined, "preview"), (rows) => rows.map(toRun)),
     questions,
   });
   const watch: Workflows["Service"]["watch"] = Stream.unwrap(
@@ -1239,7 +1239,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return {
         run: toRun(row),
         references: yield* store.references(runId),
-        ...(children.length === 0 ? {} : { children: children.map(toRun) }),
+        ...(children.length === 0
+          ? {}
+          : {
+              children: children.map((child) =>
+                toRun({
+                  ...child,
+                  result_json:
+                    WorkflowStore.resultPreviewJson(child.result_json) ?? child.result_json,
+                }),
+              ),
+            }),
         steps: steps.map((step) => ({
           name: step.name,
           // Clients decode the run as a whole, so a kind they do not know would hide all of it.
