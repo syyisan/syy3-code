@@ -107,6 +107,25 @@ export function shortcutKeyFromEvent(
   return physicalKey ?? layoutKey;
 }
 
+const SYMBOL_EVENT_CODES: ReadonlyMap<string, string> = new Map(
+  Object.entries(EVENT_CODE_SHORTCUT_KEYS).map(([code, key]) => [key, code]),
+);
+
+// A custom layout can type a symbol on a letter key while the symbol's own key still types it
+// ("." on KeyH and on Period). The letter key then resolves as its letter so the two stay apart.
+// Dvorak's "," on KeyW has no second key, so it keeps the symbol.
+export function duplicateSymbolLetterKey(
+  event: Pick<ShortcutEventLike, "key" | "code">,
+  keyboardLayoutMap: ShortcutKeyboardLayoutMap | undefined,
+): string | undefined {
+  const symbol = normalizeEventKey(event.key);
+  const symbolCode = SYMBOL_EVENT_CODES.get(symbol);
+  if (!symbolCode || keyboardLayoutMap?.get(symbolCode)?.toLowerCase() !== symbol) {
+    return undefined;
+  }
+  return event.code?.match(/^Key([A-Z])$/)?.[1]?.toLowerCase();
+}
+
 // Shift+"[" types "{" (US, JIS, ABNT2); AltGr and unshifted (Programmer Dvorak) braces stay braces.
 export function shiftedBracketKey(event: Pick<ShortcutEventLike, "key" | "shiftKey" | "altKey">) {
   if (!event.shiftKey || event.altKey) return undefined;
@@ -175,10 +194,13 @@ export function createKeybindingShortcutMatcher(
   keyboardLayoutMap?: ShortcutKeyboardLayoutMap,
 ): KeybindingShortcutMatcher {
   const isMac = isMacPlatform(platform);
+  const letterKey = duplicateSymbolLetterKey(event, keyboardLayoutMap);
   const keys =
     !isMac && event.getModifierState?.("AltGraph") && !/^[a-z0-9]$/i.test(event.key)
       ? new Set<string>()
-      : resolveEventKeys(event, isMac && event.altKey ? keyboardLayoutMap : undefined);
+      : letterKey
+        ? new Set([letterKey])
+        : resolveEventKeys(event, isMac && event.altKey ? keyboardLayoutMap : undefined);
   return {
     keys,
     matches: (shortcut) =>

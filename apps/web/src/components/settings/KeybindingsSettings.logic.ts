@@ -10,6 +10,7 @@ import {
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
   ctrlShiftPunctuationKey,
+  duplicateSymbolLetterKey,
   parseKeybindingShortcut,
   parseKeybindingWhenExpression,
   US_SHIFTED_TO_UNSHIFTED_KEYS,
@@ -23,6 +24,7 @@ import {
   shortcutForContext,
   shortcutKeyFromEvent,
 } from "../../keybindings";
+import { getKeyboardLayoutMap } from "../../keyboardLayout";
 import { isMacPlatform } from "../../lib/utils";
 import { METRIC_OPTIONS, WINDOW_OPTIONS } from "../usage/usageShortcuts";
 
@@ -590,6 +592,8 @@ function recordedLayoutShortcutKey(
   event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
   platform: string,
 ): string {
+  const letterKey = duplicateSymbolLetterKey(event, getKeyboardLayoutMap());
+  if (letterKey) return letterKey;
   const physicalKey = shortcutKeyFromEvent(event, platform);
   const layoutKey = ctrlShiftPunctuationKey(event) ?? event.key.toLowerCase();
   if (event.altKey || layoutKey.length !== 1) return physicalKey;
