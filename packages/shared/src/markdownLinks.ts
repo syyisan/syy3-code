@@ -1,5 +1,6 @@
 import type { mediaKindFromPath } from "./mediaPreview.ts";
 import {
+  isHostPath,
   isNetworkPath,
   isWindowsAbsolutePath,
   isWindowsDrivePath,
@@ -10,6 +11,7 @@ import {
   type FilePathPosition,
   formatFilePathPosition,
   parseFileUrlHref,
+  resolveMarkdownLinkPath,
   resolvePathLinkTarget,
   splitFilePathPosition,
 } from "./fileLinks.ts";
@@ -659,7 +661,8 @@ function resolveParsedFileLinkTarget(
       : pathWithPosition;
   }
   if (!baseDir) return null;
-  return resolvePathLinkTarget(pathWithPosition, baseDir);
+  if (isHostPath(target.path)) return resolvePathLinkTarget(pathWithPosition, baseDir);
+  return formatFilePathPosition({ ...target, path: resolveMarkdownLinkPath(target.path, baseDir) });
 }
 
 export function isWindowsDrivePathHref(href: string): boolean {
