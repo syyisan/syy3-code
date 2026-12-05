@@ -1196,6 +1196,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
+  const [scrollActiveSearchResult, setScrollActiveSearchResult] = useState(true);
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
@@ -1371,6 +1372,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       excludedEnvironmentIds: next,
     });
     clearSelection();
+    setScrollActiveSearchResult(true);
     setSearchHighlightKey(null);
     scrollSidebarToTop(sidebarContentRef.current);
     useUiStateStore.setState({
@@ -1738,10 +1740,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   // The highlight follows its thread, so rows that arrive late do not move
   // it under Enter; a new query starts at the top.
-  const activeSearchResultIndex = Math.max(
-    0,
-    searchHighlightKey === null ? 0 : threadSearchResultKeys.indexOf(searchHighlightKey),
-  );
+  const searchHighlightIndex =
+    searchHighlightKey === null ? 0 : threadSearchResultKeys.indexOf(searchHighlightKey);
+  const activeSearchResultIndex = Math.max(0, searchHighlightIndex);
+  if (searchHighlightIndex < 0 && !scrollActiveSearchResult) {
+    setScrollActiveSearchResult(true);
+  }
   const setActiveSearchResultIndex = (index: number | ((index: number) => number)) =>
     setSearchHighlightKey(
       threadSearchResultKeys[
@@ -1749,11 +1753,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ] ?? null,
     );
   // Every result row receives these, so they stay stable while the highlight moves.
-  const highlightHoveredSearchResult = useStableCallback((index: number) =>
-    setActiveSearchResultIndex(index),
-  );
+  const highlightHoveredSearchResult = useStableCallback((index: number) => {
+    setScrollActiveSearchResult(false);
+    setActiveSearchResultIndex(index);
+  });
   const moveSearchHighlight = (step: 1 | -1) => {
     const count = threadSearchResults.length;
+    setScrollActiveSearchResult(true);
     setActiveSearchResultIndex((activeSearchResultIndex + step + count) % count);
   };
 
@@ -1863,6 +1869,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const clearThreadSearch = () => {
     useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
     setThreadSearchQuery("");
+    setScrollActiveSearchResult(true);
     setSearchHighlightKey(null);
   };
   const selectThreadSearchResult = useStableCallback((thread: EnvironmentThreadShell) => {
@@ -3722,6 +3729,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               searchQuery={threadSearchQuery}
               onSearchQueryChange={(value) => {
                 setThreadSearchQuery(value);
+                setScrollActiveSearchResult(true);
                 setSearchHighlightKey(null);
               }}
               onSearchKeyDown={handleThreadSearchKeyDown}
@@ -3793,6 +3801,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             EMPTY_PROVIDER_ENTRIES
                           }
                           isHighlighted={activeSearchResultIndex === index}
+                          scrollIntoView={
+                            activeSearchResultIndex === index && scrollActiveSearchResult
+                          }
                           isRouteActive={routeRowThreadKey === threadKey}
                           resultId={threadSearchResultId(index)}
                           resultIndex={index}
