@@ -448,6 +448,15 @@ export function AttachmentFilePreview(props: {
             </span>
           ) : null}
         </div>
+        {showsRawText ? (
+          <FileSurfaceAction
+            label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
+            pressed={wordWrap}
+            onPress={() => setWordWrapOverride(!wordWrap)}
+          >
+            <WrapTextIcon className="size-3.5" />
+          </FileSurfaceAction>
+        ) : null}
         {renderedMode ? (
           <FileSurfaceAction
             label={renderedToggleLabel(renderedMode, rendered, messages)}
@@ -461,15 +470,6 @@ export function AttachmentFilePreview(props: {
             ) : (
               <EyeIcon className="size-3.5" />
             )}
-          </FileSurfaceAction>
-        ) : null}
-        {showsRawText ? (
-          <FileSurfaceAction
-            label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
-            pressed={wordWrap}
-            onPress={() => setWordWrapOverride(!wordWrap)}
-          >
-            <WrapTextIcon className="size-3.5" />
           </FileSurfaceAction>
         ) : null}
         {content || streamsText ? (
