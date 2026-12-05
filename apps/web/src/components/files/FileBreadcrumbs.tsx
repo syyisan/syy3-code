@@ -16,7 +16,7 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "~/components/ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { Tooltip, TooltipPath, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
 import { isHostPath } from "@t3tools/shared/path";
@@ -68,7 +68,9 @@ function BreadcrumbLabel(props: {
       >
         {props.label}
       </TooltipTrigger>
-      <TooltipPopup side="top">{props.pathLabel}</TooltipPopup>
+      <TooltipPopup side="top">
+        <TooltipPath>{props.pathLabel}</TooltipPath>
+      </TooltipPopup>
     </Tooltip>
   );
 }
@@ -180,7 +182,9 @@ function BreadcrumbMenuContent(props: {
                     >
                       {entry.label}
                     </TooltipTrigger>
-                    <TooltipPopup side="right">{entry.path}</TooltipPopup>
+                    <TooltipPopup side="right">
+                      <TooltipPath>{entry.path}</TooltipPath>
+                    </TooltipPopup>
                   </Tooltip>
                 </>
               );
@@ -301,7 +305,9 @@ function FolderBreadcrumb(props: {
       >
         <span className="block truncate">{props.crumb.label}</span>
       </TooltipTrigger>
-      <TooltipPopup side="top">{props.crumb.path || props.projectName}</TooltipPopup>
+      <TooltipPopup side="top">
+        {props.crumb.path ? <TooltipPath>{props.crumb.path}</TooltipPath> : props.projectName}
+      </TooltipPopup>
     </Tooltip>
   );
 }

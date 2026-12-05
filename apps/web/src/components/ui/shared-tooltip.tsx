@@ -13,7 +13,13 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { Tooltip, TooltipPopup, TooltipTrigger, useTooltipScrollTracker } from "./tooltip";
+import {
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger,
+  type TooltipVariant,
+  useTooltipScrollTracker,
+} from "./tooltip";
 
 // Base UI's tooltip timing: open after a rest, reopen at once right after another closed.
 const OPEN_DELAY_MS = 600;
@@ -27,7 +33,7 @@ interface SharedTooltipContent {
   readonly contentKey?: unknown;
   readonly side?: "top" | "bottom" | "left" | "right";
   readonly align?: "start" | "center" | "end";
-  readonly variant?: "default" | "glass" | "code";
+  readonly variant?: TooltipVariant;
 }
 
 interface SharedTooltipState extends SharedTooltipContent {
