@@ -1463,6 +1463,28 @@ describe("attachment HTML preview recovery", () => {
     expect(attachmentFetches()).toEqual([renewedUrl, renewedUrl]);
   });
 
+  it("shows the truncation notice and Copy only while the HTML source is on screen", async () => {
+    setup();
+    const file = new Blob(["<p>", "x".repeat(1024 * 1024 + 1)], { type: "text/html" });
+    await using screen = await render(
+      <AttachmentFilePreview
+        name="document.html"
+        mimeType="text/html"
+        sizeBytes={file.size}
+        file={file}
+      />,
+    );
+    const notice = () => screen.container.textContent?.includes("Preview limited to the first");
+    const copy = () => screen.container.querySelector('button[aria-label="Copy preview"]');
+    await toggleMode(screen, "Show HTML source");
+    await vi.waitFor(() => expect(notice()).toBe(true));
+    expect(copy()).not.toBeNull();
+
+    await toggleMode(screen, "Show rendered page");
+    expect(notice()).toBe(false);
+    expect(copy()).toBeNull();
+  });
+
   it("does not fetch or mark an expired URL fresh when reauthorization is unavailable", async () => {
     setup();
     let now = 0;
