@@ -183,7 +183,7 @@ describe("project favicon image loader", () => {
       expect.any(AbortSignal),
     );
     const vector = loader(new Response(bytes, { headers: { "content-type": "image/svg+xml" } }));
-    await expect(vector.load(url, signal())).rejects.toThrow("exceeds the cache limit");
+    await expect(vector.load(url, signal())).resolves.toBeNull();
     expect(vector.downscale).not.toHaveBeenCalled();
   });
 
@@ -199,7 +199,7 @@ describe("project favicon image loader", () => {
     const { load, downscale } = loader(
       new Response(stream, { headers: { "content-type": "image/png" } }),
     );
-    await expect(load(url, signal())).rejects.toThrow("too large");
+    await expect(load(url, signal())).resolves.toBeNull();
     expect(pulled).toBeLessThan(PROJECT_FAVICON_MAX_SOURCE_BYTES / chunk.byteLength + 3);
     expect(downscale).not.toHaveBeenCalled();
     let cancelled = false;
@@ -213,8 +213,40 @@ describe("project favicon image loader", () => {
         headers: { "content-type": "image/png", "content-length": String(2 ** 40) },
       }),
     );
-    await expect(declared.load(url, signal())).rejects.toThrow("too large");
+    await expect(declared.load(url, signal())).resolves.toBeNull();
     expect(cancelled).toBe(true);
     expect(declared.downscale).not.toHaveBeenCalled();
+  });
+
+  it("evicts a stale cached icon when the replacement exceeds cache limits while keeping it on transient failures", async () => {
+    const svgHeaders = { "content-type": "image/svg+xml" };
+    const fetch = vi.fn(async () => new Response("<svg/>", { headers: svgHeaders }));
+    const { storage, records } = fixture();
+    const load = createProjectFaviconImageLoader({ fetch, downscale: async () => image });
+    const cache = createProjectFaviconCache({ storage, load });
+    const urlV2 = url.replace("vabc", "v2");
+    const urlV3 = url.replace("vabc-icon.svg", "v3-icon.png");
+    const v1DataUrl = await cache.resolve(target, url, signal());
+    await cache.flush();
+    expect(cache.peek(target)).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(records.size).toBe(1);
+    fetch.mockRejectedValueOnce(new Error("offline"));
+    expect(await cache.resolve(target, urlV2, signal())).toBe(v1DataUrl);
+    expect(cache.peek(target)).toBe(v1DataUrl);
+    expect(records.size).toBe(1);
+    fetch.mockResolvedValueOnce(
+      new Response(new Uint8Array(PROJECT_FAVICON_MAX_DATA_URL_LENGTH), { headers: svgHeaders }),
+    );
+    expect(await cache.resolve(target, urlV2, signal())).toBe(urlV2);
+    await cache.flush();
+    expect(cache.peek(target)).toBeNull();
+    expect(records.size).toBe(0);
+    expect(await cache.resolve(target, url, signal())).toBe(v1DataUrl);
+    const largePng = { "content-type": "image/png", "content-length": String(4 * 1024 * 1024 + 1) };
+    fetch.mockResolvedValueOnce(new Response(null, { headers: largePng }));
+    expect(await cache.resolve(target, urlV3, signal())).toBe(urlV3);
+    await cache.flush();
+    expect(cache.peek(target)).toBeNull();
+    expect(records.size).toBe(0);
   });
 });
