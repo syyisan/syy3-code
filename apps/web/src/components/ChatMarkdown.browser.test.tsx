@@ -610,6 +610,20 @@ describe("ChatMarkdown details", () => {
     await expect.element(screen.getByText("Hidden two")).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Second" })).toHaveFocus();
   });
+
+  it("keeps focus on the summary when collapsing details that started open", async () => {
+    setup();
+    await using screen = await renderText(
+      "<details open><summary>First</summary>\n\nHidden one\n\n</details>",
+    );
+    await expect.element(screen.getByText("Hidden one")).toBeVisible();
+    await userEvent.tab();
+    const first = screen.getByRole("button", { name: "First" });
+    await expect.element(first).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(screen.getByText("Hidden one")).not.toBeInTheDocument();
+    await expect.element(first).toHaveFocus();
+  });
 });
 
 describe("ChatMarkdown streaming", () => {
