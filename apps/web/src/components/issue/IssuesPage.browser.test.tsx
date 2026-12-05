@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
       (request: { input: IssueListInput }) => Promise<AsyncResult.AsyncResult<IssueListResult>>
     >(),
   registry: null as unknown as AtomRegistry.AtomRegistry,
+  search: null as Record<string, string> | null,
 }));
 const environmentId = EnvironmentId.make("env-1");
 const answers = Atom.make<ReadonlyArray<readonly [EnvironmentId, IssueListResult]>>([]);
@@ -35,7 +36,7 @@ const answers = Atom.make<ReadonlyArray<readonly [EnvironmentId, IssueListResult
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
   useNavigate: (() => state.navigate) as never,
-  useSearch: (() => selectedIssue) as never,
+  useSearch: (() => state.search ?? selectedIssue) as never,
 }));
 vi.mock(import("~/state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
@@ -94,6 +95,7 @@ import { IssuesPage } from "./IssuesPage";
 function setup() {
   state.navigate.mockReset();
   state.loadPage.mockReset();
+  state.search = null;
   const registry = AtomRegistry.make();
   state.registry = registry;
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
@@ -284,5 +286,39 @@ describe("IssuesPage selection", () => {
     await expect
       .element(screen.getByRole("button", { name: /Enterprise issue/ }))
       .not.toHaveAttribute("aria-current");
+  });
+
+  it("hides the issue panel when Back clears the selection and reopens it on Forward", async () => {
+    using setupState = setup();
+    setupState.registry.set(answers, [[environmentId, issuePage("7", "Selected issue", "next")]]);
+    const listOnly = { who: "all", status: "open" };
+    state.search = listOnly;
+    const ui = () => (
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>
+    );
+    await using screen = await render(ui());
+    const row = screen.getByRole("button", { name: /Selected issue/ });
+    const panelOpen = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ISSUES_PANEL_REF)
+        .isOpen;
+
+    await act(() => (row.element() as HTMLButtonElement).click());
+    state.search = selectedIssue;
+    await screen.rerender(ui());
+    await expect.element(row).toHaveAttribute("aria-current", "true");
+    const tabs = panelSurfaces();
+
+    state.search = listOnly;
+    await screen.rerender(ui());
+    await expect.element(row).not.toHaveAttribute("aria-current");
+    expect(panelOpen()).toBe(false);
+    expect(panelSurfaces()).toEqual(tabs);
+
+    state.search = selectedIssue;
+    await screen.rerender(ui());
+    await expect.element(row).toHaveAttribute("aria-current", "true");
+    expect(panelOpen()).toBe(true);
   });
 });
