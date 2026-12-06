@@ -1,13 +1,23 @@
+import { useAtomValue } from "@effect/atom-react";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { fileDisplayName, foldSearchText } from "@t3tools/shared/path";
 import { CheckIcon, ChevronDownIcon, FolderIcon, LayersIcon } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 
+import {
+  handleHighlightedPinKeyDown,
+  isPinnedSectionBoundary,
+  useSetEnvironmentPinned,
+} from "../../hooks/useEnvironmentPin";
+import { keepOrder, useOrderWhileOpen } from "../../hooks/useOrderWhileOpen";
+import { shortcutLabelForCommand } from "../../keybindings";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { ProjectPinButton } from "../ProjectPinButton";
 import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
 import { Button } from "../ui/button";
 import {
@@ -153,12 +163,27 @@ interface ScopeOption {
   secondary?: string;
   icon?: ReactNode;
   offline?: boolean;
+  pin?: {
+    readonly name: string;
+    readonly pinned: boolean;
+    readonly onToggle: () => void;
+  };
 }
 
 const EMPTY_SCOPE_OPTIONS: readonly ScopeOption[] = [];
 const EMPTY_SCOPE_OPTION_MAP: ReadonlyMap<string, ScopeOption> = new Map();
 
-function ScopeOptionLabel({ option }: { option: ScopeOption }) {
+function isPinnedBreak(options: readonly ScopeOption[], index: number): boolean {
+  return isPinnedSectionBoundary(options, index, (option) => option.pin?.pinned === true);
+}
+
+function ScopeOptionLabel({
+  option,
+  pinShortcutLabel,
+}: {
+  option: ScopeOption;
+  pinShortcutLabel: string | null;
+}) {
   return (
     <>
       {option.icon}
@@ -172,6 +197,14 @@ function ScopeOptionLabel({ option }: { option: ScopeOption }) {
         <span className="shrink-0 text-xs text-muted-foreground">
           <T>Offline</T>
         </span>
+      ) : null}
+      {option.pin ? (
+        <ProjectPinButton
+          name={option.pin.name}
+          pinned={option.pin.pinned}
+          shortcutLabel={pinShortcutLabel}
+          onToggle={option.pin.onToggle}
+        />
       ) : null}
     </>
   );
@@ -199,11 +232,16 @@ function ScopeMenu({
   onChange: (next: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const pinShortcutLabel = shortcutLabelForCommand(keybindings, "thread.pin");
+  const orderedValues = useOrderWhileOpen(optionValues, (optionValue) => optionValue, open);
   const [popupMounted, setPopupMounted] = useState(false);
   const hasPopupContent = open || popupMounted;
   const [query, setQuery] = useState("");
   const combobox = useVirtualizedCombobox();
-  const options = hasPopupContent ? getOptions() : EMPTY_SCOPE_OPTIONS;
+  const options = hasPopupContent
+    ? keepOrder(getOptions(), orderedValues, (option) => option.value)
+    : EMPTY_SCOPE_OPTIONS;
   const searchable = optionValues.length > 6;
   const Trigger = searchable ? ComboboxTrigger : MenuTrigger;
   const trigger = (
@@ -229,7 +267,7 @@ function ScopeMenu({
 
   if (searchable) {
     // Known while closed, so Base UI has the selected index before the rows are built.
-    const choiceValues = allOption ? [allOption.value, ...optionValues] : optionValues;
+    const choiceValues = allOption ? [allOption.value, ...orderedValues] : orderedValues;
     const optionByValue: ReadonlyMap<string, ScopeOption> = hasPopupContent
       ? new Map(choices.map((option) => [option.value, option] as const))
       : EMPTY_SCOPE_OPTION_MAP;
@@ -278,7 +316,19 @@ function ScopeMenu({
         }}
       >
         {trigger}
-        <ComboboxPopup align="start" className="w-80 overflow-hidden">
+        <ComboboxPopup
+          align="start"
+          className="w-80 overflow-hidden"
+          onKeyDown={(event) =>
+            handleHighlightedPinKeyDown(
+              event,
+              keybindings,
+              options,
+              (option) => option.value,
+              (option) => option.pin?.onToggle(),
+            )
+          }
+        >
           <ComboboxSearchInput
             aria-label={searchLabel}
             placeholder={searchLabel}
@@ -292,25 +342,32 @@ function ScopeMenu({
             items={filteredValues}
             controller={combobox}
             estimatedItemSize={estimatedItemSize}
-            extraData={{ value, optionByValue }}
+            extraData={{ value, optionByValue, pinShortcutLabel }}
             initialSelectedIndex={selectedValue === null ? -1 : choiceValues.indexOf(selectedValue)}
             searchQuery={query}
             renderItem={(choiceValue, index) => {
               const option = optionByValue.get(choiceValue);
               if (!option) return null;
+              const showPinnedBreak =
+                needle.length === 0 && isPinnedBreak(options, orderedValues.indexOf(choiceValue));
               return (
-                <ComboboxItem
-                  key={choiceValue}
-                  index={index}
-                  aria-posinset={index + 1}
-                  aria-setsize={filteredValues.length}
-                  value={choiceValue}
-                >
-                  <ScopeOptionLabel option={option} />
-                  {choiceValue === value ? (
-                    <CheckIcon aria-hidden className="size-3.5 shrink-0" />
+                <Fragment key={choiceValue}>
+                  {showPinnedBreak ? (
+                    <div aria-hidden="true" className="mx-2 my-1 h-px bg-border" />
                   ) : null}
-                </ComboboxItem>
+                  <ComboboxItem
+                    index={index}
+                    data-pin-item-id={option.pin ? choiceValue : undefined}
+                    aria-posinset={index + 1}
+                    aria-setsize={filteredValues.length}
+                    value={choiceValue}
+                  >
+                    <ScopeOptionLabel option={option} pinShortcutLabel={pinShortcutLabel} />
+                    {choiceValue === value ? (
+                      <CheckIcon aria-hidden className="size-3.5 shrink-0" />
+                    ) : null}
+                  </ComboboxItem>
+                </Fragment>
               );
             }}
           />
@@ -330,7 +387,18 @@ function ScopeMenu({
       }}
     >
       {trigger}
-      <MenuPopup align="start">
+      <MenuPopup
+        align="start"
+        onKeyDown={(event) =>
+          handleHighlightedPinKeyDown(
+            event,
+            keybindings,
+            options,
+            (option) => option.value,
+            (option) => option.pin?.onToggle(),
+          )
+        }
+      >
         <div className="w-72 max-w-full">
           <MenuRadioGroup
             value={value}
@@ -338,17 +406,26 @@ function ScopeMenu({
               if (typeof next === "string") onChange(next);
             }}
           >
-            {choices.map((option, index) => (
-              <Fragment key={option.value}>
-                <MenuRadioItem value={option.value} closeOnClick>
-                  <span className="flex min-w-0 items-center gap-2">
-                    <ScopeOptionLabel option={option} />
-                    <MenuRadioItemIndicator />
-                  </span>
-                </MenuRadioItem>
-                {index === 0 && allOption ? <MenuSeparator /> : null}
-              </Fragment>
-            ))}
+            {choices.map((option, index) => {
+              const optionIndex = allOption ? index - 1 : index;
+              const showPinnedBreak = isPinnedBreak(options, optionIndex);
+              return (
+                <Fragment key={option.value}>
+                  {showPinnedBreak ? <MenuSeparator /> : null}
+                  <MenuRadioItem
+                    value={option.value}
+                    data-pin-item-id={option.pin ? option.value : undefined}
+                    closeOnClick
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <ScopeOptionLabel option={option} pinShortcutLabel={pinShortcutLabel} />
+                      <MenuRadioItemIndicator />
+                    </span>
+                  </MenuRadioItem>
+                  {index === 0 && allOption ? <MenuSeparator /> : null}
+                </Fragment>
+              );
+            })}
           </MenuRadioGroup>
         </div>
       </MenuPopup>
@@ -365,6 +442,7 @@ function EnvironmentScopeMenu({
 }: SettingsScopeMenuProps) {
   const messages = useMessages();
   const gt = useGT();
+  const setEnvironmentPinned = useSetEnvironmentPinned();
   const resolved = resolveSettingsScope(value, groups, environments, messages);
   const environmentValue = environmentAxisValue(
     value,
@@ -432,6 +510,11 @@ function EnvironmentScopeMenu({
               />
             ),
             offline: environment.connection.phase !== "connected",
+            pin: {
+              name: primary,
+              pinned: environment.pinned,
+              onToggle: () => setEnvironmentPinned(environment.environmentId, !environment.pinned),
+            },
           };
         })
       }
