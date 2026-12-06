@@ -7,7 +7,8 @@ which models and account access are available through this agent.
 ## Set up Antigravity
 
 On web or desktop, open **Settings > Providers**, choose the environment that runs
-your project, and enable Antigravity. Install its runtime there, then choose
+your project, and enable Antigravity. If that environment has no compatible `agy`
+on `PATH`, install the managed runtime there. Then choose
 **Sign in** and complete the browser sign-in. Wait for syy3code to confirm
 account access and load models before starting a thread. Once the runtime is installed,
 you can also sign in from **Settings > Providers** in the mobile app.
@@ -42,30 +43,43 @@ ambient `GEMINI_API_KEY` and Google credential variables do not override them.
 Changing the method stops the instance's sessions. Sign out before replacing an
 account.
 
+## Which runtime is used
+
+syy3code picks the first of these:
+
+1. **Binary path**, when you set one in the Antigravity provider settings.
+2. A compatible `agy` on the environment's `PATH` (an executable named
+   `antigravity` also counts when it reports a CLI version).
+3. The managed runtime that syy3code installed.
+
+Switching between them keeps your profile and sign-in.
+
 ## Runtime installation
 
 Managed installation supports Apple Silicon and Intel macOS, Linux x64 or ARM64
 with glibc or musl, and Windows x64 or ARM64. Allow at least 1.25 GiB of free disk
-space for downloading and staging an update.
+space for downloading and staging an update. It is not offered while a compatible
+`PATH` runtime or a **Binary path** is in use.
 
-### Use a manual installation
+To install the CLI yourself instead, follow Google's
+[Antigravity CLI instructions](https://antigravity.google/docs/getting-started).
 
-Install [Antigravity CLI](https://antigravity.google/docs/getting-started) on the environment.
-Set **Binary path** to its `agy` executable and update it yourself.
-Leave the field blank to use the managed runtime, or a compatible executable on
-`PATH` if no managed runtime is installed.
+## Updating
 
-## Update the managed runtime
+Outdated runtimes appear with your other providers under the sidebar **Update**
+button (see [Updating](updating.md)) and in provider settings:
 
-An outdated managed runtime updates with your other providers from the sidebar
-**Update** button (see [Updating](updating.md)), or with **Update Antigravity** in
-web or desktop provider settings. T3 checks Google's CLI release channel while provider update checks
-are enabled. Installing or reinstalling also checks that channel. Updates keep
-your profile and existing runtime available if the new release fails validation.
+- A standalone `agy` on `PATH` (the writable binary Google's installer puts in
+  `~/.local/bin` or, on Windows, `%LOCALAPPDATA%\agy\bin`) is updated with `agy update`.
+- The managed runtime is updated by syy3code. Updates keep your profile and the
+  existing runtime available if the new release fails validation.
+- Package-managed, wrapped, read-only and custom-path installs are yours to update.
+
+syy3code checks Google's CLI release channel while provider update checks are
+enabled. Installing or reinstalling also checks that channel.
 
 syy3code needs Antigravity 1.5.1 or newer and recommends 1.5.12 or newer. Sessions do not
-start on an older runtime: update the managed runtime here, or update the executable
-a custom binary path or `PATH` points at. You may need to sign in again after
+start on an older runtime: update it as described above. You may need to sign in again after
 updating from a runtime older than 1.5. Threads already running finish with their
 original runtime; new sessions use the updated release. Custom binary paths keep
 using the executable you selected.

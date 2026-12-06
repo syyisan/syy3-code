@@ -10,6 +10,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { sortUsageWindows } from "@t3tools/shared/usageLimits";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Clock from "effect/Clock";
+import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -282,12 +283,16 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           authMethod: input.authMethod,
         });
         const run = Effect.fn("AntigravityUsageProbe.run")(function* (args: readonly string[]) {
+          // A PATH or custom `agy` can be a `.cmd` shim on Windows, which needs a shell.
+          const resolved = yield* resolveSpawnCommand(executable.executablePath, args, {
+            env,
+          }).pipe(Effect.provideService(HostProcess.Platform, platform));
           const child = yield* spawner.spawn(
-            ChildProcess.make(executable.executablePath, args, {
+            ChildProcess.make(resolved.command, resolved.args, {
               cwd: homeDir,
               env,
               extendEnv: false,
-              shell: false,
+              shell: resolved.shell,
             }),
           );
           // Close stdin immediately so an unauthenticated CLI never blocks waiting for an auth code.
