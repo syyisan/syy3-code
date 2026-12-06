@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, InferenceUsageRow, InferenceUsageWindow } from "@t3tools/contracts";
 import { formatCount, formatTokens } from "@t3tools/shared/usageFormat";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, useLocale } from "gt-react";
 import { useState } from "react";
 
 import { cn } from "../../lib/utils";
@@ -247,6 +247,7 @@ function LocalComputeGroupRows({
 }
 
 function CountCells({ totals }: { readonly totals: LocalComputeTotals }) {
+  const locale = useLocale();
   return (
     <>
       <td className="py-2 pl-4">
@@ -255,9 +256,9 @@ function CountCells({ totals }: { readonly totals: LocalComputeTotals }) {
           ({formatCount(totals.failed)})
         </span>
       </td>
-      <td className="py-2 pl-4">{formatTokens(totals.promptTokens)}</td>
+      <td className="py-2 pl-4">{formatTokens(totals.promptTokens, locale)}</td>
       <td className="py-2 pl-4">{formatCachedShare(localComputeCachedShare(totals))}</td>
-      <td className="py-2 pl-4">{formatTokens(totals.completionTokens)}</td>
+      <td className="py-2 pl-4">{formatTokens(totals.completionTokens, locale)}</td>
     </>
   );
 }
