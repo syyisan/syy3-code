@@ -4,6 +4,17 @@ syy3code uses Claude Code's login and configuration. Start with the default prov
 for one account; [provider setup](./install.md#providers) covers installation and
 shared provider settings.
 
+## Set up Claude Code
+
+Select **Set up** next to Claude Code on the [Welcome page](./welcome-page.md#agents), or open
+Claude Code in **Settings → Providers**. syy3code installs Claude Code with Anthropic's installer
+if it is missing, then starts Claude Code's own sign-in.
+
+- Sign-in happens at claude.ai in your browser. syy3code never asks for your Claude password.
+- **Another device**: claude.ai shows a code after you sign in. Paste it into syy3code.
+- **Sign-in method**: choose **Claude subscription** or **Anthropic Console**.
+- You can still run `claude auth login` yourself, or choose **Do it in a terminal instead**.
+
 ## Separate accounts or configurations
 
 Use a separate Claude config directory for each account. This also works for named
