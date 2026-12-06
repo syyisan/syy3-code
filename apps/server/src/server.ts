@@ -217,6 +217,7 @@ import {
   isMtlsEnabled,
   resolveMtlsServerConfig,
 } from "./auth/MtlsServer.ts";
+import * as AlwaysOn from "./cloud/alwaysOn.ts";
 import * as CloudHttp from "./cloud/http.ts";
 import * as GuestHttp from "./guest/http.ts";
 import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
@@ -1451,6 +1452,7 @@ const layerMakeServer = Layer.unwrap(
       layerDesktopReadySignal,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
       layerCloudDesiredLinkReconcile,
+      AlwaysOn.layerUptimeRecorder,
       layerProjectSettingsOverrideSweep,
       layerBackgroundShellPathRefresh,
       HeapSnapshot.layer,

@@ -42,6 +42,23 @@ active connections stay manageable without extending the credential's lifetime.
   missing shell row therefore never proves a thread is deleted—code that deletes data or worktrees
   on absence must verify with the family or server first.
 
+## Machines that are often offline
+
+- A server measures its own uptime and sets
+  [`alwaysOn`](../../packages/contracts/src/environment.ts) on its descriptor. `false` marks a
+  machine that is often offline, such as a laptop. Clients read it from the cached server
+  configuration, because the answer matters most while the machine does not answer. The
+  measurement does not depend on T3 Connect, which this fork disables.
+- Code that waits for every environment, or reports one that fails to connect, must skip an
+  `alwaysOn: false` machine that is connecting or retrying, as long as another machine is
+  connected or can connect. Treat an absent value as always on. Blocked connections (sign-in,
+  version), a device that is offline itself, and environments the user opened stay as they are.
+  `leftOutEnvironmentIds` in
+  [presentation.ts](../../packages/client-runtime/src/state/presentation.ts) decides this.
+- Leaving a machine out only ends the wait. Its connection keeps retrying and its cached rows
+  stay. Code that treats a missing row as deleted, such as clearing a saved sidebar scope, must
+  still wait for every machine.
+
 ## Subscriptions, caching, and mutations
 
 - [Thread detail](../../packages/client-runtime/src/state/threads.ts) separates subscription

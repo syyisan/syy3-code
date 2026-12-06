@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { resolveServerInstallation } from "../cli/invocation.ts";
+import { readAlwaysOn } from "../cloud/alwaysOn.ts";
 import { readAgentActivityPublishingActive } from "../cloud/config.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
@@ -340,18 +341,32 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => lastEnvironmentName),
   );
 
+  // The descriptor is also the clients' liveness probe, so a stalled file keeps the last answer.
+  let lastAlwaysOn: boolean | undefined;
+  const alwaysOn = readAlwaysOn(secrets).pipe(
+    Effect.tap((value) =>
+      Effect.sync(() => {
+        lastAlwaysOn = value;
+      }),
+    ),
+    Effect.timeoutOption("1 second"),
+    Effect.map(Option.getOrElse(() => lastAlwaysOn)),
+  );
+
   return ServerEnvironment.of({
     getEnvironmentId: Effect.succeed(environmentId),
     // Publishing opt-in and relay links change at runtime; read the capability per request.
     getDescriptor: Effect.gen(function* () {
-      const [{ label: machineLabel, machine }, agentActivityPublishing, name] = yield* Effect.all(
-        [
-          Fiber.join(hostMetadataFiber),
-          readAgentActivityPublishingActive(secrets),
-          environmentName,
-        ],
-        { concurrency: "unbounded" },
-      );
+      const [{ label: machineLabel, machine }, agentActivityPublishing, name, stays] =
+        yield* Effect.all(
+          [
+            Fiber.join(hostMetadataFiber),
+            readAgentActivityPublishingActive(secrets),
+            environmentName,
+            alwaysOn,
+          ],
+          { concurrency: "unbounded" },
+        );
       return {
         ...baseDescriptor,
         label: name || machineLabel,
@@ -360,6 +375,7 @@ export const make = Effect.gen(function* () {
           arch: platformArch(hostArchitecture),
           ...(machine === null ? {} : { machine }),
         },
+        ...(stays === undefined ? {} : { alwaysOn: stays }),
         capabilities: { ...baseDescriptor.capabilities, agentActivityPublishing },
       };
     }),
