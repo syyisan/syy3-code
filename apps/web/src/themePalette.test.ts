@@ -284,8 +284,8 @@ describe("theme files", () => {
   it("keeps optional light and dark palettes under one theme id", () => {
     const theme = parseThemeFile({
       version: THEME_FILE_VERSION,
-      id: "aurora",
-      name: "Aurora",
+      id: "rosewood",
+      name: "Rosewood",
       appearance: "light",
       colors: { canvas: "#f8fbff", text: "#10243d" },
       variants: {
@@ -462,8 +462,8 @@ describe("theme files", () => {
     const createdTheme = installCustomTheme(
       parseThemeFile({
         version: THEME_FILE_VERSION,
-        id: "aurora",
-        name: "Aurora",
+        id: "rosewood",
+        name: "Rosewood",
         appearance: "light",
         colors: { canvas: "#f8fbff", accent: "#5b6cff" },
         sidebarArtwork: true,
@@ -471,30 +471,30 @@ describe("theme files", () => {
     );
     const updatedTheme = updateCustomTheme({
       ...createdTheme,
-      label: "Aurora Night",
+      label: "Rosewood Night",
       colors: { ...createdTheme.colors, accent: "hsl(263 70% 58%)" },
     });
 
     expect(updatedTheme).toMatchObject({
-      id: "aurora",
-      label: "Aurora Night",
+      id: "rosewood",
+      label: "Rosewood Night",
       colors: { accent: canonical("hsl(263 70% 58%)") },
     });
     expect(updatedTheme).not.toHaveProperty("sidebarArtwork");
     const storedThemes = JSON.parse(stored.get(CUSTOM_THEMES_STORAGE_KEY) ?? "[]");
     expect(storedThemes[0]).toEqual(untouchedTheme);
     expect(storedThemes[1]).toMatchObject({
-      id: "aurora",
-      label: "Aurora Night",
+      id: "rosewood",
+      label: "Rosewood Night",
       colors: { accent: canonical("hsl(263 70% 58%)") },
     });
     expect(storedThemes[1]).not.toHaveProperty("sidebarArtwork");
     invalidateCustomThemes();
-    expect(getCustomThemes().find((theme) => theme.id === "aurora")).toMatchObject({
-      id: "aurora",
+    expect(getCustomThemes().find((theme) => theme.id === "rosewood")).toMatchObject({
+      id: "rosewood",
       colors: { accent: canonical("hsl(263 70% 58%)") },
     });
-    removeCustomTheme("aurora");
+    removeCustomTheme("rosewood");
     expect(JSON.parse(stored.get(CUSTOM_THEMES_STORAGE_KEY) ?? "[]")).toEqual([untouchedTheme]);
 
     vi.unstubAllGlobals();
@@ -530,8 +530,8 @@ describe("theme files", () => {
     installCustomTheme(
       parseThemeFile({
         version: THEME_FILE_VERSION,
-        id: "aurora",
-        name: "Aurora",
+        id: "rosewood",
+        name: "Rosewood",
         appearance: "light",
         colors: { accent: "hsl(263 70% 58%)" },
       }),
@@ -562,8 +562,8 @@ describe("theme files", () => {
       installCustomTheme(
         parseThemeFile({
           version: THEME_FILE_VERSION,
-          id: "aurora",
-          name: "Aurora",
+          id: "rosewood",
+          name: "Rosewood",
           appearance: "light",
           colors: { accent: "#5b6cff" },
         }),
@@ -771,14 +771,14 @@ describe("stored theme preferences", () => {
   it("decodes stored colors in memory without writing during reads", () => {
     const storedThemes = JSON.stringify([
       {
-        id: "aurora",
-        label: "Aurora",
+        id: "rosewood",
+        label: "Rosewood",
         appearance: "light",
         colors: { canvas: "#f8fbff", futureRole: "#123456", accent: "not-a-color" },
         variants: { dark: { canvas: "rgb(16 24 39)" } },
       },
       { id: "light", label: "Reserved", appearance: "light", colors: {} },
-      { id: "aurora", label: "Duplicate", appearance: "dark", colors: {} },
+      { id: "rosewood", label: "Duplicate", appearance: "dark", colors: {} },
     ]);
     const setItem = vi.fn();
     vi.stubGlobal("window", {
@@ -792,7 +792,7 @@ describe("stored theme preferences", () => {
     const themes = getCustomThemes();
     expect(themes).toHaveLength(1);
     expect(themes[0]).toMatchObject({
-      id: "aurora",
+      id: "rosewood",
       colors: { canvas: canonical("#f8fbff"), accent: getDefaultThemeColors("light").accent },
     });
     expect(getThemeModes(themes[0]!)).toEqual(["light", "dark"]);

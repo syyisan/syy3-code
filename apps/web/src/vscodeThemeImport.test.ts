@@ -125,7 +125,7 @@ describe("VS Code theme import", () => {
     expect(
       isVsCodeThemeFile({
         version: THEME_FILE_VERSION,
-        name: "Aurora",
+        name: "Rosewood",
         appearance: "light",
         colors: { canvas: "#ffffff" },
       }),
@@ -469,16 +469,16 @@ describe("VS Code theme import", () => {
   });
 
   it.each([
-    { name: "shared", light: "a {}", dark: "a {}", expected: [["Aurora", "a {}"]] },
-    { name: "light-only", light: "a {}", dark: undefined, expected: [["Aurora", "a {}"]] },
-    { name: "dark-only", light: undefined, dark: "a {}", expected: [["Aurora", "a {}"]] },
+    { name: "shared", light: "a {}", dark: "a {}", expected: [["Rosewood", "a {}"]] },
+    { name: "light-only", light: "a {}", dark: undefined, expected: [["Rosewood", "a {}"]] },
+    { name: "dark-only", light: undefined, dark: "a {}", expected: [["Rosewood", "a {}"]] },
     {
       name: "conflicting",
       light: "a {}",
       dark: "b {}",
       expected: [
-        ["Aurora Light", "a {}"],
-        ["Aurora Dark", "b {}"],
+        ["Rosewood Light", "a {}"],
+        ["Rosewood Dark", "b {}"],
       ],
     },
   ])("pairs light and dark halves with $name custom CSS", ({ light, dark, expected }) => {
@@ -487,7 +487,7 @@ describe("VS Code theme import", () => {
         const css = appearance === "light" ? light : dark;
         return parseThemeFile({
           version: THEME_FILE_VERSION,
-          name: `Aurora ${appearance === "light" ? "Light" : "Dark"}`,
+          name: `Rosewood ${appearance === "light" ? "Light" : "Dark"}`,
           appearance,
           colors: { canvas: appearance === "light" ? "#fafafa" : "#101014" },
           ...(css ? { css } : {}),
