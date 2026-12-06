@@ -100,6 +100,48 @@ it("keeps ArrowUp in the editor after a recalled prompt changes outside the edit
   expect(handled).toBe(false);
 });
 
+describe("prompt suggestion keys", () => {
+  it.each(["Tab", "ArrowRight"])("accepts the suggestion with plain %s", (key) => {
+    const { input, applyPromptReplacement, submitComposer } = setup("");
+    const onKey = composerCommandKeyHandler({ ...input, promptSuggestion: "Run the checks" });
+
+    expect(onKey(key, keyEvent(key, false))).toBe(true);
+    expect(applyPromptReplacement).toHaveBeenCalledWith(0, 0, "Run the checks");
+    expect(submitComposer).not.toHaveBeenCalled();
+  });
+
+  it("leaves right arrow navigation and composition to the editor", () => {
+    const { input, applyPromptReplacement } = setup("");
+    const onKey = composerCommandKeyHandler({ ...input, promptSuggestion: "Run the checks" });
+    for (const modifier of ["shiftKey", "ctrlKey", "altKey", "metaKey", "isComposing"]) {
+      expect(onKey("ArrowRight", { ...keyEvent("ArrowRight", false), [modifier]: true })).toBe(
+        false,
+      );
+    }
+    expect(onKey("ArrowRight", { ...keyEvent("ArrowRight", false), keyCode: 229 })).toBe(false);
+    expect(input.onSelectComposerItem).not.toHaveBeenCalled();
+    expect(applyPromptReplacement).not.toHaveBeenCalled();
+
+    for (const overrides of [
+      { promptSuggestion: null },
+      { promptRef: { current: "my draft" } },
+      {
+        resolveActiveComposerTrigger: () => ({
+          trigger: { kind: "slash-command" as const, query: "", rangeStart: 0, rangeEnd: 1 },
+        }),
+      },
+    ]) {
+      const guarded = composerCommandKeyHandler({
+        ...input,
+        promptSuggestion: "Run the checks",
+        ...overrides,
+      });
+      expect(guarded("ArrowRight", keyEvent("ArrowRight", false))).toBe(false);
+    }
+    expect(applyPromptReplacement).not.toHaveBeenCalled();
+  });
+});
+
 describe("composer menu arrows", () => {
   function setupOpenMenu() {
     const { input } = setup("/\nSecond paragraph");
