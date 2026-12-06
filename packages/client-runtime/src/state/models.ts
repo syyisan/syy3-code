@@ -461,6 +461,12 @@ export function resolveThreadWorkingStartedAt(input: {
   return null;
 }
 
+/** The elapsed time the label shows: whole seconds under a minute, whole minutes after. */
+export function workingDurationShownMs(elapsedMs: number): number {
+  const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
+  return (seconds < 60 ? seconds : seconds - (seconds % 60)) * 1000;
+}
+
 export function formatWorkingDurationLabel(
   elapsedMs: number,
   resolve: MFunctionType = mFallback,
