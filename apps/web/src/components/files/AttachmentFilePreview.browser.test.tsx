@@ -3,6 +3,7 @@ import { act, fakeTimers, render, stubGlobal, type Screen } from "../../../test/
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { ToastProvider } from "~/components/ui/toast";
 import "~/index.css";
 
 // Prepare the real worker before tests; Vite's worker transform adds a large inline source map.
@@ -2618,4 +2619,29 @@ it("selects only rendered Markdown attachment content on Cmd/Ctrl+A", async () =
   expect(selection).toContain("Rendered attachment body.");
   expect(selection).not.toContain("Surrounding chat thread.");
   expect(selection).not.toContain("notes.md");
+});
+
+it("reports a denied clipboard write when copying an attached file's contents", async () => {
+  const file = new File(["attached notes\n"], "notes.txt", { type: "text/plain" });
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <AttachmentFilePreview
+        name="notes.txt"
+        mimeType="text/plain"
+        sizeBytes={file.size}
+        file={file}
+      />
+    </ToastProvider>,
+  );
+  using write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockRejectedValue(new DOMException("Write permission denied.", "NotAllowedError"));
+  // The fork also tries execCommand when the clipboard refuses.
+  using _exec = vi.spyOn(document, "execCommand").mockReturnValue(false);
+  await screen.getByRole("button", { name: "Copy contents" }).click();
+  await expect
+    .element(page.getByText("Could not copy file", { exact: true }).first())
+    .toBeVisible();
+  expect(write).toHaveBeenCalledWith("attached notes\n");
+  expect(screen.getByRole("button", { name: "Copied" }).query()).toBeNull();
 });
