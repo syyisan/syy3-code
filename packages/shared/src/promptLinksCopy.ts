@@ -13,15 +13,27 @@ import {
 } from "./promptLinks.ts";
 import { APP_NAME } from "./appIdentity.ts";
 
-function promptLinkErrorMessage(error: PromptLinkError, resolve: MFunctionType): string {
+export interface PromptLinkFormatOptions {
+  readonly locale?: string | undefined;
+}
+
+function promptLinkErrorMessage(
+  error: PromptLinkError,
+  resolve: MFunctionType,
+  options?: PromptLinkFormatOptions,
+): string {
   switch (error) {
-    case "prompt-too-long":
+    case "prompt-too-long": {
+      const maxLength = options
+        ? PROMPT_LINK_MAX_PROMPT_LENGTH.toLocaleString(options.locale)
+        : PROMPT_LINK_MAX_PROMPT_LENGTH.toLocaleString("en-US");
       return resolve(
         msg("This prompt is longer than {maxLength} characters, so {appName} did not open it.", {
           appName: APP_NAME,
-          maxLength: PROMPT_LINK_MAX_PROMPT_LENGTH.toLocaleString("en-US"),
+          maxLength,
         }),
       );
+    }
     case "prompt-only-hidden":
       return resolve(
         msg(
@@ -47,9 +59,10 @@ export function parseNewThreadLink(
   search: string,
   sourceControl: PromptLinkSourceControl,
   resolve: MFunctionType = mFallback,
+  options?: PromptLinkFormatOptions,
 ): PromptLinkResult<NewThreadLink> {
   return parseNewThreadLinkWith(search, sourceControl, (error) =>
-    promptLinkErrorMessage(error, resolve),
+    promptLinkErrorMessage(error, resolve, options),
   );
 }
 
@@ -57,6 +70,9 @@ export function parseNewThreadLink(
 export function parseThreadLinkPrompt(
   search: string,
   resolve: MFunctionType = mFallback,
+  options?: PromptLinkFormatOptions,
 ): PromptLinkResult<LinkedPrompt | null> {
-  return parseThreadLinkPromptWith(search, (error) => promptLinkErrorMessage(error, resolve));
+  return parseThreadLinkPromptWith(search, (error) =>
+    promptLinkErrorMessage(error, resolve, options),
+  );
 }
