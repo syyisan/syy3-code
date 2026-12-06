@@ -3528,6 +3528,212 @@ describe("MessagesTimeline thread find", () => {
       ).toBeLessThanOrEqual(2);
     });
   });
+
+  it("prefetches earlier turns when scrolling up toward the top without clicking Load earlier turns", async () => {
+    setup();
+    const replies = Array.from({ length: 16 }, (_, index) =>
+      message(
+        `Turn ${index + 1}\n\n${"body line\n\n".repeat(4)}`,
+        { role: index % 2 === 0 ? "user" : "assistant" },
+        `auto-top-${index}`,
+      ),
+    );
+    const onLoadEarlier = vi.fn();
+    await using screen = await renderElement(
+      <div style={{ height: 480, width: 720 }}>
+        <MessagesTimeline
+          {...baseProps()}
+          routeThreadKey="environment-local:thread-auto-top"
+          timelineEntries={replies}
+          historyControls={{
+            hasMoreHistory: true,
+            loading: false,
+            error: null,
+            onLoadEarlier,
+          }}
+        />
+      </div>,
+    );
+    const scroller = await vi.waitFor(() => {
+      const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+      expect(node).not.toBeNull();
+      expect(node!.scrollTop).toBeGreaterThan(200);
+      expect(screen.container.querySelector('[data-in-view="true"]')).not.toBeNull();
+      return node!;
+    });
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+
+    // Scroll upward into the prefetch zone while staying well below the top wall.
+    const nextTop = Math.max(120, Math.min(scroller.scrollTop - 300, 500));
+    await act(() => {
+      scroller.scrollTop = nextTop;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await vi.waitFor(() => {
+      expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    });
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+  });
+  it("keeps the row being read in place while prefetched turns land, and stops after an error", async () => {
+    setup();
+    const turn = (index: number) =>
+      message(
+        `Turn ${index}\n\n${"body line\n\n".repeat(4)}`,
+        { role: index % 2 === 0 ? "user" : "assistant" },
+        `prepend-${index}`,
+      );
+    const page = (start: number) => Array.from({ length: 16 }, (_, index) => turn(start + index));
+    const latest = page(100);
+    const older = page(84);
+    const loads = vi.fn();
+    let finishLoad: (error: string | null) => void = () => {};
+
+    function Timeline() {
+      const [loading, setLoading] = useState(false);
+      const [error, setError] = useState<string | null>(null);
+      const [entries, setEntries] = useState(latest);
+      return (
+        <div style={{ height: 480, width: 720 }}>
+          <MessagesTimeline
+            {...base}
+            liveFollowEnabled={false}
+            timelineEntries={entries}
+            historyControls={{
+              hasMoreHistory: true,
+              loading,
+              error,
+              onLoadEarlier: () => {
+                loads();
+                setLoading(true);
+                finishLoad = (nextError) => {
+                  setLoading(false);
+                  setError(nextError);
+                  if (nextError === null) setEntries([...older, ...latest]);
+                };
+              },
+            }}
+          />
+        </div>
+      );
+    }
+    const base = { ...baseProps(), routeThreadKey: "environment-local:thread-prefetch-prepend" };
+    await using screen = await renderElement(<Timeline />);
+    const scroller = await vi.waitFor(() => {
+      const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+      expect(node!.scrollTop).toBeGreaterThan(200);
+      return node!;
+    });
+    const scrollTo = (top: number) =>
+      act(() => {
+        scroller.scrollTop = top;
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+    await scrollTo(Math.max(120, Math.min(scroller.scrollTop - 300, 500)));
+    await vi.waitFor(() => expect(loads).toHaveBeenCalledTimes(1));
+
+    // A slow load is not asked for again while the user keeps scrolling.
+    await scrollTo(scroller.scrollTop - 20);
+    await scrollTo(scroller.scrollTop - 20);
+    expect(loads).toHaveBeenCalledTimes(1);
+
+    const viewportTop = scroller.getBoundingClientRect().top;
+    const reading = [
+      ...screen.container.querySelectorAll<HTMLElement>("[data-timeline-row-id]"),
+    ].find((row) => row.getBoundingClientRect().bottom > viewportTop + 1)!;
+    const rowId = reading.dataset.timelineRowId!;
+    const topBefore = reading.getBoundingClientRect().top;
+    const heightBefore = scroller.scrollHeight;
+    await act(() => finishLoad(null));
+    await vi.waitFor(() => {
+      expect(scroller.scrollHeight).toBeGreaterThan(heightBefore + 1_000);
+      const row = screen.container.querySelector(`[data-timeline-row-id="${rowId}"]`);
+      expect(Math.abs(row!.getBoundingClientRect().top - topBefore)).toBeLessThanOrEqual(2);
+    });
+    expect(loads).toHaveBeenCalledTimes(1);
+
+    await scrollTo(400);
+    await vi.waitFor(() => expect(loads).toHaveBeenCalledTimes(2));
+    await act(() => finishLoad("Could not load earlier turns"));
+    await scrollTo(300);
+    await scrollTo(200);
+    expect(loads).toHaveBeenCalledTimes(2);
+  });
+
+  it("prefetches a detached history gap when scrolling down toward it", async () => {
+    setup();
+    const entries = Array.from({ length: 16 }, (_, index) =>
+      v2Item("user_message", {
+        id: `gap-scroll-${index}`,
+        messageId: MessageId.make(`gap-scroll-${index}`),
+        ordinal: index < 12 ? index + 1 : index + 100,
+        text: `Message ${index + 1}\n\n${"detail line\n\n".repeat(4)}`,
+        startedAt: DateTime.makeUnsafe(new Date(Date.UTC(2026, 8, 27, 12, index, 0)).toISOString()),
+        updatedAt: DateTime.makeUnsafe(new Date(Date.UTC(2026, 8, 27, 12, index, 0)).toISOString()),
+        createdBy: "user",
+        inputIntent: "turn_start",
+      }),
+    );
+    const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: entries,
+      optimisticMessages: [],
+    });
+    const threadKey = "environment-local:thread-auto-gap-down";
+    const rememberedRowId = timelineEntries[2]!.id;
+    const gapRowId = timelineEntries[12]!.id;
+    rememberTimelinePosition(
+      threadKey,
+      { rowId: rememberedRowId, offsetWithinRow: 0, scrollOffset: 0, atEnd: false },
+      false,
+    );
+    const onLoadGap = vi.fn(async () => {});
+    const onIsAtEndChange = vi.fn();
+    const listRef = createRef<LegendListRef | null>();
+    await using screen = await renderElement(
+      <div style={{ height: 480, width: 720 }}>
+        <MessagesTimeline
+          {...baseProps()}
+          listRef={listRef}
+          routeThreadKey={threadKey}
+          liveFollowEnabled={false}
+          onIsAtEndChange={onIsAtEndChange}
+          timelineEntries={timelineEntries}
+          historyControls={{
+            hasMoreHistory: false,
+            loading: false,
+            error: null,
+            onLoadEarlier: () => {},
+            gaps: [{ seamItemId: "gap-scroll-12", ordinal: 112 }],
+            onLoadGap,
+          }}
+        />
+      </div>,
+    );
+    const { scroller, gapOffset } = await vi.waitFor(() => {
+      const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+      const row = screen.container.querySelector(`[data-timeline-row-id="${rememberedRowId}"]`);
+      const measuredGapOffset = listRef.current?.getState().positionByKey(gapRowId);
+      expect(node).not.toBeNull();
+      expect(row).not.toBeNull();
+      expect(
+        Math.abs(row!.getBoundingClientRect().top - node!.getBoundingClientRect().top),
+      ).toBeLessThanOrEqual(2);
+      expect(screen.container.querySelector('[data-in-view="true"]')).not.toBeNull();
+      expect(measuredGapOffset).toBeGreaterThan(node!.scrollTop + node!.clientHeight);
+      return { scroller: node!, gapOffset: measuredGapOffset! };
+    });
+    expect(onLoadGap).not.toHaveBeenCalled();
+
+    // Scroll once into the prefetch range before the gap seam and assert it triggers without reaching it.
+    const targetTop = Math.max(scroller.scrollTop + 40, gapOffset - scroller.clientHeight - 200);
+    expect(targetTop + scroller.clientHeight).toBeLessThan(gapOffset);
+    await act(() => {
+      scroller.scrollTop = targetTop;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await vi.waitFor(() => {
+      expect(onLoadGap).toHaveBeenCalledWith("gap-scroll-12");
+    });
+  });
   it("reveals find's match, not the remembered row, on a thread it switches to", async () => {
     setup();
     const base = baseProps();
