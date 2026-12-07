@@ -214,6 +214,13 @@ describe("parsePullRequestReference", () => {
     ).toBeNull();
   });
 
+  it("accepts cafe pr checkout commands with numbers and GitCafe URLs", () => {
+    expect(parsePullRequestReference("cafe pr checkout #42")).toBe("42");
+    expect(parsePullRequestReference("cafe pr checkout https://git.cafe/acme/api/pulls/7")).toBe(
+      "https://git.cafe/acme/api/pulls/7",
+    );
+  });
+
   it("rejects non-pull-request input", () => {
     expect(parsePullRequestReference("feature/my-branch")).toBeNull();
   });
