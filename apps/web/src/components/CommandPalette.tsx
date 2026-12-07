@@ -95,6 +95,7 @@ import {
   WrenchIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
+import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { openRemoteOpenSetup } from "./chat/RemoteOpenSetup";
 import { useRemoteOpenState } from "../remoteOpen";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -3386,6 +3387,7 @@ function OpenCommandPaletteDialog(props: {
         if (eventDetails.reason === "none" && highlightClearedRef.current) return;
         highlightClearedRef.current = false;
         setHighlightedItemValue(typeof value === "string" ? value : null);
+        if (value === "action:open-thread-pull-requests") preloadThreadPullRequestsPanel();
         const rowIndex = resultRows.rowIndexByItemIndex[eventDetails.index];
         if (eventDetails.reason === "keyboard" && rowIndex !== undefined) {
           scrollCommandPaletteRowIntoView(
