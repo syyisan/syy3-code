@@ -41,6 +41,7 @@ import {
   trimAsciiWhitespace,
   type VcsRef,
 } from "@t3tools/contracts";
+import { createLegacyTextEncodingDetector } from "@t3tools/shared/filePreview";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -1058,7 +1059,13 @@ const decodeUtf8OrGb18030 = (bytes: Uint8Array, truncated: boolean): string => {
   try {
     return decodeStrictUtf8(bytes, truncated);
   } catch {
-    const fallback = gb18030Decoder.decode(bytes);
+    // Nearly every CP949 byte pair is valid GB18030 too, so Korean lines read as Chinese without this.
+    const detector = createLegacyTextEncodingDetector();
+    detector.push(bytes);
+    const fallback =
+      detector.encoding() === "euc-kr"
+        ? new TextDecoder("euc-kr", { ignoreBOM: true }).decode(bytes)
+        : gb18030Decoder.decode(bytes);
     return fallback.includes("\uFFFD") ? lenientUtf8Decoder.decode(bytes) : fallback;
   }
 };
