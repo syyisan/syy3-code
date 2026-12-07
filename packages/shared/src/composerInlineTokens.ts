@@ -36,11 +36,13 @@ export const SKILL_MENTION_PATTERN = new RegExp(`${SKILL_MENTION_SOURCE}(?=\\s|$
 const MENTION_TOKEN_REGEX = /(^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s)/g;
 // Bound unmatched-bracket rescans to avoid quadratic work; only basenames survive, and common filesystems cap them at 255.
 const MAX_FILE_LINK_LABEL_LENGTH = 512;
+// Sentence punctuation typed after a chip, as in `[a.md](a.md). Thanks`, is not part of the link, nor are bold, italic or strikethrough markers (`**[a.md](a.md)**`).
+const FILE_LINK_TRAILING_CHARS = "*~.,!?;:)";
 const FILE_LINK_TOKEN_REGEX = new RegExp(
-  // Sentence punctuation typed after a chip, as in `[a.md](a.md). Thanks`, is not part of the link, nor are bold, italic or strikethrough markers (`**[a.md](a.md)**`).
-  `((?:^|\\s)[*~]*)\\[((?:\\\\.|[^\\]\\\\]){0,${MAX_FILE_LINK_LABEL_LENGTH}})\\]\\(([^)\\s]+)\\)(?=[*~.,!?;:)]*\\s)`,
+  `((?:^|\\s)[*~]*)\\[((?:\\\\.|[^\\]\\\\]){0,${MAX_FILE_LINK_LABEL_LENGTH}})\\]\\(([^)\\s]+)\\)(?=[${FILE_LINK_TRAILING_CHARS}]*\\s)`,
   "g",
 );
+const TRAILING_TOKEN_DELIMITER_REGEX = new RegExp(`^[${FILE_LINK_TRAILING_CHARS}]*$`);
 const URI_SCHEME_REGEX = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const WINDOWS_DRIVE_PATH_REGEX = /^[A-Za-z]:[\\/]/;
 const SCOPED_PACKAGE_REFERENCE_REGEX =
@@ -214,9 +216,8 @@ export function restoreTrailingTokenSpace(
   text: string,
   collect: (text: string) => ReadonlyArray<{ readonly end: number }>,
 ): string {
-  // Sentence punctuation typed after a chip, as in `[a.md](a.md).`, is not part of it.
   const endsInToken = (value: string) =>
-    collect(value).some((token) => /^[.,!?;:)]*$/.test(text.slice(token.end)));
+    collect(value).some((token) => TRAILING_TOKEN_DELIMITER_REGEX.test(text.slice(token.end)));
   return !endsInToken(text) && endsInToken(`${text} `) ? `${text} ` : text;
 }
 
