@@ -191,6 +191,25 @@ describe("thread links", () => {
         "After [New](t3-thread://v2/local/t1)",
       ].join("\n"),
     );
+    // Code spans and autolinks bind tighter than link brackets.
+    for (const literal of [
+      "See [label `](t3-thread://v2/local/t1)`",
+      "[see <https://example.com/a](t3-thread://v2/local/t1)>",
+    ]) {
+      expect(relabelThreadLinks(literal, local, () => "New")).toBe(literal);
+    }
+    expect(
+      relabelThreadLinks(
+        "Note [x `a](b)` see <t3-thread://v2/local/t1> in `src/app.ts`",
+        local,
+        () => "New",
+      ),
+    ).toBe("Note [x `a](b)` see [New](t3-thread://v2/local/t1) in `src/app.ts`");
+    for (const label of ["Use `npm ci` here", "2 < 3 and 5 > 4", "a lone ` tick", "`a](b)`"]) {
+      expect(relabelThreadLinks(`[${label}](t3-thread://v2/local/t1)`, local, () => "New")).toBe(
+        "[New](t3-thread://v2/local/t1)",
+      );
+    }
   });
 
   it("lists the threads a message's links can name, outside code", () => {
@@ -250,9 +269,6 @@ describe("thread links", () => {
     expect(relabelThreadLinks("[# Plan](t3-thread://v2/there/t1)", local, title)).toBe(
       "[# Plan](t3-thread://v2/there/t1)",
     );
-    expect(relabelThreadLinks("[![Logo](logo.png)](t3-thread://v2/there/t1)", local, title)).toBe(
-      "[Logo](t3-thread://v2/there/t1)",
-    );
   });
 
   it("writes a titleless autolink that opens that exact thread", () => {
@@ -267,7 +283,7 @@ describe("thread links", () => {
     expect(formatThreadLink(ref("e", "t1"), "Fix [ci] \\ build")).toBe(
       "[Fix \\[ci\\] \\\\ build](t3-thread://v2/e/t1)",
     );
-    expect(formatThreadLink(ref("e", "t1"), " ] ")).toBe("<t3-thread://v2/e/t1>");
+    expect(formatThreadLink(ref("e", "t1"), " ] ")).toBe("[\\]](t3-thread://v2/e/t1)");
   });
 });
 

@@ -17,7 +17,9 @@ const HOSTED_SEGMENT = "[A-Za-z0-9_%-]+";
 const HOSTED_LINK = `${HOSTED_PREFIX.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${HOSTED_SEGMENT}/${HOSTED_SEGMENT}`;
 const THREAD_HREF = String.raw`t3-thread:\/\/v[12]\/`;
 // Unescaped brackets end a label, so consecutive unclosed brackets cannot restart a long scan.
-const LABEL = String.raw`(?:\\[^\n]|[^\\[\]\n])*`;
+// Code spans and tags bind tighter than brackets, so a label holds them whole; a ` or < that opens
+// neither is text.
+const LABEL = String.raw`(?:\\[^\n]|[^\\[\]\n<\`]|\`[^[\n\`]*\`|\`(?![^\n\`]*\`)|<[A-Za-z/!?][^[<>\n]*>|<(?![A-Za-z/!?][^<>\n]*>))*`;
 // Earlier alternatives claim text so later ones cannot match inside it: an escaped character opens
 // nothing, code is literal, and a link to anywhere else keeps a thread URL in its label or href.
 const THREAD_LINK_OUTSIDE_CODE = new RegExp(
