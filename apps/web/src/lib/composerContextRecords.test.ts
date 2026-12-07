@@ -309,6 +309,7 @@ describe("composerContextRecords", () => {
     const longSelector = `body > ${"div:nth-child(1) > ".repeat(120)}button`;
     const longTagName = `custom-${"x".repeat(260)}`;
     const longFileName = `/repo/${"f".repeat(2_100)}.tsx`;
+    const longStyleValue = "8px ".repeat(2_100);
     const record = previewAnnotationContextRecord({
       ...annotation,
       elements: annotation.elements.map((target) => ({
@@ -329,6 +330,8 @@ describe("composerContextRecords", () => {
       styleChanges: annotation.styleChanges.map((change) => ({
         ...change,
         selector: longSelector,
+        previousValue: longStyleValue,
+        value: longStyleValue,
       })),
     });
 
@@ -345,6 +348,12 @@ describe("composerContextRecords", () => {
       },
     });
     expect(record.styleChangeDetails?.[0]?.selector).toBe(`${longSelector.slice(0, 2_047)}…`);
+    const clampedStyleValue = `${longStyleValue.slice(0, 7_999)}…`;
+    expect(record.styleChangeDetails?.[0]).toMatchObject({
+      previousValue: clampedStyleValue,
+      value: clampedStyleValue,
+    });
+    expect(record.styleChanges[0]).toBe(`font-size: ${longStyleValue.slice(0, 2_036)}…`);
   });
 
   it("removes an expired terminal chip by its kind-scoped id, not the producer id", () => {
