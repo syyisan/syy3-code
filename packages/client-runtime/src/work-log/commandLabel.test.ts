@@ -104,6 +104,8 @@ describe("commandProgramName", () => {
     ["timeout 10s python3 script.py", "python3"],
     ["arch -arch arm64 /opt/tools/check", "check"],
     ["timeout 60 script -q /dev/null env CI=1 node app.js", "node"],
+    ['script -qec "cd /app && pytest -q" /dev/null', "pytest"],
+    ["script -q -a /dev/null git status", "git"],
   ])("unwraps process-launch wrappers: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
