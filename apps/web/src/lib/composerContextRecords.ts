@@ -162,6 +162,10 @@ export function previewAnnotationTargetText(
   const summaryElements = /^(\d+) selected elements?\b/.exec(record.targetSummary)?.[1];
   const elements =
     summaryElements === undefined ? (record.elementIds?.length ?? 0) : Number(summaryElements);
+  // Older records keep region and drawing counts only in the English summary.
+  const summaryCount = (pattern: RegExp) => Number(pattern.exec(record.targetSummary)?.[1] ?? 0);
+  const regions = record.regionCount ?? summaryCount(/(?:^|, )(\d+) marked regions?\b/);
+  const strokes = record.strokeCount ?? summaryCount(/(?:^|, )(\d+) drawings?\b/);
   if (elements > 0) {
     parts.push(
       resolve(
@@ -171,25 +175,24 @@ export function previewAnnotationTargetText(
       ),
     );
   }
-  if ((record.regionCount ?? 0) > 0) {
+  if (regions > 0) {
     parts.push(
       resolve(
         msg("{count, plural, one {{count} marked region} other {{count} marked regions}}", {
-          count: record.regionCount!,
+          count: regions,
         }),
       ),
     );
   }
-  if ((record.strokeCount ?? 0) > 0) {
+  if (strokes > 0) {
     parts.push(
       resolve(
         msg("{count, plural, one {{count} drawing} other {{count} drawings}}", {
-          count: record.strokeCount!,
+          count: strokes,
         }),
       ),
     );
   }
-  // Older records carry only the English summary.
   return parts.length === 0 ? record.targetSummary : parts.join(", ");
 }
 
