@@ -2017,6 +2017,91 @@ describe("rendered Markdown fragment links", () => {
   });
 });
 
+describe("rendered Markdown find", () => {
+  const FIND = "{ControlOrMeta>}f{/ControlOrMeta}";
+  const longFile = `# Start\n\nneedle one\n\n${"Plain words here. ".repeat(30).trimEnd()}\n\n`
+    .concat(`${"## Part\n\nPlain words fill this part of the file.\n\n".repeat(400)}`)
+    .concat("## End\n\nneedle in `src/last.ts` and **nee**dle\n");
+
+  it("counts and steps to matches in pieces the list has not mounted", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    await using screen = await render(
+      <div data-preview-panel-mode="inline">
+        {sized(markdownPreview(false, longFile, "find.md"))}
+      </div>,
+    );
+    const start = screen.getByRole("heading", { name: "Start" });
+    await userEvent.click(start);
+    expect(screen.container.textContent).not.toContain("last.ts");
+    await userEvent.keyboard(FIND);
+    const input = screen.getByRole("searchbox", { name: "Find in file" });
+    await expect.element(input).toHaveFocus();
+    await userEvent.keyboard("needle");
+    const bar = screen.getByRole("search");
+    await expect.element(bar).toHaveTextContent("1/3");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(bar).toHaveTextContent("2/3");
+    await expect.element(screen.getByRole("heading", { name: "End" })).toBeInViewport();
+    await userEvent.keyboard("{Enter}{Enter}");
+    await expect.element(bar).toHaveTextContent("1/3");
+    await expect.element(start).toBeInViewport();
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+    await expect.element(bar).toHaveTextContent("3/3");
+    // The chip's label is searched as it is shown, before the piece is mounted too.
+    await userEvent.fill(input, "last.ts");
+    await expect.element(bar).toHaveTextContent("1/1");
+    await userEvent.fill(input, "missing");
+    await expect.element(bar).toHaveTextContent("0/0");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(input).not.toBeInTheDocument();
+  });
+
+  it("leaves the find key alone outside the visible preview", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    const show = (hidden: boolean) => (
+      <div>
+        <input aria-label="Composer" />
+        <div data-preview-panel-mode="inline">
+          <input aria-label="Other tab" />
+          <div data-file-browser-panel="tree">
+            <input aria-label="Tree" />
+          </div>
+          <div style={{ display: hidden ? "none" : "block" }}>
+            {sized(markdownPreview(false, "Hello needle\n", "short.md"))}
+          </div>
+        </div>
+      </div>
+    );
+    await using screen = await render(show(false));
+    await expect.element(screen.getByText("Hello needle")).toBeVisible();
+    const unclaimed: boolean[] = [];
+    const observe = (event: KeyboardEvent) => {
+      if (event.key === "f") {
+        unclaimed.push(!event.defaultPrevented);
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("keydown", observe);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("keydown", observe) };
+    const press = async (name: string) => {
+      await userEvent.click(screen.getByRole("textbox", { name }));
+      await userEvent.keyboard(FIND);
+    };
+    await press("Composer");
+    await press("Tree");
+    await screen.rerender(show(true));
+    await press("Other tab");
+    expect(unclaimed).toEqual([true, true, true]);
+    expect(screen.container.querySelector('[role="search"]')).toBeNull();
+    await screen.rerender(show(false));
+    await press("Other tab");
+    await expect.element(screen.getByRole("searchbox", { name: "Find in file" })).toHaveFocus();
+    expect(unclaimed).toHaveLength(3);
+  });
+});
+
 describe("rendered Markdown footnotes across chunks", () => {
   it("shows a note as text at the end when the file cites too much to share footnotes", async () => {
     using _settings = setup();

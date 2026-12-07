@@ -80,6 +80,13 @@ match in a folded file opens it. Escape closes the search. This shortcut is not
 configurable. A very large uncommitted diff loads its files as you scroll, and
 find only searches the files loaded so far.
 
+## Find in a rendered Markdown file
+
+With focus in the right panel or the file dialog that shows the file, press the `preview.find`
+shortcut (`mod+f` by default). Find searches the text as it is shown, including parts you have not
+scrolled to. Enter and `Shift+Enter` move between matches, and Escape closes the search. The
+composer, the file tree and other previews keep the shortcut for themselves.
+
 ## iPad
 
 With a hardware keyboard, use `Cmd+1` through `Cmd+9` to open the first nine
