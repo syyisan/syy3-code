@@ -105,6 +105,7 @@ import {
   contextBoundaryOrdinal,
   isScheduledFreshRun,
   providerThreadsRetiredByCompaction,
+  scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
@@ -1712,11 +1713,24 @@ function conversationProviderThread(
     "thread" | "providerThreads" | "runs" | "turnItems"
   >,
 ): OrchestrationV2ProviderThread | undefined {
+  const freshScheduleIds = new Set(
+    projection.runs
+      .filter(
+        (run) =>
+          run.status !== "queued" &&
+          !cancelledBeforeStart(run) &&
+          isScheduledFreshRun(run, projection.turnItems),
+      )
+      .map((run) => scheduledRunTaskId(run, projection.turnItems)),
+  );
+  // A fresh-session schedule that launched the thread sent its first run without freshContext.
   const startedByScheduledFreshRun = (providerThread: OrchestrationV2ProviderThread) =>
     projection.runs.some(
       (run) =>
         run.ordinal === providerThread.firstRunOrdinal &&
-        isScheduledFreshRun(run, projection.turnItems),
+        (isScheduledFreshRun(run, projection.turnItems) ||
+          (run.ordinal === 1 &&
+            freshScheduleIds.has(scheduledRunTaskId(run, projection.turnItems)))),
     );
   const active = projection.providerThreads.find(
     (candidate) => candidate.id === projection.thread.activeProviderThreadId,
