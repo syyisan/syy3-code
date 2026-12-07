@@ -642,7 +642,7 @@ it("leaves projects already in syy3code out of the default import, unless the bo
   ]);
   {
     await using _screen = await mountWelcome();
-    await vi.waitFor(() => expect(pageText()).toContain("Import 1 project and their threads"));
+    await vi.waitFor(() => expect(pageText()).toContain("Import 1 project and its threads"));
   }
 
   // With every project already in syy3code, checking the box still picks them.

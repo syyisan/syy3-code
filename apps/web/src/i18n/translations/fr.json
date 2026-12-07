@@ -1,4 +1,5 @@
 {
+  "60b41de7d982b347": "{count, plural, one {Importer {count} projet et ses fils} other {Importer {count} projets et leurs fils}}",
   "37e2f6a64f601bc4": "{provider} n'est pas configuré sur {computer}",
   "ae481e2bef6c6e8f": "{provider} n'est pas connecté sur {computer}",
   "310443e0b10f2449": "Installez-le et connectez-vous. Cela prend environ une minute.",
@@ -6491,7 +6492,6 @@
   "598d1d38b945c279": "Ajouter d’autres agents",
   "615a8310fb4afa0b": "Configurer un agent",
   "878c6bcda7eb5adc": "Impossible de vérifier les projets. {error}",
-  "e6bcf138d25188d7": "{count, plural, one {Importer {count} projet et ses fils} other {Importer {count} projets et leurs fils}}",
   "d72f296745294c3a": "Importer les projets et leurs fils",
   "18d144bcd97f0371": "Masquer",
   "54fc1526df1c0cce": "{count, plural, one {Passer en revue les {count}} other {Passer en revue les {count}}}",

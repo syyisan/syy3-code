@@ -1,4 +1,5 @@
 {
+  "60b41de7d982b347": "{count, plural, one {Import {count} project and its threads} other {Import {count} projects and their threads}}",
   "37e2f6a64f601bc4": "{provider} is not set up on {computer}",
   "ae481e2bef6c6e8f": "{provider} is not signed in on {computer}",
   "310443e0b10f2449": "Install it and sign in. It takes about a minute.",
@@ -6492,7 +6493,6 @@
   "598d1d38b945c279": "Add more agents",
   "615a8310fb4afa0b": "Set up an agent",
   "878c6bcda7eb5adc": "Could not check projects. {error}",
-  "e6bcf138d25188d7": "{count, plural, one {Import {count} project and their threads} other {Import {count} projects and their threads}}",
   "d72f296745294c3a": "Import projects and their threads",
   "18d144bcd97f0371": "Hide",
   "54fc1526df1c0cce": "{count, plural, one {Review all {count}} other {Review all {count}}}",

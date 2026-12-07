@@ -1,4 +1,5 @@
 {
+  "60b41de7d982b347": "{count, plural, other {导入 {count} 个项目及其会话}}",
   "37e2f6a64f601bc4": "{provider} 尚未在 {computer} 上设置",
   "ae481e2bef6c6e8f": "{provider} 尚未在 {computer} 上登录",
   "310443e0b10f2449": "安装并登录，大约需要一分钟。",
@@ -6496,7 +6497,6 @@
   "598d1d38b945c279": "添加更多智能体",
   "615a8310fb4afa0b": "设置智能体",
   "878c6bcda7eb5adc": "无法检查项目。{error}",
-  "e6bcf138d25188d7": "{count, plural, other {导入 {count} 个项目及其会话}}",
   "d72f296745294c3a": "导入项目及其会话",
   "18d144bcd97f0371": "隐藏",
   "54fc1526df1c0cce": "{count, plural, other {审查全部 {count} 个}}",

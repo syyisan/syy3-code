@@ -1020,7 +1020,7 @@ function ProjectsSection({
             <span className="block text-sm font-medium text-foreground">
               {canWrite && selected.length > 0
                 ? gt(
-                    "{count, plural, one {Import {count} project and their threads} other {Import {count} projects and their threads}}",
+                    "{count, plural, one {Import {count} project and its threads} other {Import {count} projects and their threads}}",
                     { count: selected.length },
                   )
                 : gt("Import projects and their threads")}

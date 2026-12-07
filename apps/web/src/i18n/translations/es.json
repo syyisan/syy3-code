@@ -1,4 +1,5 @@
 {
+  "60b41de7d982b347": "{count, plural, one {Importar {count} proyecto y sus hilos} other {Importar {count} proyectos y sus hilos}}",
   "37e2f6a64f601bc4": "{provider} no está configurado en {computer}",
   "ae481e2bef6c6e8f": "{provider} no tiene la sesión iniciada en {computer}",
   "310443e0b10f2449": "Instálalo e inicia sesión. Tarda aproximadamente un minuto.",
@@ -6490,7 +6491,6 @@
   "598d1d38b945c279": "Añadir más agentes",
   "615a8310fb4afa0b": "Configurar un agente",
   "878c6bcda7eb5adc": "No se pudieron comprobar los proyectos. {error}",
-  "e6bcf138d25188d7": "{count, plural, one {Importar {count} proyecto y sus hilos} other {Importar {count} proyectos y sus hilos}}",
   "d72f296745294c3a": "Importar proyectos y sus hilos",
   "18d144bcd97f0371": "Ocultar",
   "54fc1526df1c0cce": "{count, plural, one {Revisar {count}} other {Revisar los {count}}}",
