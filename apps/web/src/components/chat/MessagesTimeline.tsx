@@ -250,6 +250,7 @@ interface MessagesTimelineProps {
     citation: AssistantCitation,
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
+  onAskAssistantTextInSideChat?: (citation: AssistantCitation) => void;
   onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */
@@ -381,6 +382,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   citationRequest = null,
   citationHistory = CITED_HISTORY_LOADING,
   onCiteAssistantText,
+  onAskAssistantTextInSideChat,
   onReplyToResponse,
   isWorking,
   syncing = false,
@@ -1569,11 +1571,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
             data-assistant-citation-viewport="true"
             data-timeline-loading={loading ? "true" : undefined}
           >
-            {onCiteAssistantText && citationThreadRef ? (
+            {(onCiteAssistantText || onAskAssistantTextInSideChat) && citationThreadRef ? (
               <AssistantSelectionToolbar
                 viewport={timelineViewportElement}
                 threadRef={citationThreadRef}
-                onCite={onCiteAssistantText}
+                {...(onCiteAssistantText ? { onCite: onCiteAssistantText } : {})}
+                {...(onAskAssistantTextInSideChat
+                  ? { onAskInSideChat: onAskAssistantTextInSideChat }
+                  : {})}
               />
             ) : null}
             <LegendList<MessagesTimelineRow>

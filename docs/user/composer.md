@@ -148,7 +148,7 @@ Leaving reasoning level or service tier unset uses the provider's own configurat
 ## Quote an assistant response
 
 On web and desktop, select text within one assistant response or an expanded proposed plan and choose
-**Cite in composer**. You can add a comment about the quote and write instructions
+**Cite** in the toolbar next to the selection. You can add a comment about the quote and write instructions
 around it.
 
 Select the quote in a draft or sent message to return to its source. If the source
