@@ -52,6 +52,22 @@ function unescapeQuotedPath(quoted: string): string {
   return uncPrefix + quoted.slice(uncPrefix.length).replace(/\\(["\\])/g, "$1");
 }
 
+function stripTrailingMentionPunctuation(path: string): string {
+  let end = path.length;
+  let extraCloseParens = 0;
+  for (const char of path) {
+    if (char === ")") extraCloseParens += 1;
+    else if (char === "(") extraCloseParens -= 1;
+  }
+  while (end > 0) {
+    const char = path[end - 1] ?? "";
+    if (char === ")" && extraCloseParens > 0) extraCloseParens -= 1;
+    else if (!/[.,!?;:]/.test(char)) break;
+    end -= 1;
+  }
+  return path.slice(0, end);
+}
+
 function collectMentionTokens(text: string): ComposerInlineToken[] {
   const matches: ComposerInlineToken[] = [];
 
@@ -86,7 +102,11 @@ function collectMentionTokens(text: string): ComposerInlineToken[] {
     const fullMatch = match[0];
     const prefix = match[1] ?? "";
     const quotedPath = match[2];
-    const path = quotedPath !== undefined ? unescapeQuotedPath(quotedPath) : (match[3] ?? "");
+    const rawPath = match[3] ?? "";
+    const path =
+      quotedPath !== undefined
+        ? unescapeQuotedPath(quotedPath)
+        : stripTrailingMentionPunctuation(rawPath);
     if (
       !path ||
       (quotedPath === undefined &&
@@ -95,7 +115,8 @@ function collectMentionTokens(text: string): ComposerInlineToken[] {
       continue;
     }
     const start = (match.index ?? 0) + prefix.length;
-    const end = start + fullMatch.length - prefix.length;
+    const trimmed = quotedPath === undefined ? rawPath.length - path.length : 0;
+    const end = start + fullMatch.length - prefix.length - trimmed;
     matches.push({
       type: "mention",
       value: path,
