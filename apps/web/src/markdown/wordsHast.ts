@@ -148,6 +148,8 @@ function tokenize(html: string, offsetOf: (byte: number) => number): Tokenized {
   let last = 0;
   // rehypePreserveBareAnchorPlaceholders: an `<a>` with no attributes that never closes is text.
   const anchors: Array<{ element: Element; parent: Root | Element; tag: string } | null> = [];
+  // Bare anchors never closed: each opening tag stays as text.
+  const unclosed = new Map<Element, { tag: string; parent: Root | Element }>();
   const text = (end: number) => {
     if (end <= last) return;
     const parent = stack.at(-1)!;
@@ -216,11 +218,30 @@ function tokenize(html: string, offsetOf: (byte: number) => number): Tokenized {
   }
   text(html.length);
   for (const anchor of anchors) {
-    if (!anchor) continue;
-    const siblings = anchor.parent.children as ElementContent[];
-    const at = siblings.indexOf(anchor.element);
-    if (at >= 0)
-      siblings.splice(at, 1, { type: "text", value: anchor.tag }, ...anchor.element.children);
+    if (anchor) unclosed.set(anchor.element, anchor);
+  }
+  // One pass per outermost placeholder, so a long chain of them moves each child once.
+  for (const [element, { tag, parent }] of unclosed) {
+    if (parent.type === "element" && unclosed.has(parent)) continue;
+    const flat: ElementContent[] = [{ type: "text", value: tag }];
+    const pending = element.children.toReversed();
+    element.children = [];
+    for (let node = pending.pop(); node; node = pending.pop()) {
+      const nested = node.type === "element" ? unclosed.get(node) : undefined;
+      if (node.type !== "element" || !nested) {
+        flat.push(node);
+        continue;
+      }
+      flat.push({ type: "text", value: nested.tag });
+      for (let index = node.children.length - 1; index >= 0; index--) {
+        pending.push(node.children[index]!);
+      }
+      node.children = [];
+    }
+    const siblings = parent.children as ElementContent[];
+    const at = siblings.indexOf(element);
+    // Not `splice(...flat)`: a long chain passes more arguments than a call allows.
+    if (at >= 0) parent.children = siblings.slice(0, at).concat(flat, siblings.slice(at + 1));
   }
   normalizeRawTables(root);
   // Words ends each block with a newline; hast from remark has none after the last.
