@@ -12,6 +12,7 @@ import {
   normalizeGitRemoteUrl,
   parseOriginUrlFromGitConfig,
   parseGitRemoteRepository,
+  refSearchMatches,
   resolveAutoFeatureBranchName,
   sanitizeFeatureBranchName,
   WORKTREE_BRANCH_PREFIX,
@@ -275,6 +276,14 @@ describe("parseOriginUrlFromGitConfig", () => {
       "\turl = https://github.com/me/repo.git",
     ].join("\n");
     expect(parseOriginUrlFromGitConfig(config)).toBe("https://github.com/acme/repo.git");
+  });
+});
+
+describe("refSearchMatches", () => {
+  it("matches composed and decomposed accents and keeps literal matches", () => {
+    expect(refSearchMatches("fix/cafe\u0301", "CAF\u00c9")).toBe(true);
+    expect(refSearchMatches("fix/caf\u00e9", "cafe\u0301")).toBe(true);
+    expect(refSearchMatches("fix/caf\u00e9\u0327", "caf\u00e9")).toBe(true);
   });
 });
 
