@@ -1163,13 +1163,30 @@ const make = Effect.gen(function* () {
     const afterSequence = yield* orchestrator
       .getThreadEventSequence(input.threadId)
       .pipe(Effect.mapError(loadError));
-    const readRuns = getProjectThreadRecords(
-      input,
-      ["runs"],
-      input.runId === undefined
-        ? undefined
-        : { runIds: [input.runId], includeRestartContinuations: true },
-    ).pipe(Effect.map(({ runs }) => runs));
+    const readRunsWith = (runIds: ReadonlyArray<RunId> | undefined) =>
+      getProjectThreadRecords(
+        input,
+        ["runs"],
+        runIds === undefined ? undefined : { runIds, includeRestartContinuations: true },
+      ).pipe(Effect.map(({ runs }) => runs));
+    // Send now cancels a queued run and moves its message into the running turn, which then
+    // answers for it.
+    let steeredIntoRunId: RunId | undefined;
+    const readRuns = Effect.gen(function* () {
+      if (steeredIntoRunId !== undefined && input.runId !== undefined) {
+        return yield* readRunsWith([input.runId, steeredIntoRunId]);
+      }
+      const runs = yield* readRunsWith(input.runId === undefined ? undefined : [input.runId]);
+      const requested = runs.find((candidate) => candidate.id === input.runId);
+      if (requested === undefined || requested.status !== "cancelled") return runs;
+      const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
+        messageIds: [requested.userMessageId],
+      });
+      const movedTo = messages[0]?.runId;
+      if (movedTo == null || movedTo === requested.id) return runs;
+      steeredIntoRunId = movedTo;
+      return yield* readRunsWith([requested.id, movedTo]);
+    });
     const runs = yield* readRuns;
     const selectedRun =
       input.runId === undefined
@@ -1193,14 +1210,23 @@ const make = Effect.gen(function* () {
     // A restart cuts a run and continues it as a new run. Follow that chain,
     // so a cut run is not the answer while its continuation is pending.
     // Runs per matching event and is already covered by the waitForThread span.
+    let targetRunId = selectedRun.id;
+    // Work counts from the run that answers, so sends queued after it are left out.
+    let anchorRun = selectedRun;
     const outcome = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
-      const current = runs.find((candidate) => candidate.id === selectedRun.id);
-      if (current === undefined) {
+      const found = runs.find((candidate) => candidate.id === targetRunId);
+      if (found === undefined) {
         return yield* new ThreadManagementRunNotFoundError({
           threadId: input.threadId,
-          runId: selectedRun.id,
+          runId: targetRunId,
         });
       }
+      const current =
+        found.id === input.runId && steeredIntoRunId !== undefined
+          ? (runs.find((candidate) => candidate.id === steeredIntoRunId) ?? found)
+          : found;
+      if (current.id === steeredIntoRunId) anchorRun = current;
+      targetRunId = current.id;
       const run = latestRestartContinuation(runs, current);
       const pending =
         isTerminalRunStatus(run.status) && (yield* orchestrator.restartContinuationPending(run));
@@ -1224,7 +1250,7 @@ const make = Effect.gen(function* () {
       // counts when it continues a counted run or wakes for one. Notifications without a source
       // run still count when they start a run on their own.
       const laterRuns = all.runs
-        .filter((run) => input.runId !== undefined && run.ordinal > selectedRun.ordinal)
+        .filter((run) => input.runId !== undefined && run.ordinal > anchorRun.ordinal)
         .toSorted((a, b) => a.ordinal - b.ordinal);
       const laterMessages =
         laterRuns.length === 0
@@ -1394,7 +1420,7 @@ const make = Effect.gen(function* () {
           (stored) =>
             untilDelegatedWorkSettled ||
             stored.event.type !== "run.updated" ||
-            stored.event.payload.id === selectedRun.id ||
+            stored.event.payload.id === targetRunId ||
             stored.event.payload.restartContinuationOfRunId !== undefined,
         ),
       ),
