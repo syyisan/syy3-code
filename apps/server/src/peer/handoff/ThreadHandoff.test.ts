@@ -35,6 +35,7 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import { FetchHttpClient } from "effect/http";
 
+import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "../../assets/AttachmentUpload.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
@@ -133,7 +134,7 @@ const makeRepos = Effect.gen(function* () {
     yield* git(repo, ["remote", "set-url", "origin", forgeUrl]);
     yield* git(repo, ["config", `url.${origin}.insteadOf`, forgeUrl]);
   }
-  return { root, laptopRepo, boxRepo };
+  return { root, laptopRepo, boxRepo, origin, forgeUrl };
 });
 
 const projectAt = (id: string, workspaceRoot: string): Project => ({
@@ -250,6 +251,7 @@ const serveBox = (
   providerSelection: typeof modelSelection = modelSelection,
   /** Runs before each write of an imported thread, which it can fail. */
   beforeImportWrite: Effect.Effect<void, EventSink.EventSinkWriteError> = Effect.void,
+  descriptor = box,
 ) =>
   Effect.gen(function* () {
     const core = yield* Layer.mergeAll(
@@ -317,7 +319,7 @@ const serveBox = (
       Layer.provide(layerUploads),
       Layer.provide(NodeCrypto.layer),
     );
-    const served = yield* servePeer(box, tools, ServerHttp.layerAttachmentUploadRoute).pipe(
+    const served = yield* servePeer(descriptor, tools, ServerHttp.layerAttachmentUploadRoute).pipe(
       Effect.provide(Layer.merge(layerCore, layerUploads)),
     );
     return {
@@ -2220,6 +2222,113 @@ it.live("a move a restart left on an archived thread settles once it is unarchiv
       yield* until(a.orchestrator, threadId, ({ thread }) => thread.handoff?.state !== "departing");
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a stalled upload does not block another thread's accepted move", () =>
+  Effect.gen(function* () {
+    const nativeFetch = yield* FetchHttpClient.Fetch;
+    const uploadStarted = Promise.withResolvers<void>();
+    let stalled = false;
+    const fetch: typeof nativeFetch = (input, init) => {
+      if (
+        !stalled &&
+        new URL(String(input)).pathname.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`)
+      ) {
+        stalled = true;
+        uploadStarted.resolve();
+        return new Promise((_, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+      return nativeFetch(input, init);
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo, origin, forgeUrl } = yield* makeRepos;
+        yield* git(laptopRepo, ["checkout", "-qb", "move-branch"]);
+        const healthyRepo = path.join(root, "healthy");
+        yield* git(root, ["clone", "--quiet", origin, healthyRepo]);
+        yield* git(healthyRepo, ["remote", "set-url", "origin", forgeUrl]);
+        yield* git(healthyRepo, ["config", `url.${origin}.insteadOf`, forgeUrl]);
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        const healthy = descriptorOf("environment-healthy", "Healthy box");
+        const secondServer = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
+        const c = yield* serveBox(
+          healthyRepo,
+          path.join(root, "healthy-state"),
+          turns,
+          undefined,
+          undefined,
+          undefined,
+          healthy,
+        ).pipe(Effect.provideContext(secondServer));
+        const releases = yield* Queue.unbounded<void>();
+        const a = yield* makeLaptop(laptopRepo, turns, Queue.take(releases));
+        yield* linkTo(a.links, b, "full-access");
+        yield* linkTo(a.links, c, "full-access");
+        yield* a.handoff.start_();
+
+        const acceptDuringTurn = Effect.fnUntraced(function* (
+          id: ThreadId,
+          environmentId: EnvironmentId,
+        ) {
+          yield* createThread(a, laptopRepo, id);
+          yield* a.orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:send:${id}`),
+            threadId: id,
+            messageId: MessageId.make(`message:${id}`),
+            text: "Move this thread after you finish.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* until(a.orchestrator, id, (p) => p.runs.some((run) => run.status === "running"));
+          yield* a.handoff.propose(
+            {
+              environmentId: laptop.environmentId,
+              requestNamespace: id,
+              thread: {
+                threadId: id,
+                providerSessionId: id,
+                providerInstanceId: modelSelection.instanceId,
+              },
+              client: undefined,
+              capabilities: new Set(["orchestration"]),
+              issuedAt: 0,
+            },
+            { environmentId },
+          );
+          const { turnItems } = yield* a.orchestrator.getThreadProjection(id);
+          const card = turnItems.find((item) => item.type === "handoff_request");
+          if (card === undefined) return yield* Effect.die("No move card");
+          const move = yield* a.handoff.start({
+            threadId: id,
+            environmentId,
+            projectId: ProjectId.make("project:box"),
+            turnItemId: card.id,
+          });
+          expect(move.state).toBe("pending");
+          yield* Queue.offer(releases, undefined);
+        });
+
+        yield* acceptDuringTurn(threadId, box.environmentId);
+        yield* Effect.promise(() => uploadStarted.promise);
+        const second = ThreadId.make("thread:laptop-other");
+        yield* acceptDuringTurn(second, healthy.environmentId);
+        yield* idle(a.orchestrator, second);
+        yield* until(a.orchestrator, second, (p) => p.thread.handoff?.state === "departed").pipe(
+          Effect.timeoutOption("10 seconds"),
+        );
+        const { thread } = yield* a.orchestrator.getThreadProjection(second);
+        expect(thread.handoff?.state).toBe("departed");
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  }).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live(
