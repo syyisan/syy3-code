@@ -1202,6 +1202,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     watchTurn,
     cancel: (runId, reason) => cancel(runId, reason),
     list: Effect.fn("WorkflowEngine.list")(function* (filter) {
+      if (filter.before !== undefined && (yield* store.run(filter.before)) === undefined) {
+        return yield* Effect.die(new Error(`runs' \`before\` names no run: ${filter.before}.`));
+      }
       return (yield* store.runsWhere(filter)).map((row) => ({
         id: row.run_id,
         workflow: row.workflow,
@@ -1257,6 +1260,23 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       };
     }),
     list: Effect.fn("Workflows.list")(function* (filter) {
+      if (filter?.before !== undefined || filter?.limit !== undefined) {
+        if (filter.before !== undefined && (yield* store.run(filter.before)) === undefined) {
+          return yield* new WorkflowInputError({
+            problem: `No run ${filter.before} to list after.`,
+          });
+        }
+        // One ordered list, so a page ends where the next begins. As in `t3 workflow list`, a
+        // skipped run no other run invoked is listed only when asked for by status.
+        const page = yield* store.runsWhere({
+          status: filter.status,
+          tag: filter.tag,
+          before: filter.before,
+          limit: filter.limit,
+          omitSkippedTopLevel: filter.status === undefined,
+        });
+        return page.map(toRun);
+      }
       const rows =
         filter?.tag === undefined
           ? yield* store.runs(filter?.status)
