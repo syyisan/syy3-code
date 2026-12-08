@@ -11,10 +11,20 @@ const servers = THREAD_DETAILS_ITEMS.find((item) => item.id === "servers")!;
 
 describe("thread details items", () => {
   it.each([
-    { legacy: false, items: {}, usage: false, context: false },
-    { legacy: true, items: {}, usage: true, context: true },
-    { legacy: true, items: { usage: false }, usage: false, context: true },
-    { legacy: false, items: { usage: true, retired: false }, usage: true, context: false },
+    {
+      legacy: true,
+      items: { usage: false, repositories: false },
+      usage: false,
+      context: true,
+      gitActions: true,
+    },
+    {
+      legacy: false,
+      items: { usage: true, retired: false, gitActions: false },
+      usage: true,
+      context: false,
+      gitActions: false,
+    },
   ])("resolves Usage and Context from overrides and the retired Labs flag: %o", (row) => {
     const visibility = resolveThreadDetailsVisibility({
       threadDetailsItems: row.items,
@@ -23,7 +33,24 @@ describe("thread details items", () => {
     expect(visibility.usage).toBe(row.usage);
     expect(visibility.context).toBe(row.context);
     expect(visibility.servers).toBe(true);
+    expect(visibility.gitActions).toBe(row.gitActions);
+    expect(visibility.repositories).toBe(false);
   });
+
+  it.each([{}, { gitActions: false }])(
+    "keeps Repositories where it was when Git actions changes: %o",
+    (items) => {
+      const settings = { threadDetailsItems: items, threadDetailsUsageEnabled: false };
+      const before = resolveThreadDetailsVisibility(settings);
+      const gitActions = THREAD_DETAILS_ITEMS.find((item) => item.id === "gitActions")!;
+      const after = resolveThreadDetailsVisibility({
+        ...settings,
+        threadDetailsItems: setThreadDetailsItem(settings, gitActions, !before.gitActions),
+      });
+      expect(after.gitActions).toBe(!before.gitActions);
+      expect(after.repositories).toBe(before.repositories);
+    },
+  );
 
   it("stores only choices that differ from the default", () => {
     const legacyOn = { threadDetailsItems: {}, threadDetailsUsageEnabled: true };
