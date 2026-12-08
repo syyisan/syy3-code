@@ -3786,6 +3786,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               outline && firstInGroup ? renderGroupHeading(outline) : undefined
                             }
                             groupCollapsed={firstInGroup && outline?.collapsed}
+                            lastInGroup={outline ? outline.members.at(-1) === thread : undefined}
+                            activeGroup={outline?.active}
                             showProjectIcon={differences?.project}
                             navigationParent={
                               outline?.id ??
