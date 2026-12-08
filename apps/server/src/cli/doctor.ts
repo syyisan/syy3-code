@@ -8,9 +8,12 @@ import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 
 import * as BootService from "../cloud/bootService.ts";
 import { outsideServiceUpdate, refuseDuringServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
+import * as ServerConfig from "../config.ts";
 import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
+import { readServerSettingsFileFailure } from "../serverSettings.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as CliService from "./service.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
@@ -67,6 +70,15 @@ const interruptOnHangup = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     () => effect,
     (onSighup) => Effect.sync(() => process.removeListener("SIGHUP", onSighup)),
   );
+
+// The server only logs this and runs on defaults, which hides every custom provider.
+const reportSettingsFile = Effect.fn("runDoctor.reportSettingsFile")(function* () {
+  const failure = yield* readServerSettingsFileFailure;
+  if (Option.isNone(failure)) return;
+  yield* Console.log(
+    `Settings file rejected: ${failure.value.settingsPath}\n  ${APP_NAME} is using default settings and cannot save changes until this file is fixed:\n  ${failure.value.reason.replaceAll("\n", "\n  ")}`,
+  );
+});
 
 export const runDoctor = Effect.fn("runDoctor")(function* (
   paths: { readonly dbPath: string; readonly serverRuntimeStatePath: string },
@@ -227,6 +239,9 @@ export const doctorCommand = Command.make("doctor", {
     Effect.gen(function* () {
       const logLevel = yield* GlobalFlag.LogLevel;
       const config = yield* resolveCliAuthConfig(flags, logLevel);
+      yield* reportSettingsFile().pipe(
+        Effect.provide(ManagedPolicy.layer.pipe(Layer.provideMerge(ServerConfig.layer(config)))),
+      );
       yield* runDoctor(config, { fix: flags.fix, dryRun: flags.dryRun }).pipe(
         Effect.provide(Layer.merge(DatabaseMaintenance.layer, CliService.layer(config))),
       );
