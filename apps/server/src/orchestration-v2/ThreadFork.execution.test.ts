@@ -63,7 +63,7 @@ const forkCases = (
     { runEffectWorker: false },
   );
 
-  return { driver, status, instanceId, modelSelection, layer };
+  return { driver, status, instanceId, modelSelection, adapter, layer };
 });
 
 it.effect("a persisted fork leaves PR watching with its parent until explicitly opted in", () =>
@@ -2343,4 +2343,59 @@ it.effect("a native fork that fails before its last attempt still forks natively
     assert.equal(projection.contextTransfers[0]?.status, "consumed");
     assert.equal(projection.contextTransfers[0]?.resolution?.strategy, "native_fork");
   }),
+);
+
+it.effect("the first fork of an ungrouped thread puts both in a new group", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sourceId = ThreadId.make("fork-group-source");
+    const runId = RunId.make("fork-group-source-run");
+    yield* createParent(sourceId);
+    yield* writeParentRun({
+      threadId: sourceId,
+      runId,
+      ordinal: 1,
+      status: "completed",
+      text: "SOURCE",
+      stable: true,
+    });
+    const fork = (name: string, sideChat = false) =>
+      orchestrator
+        .dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(`fork-group:${name}`),
+          sourceThreadId: sourceId,
+          targetThreadId: ThreadId.make(`fork-group-${name}`),
+          sourcePoint: { type: "run", runId },
+          ...(sideChat ? { sideChat: true } : {}),
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.as(ThreadId.make(`fork-group-${name}`)));
+    const groupOf = (threadId: ThreadId) =>
+      orchestrator.getThreadShell(threadId).pipe(Effect.map((shell) => shell?.group ?? null));
+
+    // A side chat makes no group.
+    const sideChat = yield* fork("side-chat", true);
+    assert.isNull(yield* groupOf(sideChat));
+    assert.isNull(yield* groupOf(sourceId));
+
+    const first = yield* fork("first");
+    const group = yield* groupOf(sourceId);
+    assert.equal(group?.name, "Side chat parent");
+    assert.deepEqual(yield* groupOf(first), group);
+    // Later forks, and a retry of the first, keep that group.
+    assert.deepEqual(yield* groupOf(yield* fork("second")), group);
+    yield* fork("first");
+    assert.deepEqual(yield* groupOf(sourceId), group);
+    assert.isNull(yield* groupOf(sideChat));
+  }).pipe(
+    Effect.provide(
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "fork-group" },
+        ProviderAdapterRegistry.layerFromAdapters([forkCases[0]!.adapter]),
+        { runEffectWorker: false, threadGroupsEnabled: true },
+      ),
+    ),
+  ),
 );
