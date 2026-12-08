@@ -33,6 +33,8 @@ describe("commandProgramName", () => {
     ["$HOME/.bun/bin/bun test", "bun"],
     ["my\\tool --version", "mytool"],
     ["a\\b\\c --version", "abc"],
+    // a backtick is literal inside PowerShell single quotes
+    ["& 'C:\\tools\\my`tool.exe' -Release", "my`tool.exe"],
   ])("preserves ordinary programs and actual shell launches: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
