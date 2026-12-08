@@ -131,17 +131,23 @@ function isStructuredPath(path: string): boolean {
   );
 }
 
+interface LinkCandidate {
+  readonly 0: string;
+  readonly index: number;
+  readonly groups?: Record<string, string | undefined> | undefined;
+}
+
 function collectMatches(
   line: string,
   kind: TerminalLinkKind,
-  pattern: RegExp,
+  pattern: RegExp | Iterable<LinkCandidate>,
   existing: TerminalLinkMatch[],
   nonPathRanges: ReadonlyArray<{ start: number; end: number }> = [],
 ): TerminalLinkMatch[] {
   const matches: TerminalLinkMatch[] = [];
-  pattern.lastIndex = 0;
+  if (pattern instanceof RegExp) pattern.lastIndex = 0;
 
-  for (const rawMatch of line.matchAll(pattern)) {
+  for (const rawMatch of pattern instanceof RegExp ? line.matchAll(pattern) : pattern) {
     const quotedPath = rawMatch.groups?.path;
     const raw =
       quotedPath === undefined ? rawMatch[0] : quotedPath + (rawMatch.groups?.position ?? "");
@@ -323,7 +329,22 @@ function collectStructuredPathMatches(
   return matches;
 }
 
-export function extractTerminalLinks(line: string): TerminalLinkMatch[] {
+// A folder whose name has a space would end at it, so an unquoted path under the terminal's own
+// folder is read from that folder on. Each match starts where a bare path could and runs to the
+// next space, as other paths do.
+function* spacedFolderCandidates(line: string, folder: string): Generator<LinkCandidate> {
+  const root = folder.replace(/[\\/]+$/u, "");
+  for (let index = line.indexOf(root); index !== -1; index = line.indexOf(root, index + 1)) {
+    if (/[^\s"'`<>(=:[{*]/u.test(line.charAt(index - 1))) continue;
+    const rest = /^(?:[\\/][^\s"'`<>]*)?/u.exec(line.slice(index + root.length))?.[0] ?? "";
+    const after = line.slice(index + root.length + rest.length);
+    // `/my app2` and `/my app.bak` are other folders; `/my app.` ends a sentence.
+    if (rest === "" && !/^(?:$|[\s"'`<>)\]}*]|[:,.;](?:$|\s))/u.test(after)) continue;
+    yield { 0: root + rest, index };
+  }
+}
+
+export function extractTerminalLinks(line: string, folder?: string): TerminalLinkMatch[] {
   const promptPath = POWERSHELL_PROMPT_PATH_PATTERN.exec(line)?.[1];
   const promptMatches: TerminalLinkMatch[] = promptPath
     ? [{ kind: "path", text: promptPath, start: 3, end: 3 + promptPath.length }]
@@ -344,19 +365,36 @@ export function extractTerminalLinks(line: string): TerminalLinkMatch[] {
     [...promptMatches, ...urlMatches],
     nonPathRanges,
   );
+  const folderMatches =
+    folder !== undefined && /\s/u.test(folder)
+      ? collectMatches(
+          line,
+          "path",
+          spacedFolderCandidates(line, folder),
+          [...promptMatches, ...urlMatches, ...quotedMatches],
+          nonPathRanges,
+        )
+      : [];
   const structuredMatches = collectStructuredPathMatches(
     line,
-    [...promptMatches, ...urlMatches, ...quotedMatches],
+    [...promptMatches, ...urlMatches, ...quotedMatches, ...folderMatches],
     nonPathRanges,
   );
   const pathMatches = collectMatches(
     line,
     "path",
     FILE_PATH_PATTERN,
-    [...promptMatches, ...urlMatches, ...quotedMatches, ...structuredMatches],
+    [...promptMatches, ...urlMatches, ...quotedMatches, ...folderMatches, ...structuredMatches],
     nonPathRanges,
   );
-  return [...promptMatches, ...urlMatches, ...quotedMatches, ...structuredMatches, ...pathMatches]
+  return [
+    ...promptMatches,
+    ...urlMatches,
+    ...quotedMatches,
+    ...folderMatches,
+    ...structuredMatches,
+    ...pathMatches,
+  ]
     .filter(
       (match) =>
         match.kind === "url" ||
