@@ -3,6 +3,7 @@
 T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り込んだ変更を [upstream-ledger/](upstream-ledger/) に記録する。取り込みとマイグレーションの基本ルールは [CONTRIBUTING.md](../../CONTRIBUTING.md#3-コミットと本家からの取り込み) を参照。
 
 - [#40 送信ショートカットと添付のパス挿入、他ホストの新規スレッドリンク](upstream-ledger/40.md)
+- [#102 デスクトップのポップアウトウィンドウ](upstream-ledger/102.md)
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
 
 ## 台帳の書き方
