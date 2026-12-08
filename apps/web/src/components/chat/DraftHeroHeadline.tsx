@@ -186,7 +186,8 @@ export function DraftHeroHeadline({
     pendingScratchRef.current = null;
     const projectRef = scopeProjectRef(project.environmentId, project.id);
     if (!composerDraftHasUserContent(getComposerDraft(draftId))) {
-      void openProjectDraft(projectRef);
+      const group = useComposerDraftStore.getState().getDraftSession(draftId)?.group;
+      void (group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef));
       return;
     }
     setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId);
