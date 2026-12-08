@@ -1141,6 +1141,9 @@ const make = Effect.gen(function* () {
         dir,
         [
           "--no-optional-locks",
+          "-c",
+          // A stash header is not a change in the working tree.
+          "status.showStash=false",
           "status",
           "--porcelain=v2",
           "-z",
@@ -1993,6 +1996,8 @@ const make = Effect.gen(function* () {
           subDir,
           [
             "--no-optional-locks",
+            "-c",
+            "status.showStash=false",
             "status",
             "--porcelain=v2",
             "-z",
