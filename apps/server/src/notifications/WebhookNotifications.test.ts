@@ -288,6 +288,18 @@ it.effect("follows mobile's rules for forks, side chats and subagents", () => {
     yield* notifications.handle(needsInput("user_input", "question-1", { threadId: sideChat }));
     // Its coordinator answers a subagent's question, but not its approval.
     yield* notifications.handle(needsInput("user_input", "question-2", { threadId: subagent }));
+    // Nor does a background wait on the user turn that question into a notice.
+    const signingIn = addThread("signing-in", "Sign in", {
+      lineage: {
+        parentThreadId: threadId,
+        relationshipToParent: "subagent",
+        rootThreadId: threadId,
+      },
+      pendingBackgroundTasks: [
+        { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
+      ],
+    });
+    yield* notifications.handle(needsInput("user_input", "question-3", { threadId: signingIn }));
     yield* notifications.handle(needsInput("approval", "request-1", { threadId: subagent }));
     yield* TestClock.adjust("10 seconds");
 
