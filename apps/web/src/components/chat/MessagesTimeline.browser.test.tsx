@@ -2790,6 +2790,10 @@ describe("MessagesTimeline thread find", () => {
     await vi.waitFor(() => {
       const [match] = CSS.highlights.get("t3-thread-find-active") ?? [];
       if (!(match instanceof Range)) throw new Error("Missing active match range");
+      // The find ::highlight rules match only under this marker.
+      expect(
+        match.startContainer.parentElement?.closest("[data-thread-find-highlights]"),
+      ).not.toBeNull();
       expect(match.startContainer.parentElement?.closest("td")).toBe(viewport.querySelector("td"));
       expect(match.getBoundingClientRect().left).toBeGreaterThanOrEqual(clip.left - 1);
     });
