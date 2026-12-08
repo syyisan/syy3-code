@@ -331,3 +331,26 @@ it("keeps the hover outline on the element under the pointer when the page scrol
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   element.remove();
 });
+
+it("restores an edited element's inline !important style when the annotation is cancelled", () => {
+  const element = document.createElement("div");
+  element.style.cssText = "opacity: 0.5 !important; color: red";
+  document.body.append(element);
+  document.elementsFromPoint = () => [element];
+  const shadowRoot = startAnnotation();
+  element.dispatchEvent(
+    new PointerEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
+  );
+  const opacity = shadowRoot.querySelector<HTMLInputElement>('input[type="range"]');
+  if (!opacity) throw new Error("opacity input not found");
+
+  opacity.value = "0.2";
+  opacity.dispatchEvent(new Event("input"));
+  expect(element.style.getPropertyValue("opacity")).toBe("0.2");
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+
+  expect(element.style.getPropertyValue("opacity")).toBe("0.5");
+  expect(element.style.getPropertyPriority("opacity")).toBe("important");
+  expect(element.style.getPropertyValue("color")).toBe("red");
+  element.remove();
+});
