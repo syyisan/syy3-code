@@ -268,6 +268,9 @@ describe("changing a menu filter after typing its qualifier", () => {
       query: "fix",
       filters: {},
     });
+    expect(
+      applyPullRequestFilterChange("author:alice author:bob fix", {}, { author: "me" }),
+    ).toEqual({ query: "fix", filters: { author: "me" } });
   });
 
   it("replaces or clears a typed draft qualifier and keeps the rest of the query", () => {
