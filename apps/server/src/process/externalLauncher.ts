@@ -33,6 +33,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts";
+import * as DesktopHostChannel from "../resourceMonitor/DesktopHostChannel.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
 export {
@@ -825,6 +826,7 @@ const revealWindowsItem = Effect.fn("externalLauncher.revealWindowsItem")(functi
 const launchEditor = Effect.fn("externalLauncher.launchEditor")(function* (
   input: LaunchEditorInput,
   hasStockFolderVerb: Effect.Effect<boolean>,
+  revealInDesktopApp: (path: string) => Effect.Effect<boolean>,
 ) {
   // Clients send `~/` host paths as written, and launches run without a shell to expand them.
   const home = yield* HostProcess.HomeDirectory;
@@ -842,6 +844,9 @@ const launchEditor = Effect.fn("externalLauncher.launchEditor")(function* (
       return;
     }
     if (platform === "win32" && (yield* hasStockFolderVerb)) {
+      // Each explorer.exe /select leaves an Explorer process running after its window closes;
+      // the desktop app selects the file in the running Explorer instead.
+      if (yield* revealInDesktopApp(normalizeWindowsFileManagerPath(launch.target))) return;
       return yield* revealWindowsItem(launch.target);
     }
   }
@@ -1041,6 +1046,15 @@ export const make = Effect.gen(function* () {
     EDITOR_DISCOVERY_CACHE_TTL,
   );
 
+  // Optional: only a server hosted by the desktop app has one, and the CLI builds this layer too.
+  const desktop = yield* Effect.serviceOption(DesktopHostChannel.DesktopHostChannel);
+  const revealInDesktopApp = (target: string) =>
+    Option.match(desktop, {
+      onNone: () => Effect.succeed(false),
+      onSome: (channel) =>
+        channel.revealItemInFolder(target).pipe(Effect.orElseSucceed(() => false)),
+    });
+
   // Forwarders retain the underlying launcher and discovery spans.
   return ExternalLauncher.of({
     resolveAvailableEditors: Effect.fnUntraced(function* () {
@@ -1058,7 +1072,7 @@ export const make = Effect.gen(function* () {
     launchEditor: Effect.fnUntraced(
       function* (input) {
         return yield* provideCommandResolutionServices(
-          launchEditor(input, cachedStockWindowsFolderVerb),
+          launchEditor(input, cachedStockWindowsFolderVerb, revealInDesktopApp),
         );
       },
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

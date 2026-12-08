@@ -19,6 +19,7 @@ import * as NodeEvents from "node:events";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
+import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as DesktopHostMonitor from "./DesktopHostMonitor.ts";
 import * as DesktopRendererHistory from "./DesktopRendererHistory.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
@@ -61,6 +62,15 @@ function layerElectronApp(
   } satisfies ElectronApp.ElectronApp["Service"]);
 }
 
+function layerElectronShell(onShowItem: (path: string) => void = () => undefined) {
+  return Layer.succeed(ElectronShell.ElectronShell, {
+    openExternal: () => Effect.succeed(true),
+    openSystemSettings: () => Effect.succeed(true),
+    copyText: () => Effect.void,
+    showItemInFolder: (path) => Effect.sync(() => onShowItem(path)),
+  } satisfies ElectronShell.ElectronShell["Service"]);
+}
+
 describe("DesktopHostMonitor", () => {
   it.effect(
     "forwards shell discovery while a monitor sample is pending and stops on scope close",
@@ -83,10 +93,12 @@ describe("DesktopHostMonitor", () => {
             onSpeedLimitChange: () => Effect.void,
           }),
         );
+        const revealed: string[] = [];
         const layer = DesktopHostMonitor.layer.pipe(
           Layer.provide(
             Layer.mergeAll(
               layerElectronApp([]),
+              layerElectronShell((path) => revealed.push(path)),
               layerPower,
               layerHistory,
               Layer.succeed(DesktopShellEnvironment.DesktopShellEnvironment, {
@@ -117,6 +129,12 @@ describe("DesktopHostMonitor", () => {
         if (Option.isSome(update))
           assert.include(new TextDecoder().decode(update.value), "/discovered/bin");
         yield* Deferred.await(pollStarted);
+        yield* publisher.handleControlForSource("server", {
+          version: 1,
+          type: "revealItemInFolder",
+          path: "C:\\work\\a.ts",
+        });
+        assert.deepEqual(revealed, ["C:\\work\\a.ts"]);
 
         const closeFiber = yield* Scope.close(scope, Exit.void).pipe(Effect.forkDetach);
         yield* Effect.yieldNow;

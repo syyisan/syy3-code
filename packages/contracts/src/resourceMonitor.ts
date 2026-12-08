@@ -552,8 +552,16 @@ export const DesktopHostServerReady = Schema.Struct({
 });
 export type DesktopHostServerReady = typeof DesktopHostServerReady.Type;
 
+/** Selects the file in the running Explorer; `explorer.exe /select` leaves a process behind per reveal. */
+export const DesktopHostRevealItemInFolder = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("revealItemInFolder"),
+  path: Schema.NonEmptyString,
+});
+
 export const DesktopHostControlMessage = Schema.Union([
   DesktopHostServerReady,
+  DesktopHostRevealItemInFolder,
   DesktopHostSetDiagnosticsDemand,
   DesktopHostSetPowerIntervals,
   DesktopHostRequestDesktopUpdate,
