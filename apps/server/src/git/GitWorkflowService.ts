@@ -33,7 +33,7 @@ import { trimAsciiWhitespace } from "@t3tools/contracts";
 import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import { withCheckoutReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { withCheckoutReservation, withGitCheckoutLease } from "../workspace/workspaceLease.ts";
 
 export interface GitWorkflowCheckoutOptions {
   /** Runs once the checkout is this call's alone, before HEAD changes. */
@@ -217,7 +217,7 @@ export const make = Effect.gen(function* () {
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
     fileSystem.realPath(rootPath).pipe(
       Effect.orElseSucceed(() => rootPath),
-      Effect.flatMap((cwd) => withWorkspaceLease(cwd, effect)),
+      Effect.flatMap((cwd) => withGitCheckoutLease(cwd, effect)),
     );
 
   // The lease can take minutes to come, and a turn can start in the meantime: look for running
