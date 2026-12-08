@@ -18,8 +18,12 @@ import { APP_BASE_NAME } from "~/branding";
 
 const isActivationPlatform = Schema.is(DesktopAppActivationPlatform);
 
+// React bubbles events from portals (an open menu, a dialog) through this zone
+// even though they sit outside it on screen, so only count drags over the sidebar.
 function isFileDrag(event: DragEvent) {
-  return event.dataTransfer.types.includes("Files");
+  return (
+    event.dataTransfer.types.includes("Files") && event.currentTarget.contains(event.target as Node)
+  );
 }
 
 /**
