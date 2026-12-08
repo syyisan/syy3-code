@@ -10549,7 +10549,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
-  // regression: #53514 a failed WebSearch keeps the provider's error text
+  // regression (upstream `53514`): a failed WebSearch keeps the provider's error text
   it.effect("keeps the error text on a failed web_search item", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;
