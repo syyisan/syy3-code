@@ -76,7 +76,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { projectTurnItemForDetail } from "./WireProjection.ts";
-import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
+import { cancelledBeforeStart, neverStarted } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1241,7 +1241,11 @@ const make = Effect.gen(function* () {
       return { run, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
-    const delegatedWorkResult = Effect.gen(function* () {
+    const delegatedWorkResult = Effect.fnUntraced(function* (answeringRun: OrchestrationV2Run) {
+      // A named run removed before it started has no work; another run's reply is not its answer.
+      if (input.runId !== undefined && neverStarted(answeringRun)) {
+        return { resultRun: answeringRun, runs: [] };
+      }
       // The turn can end before an unread steer is requeued. Check ownership last so
       // a requeue committed during the delivery check cannot pass for a read steer.
       if (input.runId !== undefined && anchorRun.userMessageId !== selectedRun.userMessageId) {
@@ -1372,7 +1376,9 @@ const make = Effect.gen(function* () {
         const current = yield* outcome(snapshot);
         // Only the runs whose work holds this wait open can ask its caller a question.
         const work =
-          current.settled && untilDelegatedWorkSettled ? yield* delegatedWorkResult : undefined;
+          current.settled && untilDelegatedWorkSettled
+            ? yield* delegatedWorkResult(current.run)
+            : undefined;
         if (input.questionCursor !== undefined) {
           const pendingQuestionRequestIds = yield* blockingQuestions(work?.runs ?? [current.run]);
           if (canonicalJsonDigest(pendingQuestionRequestIds) !== input.questionCursor) {
