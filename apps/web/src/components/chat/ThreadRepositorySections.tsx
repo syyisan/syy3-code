@@ -127,14 +127,21 @@ const RepositorySection = memo(function RepositorySection(props: {
                 </span>
               ) : null}
               {summary.changedFiles > 0 ? (
-                <>
-                  <span className="text-diff-addition-foreground">
+                <span
+                  role="group"
+                  aria-label={gt("{additions} additions, {deletions} deletions", {
+                    additions: summary.insertions,
+                    deletions: summary.deletions,
+                  })}
+                  className="flex items-baseline gap-2"
+                >
+                  <span aria-hidden="true" className="text-diff-addition-foreground">
                     +{formatDiffCount(summary.insertions)}
                   </span>
-                  <span className="text-diff-deletion-foreground">
+                  <span aria-hidden="true" className="text-diff-deletion-foreground">
                     -{formatDiffCount(summary.deletions)}
                   </span>
-                </>
+                </span>
               ) : null}
             </span>
           ) : null}
