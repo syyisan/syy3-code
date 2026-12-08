@@ -7632,9 +7632,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             },
           });
         });
-        // Only a process's first API request is startup; a reused process is already connected.
-        const requestedQueries = new WeakSet<ClaudeAgentSdkQuerySession>();
-        let connectingTurn: ActiveClaudeTurnContext | undefined;
 
         const persistAttachmentBudget = Effect.fnUntraced(function* (nativeThreadId: string) {
           const resolvedNativeThreadId = resolveAdoptedNativeThreadId(nativeThreadId);
@@ -11130,10 +11127,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? { ...requested, status: "failed" as const, failure: retryBudgetFailure }
               : requested;
           input.context.steersClosed = true;
-          if (connectingTurn === input.context) {
-            connectingTurn = undefined;
-            yield* reportStartupPhase(undefined);
-          }
           if (input.status === "completed") {
             yield* reasoningDeltas.flushTurn(input.context.nativeTurnId);
             yield* assistantDeltas.flushTurn(input.context.nativeTurnId);
@@ -12669,15 +12662,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 message.status === "requesting") ||
               (lifecycle?.state === "started" && lifecycle.uuid === context.promptUuid)
             ) {
-              if (
-                message.type === "system" &&
-                message.subtype === "status" &&
-                !requestedQueries.has(input.query)
-              ) {
-                requestedQueries.add(input.query);
-                connectingTurn = context;
-                yield* reportStartupPhase("connecting");
-              }
               const since = yield* DateTime.now;
               context.unansweredRequestSince = since;
               const previousWatch = context.unansweredRequestWatch;
@@ -12705,10 +12689,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ) {
               context.unansweredRequestSince = undefined;
               yield* clearUnansweredRequestWatch(context);
-              if (connectingTurn === context) {
-                connectingTurn = undefined;
-                yield* reportStartupPhase(undefined);
-              }
             }
           }
           const focusedPlugin = claudeFocusRequestedPanePlugin(message);
