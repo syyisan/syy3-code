@@ -221,7 +221,9 @@ function shellCommandArgumentIndex(
       inline = true;
     }
 
-    if (SHELL_OPTIONS_WITH_VALUE.has(option)) {
+    // zsh's `-O` is the CORRECT_ALL flag, not Bash's shopt `-O name`.
+    const isZshFlag = shell === "zsh" && option === "-O";
+    if (SHELL_OPTIONS_WITH_VALUE.has(option) && !isZshFlag) {
       index += 1;
     } else if (/^[-+][a-zA-Z]+$/u.test(option)) {
       index += attachesName

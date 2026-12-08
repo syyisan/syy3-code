@@ -21,6 +21,9 @@ describe("commandProgramName", () => {
     ['cmd /c "node_modules\\.bin\\vitest run"', "vitest"],
     // POSIX shells read `\` as an escape, not a path separator
     ["bash -c 'my\\tool --version'", "mytool"],
+    // Bash's `-O` takes a shopt name; zsh's is a flag
+    ["bash -O extglob -c 'git status'", "git"],
+    ["zsh -O -c 'git status'", "git"],
   ])("unwraps shell scripts without executing them: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
