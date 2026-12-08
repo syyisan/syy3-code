@@ -687,6 +687,9 @@ const make = Effect.gen(function* () {
         ...(thread.movedSubagentBranches ?? []).map((branch) => ({ branch })),
         ...[...checkouts].map(([cwd, branch]) => ({ cwd, branch })),
       ];
+      // A retry still confirms the import it sent when the checkout is gone since.
+      const orSentBundle = <E>(error: E) =>
+        handoff.sentBundle === undefined ? Effect.fail(error) : Effect.undefined;
       const packed =
         cwd === undefined
           ? undefined
@@ -703,26 +706,48 @@ const make = Effect.gen(function* () {
                 Effect.mapError(
                   (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
                 ),
+                Effect.catch(orSentBundle),
               );
-      const continuation =
-        handoff.continuationPrompt ??
-        (packed === undefined
-          ? "This thread was moved here with its conversation. Continue where it left off."
-          : DEFAULT_CONTINUATION);
-      const attachmentId =
-        packed === undefined ? undefined : yield* upload(scope, handoff.environmentId, packed);
-      const repositoryKey =
+      const uploaded: NonNullable<typeof handoff.sentBundle> | undefined =
         cwd === undefined || packed === undefined
           ? undefined
-          : (yield* repositoryIdentities.resolve(cwd).pipe(Effect.orElseSucceed(() => null)))
-              ?.canonicalKey;
+          : yield* upload(scope, handoff.environmentId, packed).pipe(
+              Effect.flatMap((attachmentId) =>
+                repositoryIdentities.resolve(cwd).pipe(
+                  Effect.orElseSucceed(() => null),
+                  Effect.map((identity) => ({
+                    attachmentId,
+                    branch: packed.branch,
+                    tip: packed.tip,
+                    snapshot: packed.snapshot,
+                    repository: {
+                      rootCommit: packed.rootCommit,
+                      ...(identity === null ? {} : { canonicalKey: identity.canonicalKey }),
+                    },
+                    ...(packed.lfs ? { lfs: true as const } : {}),
+                    subagentBranches: packed.extras.flatMap(({ branch, commit, lfs }) =>
+                      commit === null
+                        ? []
+                        : [{ branch, commit, ...(lfs ? { lfs: true as const } : {}) }],
+                    ),
+                  })),
+                ),
+              ),
+              Effect.catch(orSentBundle),
+            );
+      const sent = uploaded ?? handoff.sentBundle;
+      const continuation =
+        handoff.continuationPrompt ??
+        (sent === undefined
+          ? "This thread was moved here with its conversation. Continue where it left off."
+          : DEFAULT_CONTINUATION);
       const withReports = yield* conversation(threadId);
       const runtimeMode = yield* modeWithinLink(handoff.environmentId, thread.runtimeMode);
       const argsFor = (extras: ReadonlyArray<HandoffGit.HandoffExtra>) => {
         const subagentBranches = extras.flatMap(({ branch, commit }) =>
           commit === null ? [] : [{ branch, commit }],
         );
-        const lfsNotice = packed?.lfs
+        const lfsNotice = sent?.lfs
           ? ` Git LFS files in this checkout arrived as pointers. ${LFS_DOWNLOAD_GUIDANCE}`
           : extras.some((extra) => extra.commit !== null && extra.lfs)
             ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
@@ -741,23 +766,28 @@ const make = Effect.gen(function* () {
           messages: withReports(subagentReports(subagents, extras)),
           continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
           ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
-          ...(packed === undefined || attachmentId === undefined
+          ...(sent === undefined
             ? {}
             : {
                 bundle: {
-                  attachmentId,
-                  branch: packed.branch,
-                  tip: packed.tip,
-                  snapshot: packed.snapshot,
-                  repository: {
-                    rootCommit: packed.rootCommit,
-                    ...(repositoryKey === undefined ? {} : { canonicalKey: repositoryKey }),
-                  },
+                  attachmentId: sent.attachmentId,
+                  branch: sent.branch,
+                  tip: sent.tip,
+                  snapshot: sent.snapshot,
+                  ...(sent.repository === undefined ? {} : { repository: sent.repository }),
                 },
               }),
         };
       };
-      const extras = packed?.extras ?? [];
+      const extras: ReadonlyArray<HandoffGit.HandoffExtra> =
+        packed !== undefined && uploaded !== undefined
+          ? packed.extras
+          : requested.map((extra) => ({
+              ...extra,
+              uncommitted: false,
+              commit: null,
+              ...sent?.subagentBranches?.find(({ branch }) => branch === extra.branch),
+            }));
       const importArgs = argsFor(extras);
       const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
@@ -783,7 +813,14 @@ const make = Effect.gen(function* () {
       );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
-        yield* move({ ...handoff, confirmingImport: true }, "confirming-import").pipe(
+        yield* move(
+          {
+            ...handoff,
+            confirmingImport: true,
+            ...(sent === undefined ? {} : { sentBundle: sent }),
+          },
+          "confirming-import",
+        ).pipe(
           Effect.tap(() => Effect.sync(() => recovering.set(threadId, handoff.handoffId))),
           Effect.uninterruptible,
         );

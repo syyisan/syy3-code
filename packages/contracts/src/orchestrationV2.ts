@@ -186,6 +186,30 @@ export const OrchestrationV2WorkflowOrigin = Schema.Struct({
 });
 export type OrchestrationV2WorkflowOrigin = typeof OrchestrationV2WorkflowOrigin.Type;
 
+/** The git work a move sent with its import, so a retry confirms that import as sent. */
+const OrchestrationV2ThreadHandoffBundle = Schema.Struct({
+  attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  branch: Schema.NullOr(GitRefName),
+  tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  repository: Schema.optionalKey(
+    Schema.Struct({
+      rootCommit: TrimmedNonEmptyString,
+      canonicalKey: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
+  ),
+  lfs: Schema.optionalKey(Schema.Literal(true)),
+  subagentBranches: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        branch: TrimmedNonEmptyString,
+        commit: TrimmedNonEmptyString,
+        lfs: Schema.optionalKey(Schema.Literal(true)),
+      }),
+    ),
+  ),
+});
+
 /**
  * A thread moving to a linked environment. `pending` waits for the thread's turn to end;
  * `departing` takes no new runs; `departed` continues there as `threadId` and only reads here.
@@ -209,6 +233,7 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
     projectId: Schema.optional(ProjectId),
     continuationPrompt: Schema.optional(Schema.String),
     confirmingImport: Schema.optionalKey(Schema.Literal(true)),
+    sentBundle: Schema.optionalKey(OrchestrationV2ThreadHandoffBundle),
   }),
   Schema.Struct({
     state: Schema.Literal("departed"),
