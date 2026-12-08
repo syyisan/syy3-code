@@ -418,8 +418,9 @@ export function extractTerminalLinks(line: string, folder?: string): TerminalLin
   const promptMatches: TerminalLinkMatch[] = promptPath
     ? [{ kind: "path", text: promptPath, start: 3, end: 3 + promptPath.length }]
     : [];
+  const separatedLine = separateMarkdownLinkDestinations(line);
   const nonPathRanges = Array.from(
-    [...line.matchAll(REQUEST_ROUTE_PATTERN), ...line.matchAll(SCHEME_URL_PATTERN)],
+    [...line.matchAll(REQUEST_ROUTE_PATTERN), ...separatedLine.matchAll(SCHEME_URL_PATTERN)],
     (match) => ({ start: match.index, end: match.index + match[0].length }),
   );
   const remoteTails = Array.from(line.matchAll(SCP_REMOTE_PATTERN), (match) => ({
@@ -429,7 +430,7 @@ export function extractTerminalLinks(line: string, folder?: string): TerminalLin
   const urlMatches = collectMatches(
     line,
     "url",
-    separateMarkdownLinkDestinations(line).matchAll(URL_PATTERN),
+    separatedLine.matchAll(URL_PATTERN),
     promptMatches,
   );
   const quotedMatches = collectMatches(
@@ -457,7 +458,7 @@ export function extractTerminalLinks(line: string, folder?: string): TerminalLin
   const pathMatches = collectMatches(
     line,
     "path",
-    FILE_PATH_PATTERN,
+    separatedLine.matchAll(FILE_PATH_PATTERN),
     [...promptMatches, ...urlMatches, ...quotedMatches, ...folderMatches, ...structuredMatches],
     nonPathRanges,
   );
