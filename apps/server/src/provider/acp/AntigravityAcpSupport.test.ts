@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - A loopback stand-in for agy's language server.
+import * as NodeHttp from "node:http";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -5,13 +8,10 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ChatAttachment,
 } from "@t3tools/contracts";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
-import * as TestClock from "effect/testing/TestClock";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
@@ -788,66 +788,55 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
   );
 });
 
-it.layer(NodeServices.layer)("waitForAntigravityProfileMcpServers", (it) => {
-  const spawnedAt = Date.UTC(2026, 0, 1);
-  const writeProfile = Effect.fn(function* (servers: Record<string, number | "disabled">) {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const profile = yield* fs.makeTempDirectoryScoped();
-    const mcpServers: Record<string, object> = {};
-    for (const [name, loadedAt] of Object.entries(servers)) {
-      mcpServers[name] =
-        loadedAt === "disabled" ? { command: "x", disabled: true } : { command: "x" };
-      if (loadedAt === "disabled") continue;
-      const directory = path.join(profile, "antigravity-acp", "mcp", name);
-      yield* fs.makeDirectory(directory, { recursive: true });
-      // Numbers are seconds here.
-      yield* fs.utimes(directory, loadedAt / 1000, loadedAt / 1000);
-    }
-    yield* fs.makeDirectory(path.join(profile, "config"));
-    yield* fs.writeFileString(
-      path.join(profile, "config", "mcp_config.json"),
-      JSON.stringify({ mcpServers }),
-    );
-    return profile;
-  });
-
-  it.effect("returns once every enabled server wrote its tools after the spawn", () =>
-    Effect.gen(function* () {
-      const profile = yield* writeProfile({ hub: spawnedAt + 50, off: "disabled" });
-      yield* waitForAntigravityProfileMcpServers(profile, spawnedAt);
-    }),
+const makeMcpProfile = Effect.fn(function* (port: number) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const profile = yield* fs.makeTempDirectoryScoped();
+  yield* fs.makeDirectory(path.join(profile, "config"));
+  yield* fs.writeFileString(
+    path.join(profile, "config", "mcp_config.json"),
+    JSON.stringify({ mcpServers: { hub: { command: "x" }, off: { disabled: true } } }),
   );
+  const logFile = path.join(profile, "agy.log");
+  yield* fs.writeFileString(
+    logFile,
+    `I1208 00:00:00.000000 1 server.go:1] Language server listening on random port at ${port} for HTTP\r\n`,
+  );
+  return { profile, logFile };
+});
 
-  it.effect("ignores tools left by an earlier process and gives up after the cap", () =>
+it.live("waits until the language server reports every enabled server settled", () =>
+  Effect.gen(function* () {
+    let requests = 0;
+    const server = yield* Effect.acquireRelease(
+      Effect.callback<NodeHttp.Server>((resume) => {
+        const created = NodeHttp.createServer((_request, response) => {
+          requests += 1;
+          const status = requests === 1 ? "PENDING" : "READY";
+          response.setHeader("content-type", "application/json");
+          response.end(
+            JSON.stringify({
+              states: [{ spec: { serverName: "hub" }, status: `MCP_SERVER_STATUS_${status}` }],
+            }),
+          );
+        });
+        created.listen(0, "127.0.0.1", () => resume(Effect.succeed(created)));
+      }),
+      (created) => Effect.sync(() => void created.close()),
+    );
+    const address = server.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    const { profile, logFile } = yield* makeMcpProfile(port);
+    yield* waitForAntigravityProfileMcpServers(profile, logFile);
+    expect(requests).toBe(2);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.layer(NodeServices.layer)("waitForAntigravityProfileMcpServers", (it) => {
+  it.effect("does not wait when this process has not logged a language server", () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const profile = yield* writeProfile({ hub: spawnedAt - 1_000 });
-      const staleInfo = yield* fs.stat(path.join(profile, "antigravity-acp", "mcp", "hub"));
-      const firstCheck = yield* Deferred.make<void>();
-      const secondCheck = yield* Deferred.make<void>();
-      let checks = 0;
-      const fiber = yield* Effect.forkChild(
-        waitForAntigravityProfileMcpServers(profile, spawnedAt).pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            // Synchronous, so each check is judged and the next sleep starts before the test resumes.
-            stat: () =>
-              Effect.succeed(staleInfo).pipe(
-                Effect.tap(() =>
-                  Deferred.succeed(++checks === 1 ? firstCheck : secondCheck, undefined),
-                ),
-              ),
-          }),
-        ),
-      );
-      yield* Deferred.await(firstCheck);
-      yield* TestClock.adjust("100 millis");
-      // A second check means the stale folder did not count as ready.
-      yield* Deferred.await(secondCheck);
-      yield* TestClock.adjust("5 seconds");
-      yield* Fiber.join(fiber);
+      const { profile } = yield* makeMcpProfile(1);
+      yield* waitForAntigravityProfileMcpServers(profile, `${profile}/missing.log`);
     }),
   );
 });
