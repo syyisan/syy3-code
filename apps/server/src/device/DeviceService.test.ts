@@ -1130,7 +1130,7 @@ it.effect("does not open a retained pre-boot entry when the post-boot listing is
       .pipe(Effect.flip, Effect.forkScoped);
     yield* Deferred.await(android.listing.requested);
     yield* TestClock.adjust("40 seconds");
-    expect((yield* Fiber.join(opening))._tag).toBe("DeviceNotFoundError");
+    expect((yield* Fiber.join(opening))._tag).toBe("DeviceOperationError");
     expect((yield* android.service.state).sessions).toEqual([]);
   }),
 );
