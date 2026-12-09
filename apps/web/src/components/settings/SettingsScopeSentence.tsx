@@ -8,12 +8,12 @@ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
 import { Button } from "../ui/button";
 import {
   Combobox,
   ComboboxEmpty,
   ComboboxItem,
-  ComboboxList,
   ComboboxPopup,
   ComboboxSearchInput,
   ComboboxTrigger,
@@ -33,6 +33,7 @@ import {
   ALL_CHECKOUTS_VALUE,
   ALL_ENVIRONMENTS_VALUE,
   ALL_PROJECTS_VALUE,
+  countProjectDisplayNames,
   environmentAxisValue,
   projectAxisValue,
   projectScopeMenuGroups,
@@ -154,6 +155,9 @@ interface ScopeOption {
   offline?: boolean;
 }
 
+const EMPTY_SCOPE_OPTIONS: readonly ScopeOption[] = [];
+const EMPTY_SCOPE_OPTION_MAP: ReadonlyMap<string, ScopeOption> = new Map();
+
 function ScopeOptionLabel({ option }: { option: ScopeOption }) {
   return (
     <>
@@ -178,7 +182,8 @@ function ScopeMenu({
   icon,
   label,
   value,
-  options,
+  optionValues,
+  getOptions,
   allOption,
   searchLabel,
   onChange,
@@ -187,13 +192,20 @@ function ScopeMenu({
   icon: ReactNode;
   label: string;
   value: string;
-  options: ScopeOption[];
+  optionValues: readonly string[];
+  getOptions: () => readonly ScopeOption[];
   allOption: ScopeOption | null;
   searchLabel: string;
   onChange: (next: string) => void;
 }) {
+  const [open, setOpen] = useState(false);
+  const [popupMounted, setPopupMounted] = useState(false);
+  const hasPopupContent = open || popupMounted;
   const [query, setQuery] = useState("");
-  const Trigger = options.length > 6 ? ComboboxTrigger : MenuTrigger;
+  const combobox = useVirtualizedCombobox();
+  const options = hasPopupContent ? getOptions() : EMPTY_SCOPE_OPTIONS;
+  const searchable = optionValues.length > 6;
+  const Trigger = searchable ? ComboboxTrigger : MenuTrigger;
   const trigger = (
     <Trigger
       aria-label={`${ariaLabel}: ${label}`}
@@ -209,30 +221,64 @@ function ScopeMenu({
       />
     </Trigger>
   );
-  const choices = allOption ? [allOption, ...options] : options;
-  if (options.length > 6) {
-    const needle = foldSearchText(query.trim());
-    const filteredItems = choices.filter((option) =>
-      foldSearchText(`${option.label} ${option.secondary ?? ""} ${option.value}`).includes(needle),
-    );
+  const choices: readonly ScopeOption[] = !hasPopupContent
+    ? EMPTY_SCOPE_OPTIONS
+    : allOption
+      ? [allOption, ...options]
+      : options;
+
+  if (searchable) {
+    // Known while closed, so Base UI has the selected index before the rows are built.
+    const choiceValues = allOption ? [allOption.value, ...optionValues] : optionValues;
+    const optionByValue: ReadonlyMap<string, ScopeOption> = hasPopupContent
+      ? new Map(choices.map((option) => [option.value, option] as const))
+      : EMPTY_SCOPE_OPTION_MAP;
+    const needle = hasPopupContent ? foldSearchText(query.trim()) : "";
+    const filteredValues =
+      needle.length === 0
+        ? choiceValues
+        : choiceValues.filter((choiceValue) => {
+            const option = optionByValue.get(choiceValue);
+            return (
+              option !== undefined &&
+              foldSearchText(`${option.label} ${option.secondary ?? ""} ${option.value}`).includes(
+                needle,
+              )
+            );
+          });
+    const selectedValue = choiceValues.includes(value) ? value : null;
+    const estimatedItemSize = choices.some((option) => Boolean(option.secondary)) ? 44 : 32;
     return (
       <Combobox
-        items={choices}
-        filteredItems={filteredItems}
+        items={choiceValues}
+        filteredItems={filteredValues}
         filter={null}
         autoHighlight
-        itemToStringLabel={(option) => option.label}
-        isItemEqualToValue={(a, b) => a.value === b.value}
-        value={choices.find((option) => option.value === value) ?? null}
-        onOpenChange={(open) => {
-          if (!open) setQuery("");
+        virtualized
+        open={open}
+        itemToStringLabel={(choiceValue) => optionByValue.get(choiceValue)?.label ?? choiceValue}
+        value={selectedValue}
+        onItemHighlighted={(choiceValue, eventDetails) => {
+          combobox.onItemHighlighted(open, choiceValue, eventDetails);
         }}
-        onValueChange={(option) => {
-          if (option) onChange(option.value);
+        onOpenChange={(nextOpen) => {
+          setOpen(nextOpen);
+          if (nextOpen) {
+            setPopupMounted(true);
+          } else {
+            setQuery("");
+            combobox.clearHighlight();
+          }
+        }}
+        onOpenChangeComplete={(nextOpen) => {
+          if (!nextOpen) setPopupMounted(false);
+        }}
+        onValueChange={(choiceValue) => {
+          if (choiceValue) onChange(choiceValue);
         }}
       >
         {trigger}
-        <ComboboxPopup align="start" className="w-80">
+        <ComboboxPopup align="start" className="w-80 overflow-hidden">
           <ComboboxSearchInput
             aria-label={searchLabel}
             placeholder={searchLabel}
@@ -242,22 +288,47 @@ function ScopeMenu({
           <ComboboxEmpty>
             <T>No matches found.</T>
           </ComboboxEmpty>
-          <ComboboxList>
-            {(option: ScopeOption) => (
-              <ComboboxItem key={option.value} value={option}>
-                <ScopeOptionLabel option={option} />
-                {option.value === value ? (
-                  <CheckIcon aria-hidden className="size-3.5 shrink-0" />
-                ) : null}
-              </ComboboxItem>
-            )}
-          </ComboboxList>
+          <VirtualizedComboboxList
+            items={filteredValues}
+            controller={combobox}
+            estimatedItemSize={estimatedItemSize}
+            extraData={{ value, optionByValue }}
+            initialSelectedIndex={selectedValue === null ? -1 : choiceValues.indexOf(selectedValue)}
+            searchQuery={query}
+            renderItem={(choiceValue, index) => {
+              const option = optionByValue.get(choiceValue);
+              if (!option) return null;
+              return (
+                <ComboboxItem
+                  key={choiceValue}
+                  index={index}
+                  aria-posinset={index + 1}
+                  aria-setsize={filteredValues.length}
+                  value={choiceValue}
+                >
+                  <ScopeOptionLabel option={option} />
+                  {choiceValue === value ? (
+                    <CheckIcon aria-hidden className="size-3.5 shrink-0" />
+                  ) : null}
+                </ComboboxItem>
+              );
+            }}
+          />
         </ComboboxPopup>
       </Combobox>
     );
   }
   return (
-    <Menu>
+    <Menu
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (nextOpen) setPopupMounted(true);
+      }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) setPopupMounted(false);
+      }}
+    >
       {trigger}
       <MenuPopup align="start">
         <div className="w-72 max-w-full">
@@ -342,25 +413,28 @@ function EnvironmentScopeMenu({
               icon: <LayersIcon aria-hidden className="size-3.5 shrink-0" />,
             }
       }
-      options={options.map((environment) => {
-        const { primary, secondary } = settingsScopeEnvironmentLabels(environment, environments);
-        return {
-          value: environment.environmentId,
-          label: primary,
-          secondary:
-            environments.length <= 1
-              ? ""
-              : secondary || settingsScopeEnvironmentAddress(environment),
-          icon: (
-            <EnvironmentMachineIcon
-              aria-hidden
-              kind={resolveEnvironmentMachineKind(environment.serverConfig)}
-              className="size-3.5 shrink-0"
-            />
-          ),
-          offline: environment.connection.phase !== "connected",
-        };
-      })}
+      optionValues={options.map((environment) => environment.environmentId)}
+      getOptions={() =>
+        options.map((environment) => {
+          const { primary, secondary } = settingsScopeEnvironmentLabels(environment, environments);
+          return {
+            value: environment.environmentId,
+            label: primary,
+            secondary:
+              environments.length <= 1
+                ? ""
+                : secondary || settingsScopeEnvironmentAddress(environment),
+            icon: (
+              <EnvironmentMachineIcon
+                aria-hidden
+                kind={resolveEnvironmentMachineKind(environment.serverConfig)}
+                className="size-3.5 shrink-0"
+              />
+            ),
+            offline: environment.connection.phase !== "connected",
+          };
+        })
+      }
     />
   );
 }
@@ -393,11 +467,14 @@ function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) 
       }
       searchLabel={gt("Search checkouts")}
       allOption={{ value: ALL_CHECKOUTS_VALUE, label: gt("All checkouts") }}
-      options={checkouts.map((member) => ({
-        value: member.physicalProjectKey,
-        label: fileDisplayName(member.workspaceRoot),
-        secondary: member.workspaceRoot,
-      }))}
+      optionValues={checkouts.map((member) => member.physicalProjectKey)}
+      getOptions={() =>
+        checkouts.map((member) => ({
+          value: member.physicalProjectKey,
+          label: fileDisplayName(member.workspaceRoot),
+          secondary: member.workspaceRoot,
+        }))
+      }
     />
   );
 }
@@ -405,10 +482,7 @@ function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) 
 function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsScopeMenuProps) {
   const gt = useGT();
   const selected = groups.find((group) => group.projectKey === value.project);
-  const projects = projectScopeMenuGroups(groups, value).map((group) => ({
-    group,
-    machines: settingsScopeProjectMachines(group, environments, true).join(", "),
-  }));
+  const filteredGroups = projectScopeMenuGroups(groups, value);
   return (
     <ScopeMenu
       ariaLabel={gt("Project scope")}
@@ -420,29 +494,47 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
       onChange={(next) => onChange(selectProjectAxis(value, next))}
       searchLabel={gt("Search projects")}
       allOption={{ value: ALL_PROJECTS_VALUE, label: gt("All projects") }}
-      options={projects.map(({ group, machines }) => {
-        const sameName = projects.filter(
-          (other) =>
-            other.group.projectKey !== group.projectKey &&
-            other.group.displayName === group.displayName,
-        );
-        const location =
-          sameName.length === 0
+      optionValues={filteredGroups.map((group) => group.projectKey)}
+      getOptions={() => {
+        const projects = filteredGroups.map((group) => ({
+          group,
+          machines: settingsScopeProjectMachines(group, environments, true).join(", "),
+        }));
+        const nameCounts = countProjectDisplayNames(filteredGroups);
+        const nameMachineCounts = new Map<string, number>();
+        for (const { group, machines } of projects) {
+          const pairKey = `${group.displayName}\0${machines}`;
+          nameMachineCounts.set(pairKey, (nameMachineCounts.get(pairKey) ?? 0) + 1);
+        }
+        return projects.map(({ group, machines }) => {
+          const hasSameName = (nameCounts.get(group.displayName) ?? 0) > 1;
+          const hasSameNameAndMachines =
+            hasSameName && (nameMachineCounts.get(`${group.displayName}\0${machines}`) ?? 0) > 1;
+          const location = !hasSameName
             ? environments.length > 1
               ? group.workspaceRoot
               : ""
-            : sameName.some((other) => other.machines === machines)
+            : hasSameNameAndMachines
               ? `${machines} · ${group.workspaceRoot}`
               : machines;
-        return {
-          value: group.projectKey,
-          label: group.displayName,
-          secondary: group.archived
-            ? [gt("Archived", { $context: "project state" }), location].filter(Boolean).join(" · ")
-            : location,
-          icon: <ProjectFavicon project={group} className="size-3.5 shrink-0" />,
-        };
-      })}
+          return {
+            value: group.projectKey,
+            label: group.displayName,
+            secondary: group.archived
+              ? [gt("Archived", { $context: "project state" }), location]
+                  .filter(Boolean)
+                  .join(" · ")
+              : location,
+            icon: (
+              <ProjectFavicon
+                project={group}
+                className="size-3.5 shrink-0"
+                defer={filteredGroups.length > 6}
+              />
+            ),
+          };
+        });
+      }}
     />
   );
 }
