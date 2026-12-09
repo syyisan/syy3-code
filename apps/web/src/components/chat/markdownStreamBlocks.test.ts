@@ -53,6 +53,9 @@ describe("splitMarkdownBlocks", () => {
     "\\[\nx\n\ny\n\\]",
     "## Review\n\nIntro\n\n- one\n- two\n-  \n\n- three\n-\n---",
     "> quote\n★ Insight ───\n\n  ★ Insight ───\n───\n\noutside",
+    "Note: <details><summary>More</summary>\n\nBody</details>",
+    "See <DIV\nclass=x>\n\ninside",
+    "Hi <center>x\n\nb</center> c",
   ])("renders each block as the whole text renders it, at every streamed prefix: %j", (text) => {
     for (let end = 0; end <= text.length; end++) {
       const source = text.slice(0, end);
@@ -79,6 +82,7 @@ describe("splitMarkdownBlocks", () => {
       "f",
     ]);
     expect(splitMarkdownBlocks("a\n\n---\n\nb")).toEqual(["a\n\n", "---\n\n", "b"]);
+    expect(splitMarkdownBlocks("Use `<details>`\n\nb")).toEqual(["Use `<details>`\n\n", "b"]);
   });
 
   it.each([
