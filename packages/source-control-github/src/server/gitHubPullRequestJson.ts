@@ -46,7 +46,7 @@ import type { ProviderChangeRequestSummary } from "@t3tools/source-control-core/
 
 import type * as GitHubSchema from "../../schema/github.graphql.ts";
 import type {
-  PullRequestSummaryRepositoryPullRequestPullRequest as SummarizedPullRequest,
+  PullRequestSummaryFields,
   PullRequestWatchFingerprintRepositoryPullRequestPullRequest as WatchedPullRequest,
 } from "./pullRequestBatches.graphql.ts";
 import {
@@ -1072,7 +1072,9 @@ export interface GitHubPullRequestSummary {
   readonly stack?: PullRequestStackMembership | null;
 }
 
-export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullRequestSummary {
+export function toPullRequestSummary(
+  pr: PullRequestSummaryFields & Parameters<typeof toStackMembership>[0],
+): GitHubPullRequestSummary {
   return {
     number: pr.number,
     title: pr.title,
