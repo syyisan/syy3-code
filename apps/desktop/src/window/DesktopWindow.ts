@@ -909,6 +909,10 @@ export const make = Effect.gen(function* () {
           return;
         }
         quitShortcutHandler(inputEvent, input);
+        altMenuTap?.onKey(input);
+      });
+      contents.on("input-event", (_inputEvent, input) => {
+        if (input.type === "mouseDown" || input.type === "mouseWheel") altMenuTap?.disarm();
       });
     });
 

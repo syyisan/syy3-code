@@ -21,8 +21,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Electron from "electron";
 import { vi } from "vite-plus/test";
 
+const popupApplicationMenu = vi.hoisted(() => vi.fn());
+
 vi.mock("electron", async (importOriginal) => ({
   ...(await importOriginal<typeof import("electron")>()),
+  Menu: { getApplicationMenu: () => ({ popup: popupApplicationMenu }) },
   session: {
     fromPartition: vi.fn(() => ({
       getUserAgent: vi.fn(() => "Mozilla/5.0 Electron/41.5.0 t3code/1.2.3"),
@@ -2434,6 +2437,60 @@ describe("DesktopWindow", () => {
         assert.deepEqual(main.send.mock.calls, [
           [QUIT_SHORTCUT_CHANNEL, { state: "down", mode: "hold" }],
         ]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("opens the app menu for an Alt tap only in a focused Browser page", () =>
+    Effect.gen(function* () {
+      popupApplicationMenu.mockClear();
+      const main = makeFakeBrowserWindow();
+      const guest = makeFakeBrowserWindow();
+      let focused = false;
+      Object.assign(guest.window.webContents, {
+        focusedFrame: {},
+        isFocused: () => focused,
+      });
+      const layer = layerTest({
+        window: main.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        platform: "linux",
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+        main.webContentsListeners.get("did-attach-webview")?.({}, guest.window.webContents);
+        const sendKey = (type: string) =>
+          guest.webContentsListeners.get("before-input-event")?.(
+            { preventDefault: vi.fn() },
+            {
+              type,
+              key: "Alt",
+              code: "AltLeft",
+              meta: false,
+              control: false,
+              alt: type === "keyDown",
+              shift: false,
+              isAutoRepeat: false,
+            },
+          );
+
+        sendKey("keyDown");
+        sendKey("keyUp");
+        assert.equal(popupApplicationMenu.mock.calls.length, 0);
+
+        focused = true;
+        sendKey("keyDown");
+        guest.webContentsListeners.get("input-event")?.({}, { type: "mouseDown" });
+        sendKey("keyUp");
+        assert.equal(popupApplicationMenu.mock.calls.length, 0);
+
+        sendKey("keyDown");
+        sendKey("keyUp");
+        assert.equal(popupApplicationMenu.mock.calls.length, 1);
       }).pipe(Effect.provide(layer));
     }),
   );
