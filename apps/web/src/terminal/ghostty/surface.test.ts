@@ -1627,6 +1627,12 @@ describe("isTerminalCopyShortcut", () => {
     expect(isTerminalCopyShortcut(event({ key: "C", metaKey: true }), "MacIntel")).toBe(true);
     expect(isTerminalCopyShortcut(event({ key: "j", metaKey: true }), "MacIntel")).toBe(false);
   });
+
+  it("copies on Ctrl+Insert but leaves Ctrl+Alt+Insert to the terminal program", () => {
+    const insert = { code: "Insert", key: "Insert", ctrlKey: true };
+    expect(isTerminalCopyShortcut(event(insert), "Win32")).toBe(true);
+    expect(isTerminalCopyShortcut(event({ ...insert, altKey: true }), "Win32")).toBe(false);
+  });
 });
 
 describe("applyTerminalCopyEvent", () => {
