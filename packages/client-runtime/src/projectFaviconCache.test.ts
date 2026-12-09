@@ -118,6 +118,36 @@ describe("persistent project favicon cache", () => {
     expect(cache.peek({ ...target, cwd: "/small-0" })).toBeNull();
   });
 
+  it("loads saved icons once storage recovers from a failed read, keeping newer ones", async () => {
+    const { storage, records } = fixture();
+    const saved = (cwd: string) => ({
+      ...target,
+      cwd,
+      faviconPath: null,
+      revision: "old",
+      dataUrl: image,
+    });
+    records.set("target", saved(target.cwd));
+    for (let i = 0; i < PROJECT_FAVICON_CACHE_MAX_ENTRIES; i++) {
+      records.set(`old-${i}`, saved(`/old-${i}`));
+    }
+    const blocked = new Error("Project icon cache is blocked.");
+    const fresh = "data:image/png;base64,bmV3";
+    const cache = createProjectFaviconCache({
+      storage: {
+        ...storage,
+        list: vi.fn(storage.list).mockRejectedValueOnce(blocked),
+        put: vi.fn(storage.put).mockRejectedValueOnce(blocked),
+      },
+      load: async () => fresh,
+    });
+    expect(await cache.resolve(target, url, signal())).toBe(fresh);
+    await cache.hydrate();
+    expect(cache.peek(target)).toBe(fresh);
+    expect(cache.peek({ ...target, cwd: "/old-0" })).toBeNull();
+    expect(cache.peek({ ...target, cwd: "/old-1" })).toBe(image);
+  });
+
   it("skips corrupt records and tolerates unavailable storage", async () => {
     const corrupt = createProjectFaviconCache({
       storage: {
