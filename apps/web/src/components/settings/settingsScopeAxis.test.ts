@@ -47,4 +47,17 @@ describe("settings scope axes", () => {
     expect(settingsScopeCheckoutLabel(second, [first, second, other])).toBe("C:\\work\\two\\app");
     expect(settingsScopeCheckoutLabel(other, [first, second, other])).toBe("tools");
   });
+
+  it("tells apart environments that share both a name and an address", () => {
+    const devbox = (environmentId: string) => ({
+      environmentId: EnvironmentId.make(environmentId),
+      label: "devbox",
+      displayUrl: "http://devbox:3773",
+    });
+    const environments = [devbox("old"), devbox("new")];
+    expect(environments.map((env) => settingsScopeEnvironmentLabels(env, environments))).toEqual([
+      { primary: "devbox", secondary: "old" },
+      { primary: "devbox", secondary: "new" },
+    ]);
+  });
 });
