@@ -112,20 +112,22 @@ export const dispatchFailure = (
   error._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
   error._tag === "OrchestratorProviderSelectionBusyError"
     ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
-    : (error._tag === "OrchestratorDispatchError" ||
-          error._tag === "OrchestratorCommandRejectedError") &&
-        typeof error.cause === "string" &&
-        error.cause.length > 0
-      ? new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: Array.from(error.cause).slice(0, 1000).join(""),
-        })
-      : error._tag === "OrchestratorCommandPreviouslyRejectedError"
+    : error._tag === "OrchestratorSteerBlockedByQuestionError"
+      ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
+      : (error._tag === "OrchestratorDispatchError" ||
+            error._tag === "OrchestratorCommandRejectedError") &&
+          typeof error.cause === "string" &&
+          error.cause.length > 0
         ? new OrchestratorMcpFailure({
             code: "orchestration_error",
-            message: Array.from(error.detail).slice(0, 1000).join(""),
+            message: Array.from(error.cause).slice(0, 1000).join(""),
           })
-        : unavailable();
+        : error._tag === "OrchestratorCommandPreviouslyRejectedError"
+          ? new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: Array.from(error.detail).slice(0, 1000).join(""),
+            })
+          : unavailable();
 
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;
