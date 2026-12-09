@@ -431,12 +431,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   );
 
   const start = useStableCallback(async () => {
-    if (
-      latestRef.current.input.disabled ||
-      latestRef.current.input.startDisabled ||
-      (setup.open && setup.downloading)
-    )
+    if (latestRef.current.input.disabled || latestRef.current.input.startDisabled) return;
+    if (setup.downloading) {
+      setSetup((current) => ({ ...current, open: true }));
       return;
+    }
     if (!grantId) {
       if (destination.offerFirstRunSetup && latestRef.current.input.offerSetup !== false)
         await navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
