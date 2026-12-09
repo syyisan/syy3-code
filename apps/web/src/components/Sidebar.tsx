@@ -35,9 +35,10 @@ import {
 import {
   asLaunchingThread,
   createInboxReturnTracker,
+  inboxActiveOrder,
   isThreadWorking,
 } from "@t3tools/client-runtime/state/thread-inbox";
-import { activeThreadSortKey, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
+import { activeSortKeys, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import {
   nextShownOrder,
@@ -70,7 +71,7 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import {
   adjacentGroupMembers,
-  placeInboxGroups,
+  placePinnedGroups,
 } from "@t3tools/client-runtime/state/thread-groups";
 
 import {
@@ -669,9 +670,13 @@ function useSidebarThreads(input: {
     ),
     activeKeysById: new Map([
       ...threads.map((thread) => [threadShellKey(thread), thread.activeOrderKey ?? null] as const),
-      ...activeThreads.map(
-        (thread) => [threadShellKey(thread), activeThreadSortKey(thread)] as const,
-      ),
+      ...[
+        ...activeSortKeys(
+          activeThreads,
+          workingShelfEnabled ? inboxActiveOrder(inboxReturns.returnedAt) : undefined,
+          threads,
+        ),
+      ].map(([thread, key]) => [threadShellKey(thread), key] as const),
     ]),
   };
 }
@@ -692,8 +697,10 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const pinned: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
+  // A group stays in place while its members work, so its threads never wait in Working.
   const inbox = (thread: EnvironmentThreadShell, manuallyMoved = false) =>
     workingShelfEnabled &&
+    !thread.group &&
     (manuallyMoved ? isThreadWorking(thread) : inboxObservation.isWorking(thread))
       ? working
       : active;
@@ -740,16 +747,16 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       ).push(thread);
     }
   }
-  // A thread group lists in one inbox shelf, its members together at its highest member.
-  placeInboxGroups(pinned, active, working);
+  // A pinned member keeps its whole group in Pinned.
+  placePinnedGroups(pinned, active);
   // Availability gates dragging only; sorting must stay consistent across clients.
   const sortedPinned = adjacentGroupMembers(sortPinnedThreadsForSidebar(pinned));
   const sortedActive = adjacentGroupMembers(
     sortActiveBySend
       ? sortWorkingThreadsBySend(active)
       : workingShelfEnabled
-        ? sortInboxThreadsByReturn(active, inboxObservation.returnedAt)
-        : sortThreadsForSidebar(active),
+        ? sortInboxThreadsByReturn(active, inboxObservation.returnedAt, visible)
+        : sortThreadsForSidebar(active, undefined, visible),
   );
   return {
     pinnedThreads:

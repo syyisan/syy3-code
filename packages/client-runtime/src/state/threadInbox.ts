@@ -1,6 +1,11 @@
 // @effect-diagnostics globalTimers:off - Shelf placement timers run in web and native clients, outside an Effect runtime.
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
-import { toSortableTimestamp } from "./threadSort.ts";
+import {
+  activeOrderKeyAt,
+  sortActiveThreadsByOrderKey,
+  type ActiveOrder,
+  toSortableTimestamp,
+} from "./threadSort.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 
 type WorkingThreadInput = Pick<
@@ -54,25 +59,57 @@ export function asLaunchingThread<T extends EnvironmentThreadShell>(thread: T): 
 type InboxThreadInput = Pick<
   EnvironmentThreadShell,
   "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun"
->;
+> &
+  Partial<Pick<EnvironmentThreadShell, "archivedAt" | "group">>;
+
+// This fork keeps no arranged order while the Working section is on: Active sorts by return.
+function inboxThreadSortKey(thread: InboxThreadInput, observedReturnAt?: number): string {
+  return activeOrderKeyAt(
+    Math.max(
+      toSortableTimestamp(thread.createdAt) ?? 0,
+      toSortableTimestamp(thread.unsettledAt ?? undefined) ?? 0,
+      toSortableTimestamp(thread.latestRun?.requestedAt ?? undefined) ?? 0,
+      toSortableTimestamp(thread.latestRun?.completedAt ?? undefined) ?? 0,
+      observedReturnAt ?? 0,
+    ),
+  );
+}
+
+/** Active order with the Working section on: a thread goes to the top when it returns. */
+export function inboxActiveOrder<T extends InboxThreadInput>(
+  observedReturnAt?: (thread: T) => number | undefined,
+): ActiveOrder<T> {
+  return {
+    key: (thread) => inboxThreadSortKey(thread, observedReturnAt?.(thread)),
+    arrangedKey: () => null,
+    originAt: inboxOriginAt,
+  };
+}
+
+// The run a group's first thread last returned from before the group formed, by thread and
+// formation time. One entry per group seen, so it stays small.
+const originReturns = new Map<string, number>();
+
+// The shell keeps only the latest run, so a run after the group formed hides the earlier return.
+// This client then uses the return it saw before. A client that never saw it uses the formation
+// time: the latest place the thread could have had, and exact when it opened the child mid-run.
+function inboxOriginAt(thread: InboxThreadInput, formedAt: number): number {
+  const run = [thread.latestRun?.requestedAt, thread.latestRun?.completedAt].map(
+    (at) => toSortableTimestamp(at ?? undefined) ?? 0,
+  );
+  const key = `${thread.environmentId}:${thread.id}:${formedAt}`;
+  if (run.some((at) => at > formedAt)) return originReturns.get(key) ?? formedAt;
+  const returnedAt = Math.max(...run);
+  if (formedAt !== Number.POSITIVE_INFINITY) originReturns.set(key, returnedAt);
+  return returnedAt;
+}
 
 export function sortInboxThreadsByReturn<T extends InboxThreadInput>(
   threads: readonly T[],
   observedReturnAt?: (thread: T) => number | undefined,
+  context?: readonly T[],
 ): T[] {
-  const timestamps = new Map(
-    threads.map((thread) => [
-      thread,
-      Math.max(
-        toSortableTimestamp(thread.createdAt) ?? 0,
-        toSortableTimestamp(thread.unsettledAt ?? undefined) ?? 0,
-        toSortableTimestamp(thread.latestRun?.requestedAt ?? undefined) ?? 0,
-        toSortableTimestamp(thread.latestRun?.completedAt ?? undefined) ?? 0,
-        observedReturnAt?.(thread) ?? 0,
-      ),
-    ]),
-  );
-  return sortNewestFirst(threads, timestamps);
+  return sortActiveThreadsByOrderKey(threads, inboxActiveOrder(observedReturnAt), context);
 }
 
 type WorkingSortInput = Pick<
