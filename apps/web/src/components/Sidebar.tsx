@@ -83,6 +83,7 @@ import {
   SettingsIcon,
 } from "lucide-react";
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useReducer,
@@ -362,6 +363,52 @@ const sidebarProviderEntriesAtom = Atom.make((get) => {
   }
   return !changed && previous !== null ? previous : next;
 }).pipe(Atom.withLabel("sidebar-provider-entries"));
+
+// Most sidebar renders, such as each environment's reconnect, leave a row's props unchanged.
+const MemoSortableThreadRow = memo(SortableThreadRow);
+
+// A new strategy changes SortableContext's value, which re-renders every row. React Compiler can't
+// memoize one built in the sidebar body from the derived drag order, but it memoizes one built here.
+function SidebarSortableContext({
+  children,
+  items,
+  enabled,
+  settledOrder,
+  activeOrder,
+  settledExpanded,
+  settledVisibleCount,
+  routeThreadKey,
+  snoozedThreadCount,
+}: Pick<
+  Required<Parameters<typeof createSidebarSortingStrategy>[0]>,
+  | "items"
+  | "enabled"
+  | "settledOrder"
+  | "settledExpanded"
+  | "settledVisibleCount"
+  | "routeThreadKey"
+  | "snoozedThreadCount"
+> & {
+  activeOrder: Parameters<typeof createSidebarSortingStrategy>[0]["activeOrder"] | undefined;
+  children: ReactNode;
+}) {
+  const strategy = createSidebarSortingStrategy({
+    items,
+    enabled,
+    boundaryLabelHeight: SIDEBAR_DRAG_LABEL_HEIGHT,
+    settledOrder,
+    ...(activeOrder === undefined ? {} : { activeOrder }),
+    settledExpanded,
+    settledVisibleCount,
+    routeThreadKey,
+    snoozedThreadCount,
+  });
+  return (
+    <SortableContext items={items.map(sidebarListItemId)} strategy={strategy}>
+      {children}
+    </SortableContext>
+  );
+}
 
 const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map();
 const EMPTY_THREADS: readonly EnvironmentThreadShell[] = [];
@@ -2236,7 +2283,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : { ...current, targetSection: target?.section ?? null },
     );
   };
-  const sortableIds = sidebarListItems.map(sidebarListItemId);
   // Keep non-drag orders constant to preserve sorting strategy and row identity during streaming.
   const { settledOrder: draggedSettledOrder, activeOrder: draggedActiveOrder } =
     dragState === null
@@ -2248,17 +2294,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           activeThreads,
           workingShelfEnabled,
         });
-  const sidebarSortingStrategy = createSidebarSortingStrategy({
-    items: sidebarListItems,
-    enabled: !isContextDrag,
-    boundaryLabelHeight: SIDEBAR_DRAG_LABEL_HEIGHT,
-    settledOrder: draggedSettledOrder,
-    ...(draggedActiveOrder === undefined ? {} : { activeOrder: draggedActiveOrder }),
-    settledExpanded: settledShelfExpanded,
-    settledVisibleCount,
-    routeThreadKey: routeRowThreadKey,
-    snoozedThreadCount: snoozedThreads.length,
-  });
   const draggedThreadKey = dragState?.activeKey;
   const draggedFromSection = dragState?.activeSection;
   const dragActivationY = dragState?.activationY;
@@ -3706,7 +3741,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 onDragOver={handleThreadDragOver}
                 onDragEnd={handleThreadDragEnd}
               >
-                <SortableContext items={sortableIds} strategy={sidebarSortingStrategy}>
+                <SidebarSortableContext
+                  items={sidebarListItems}
+                  enabled={!isContextDrag}
+                  settledOrder={draggedSettledOrder}
+                  activeOrder={draggedActiveOrder}
+                  settledExpanded={settledShelfExpanded}
+                  settledVisibleCount={settledVisibleCount}
+                  routeThreadKey={routeRowThreadKey}
+                  snoozedThreadCount={snoozedThreads.length}
+                >
                   <ul
                     ref={attachTreeRef}
                     // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
@@ -3828,7 +3872,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               ? "card"
                               : "slim";
                         return (
-                          <SortableThreadRow
+                          <MemoSortableThreadRow
                             key={threadKey}
                             sortableId={threadKey}
                             contextDrag={isContextDrag}
@@ -4191,7 +4235,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       </li>
                     ) : null}
                   </ul>
-                </SortableContext>
+                </SidebarSortableContext>
               </DndContext>
             </TooltipProvider>
           ) : null}
