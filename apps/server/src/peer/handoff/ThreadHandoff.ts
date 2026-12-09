@@ -99,11 +99,14 @@ export class ThreadHandoff extends Context.Service<
     /**
      * Declines the request `turnItemId`, cancels a move still waiting for its turn to end, or
      * gives up on one the other environment never confirmed. In that case the thread there may
-     * exist already; it is left for its user to remove.
+     * exist already; it is left for its user to remove. A failed move is cleared, so its notice
+     * closes on every client.
      */
     readonly cancel: (input: {
       readonly threadId: ThreadId;
       readonly turnItemId?: TurnItemId | undefined;
+      /** Only this move, so a stale dismiss can't end a newer one. */
+      readonly handoffId?: string | undefined;
     }) => Effect.Effect<void, ThreadHandoffError>;
     /**
      * Makes a thread that was moved here an ordinary thread of this environment, for a user
@@ -1243,7 +1246,11 @@ const make = Effect.gen(function* () {
       // A move whose import reply was lost can stay unconfirmed for good, as when the link was
       // paired again meanwhile. Giving up releases this copy; the one there may exist.
       const unconfirmed = handoff?.state === "departing" && handoff.confirmingImport === true;
-      if (handoff === undefined || (handoff.state !== "pending" && !unconfirmed)) {
+      if (
+        handoff === undefined ||
+        (handoff.state !== "pending" && handoff.state !== "failed" && !unconfirmed) ||
+        (input.handoffId !== undefined && handoff.handoffId !== input.handoffId)
+      ) {
         return yield* new ThreadHandoffError({
           reason: "refused",
           message: "This thread has no move to cancel.",
@@ -1253,7 +1260,7 @@ const make = Effect.gen(function* () {
         input.threadId,
         handoff.state,
         null,
-        unconfirmed ? "cancel-unconfirmed" : "cancel",
+        unconfirmed ? "cancel-unconfirmed" : handoff.state === "failed" ? "dismiss" : "cancel",
         handoff.handoffId,
       );
       recovering.delete(input.threadId);

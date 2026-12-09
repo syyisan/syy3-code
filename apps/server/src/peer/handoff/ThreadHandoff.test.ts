@@ -1512,6 +1512,15 @@ it.live("a move to a machine without the thread's provider keeps the thread here
       expect(here.thread.handoff?.state).toBe("failed");
       expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
       expect(yield* git(boxRepo, ["for-each-ref", "refs/heads/fix/login"])).toBe("");
+
+      // A stale dismiss of another move changes nothing.
+      yield* a.handoff.cancel({ threadId, handoffId: "another-move" }).pipe(Effect.flip);
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff?.state).toBe(
+        "failed",
+      );
+      // Dismissing the failure clears it on the thread, so it closes on every client.
+      yield* a.handoff.cancel({ threadId, handoffId: here.thread.handoff!.handoffId });
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toBeUndefined();
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );
