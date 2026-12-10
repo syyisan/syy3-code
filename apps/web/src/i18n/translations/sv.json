@@ -5149,6 +5149,8 @@
   "850da199488a3ccb": "Undanlagda datorer kan inte ingå i ett svar",
   "93e1adec217df51c": "Undanlagda filer tillhör en annan miljö",
   "76397941c373a853": "Återställ den här prompten i miljön som tog emot dess filer.",
+  "4189c0611ab4e4e7": "Undanlagda trådomnämnanden tillhör en annan miljö",
+  "207e5bc4ca80fef4": "Återställ den här prompten i en miljö som kan läsa de trådarna.",
   "6c87804065564ac9": "Återställ den här prompten när dess bilder har sparats.",
   "8c8ed1f4569eb83a": "Den återställda prompten kan dyka upp bland de undanlagda igen",
   "c809a3c353e67a28": "Webbläsarens lagring avvisade uppdateringen, så posten kan finnas kvar efter en omladdning.",
