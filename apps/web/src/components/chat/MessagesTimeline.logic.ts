@@ -1039,7 +1039,13 @@ export function timelineEntryStartsResponse(entry: TimelineEntry): boolean {
 }
 
 function timelineEntryEnd(entry: TimelineEntry): string {
-  return entry.kind === "message" ? entry.message.updatedAt : entry.createdAt;
+  if (entry.kind === "message") return entry.message.updatedAt;
+  // Work cut short by Stop or a restart ends when it stopped, not when it started.
+  const item = entry.kind === "work" ? entry.entry.projectedItem?.item : undefined;
+  if (!item?.completedAt || (item.status !== "interrupted" && item.status !== "cancelled")) {
+    return entry.createdAt;
+  }
+  return maxIsoTimestamp(entry.createdAt, DateTime.formatIso(item.completedAt)) ?? entry.createdAt;
 }
 
 function timelineEntryIsCompaction(entry: TimelineEntry): boolean {
@@ -1176,6 +1182,8 @@ function deriveTurnFolds(input: {
   standaloneTrailingWorkEntryIds?: Set<string>;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
+  // Interrupt events stay out of turn groups, but a stopped turn ran until its stop landed.
+  const stoppedAtByRunId = new Map<RunId, string>();
   const promptIndexByRunId = new Map<RunId, number>();
   for (const [index, entry] of input.timelineEntries.entries()) {
     if (timelineEntryStartsResponse(entry)) {
@@ -1188,7 +1196,14 @@ function deriveTurnFolds(input: {
       (entry.projectedItem.item.type === "run_interrupt_request" ||
         entry.projectedItem.item.type === "run_interrupt_result")
     ) {
-      interruptedRunIds.add(entry.projectedItem.item.runId);
+      const { runId } = entry.projectedItem.item;
+      interruptedRunIds.add(runId);
+      if (entry.projectedItem.item.type === "run_interrupt_result") {
+        stoppedAtByRunId.set(
+          runId,
+          maxIsoTimestamp(stoppedAtByRunId.get(runId) ?? null, entry.createdAt) ?? entry.createdAt,
+        );
+      }
     }
   }
 
@@ -1394,18 +1409,21 @@ function deriveTurnFolds(input: {
         (entry) =>
           entry.kind === "message" && input.terminalAssistantMessageIds.has(entry.message.id),
       );
-      const end = entries.reduce<string | null>((end, entry, entryIndex) => {
-        if (
-          finalAssistantIndex >= 0 &&
-          entryIndex > finalAssistantIndex &&
-          entry.kind === "event" &&
-          entry.projectedItem.item.type === "subagent"
-        ) {
-          lateSubagentIds.add(entry.id);
-          return end;
-        }
-        return maxIsoTimestamp(end, timelineEntryEnd(entry));
-      }, null);
+      const end = entries.reduce<string | null>(
+        (end, entry, entryIndex) => {
+          if (
+            finalAssistantIndex >= 0 &&
+            entryIndex > finalAssistantIndex &&
+            entry.kind === "event" &&
+            entry.projectedItem.item.type === "subagent"
+          ) {
+            lateSubagentIds.add(entry.id);
+            return end;
+          }
+          return maxIsoTimestamp(end, timelineEntryEnd(entry));
+        },
+        stoppedAtByRunId.get(span.runId) ?? null,
+      );
       const elapsed =
         latestRun?.runId === span.runId && latestRun.startedAt && latestRun.completedAt
           ? computeElapsedMs(latestRun.startedAt, latestRun.completedAt)
@@ -1443,7 +1461,8 @@ function deriveTurnFolds(input: {
       const endIndex = startIndex + entries.length;
       const segmentMs = spans.reduce<number | null>((total, span, spanIndex) => {
         const overlapStart = Math.max(span.startIndex, startIndex);
-        const overlapEnd = Math.min(spans[spanIndex + 1]?.startIndex ?? endIndex, endIndex);
+        const spanEnd = spans[spanIndex + 1]?.startIndex ?? group.entries.length;
+        const overlapEnd = Math.min(spanEnd, endIndex);
         if (overlapStart >= overlapEnd) return total;
         const start =
           overlapStart === startIndex ? steer.createdAt : group.entries[overlapStart]!.createdAt;
@@ -1451,7 +1470,10 @@ function deriveTurnFolds(input: {
           .slice(overlapStart, overlapEnd)
           .filter((entry) => !lateSubagentIds.has(entry.id))
           .map(timelineEntryEnd)
-          .reduce<string | null>(maxIsoTimestamp, null);
+          .reduce<string | null>(
+            maxIsoTimestamp,
+            overlapEnd === spanEnd ? (stoppedAtByRunId.get(span.runId) ?? null) : null,
+          );
         const elapsed = computeElapsedMs(start, end ?? start);
         return total === null || elapsed === null ? null : total + elapsed;
       }, 0);
