@@ -4003,6 +4003,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             }
                             groupDepth={nesting?.depth}
                             groupRails={nesting?.rails}
+                            section={section}
                             activeGroup={outline?.active}
                             groupTint={
                               groupTintEnabled ? groupIconColor(outline?.group.icon) : undefined
