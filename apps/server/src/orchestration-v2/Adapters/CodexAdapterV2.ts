@@ -1591,8 +1591,13 @@ const markLatestAgentMessage = (context: ActiveCodexTurnContext, itemId: string)
 };
 
 // Once a turn has a final answer, a later one that repeats it or completes empty stays hidden.
-const isHiddenFinalAnswer = (completedTexts: ReadonlySet<string>, text: string) =>
-  completedTexts.size > 0 && (text.length === 0 || completedTexts.has(text));
+// Non-OpenAI models leave every message untagged; only a tagged final answer can be a retry.
+const isHiddenFinalAnswer = (
+  completedTexts: ReadonlySet<string>,
+  text: string,
+  taggedFinalAnswer: boolean,
+) =>
+  completedTexts.size > 0 && (text.length === 0 || (taggedFinalAnswer && completedTexts.has(text)));
 
 // Unlinks a hidden reply so neither it nor a later reply's rollback can make it the latest.
 const forgetHiddenAgentMessage = (context: ActiveCodexTurnContext, itemId: string) => {
@@ -5037,9 +5042,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   (yield* Ref.get(completedFinalAnswerTextsByTurn)).get(update.turnId) ??
                   new Set<string>();
                 const firstFinalAnswerItemId = finalAnswerItemIds?.values().next().value;
+                const taggedFinalAnswer =
+                  context.messagePhases.get(update.itemId) === "final_answer";
                 const hiddenCompletion =
-                  update.completed && isHiddenFinalAnswer(completedTexts, update.text);
+                  update.completed &&
+                  isHiddenFinalAnswer(completedTexts, update.text, taggedFinalAnswer);
                 const deferredStreamingUpdate =
+                  taggedFinalAnswer &&
                   !update.completed &&
                   (completedTexts.size > 0 || firstFinalAnswerItemId !== update.itemId);
                 if (deferredStreamingUpdate || hiddenCompletion) {
@@ -7061,7 +7070,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               new Set<string>();
             // A hidden final answer must not supersede another reply.
             const hiddenCompletion =
-              finalAnswer && isHiddenFinalAnswer(completedTextsBefore, payload.item.text);
+              finalAnswer &&
+              isHiddenFinalAnswer(
+                completedTextsBefore,
+                payload.item.text,
+                payload.item.phase === "final_answer",
+              );
             if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
             else if (hiddenCompletion) forgetHiddenAgentMessage(context, payload.item.id);
             // An empty completion replaces nothing, so it must not supersede a reply that showed text.
