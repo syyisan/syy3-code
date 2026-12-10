@@ -660,8 +660,15 @@ export function scriptPunctuationAfterAscii(text: string): number {
   return index > 0 && SCRIPT_PUNCTUATION.test(text.charAt(index)) ? index : -1;
 }
 
-const BARE_ABSOLUTE_PATH = /(^|[\s(["'])(\/[^\s<>"'`]+)/g;
-const BARE_ABSOLUTE_OR_DRIVE_PATH = /(^|[\s(["'])((?:\/|[A-Za-z]:[\\/])[^\s<>"'`]+)/g;
+const PATH_SEPARATOR = `[,;]|${SCRIPT_PUNCTUATION.source}`;
+// A separator right before `/` starts the next path, so `/a.md,/b.md` is two paths.
+const bareAbsolutePath = (root: string) =>
+  new RegExp(
+    `(^|[\\s(["']|${PATH_SEPARATOR})((?:${root})(?:(?!(?:${PATH_SEPARATOR})\\/)[^\\s<>"'\`])+)`,
+    "gu",
+  );
+const BARE_ABSOLUTE_PATH = bareAbsolutePath("\\/");
+const BARE_ABSOLUTE_OR_DRIVE_PATH = bareAbsolutePath("\\/|[A-Za-z]:[\\\\/]");
 
 // Bare prose paths need a filesystem root or a position, so `/api/users.json` stays a route,
 // and a file-shaped last segment.
@@ -690,7 +697,7 @@ export function absoluteFilePathMatches(
       const character = source[end - 1]!;
       if (character === ")" && parentheses < 0) parentheses += 1;
       else if (character === "]" && brackets < 0) brackets += 1;
-      else if (!".,;!?:".includes(character)) break;
+      else if (!".,;!?:".includes(character) && !SCRIPT_PUNCTUATION.test(character)) break;
       end -= 1;
     }
     const path = source.slice(0, end);
