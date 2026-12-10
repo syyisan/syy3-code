@@ -72,8 +72,7 @@ type LinkLaunch =
       readonly thread: Pick<ReturnType<typeof useThreadShells>[number], "environmentId" | "id">;
     }
   | { readonly kind: "draft"; readonly project: EnvironmentProject }
-  | { readonly kind: "scratch" }
-  | { readonly kind: "settled" };
+  | { readonly kind: "scratch" };
 
 const openedLinkKeys = new Set<string>();
 
@@ -148,6 +147,7 @@ export function NewThreadLinkView({ link }: { readonly link: NewThreadLink }) {
       replace: true,
     }).catch(() => null);
     if (opened === null) {
+      openedLinkKeys.delete(locationKey);
       setState({
         status: "failed",
         message: gt("{appName} could not open a new thread.", { appName: APP_BASE_NAME }),
@@ -198,6 +198,7 @@ export function NewThreadLinkView({ link }: { readonly link: NewThreadLink }) {
     const environmentId = scratchEnvironmentId(lastActiveEnvironmentId());
     const project = environmentId === null ? null : await openScratchProject(environmentId);
     if (project === null) {
+      openedLinkKeys.delete(locationKey);
       setState({
         status: "failed",
         message: gt("None of your machines can start a thread without a project right now."),
@@ -334,10 +335,8 @@ export function NewThreadLinkView({ link }: { readonly link: NewThreadLink }) {
       setLaunch({ kind: "scratch" });
     } else if (project === undefined) {
       setState({ status: "missing-repository", repository });
-      setLaunch({ kind: "settled" });
     } else if (link.kind === "pull-request") {
       setState({ status: "pull-request-checkout", project });
-      setLaunch({ kind: "settled" });
     } else {
       setLaunch({ kind: "draft", project });
     }
@@ -362,7 +361,6 @@ export function NewThreadLinkView({ link }: { readonly link: NewThreadLink }) {
       case "draft":
         void openDraft(next.project);
         return;
-      case "settled":
     }
   });
 
@@ -430,6 +428,7 @@ function PullRequestLinkCheckout({
   readonly link: Extract<NewThreadLink, { kind: "pull-request" }>;
   readonly project: EnvironmentProject;
 }) {
+  const locationKey = useLocation({ select: (location) => location.state.__TSR_key ?? "" });
   const { handoff, startHandoff } = usePullRequestHandoffs({
     environmentId: project.environmentId,
     detail: {
@@ -459,12 +458,13 @@ function PullRequestLinkCheckout({
       <Button
         size="sm"
         disabled={handoff !== null}
-        onClick={() =>
+        onClick={() => {
+          openedLinkKeys.add(locationKey);
           void startHandoff(
             "prompt-link",
             link.prompt === null ? null : { prompt: link.prompt.text },
-          )
-        }
+          );
+        }}
       >
         {handoff !== null ? gt("Checking out...") : gt("Check out")}
       </Button>

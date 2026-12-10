@@ -955,7 +955,7 @@ it("a stashed prompt ending in a file chip restores with the chip", async () => 
   await expect.element(chip).toBeVisible();
 });
 
-// regression: #52584 "Ask a question" left the caret before the pull request chip, so `/` opened no menu
+// regression: upstream issue `52584`, "Ask a question" left the caret before the pull request chip, so `/` opened no menu
 it("a draft opened with a pull request chip starts with the caret after the chip", async () => {
   using _environment = installFakeEnvironment([]);
   __setClientSettingsForTests({
