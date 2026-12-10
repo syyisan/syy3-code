@@ -219,6 +219,9 @@ export function SidebarThreadGroup(props: {
       className="flex h-9 shrink-0 items-center gap-1 pt-1"
       onContextMenu={(event) => {
         event.preventDefault();
+        // React bubbles events from the portaled menu here; only the heading's own DOM counts.
+        if (!event.currentTarget.contains(event.target as Node)) return;
+        if (!event.currentTarget.contains(event.target as Node)) return;
         const bounds = event.currentTarget.getBoundingClientRect();
         // The keyboard menu key reports no pointer position.
         setMenuPoint(
