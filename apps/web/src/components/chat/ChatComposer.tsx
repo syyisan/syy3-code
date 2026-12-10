@@ -196,7 +196,11 @@ import {
 import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
-import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
+import {
+  useEnvironmentSpeechInput,
+  type VoiceInputPersistentDraft,
+} from "../../speech/useEnvironmentSpeechInput";
+import { hasActiveVoiceInputMatching } from "../../speech/voiceInputSession";
 import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
@@ -676,6 +680,51 @@ function createPromptCursorClamper() {
       if (!Number.isFinite(cursor)) return cachedCollapsedLength;
       return Math.max(0, Math.min(cachedCollapsedLength, Math.floor(cursor)));
     },
+  };
+}
+
+function hasActiveCitationVoiceInput(ownerScope: string): boolean {
+  const prefix = `${JSON.stringify(["citation", ownerScope]).slice(0, -1)},`;
+  return hasActiveVoiceInputMatching((ownerKey) => ownerKey.startsWith(prefix));
+}
+
+function createComposerCitationVoiceDraft(input: {
+  readonly label: string | null;
+  readonly composerDraftTarget: Parameters<typeof readComposerDraftPrompt>[0];
+  readonly composerDraftTargetKey: string;
+  readonly questionAttachmentTarget: string | null;
+  readonly questionVoicePersistentDraft: VoiceInputPersistentDraft | undefined;
+  readonly openDraftRoute: () => void;
+}) {
+  const {
+    label,
+    composerDraftTarget,
+    composerDraftTargetKey,
+    questionAttachmentTarget,
+    questionVoicePersistentDraft,
+    openDraftRoute,
+  } = input;
+  if (questionAttachmentTarget) {
+    if (!questionVoicePersistentDraft) return undefined;
+    return {
+      ownerScope: questionAttachmentTarget,
+      label,
+      readPrompt: questionVoicePersistentDraft.readStoredText,
+      commitPrompt: questionVoicePersistentDraft.commitStoredText,
+      open: questionVoicePersistentDraft.open,
+    };
+  }
+  return {
+    ownerScope: composerDraftTargetKey,
+    label,
+    readPrompt: () => readComposerDraftPrompt(composerDraftTarget),
+    commitPrompt: (nextPrompt: string) => {
+      const live = resolveLiveComposerDraftTarget(composerDraftTarget);
+      if (live === null) return false;
+      useComposerDraftStore.getState().setPrompt(live, nextPrompt);
+      return true;
+    },
+    open: openDraftRoute,
   };
 }
 
@@ -2331,6 +2380,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         isComplete: Boolean(activePendingResolvedAnswers),
       }
     : null;
+  const citationVoiceDraft = createComposerCitationVoiceDraft({
+    label: activeThread?.title ?? null,
+    composerDraftTarget,
+    composerDraftTargetKey,
+    questionAttachmentTarget,
+    questionVoicePersistentDraft,
+    openDraftRoute,
+  });
+  const committedQuestionVoiceDraftRef = useRef<{
+    readonly draftKey: string;
+    readonly draft: VoiceInputPersistentDraft;
+  } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the active question draft for citation saves that run during thread switches
+  useLayoutEffect(() => {
+    committedQuestionVoiceDraftRef.current =
+      questionAttachmentTarget && questionVoicePersistentDraft
+        ? { draftKey: composerDraftTargetKey, draft: questionVoicePersistentDraft }
+        : null;
+  });
   // A compact footer gives the dictation capsule the whole row beside the send button.
   const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";
   const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
@@ -2825,6 +2893,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (
       (activePendingProgress?.isLastQuestion && otherQuestionVoiceActive) ||
+      // Sending clears the prompt, and with it the citation whose comment is still being dictated.
+      (!activePendingProgress && hasActiveCitationVoiceInput(composerDraftTargetKey)) ||
       submissionBlocked ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
     ) {
@@ -2980,8 +3050,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     savedValue: string,
     draftKey: string,
   ) => {
+    // The editor's layout effect runs before this component's, so the refs still hold what is being left.
+    const previousQuestion = committedQuestionVoiceDraftRef.current;
+    if (previousQuestion && previousQuestion.draftKey === draftKey) {
+      if (previousQuestion.draft.readStoredText() !== replacedValue) return;
+      previousQuestion.draft.commitStoredText(savedValue);
+      return;
+    }
     if (draftKey !== composerDraftTargetKey) {
-      // The editor's layout effect runs before this component's, so the ref still holds the thread being left.
       const previousTarget = committedComposerDraftTargetRef.current;
       if (composerTargetKey(previousTarget) !== draftKey) return;
       const live = resolveLiveComposerDraftTarget(previousTarget);
@@ -4944,6 +5020,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onPageScrollRelease={onPageScrollRelease}
                     onCitationSubmitAndSend={submitCitationAndSendStable}
                     onCitationDraftSave={saveCitationDraftToPromptStable}
+                    citationVoiceDraft={citationVoiceDraft}
                     onPaste={onComposerPasteStable}
                     placeholder={
                       isComposerApprovalState

@@ -90,7 +90,7 @@ type DraftInput = {
   readonly selection: { readonly start: number; readonly end: number };
 };
 
-type VoiceInputPersistentDraft = {
+export type VoiceInputPersistentDraft = {
   readonly readStoredText: () => string | null;
   /** Returns false when the stored draft could not take the text. */
   readonly commitStoredText: (text: string) => boolean;
