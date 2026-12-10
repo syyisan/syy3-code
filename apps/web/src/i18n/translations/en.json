@@ -14304,5 +14304,8 @@
   "b40630508868a5a7": "Key expired",
   "104cd34ee14e94f9": "This key was deleted after 24 hours. Remove it and add the key again.",
   "870a9b66c28a3668": "{name} (expired)",
-  "7de40e4d22dc9db4": "This connection is not encrypted. Others on the network could read the key while it is sent."
+  "7de40e4d22dc9db4": "This connection is not encrypted. Others on the network could read the key while it is sent.",
+  "049eb3c9ceeb1888": "Custom frontend",
+  "6c7afc4f4fea3f33": "Configure…",
+  "a018308159b9f941": "Restore bundled frontend"
 }

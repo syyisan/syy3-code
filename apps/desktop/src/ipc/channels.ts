@@ -172,3 +172,4 @@ export const UNINSTALL_GET_PLAN_CHANNEL = "desktop:uninstall-get-plan";
 export const UNINSTALL_RUN_CHANNEL = "desktop:uninstall-run";
 export const IS_CUSTOM_FRONTEND_CHANNEL = "desktop:is-custom-frontend";
 export const RESTORE_BUNDLED_FRONTEND_CHANNEL = "desktop:restore-bundled-frontend";
+export const CHOOSE_CUSTOM_FRONTEND_CHANNEL = "desktop:choose-custom-frontend";
