@@ -1024,7 +1024,6 @@
   "9994f83bb646b63a": "Invalid speech stream response.",
   "3a4c2fefeedda58e": "The voice connection closed. Please record again.",
   "225377109c2176bf": "Could not connect to live transcription.",
-  "d4d76679622159b1": "Voice recordings are limited to five minutes.",
   "c89f26f6281ae8e3": "Could not send microphone audio.",
   "a632405c369fa0cb": "Could not finish live transcription.",
   "4236c0d288853bf7": "Context compaction failed",
