@@ -3920,6 +3920,21 @@ describe("OrchestratorMcpService provider resolution", () => {
             );
           assert.equal(promptedCommits[0]?.commandId, promptedCommits[1]?.commandId);
 
+          for (const [index, prompt] of [
+            `${"a".repeat(76)}🇯🇵 and more work.`,
+            // Segmenter splits the Myanmar vowel sign ာ off its letter, so the letter goes too.
+            `${"a".repeat(76)}\u1000\u102c and more work.`,
+          ].entries()) {
+            const created = yield* service.createThreads(scope, {
+              threads: [{ ...request.threads[0]!, prompt }],
+              clientRequestId: `whole-character-title-${index}`,
+            });
+            const projection = yield* orchestrator.getThreadProjection(
+              created.threads[0]!.threadId,
+            );
+            assert.equal(projection.thread.title, `${"a".repeat(76)}...`);
+          }
+
           yield* settings.updateSettings({
             projectSettingsOverrides: {
               [projectId]: {
