@@ -10,6 +10,7 @@ import {
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
@@ -24,8 +25,16 @@ function agentDeviceTargetArgs(device: DeviceSummary): ReadonlyArray<string> {
     : ["--platform", "android", "--serial", device.id];
 }
 
+const plainWord = /^[a-zA-Z0-9_./:-]+$/;
+
 const shellWord = (value: string) =>
-  /^[a-zA-Z0-9_./:-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
+  plainWord.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
+
+// PowerShell reads a quoted first word as a string, not a command, unless it follows `&`.
+const commandWord = (value: string, platform: NodeJS.Platform) =>
+  platform === "win32" && !plainWord.test(value)
+    ? "& '" + value.replaceAll("'", "''") + "'"
+    : shellWord(value);
 
 /** `targetArgs` are the flags the command still needs; a bound launcher needs none. */
 export function agentDeviceQuickStart(
@@ -35,8 +44,9 @@ export function agentDeviceQuickStart(
   host?:
     | { readonly kind: "eas" }
     | { readonly kind: "simlock"; readonly installDirectory?: string },
+  platform: NodeJS.Platform = "linux",
 ): string {
-  const executable = shellWord(command);
+  const executable = commandWord(command, platform);
   const target = targetArgs.map(shellWord).join(" ");
   const run = (args: string) => [executable, args, target].filter(Boolean).join(" ");
   const platformNotes =
@@ -315,6 +325,7 @@ const handlers = {
             : hostKind === "eas"
               ? { kind: "eas" }
               : undefined,
+          yield* HostProcess.Platform,
         ),
       };
     }).pipe(Effect.mapError(toolError)),
