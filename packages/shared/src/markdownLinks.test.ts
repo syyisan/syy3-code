@@ -357,7 +357,14 @@ describe("absoluteFilePathMatches", () => {
   it.each([
     ["see C:\\Users\\me\\clip.mp4 now", "C:\\Users\\me\\clip.mp4"],
     ["see C:/Users/me/clip.mp4 now", "C:/Users/me/clip.mp4"],
-  ])("finds the Windows drive path in %s", (text, path) => {
+    [`see “/tmp/dir/file.ts” now`, "/tmp/dir/file.ts"],
+    [`see ‘/tmp/dir/file.ts’ now`, "/tmp/dir/file.ts"],
+    [`see «/tmp/dir/file.ts» now`, "/tmp/dir/file.ts"],
+    [`see „/tmp/dir/file.ts” now`, "/tmp/dir/file.ts"],
+    [`see ‚/tmp/dir/file.ts‘ now`, "/tmp/dir/file.ts"],
+    [`see ‛/tmp/dir/file.ts’ now`, "/tmp/dir/file.ts"],
+    ["see /tmp/dir/file.ts… and more", "/tmp/dir/file.ts"],
+  ])("finds the bare path in %s", (text, path) => {
     expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual([path]);
   });
 
