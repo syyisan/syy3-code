@@ -3827,8 +3827,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             groupHeading={
                               outline && firstInGroup ? renderGroupHeading(outline) : undefined
                             }
-                            groupCollapsed={firstInGroup && outline?.collapsed}
-                            lastInGroup={outline ? outline.members.at(-1) === thread : undefined}
+                            // A collapsed group keeps the open thread's row, so the user can see where they are.
+                            groupCollapsed={
+                              firstInGroup && outline?.collapsed && threadKey !== routeRowThreadKey
+                            }
+                            lastInGroup={
+                              outline
+                                ? outline.collapsed || outline.members.at(-1) === thread
+                                : undefined
+                            }
                             activeGroup={outline?.active}
                             showProjectIcon={differences?.project}
                             navigationParent={
