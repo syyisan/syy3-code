@@ -4,6 +4,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 
 - [#40 送信ショートカットと添付のパス挿入、他ホストの新規スレッドリンク](upstream-ledger/40.md)
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
+- [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
 
 ## 台帳の書き方
 
