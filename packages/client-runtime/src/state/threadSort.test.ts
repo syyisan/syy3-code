@@ -8,11 +8,13 @@ import {
   planPinnedReorder,
   resolveSettledThreadTimestamp,
   sortActiveThreadsByOrderKey,
+  sortPinnedThreadsByOrderKey,
   sortSettledThreads,
   sortThreads,
   type SettledThreadTimestampInput,
   type ThreadSortInput,
 } from "./threadSort.ts";
+import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
 
 type TestThread = { readonly id: string } & ThreadSortInput;
 
@@ -338,5 +340,34 @@ describe("sortActiveThreadsByOrderKey", () => {
     const keys = new Map(assignments.map((assignment) => [assignment.id, assignment.orderKey]));
     const updated = threads.map((thread) => ({ ...thread, activeOrderKey: keys.get(thread.id) }));
     expect(sortActiveThreadsByOrderKey(updated).map((thread) => thread.id)).toEqual(orderedIds);
+  });
+});
+
+describe("pinned thread groups", () => {
+  it("lists a pinned group's unpinned members below its keyed members", () => {
+    const thread = (id: string, hour: number, pinOrderKey: string | null, group?: string) => ({
+      id,
+      createdAt: `2026-03-09T0${hour}:00:00.000Z`,
+      pinnedAt: pinOrderKey === null ? null : "2026-03-10T00:00:00.000Z",
+      pinOrderKey,
+      group: group === undefined ? null : { id: group, name: group },
+    });
+    const threads = [
+      thread("p1", 1, "f"),
+      thread("g1", 2, "h", "G"),
+      thread("g2", 4, "p", "G"),
+      thread("u1", 0, null, "G"),
+      thread("u2", 6, null, "G"),
+      // Another machine gave this pin the key of g1. Equal keys order by id: g1, g1b, g2.
+      thread("g1b", 7, "h"),
+    ];
+    const pinned = threads.filter((entry) => entry.pinnedAt !== null);
+    placePinnedGroups(
+      pinned,
+      threads.filter((entry) => entry.pinnedAt === null),
+    );
+    expect(
+      adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned)).map((entry) => entry.id),
+    ).toEqual(["p1", "g1", "g2", "u1", "u2", "g1b"]);
   });
 });
