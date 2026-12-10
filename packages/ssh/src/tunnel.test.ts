@@ -1550,14 +1550,16 @@ const server = http.createServer((request, response) => {
   }
   response.end("ok");
 });
-server.listen(Number(flag("--port") ?? 0), "127.0.0.1", () => {
+const host = args.includes("--host") ? flag("--host") : "127.0.0.1";
+server.listen(Number(flag("--port") ?? 0), host, () => {
   const port = server.address().port;
   const base = flag("--base-dir");
   if (base) {
+    const origin = "http://" + (host.includes(":") ? "[" + host + "]" : host) + ":" + port;
     fs.mkdirSync(path.join(base, "userdata"), { recursive: true });
     fs.writeFileSync(
       path.join(base, "userdata", "server-runtime.json"),
-      JSON.stringify({ version: 1, pid: process.pid, port, origin: "http://127.0.0.1:" + port }),
+      JSON.stringify({ version: 1, pid: process.pid, port, origin }),
     );
   }
   console.log(port);
@@ -1786,6 +1788,53 @@ server.listen(Number(flag("--port") ?? 0), "127.0.0.1", () => {
       const final = yield* launch({ ...target, alias: "devbox-final" }, updatedServer);
       assert.equal(final.remoteServerKind, "external");
       assert.isTrue(yield* isRunning(unownedPid), "a stale launcher ID claimed another's server");
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("adopts a running server bound to IPv6 loopback", () =>
+    Effect.gen(function* () {
+      const { home, fakeServer, sshAsLocalShell } = yield* prepare("an unrelated process");
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const external = yield* realSpawner.spawn(
+        ChildProcess.make("node", [
+          fakeServer,
+          "--host",
+          "::1",
+          "--port",
+          "0",
+          "--base-dir",
+          `${home}/.syy3code`,
+        ]),
+      );
+      const externalPort = Number(
+        Option.getOrThrow(
+          yield* external.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
+        ),
+      );
+
+      const result = yield* SshTunnel.launchOrReuseRemoteServer(target, undefined, {
+        nodeScriptPath: fakeServer,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+      if (result.remoteServerKind === "managed") {
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            try {
+              process.kill(
+                Number(
+                  JSON.parse(
+                    NodeFS.readFileSync(`${home}/.syy3code/userdata/server-runtime.json`, "utf8"),
+                  ).pid,
+                ),
+                "SIGKILL",
+              );
+            } catch {}
+          }),
+        );
+      }
+
+      assert.equal(result.remoteServerKind, "external");
+      assert.equal(result.remotePort, externalPort);
+      assert.equal(result.remoteHost, "::1");
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
