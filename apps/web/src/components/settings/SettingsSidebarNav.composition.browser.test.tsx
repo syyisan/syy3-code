@@ -149,3 +149,30 @@ it.each([1280, 390])("names each group by a heading outside it at %ipx wide", as
   }
   expect(page.getByRole("tree").query()).toBeNull();
 });
+
+it("navigates from a section label in the compact search overlay and closes on blank space", async () => {
+  setup();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(640, 800);
+  await using screen = await render(
+    <SidebarProvider defaultOpen>
+      <SettingsSidebarNav pathname="/settings/general" />
+    </SidebarProvider>,
+    { router: "/settings/general" },
+  );
+  await page.getByRole("button", { name: "Search settings" }).click();
+  await expect.element(page.getByRole("combobox", { name: "Search settings" })).toHaveFocus();
+
+  await page.getByText("Appearance").click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/settings/appearance"),
+  );
+  await expect.element(page.getByRole("button", { name: "Search settings" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Search settings" }).click();
+  await page.getByRole("heading", { name: "Agents" }).click();
+  await expect.element(page.getByRole("button", { name: "Search settings" })).toBeVisible();
+});
