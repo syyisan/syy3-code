@@ -233,7 +233,10 @@ export function ServerBrowserSurface(props: {
   );
   const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => onControl?.(next));
   const popupOpened = useEffectEvent((popupTabId: string) => onPopup?.(popupTabId));
-  const [cap, setCap] = useState<{ width: number; height: number } | null>(null);
+  // A ref, not state: a new cap goes to the open stream, since reconnecting drops control.
+  // Bumping the generation reconnects with it when the stream cannot take it in place.
+  const capRef = useRef<{ width: number; height: number } | null>(null);
+  const [capGeneration, setCapGeneration] = useState(0);
 
   // Keep clearInput stable: a new identity reconnects the stream.
   const send = (input: PreviewStreamInput) => {
@@ -350,14 +353,16 @@ export function ServerBrowserSurface(props: {
       const ratio = window.devicePixelRatio || 1;
       const width = Math.round(size.width * ratio);
       const height = Math.round(size.height * ratio);
-      setCap((current) =>
-        current !== null && current.width >= width && current.height >= height
-          ? current
-          : {
-              width: Math.max(width, current?.width ?? 0),
-              height: Math.max(height, current?.height ?? 0),
-            },
-      );
+      const current = capRef.current;
+      if (current !== null && current.width >= width && current.height >= height) return;
+      const next = {
+        width: Math.max(width, current?.width ?? 0),
+        height: Math.max(height, current?.height ?? 0),
+      };
+      capRef.current = next;
+      if (!clientRef.current?.setFrameCap(next.width, next.height)) {
+        setCapGeneration((generation) => generation + 1);
+      }
     };
     const measure = () => {
       timer = null;
@@ -368,7 +373,7 @@ export function ServerBrowserSurface(props: {
       if (previous?.width === size.width && previous.height === size.height) return;
       sizeRef.current = size;
       if (followSize) clientRef.current?.send({ type: "resize", ...size });
-      // Growing the cap reconnects the stream; wait until resizing settles.
+      // Updating the cap restarts the screencast; wait until resizing settles.
       if (capTimer !== null) clearTimeout(capTimer);
       capTimer = setTimeout(growCap, previous === null ? 0 : RESIZE_THROTTLE_MS * 2);
     };
@@ -386,7 +391,9 @@ export function ServerBrowserSurface(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the preview stream client and paints its frames onto the canvas while visible
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!visible || accessDenied || hostSetup || !access || !cap || !canvas) return;
+    const cap = capRef.current;
+    if (!visible || accessDenied || hostSetup || !access || capGeneration === 0 || !cap || !canvas)
+      return;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
     let noFrameTimer: ReturnType<typeof setTimeout> | null = null;
     const clearNoFrameTimer = () => {
@@ -498,7 +505,7 @@ export function ServerBrowserSurface(props: {
   }, [
     access,
     accessDenied,
-    cap,
+    capGeneration,
     clearInput,
     environmentId,
     followSize,

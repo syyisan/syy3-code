@@ -1644,6 +1644,30 @@ it.effect("keeps a tab's zoom when its viewer resizes", () =>
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a new frame cap restarts the screencast for the same viewer, which keeps control", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      const viewerCdp = contexts[0]!.sessions.at(-1)!;
+      yield* Queue.clear(viewer.output);
+      viewerCdp.send.mockClear();
+
+      yield* viewer.setFrameCap(1920, 1200);
+      expect(viewerCdp.send).toHaveBeenCalledWith(
+        "Page.startScreencast",
+        expect.objectContaining({ maxWidth: 1920, maxHeight: 1200 }),
+      );
+      expect(
+        (yield* Queue.clear(viewer.output)).filter(
+          (item) => item._tag === "control" && item.controller !== "you",
+        ),
+      ).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "streams to a read-only viewer without allowing takeover, input, or viewport changes",
   () =>
