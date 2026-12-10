@@ -21,6 +21,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
+import { windowsKillJob } from "./windowsJob.ts";
 
 const AGENT_SLICE = "app-t3code-agents.slice";
 // Owns every agent slice and competes with the server's unit or scope under app.slice.
@@ -120,9 +121,36 @@ function createProcessTracker(): Pick<AgentScopeShape, "trackProcess" | "tracked
   };
 }
 
+const unitName = (name: string, suffix: string) =>
+  `t3code-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.${suffix}`;
+
+// A job is created only once the agent runs, so a unit that is never held costs nothing.
+function makeWindows(): AgentScopeShape {
+  const endJobByUnit = new Map<string, () => void>();
+  return {
+    ...AgentScope.defaultValue(),
+    wrap: ({ command, args, name }) =>
+      Effect.sync(() => ({ command, args, unit: unitName(name, "job") })),
+    hold: (unit, pid) =>
+      Effect.sync(() => {
+        if (endJobByUnit.has(unit)) return;
+        const endJob = windowsKillJob(pid);
+        if (endJob !== undefined) endJobByUnit.set(unit, endJob);
+      }),
+    stop: (unit) =>
+      Effect.sync(() => {
+        const endJob = endJobByUnit.get(unit);
+        endJobByUnit.delete(unit);
+        endJob?.();
+      }),
+  };
+}
+
 export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const processTracker = createProcessTracker();
+  if (platform === "win32")
+    return { ...makeWindows(), ...processTracker } satisfies AgentScopeShape;
   if (platform !== "linux") {
     return {
       ...AgentScope.defaultValue(),
@@ -509,7 +537,7 @@ export const make = Effect.gen(function* () {
       const scope = yield* systemd;
       if (scope === undefined) return agentScopeCommand({ command: resolved, args });
       yield* scope.applyMemoryLimits;
-      const unit = `t3code-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.scope`;
+      const unit = unitName(name, "scope");
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
       // Clear the launch thread's previous scope instead.
       const continuing = shared === true && scope.supportsOomPolicy;
@@ -543,6 +571,7 @@ export const make = Effect.gen(function* () {
     }),
     oomKilled,
     stop,
+    hold: () => Effect.void,
     kill,
     controlGroups,
     ...processTracker,

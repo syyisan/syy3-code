@@ -209,6 +209,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           Effect.mapError((cause) => toRunnerError("worker.spawn", cause)),
         );
 
+        if (wrapped.unit !== undefined) yield* agentScope.hold(wrapped.unit, handle.pid);
         const releaseTracked = agentScope.trackProcess?.({
           pid: Number(handle.pid),
           agent: "cursor-sdk",
