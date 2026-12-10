@@ -342,6 +342,9 @@ describe("hosted thread links", () => {
       relabelThreadLinks(
         [
           "See https://app.t3.codes/threads/there/t1.",
+          "Did you check https://app.t3.codes/threads/there/t1?",
+          "(https://app.t3.codes/threads/there/t1?)",
+          "https://app.t3.codes/threads/there/t1?.x",
           "[old](https://app.t3.codes/threads/there/t1)",
           "<https://app.t3.codes/threads/there/t1>",
           "`https://app.t3.codes/threads/there/t1`",
@@ -353,6 +356,9 @@ describe("hosted thread links", () => {
     ).toBe(
       [
         "See [There](t3-thread://v2/there/t1).",
+        "Did you check [There](t3-thread://v2/there/t1)?",
+        "([There](t3-thread://v2/there/t1)?)",
+        "https://app.t3.codes/threads/there/t1?.x",
         "[There](t3-thread://v2/there/t1)",
         "[There](t3-thread://v2/there/t1)",
         "`https://app.t3.codes/threads/there/t1`",

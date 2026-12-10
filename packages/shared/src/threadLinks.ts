@@ -22,6 +22,8 @@ const THREAD_HREF = String.raw`t3-thread:\/\/v[12]\/`;
 const LABEL = String.raw`(?:\\[^\n]|[^\\[\]\n<\`]|\`[^[\n\`]*\`|\`(?![^\n\`]*\`)|<[A-Za-z/!?][^[<>\n]*>|<(?![A-Za-z/!?][^<>\n]*>))*`;
 // Earlier alternatives claim text so later ones cannot match inside it: an escaped character opens
 // nothing, code is literal, and a link to anywhere else keeps a thread URL in its label or href.
+// GFM autolinks drop these after a URL, so a `?` followed only by them ends a sentence.
+const TRAILING_PUNCTUATION = String.raw`?!.,:;*_~'")`;
 const THREAD_LINK_OUTSIDE_CODE = new RegExp(
   [
     String.raw`\\[!-/:-@[-\`{-~]`,
@@ -32,7 +34,7 @@ const THREAD_LINK_OUTSIDE_CODE = new RegExp(
     String.raw`\[${LABEL}\]\((?:<[^<>\n]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?\)`,
     String.raw`<(?<autolink>${THREAD_HREF}[^\s<>]+|${HOSTED_LINK})>`,
     // After a URL character the hosted link is part of a longer URL, such as a redirect target.
-    String.raw`(?<![A-Za-z0-9%/?#=&@+-])(?<bare>${HOSTED_LINK})(?![\w%/?#-])`,
+    String.raw`(?<![A-Za-z0-9%/?#=&@+-])(?<bare>${HOSTED_LINK})(?!\.*(?:[\w%/#-]|\?[${TRAILING_PUNCTUATION}]*[^${TRAILING_PUNCTUATION} \t\r\n<]))`,
   ].join("|"),
   "g",
 );
