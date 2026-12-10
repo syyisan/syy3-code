@@ -32,7 +32,7 @@ import {
 import { useSearchableSetting } from "./settingsSearch";
 import { ProjectFavicon } from "../ProjectFavicon";
 
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type ReactNode, useRef, useState } from "react";
 import { observeIntersection } from "~/lib/observeIntersection";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
@@ -298,9 +298,14 @@ export function ArchivedThreadsPanel() {
             {hasMultipleEnvironments ? `${thread.environmentLabel} · ` : null}
             {thread.lineage.sideChat === true ? `${gt("Side chat")} · ` : null}
             <T>
-              Archived <RelativeTime timestamp={thread.archivedAt ?? thread.createdAt} />
+              Archived{" "}
+              <Var>
+                <RelativeTime timestamp={thread.archivedAt ?? thread.createdAt} />
+              </Var>
               {" \u00b7 Created "}
-              <RelativeTime timestamp={thread.createdAt} />
+              <Var>
+                <RelativeTime timestamp={thread.createdAt} />
+              </Var>
             </T>
           </span>
         }

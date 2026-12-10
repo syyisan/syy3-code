@@ -13861,5 +13861,17 @@
   "391827e2ecaa3170": "Die Skill-Anweisungen konnten nicht eingefügt werden. Wähle eine vollständige, lesbare lokale Skill-Datei.",
   "4c9831cf4c1c7b39": "Die Skill-Anweisungen werden noch in diese Nachricht eingefügt.",
   "8f9a7ffd7b224c5c": "Sende erneut, sobald sie im Entwurf erscheinen.",
-  "7a3e1434021a96ad": "Besitzer"
+  "7a3e1434021a96ad": "Besitzer",
+  "5792186af998d39a": [
+    "Archiviert ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Erstellt ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ]
 }
