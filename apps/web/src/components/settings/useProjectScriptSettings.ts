@@ -117,7 +117,9 @@ export function useProjectScriptSettings(
     scriptId: string | undefined,
     keybinding: string | null | undefined,
   ): Promise<AtomCommandResult<void, unknown>> {
-    for (const { environmentId, settings, keybindings, project } of targets) {
+    const savedSettings = new Map<EnvironmentId, ServerSettings>();
+    for (const { environmentId, keybindings, project, settings: snapshot } of targets) {
+      let settings = savedSettings.get(environmentId) ?? snapshot;
       const current = project
         ? resolveProjectScripts(settings, project)
         : settings.defaultProjectScripts;
@@ -144,6 +146,8 @@ export function useProjectScriptSettings(
         },
       });
       if (result._tag === "Failure") return reportScriptFailure(result);
+      settings = result.value;
+      savedSettings.set(environmentId, settings);
       const changedIds = scriptId
         ? [scriptId]
         : current
