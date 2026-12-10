@@ -11774,7 +11774,7 @@
   "199401965e68b97b": "Aufnahme-Hilfsprogramm entfernen",
   "988358208ad49792": "{count, plural, one {Minute} other {Minuten}}",
   "07b142ed9cc5e3f6": "{count, plural, one {Stunde} other {Stunden}}",
-  "26184a346ce1c1dc": "{count, plural, one {Tag} other {Tage}}",
+  "edddc9cdb5bb8021": "{count, plural, one {Tag} other {Tagen}}",
   "f84c89790e008f96": "In",
   "5717fb8ba7e64068": "Heute",
   "bf61ac437d87efe9": "Auswahlmöglichkeiten in jedem Zurückstellen-Menü, die nächste zuerst. Wochentage meinen den nächsten nach heute.",

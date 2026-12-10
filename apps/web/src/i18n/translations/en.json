@@ -11785,7 +11785,7 @@
   "199401965e68b97b": "Remove capture helper",
   "988358208ad49792": "{count, plural, one {minute} other {minutes}}",
   "07b142ed9cc5e3f6": "{count, plural, one {hour} other {hours}}",
-  "26184a346ce1c1dc": "{count, plural, one {day} other {days}}",
+  "edddc9cdb5bb8021": "{count, plural, one {day} other {days}}",
   "f84c89790e008f96": "In",
   "5717fb8ba7e64068": "Today",
   "bf61ac437d87efe9": "Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today.",

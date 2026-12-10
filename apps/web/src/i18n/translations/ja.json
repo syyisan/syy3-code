@@ -11692,7 +11692,7 @@
   "199401965e68b97b": "キャプチャヘルパーを削除",
   "988358208ad49792": "{count, plural, other {分}}",
   "07b142ed9cc5e3f6": "{count, plural, other {時間}}",
-  "26184a346ce1c1dc": "{count, plural, other {日}}",
+  "edddc9cdb5bb8021": "{count, plural, other {日}}",
   "f84c89790e008f96": "期間指定",
   "5717fb8ba7e64068": "今日",
   "bf61ac437d87efe9": "すべてのスヌーズメニューに表示される選択肢で、早い順に並びます。曜日は今日以降の次のその曜日を指します。",

@@ -11783,7 +11783,7 @@
   "199401965e68b97b": "Ta bort fångsthjälpen",
   "988358208ad49792": "{count, plural, one {minut} other {minuter}}",
   "07b142ed9cc5e3f6": "{count, plural, one {timme} other {timmar}}",
-  "26184a346ce1c1dc": "{count, plural, one {dag} other {dagar}}",
+  "edddc9cdb5bb8021": "{count, plural, one {dag} other {dagar}}",
   "f84c89790e008f96": "Om",
   "5717fb8ba7e64068": "I dag",
   "bf61ac437d87efe9": "Val i varje snooze-meny, närmast först. Veckodagar betyder nästa efter i dag.",

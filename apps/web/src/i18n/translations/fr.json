@@ -11774,7 +11774,7 @@
   "199401965e68b97b": "Supprimer l’assistant de capture",
   "988358208ad49792": "{count, plural, one {minute} other {minutes}}",
   "07b142ed9cc5e3f6": "{count, plural, one {heure} other {heures}}",
-  "26184a346ce1c1dc": "{count, plural, one {jour} other {jours}}",
+  "edddc9cdb5bb8021": "{count, plural, one {jour} other {jours}}",
   "f84c89790e008f96": "Dans",
   "5717fb8ba7e64068": "Aujourd’hui",
   "bf61ac437d87efe9": "Choix proposés dans chaque menu de report, du plus proche au plus lointain. Un jour de semaine désigne le prochain après aujourd’hui.",
