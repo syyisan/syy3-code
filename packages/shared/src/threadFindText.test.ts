@@ -4,6 +4,14 @@ import { serializeAssistantCitation } from "./assistantCitations.ts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "./composerContextReferences.ts";
 import { searchableMessageSegments, searchablePlanSegments } from "./threadFindText.ts";
 
+it("skips the footnotes label that only screen readers get", () => {
+  const text = "Release notes are out.[^1]\n\n[^1]: Footnotes live here.";
+  expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual([
+    "Release notes are out.1",
+    "Footnotes live here. ↩",
+  ]);
+});
+
 it("excludes review attachments rendered as context chips", () => {
   const text = [
     "Before **review**",
