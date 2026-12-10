@@ -1,4 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { foldSearchText } from "@t3tools/shared/path";
 import {
   MousePointer2Icon,
   PaintbrushIcon,
@@ -1055,16 +1056,18 @@ export function ThemeEditorPanel({
   );
 
   const renderColorFields = () => {
-    const query = roleQuery.trim().toLowerCase();
+    const query = foldSearchText(roleQuery.trim());
     const groups = THEME_EDITOR_ROLE_GROUPS.map((group) => ({
       ...group,
       families: group.families.filter(
         (family) =>
           !query ||
-          [messages(family.label), ...family.roles.map((role) => getThemeRoleLabel(role, messages))]
-            .join(" ")
-            .toLowerCase()
-            .includes(query),
+          foldSearchText(
+            [
+              messages(family.label),
+              ...family.roles.map((role) => getThemeRoleLabel(role, messages)),
+            ].join(" "),
+          ).includes(query),
       ),
     })).filter((group) => group.families.length > 0);
     return isAdvanced ? (
