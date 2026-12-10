@@ -45,7 +45,7 @@ export function useTextFieldSpeech(input: {
       latest.current.onTextChange(text);
       window.requestAnimationFrame(() => {
         const field = latest.current.textareaRef.current;
-        if (!field) return;
+        if (!field?.isConnected) return;
         field.focus({ preventScroll: true });
         field.setSelectionRange(selection.start, selection.end);
       });
