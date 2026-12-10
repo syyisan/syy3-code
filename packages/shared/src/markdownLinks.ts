@@ -685,6 +685,65 @@ const BARE_ABSOLUTE_OR_DRIVE_PATH = bareAbsolutePath(
 
 // Bare prose paths need a filesystem root or a position, so `/api/users.json` stays a route,
 // and a file-shaped last segment.
+function bareFilePath(source: string): string | null {
+  let parentheses = 0;
+  let brackets = 0;
+  for (const character of source) {
+    if (character === "(") parentheses += 1;
+    if (character === ")") parentheses -= 1;
+    if (character === "[") brackets += 1;
+    if (character === "]") brackets -= 1;
+  }
+  let end = source.length;
+  while (end > 0) {
+    const character = source[end - 1]!;
+    if (character === ")" && parentheses < 0) parentheses += 1;
+    else if (character === "]" && brackets < 0) brackets += 1;
+    else if (!".,;!?:…".includes(character) && !SCRIPT_PUNCTUATION.test(character)) break;
+    end -= 1;
+  }
+  const path = source.slice(0, end);
+  // Trimming `/tmp/a/....` to `/tmp/a/` would hide its elided segment.
+  if (path.endsWith("/") && source.startsWith("...", end)) return null;
+  const drive = isWindowsDrivePath(path);
+  if (
+    !drive &&
+    !POSIX_FILE_ROOT_PREFIXES.some((prefix) => path.startsWith(prefix)) &&
+    !POSITION_SUFFIX_PATTERN.test(path)
+  )
+    return null;
+  // Prose ends a path at whitespace, so `/Users/me/Library/Application Support/...` must not link.
+  const basename = path.slice(nameStart(path, drive));
+  if (
+    !POSITION_SUFFIX_PATTERN.test(path) &&
+    !FILE_EXTENSION_PATTERN.test(basename) &&
+    !EXTENSIONLESS_FILE_NAMES.has(basename)
+  )
+    return null;
+  return parseMarkdownFileLink(path) ? path : null;
+}
+
+// A drive path separates with `\` as well as `/`.
+const nameStart = (path: string, drive: boolean) =>
+  Math.max(path.lastIndexOf("/"), drive ? path.lastIndexOf("\\") : -1) + 1;
+
+// A file name may hold a dash (`a.md—b.md`), so only a candidate that is not a file
+// ends where prose runs a dash into the next word (`/src/a.ts—the handler`), at the
+// last dash that leaves a file (`/tmp/draft—final.md—the latest`). Only the last few
+// dashes and the first one are tried so a long run of dashes stays linear.
+function bareFilePathBeforeDash(source: string): string | null {
+  const start = nameStart(source, isWindowsDrivePath(source));
+  let path = bareFilePath(source);
+  if (path === null) {
+    const dashes = [...source.slice(start).matchAll(/[\u2013\u2014]/gu)];
+    const tries = dashes.length > 8 ? [dashes[0]!, ...dashes.slice(-8)] : dashes;
+    for (let i = tries.length - 1; path === null && i >= 0; i -= 1) {
+      path = bareFilePath(source.slice(0, start + tries[i]!.index));
+    }
+  }
+  return path;
+}
+
 /** Bare absolute file paths in prose. Drive paths (`C:\x`) count unless the host cannot open
  * them (`windowsDrivePaths: false`). Callers pass Markdown source text, where `\.` is still a
  * separator and not an escape. */
@@ -695,47 +754,11 @@ export function absoluteFilePathMatches(
   const paths: Array<{ index: number; path: string }> = [];
   const pattern = windowsDrivePaths === false ? BARE_ABSOLUTE_PATH : BARE_ABSOLUTE_OR_DRIVE_PATH;
   for (const match of text.matchAll(pattern)) {
-    const cut = scriptPunctuationAfterAscii(match[2]!);
-    const source = cut > 0 ? match[2]!.slice(0, cut) : match[2]!;
-    let parentheses = 0;
-    let brackets = 0;
-    for (const character of source) {
-      if (character === "(") parentheses += 1;
-      if (character === ")") parentheses -= 1;
-      if (character === "[") brackets += 1;
-      if (character === "]") brackets -= 1;
-    }
-    let end = source.length;
-    while (end > 0) {
-      const character = source[end - 1]!;
-      if (character === ")" && parentheses < 0) parentheses += 1;
-      else if (character === "]" && brackets < 0) brackets += 1;
-      else if (!".,;!?:…".includes(character) && !SCRIPT_PUNCTUATION.test(character)) break;
-      end -= 1;
-    }
-    const path = source.slice(0, end);
-    // Trimming `/tmp/a/....` to `/tmp/a/` would hide its elided segment.
-    if (path.endsWith("/") && source.startsWith("...", end)) continue;
-    const drive = isWindowsDrivePath(path);
-    if (
-      !drive &&
-      !POSIX_FILE_ROOT_PREFIXES.some((prefix) => path.startsWith(prefix)) &&
-      !POSITION_SUFFIX_PATTERN.test(path)
-    )
-      continue;
-    // Prose ends a path at whitespace, so `/Users/me/Library/Application Support/...` must not link.
-    // A drive path separates with `\` as well as `/`.
-    const basename = path.slice(
-      Math.max(path.lastIndexOf("/"), drive ? path.lastIndexOf("\\") : -1) + 1,
-    );
-    if (
-      !POSITION_SUFFIX_PATTERN.test(path) &&
-      !FILE_EXTENSION_PATTERN.test(basename) &&
-      !EXTENSIONLESS_FILE_NAMES.has(basename)
-    )
-      continue;
-    if (!parseMarkdownFileLink(path)) continue;
-    paths.push({ index: match.index + match[1]!.length, path });
+    const candidate = match[2]!;
+    const cut = scriptPunctuationAfterAscii(candidate);
+    const source = cut > 0 ? candidate.slice(0, cut) : candidate;
+    const path = bareFilePathBeforeDash(source);
+    if (path) paths.push({ index: match.index + match[1]!.length, path });
   }
   return paths;
 }
