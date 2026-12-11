@@ -235,6 +235,23 @@ describe("renderTablePng", () => {
     expect(pixels.hasInk(document.getElementById("cell")!.getBoundingClientRect())).toBe(false);
   });
 
+  it("keeps punctuation inside a right-to-left phrase beside its word", async () => {
+    using mounted = mountTable(
+      `<tr><td id="phrase" style="width: 90px">שלום עולם, טוב מאד וגם יפה</td></tr>`,
+      "font-size: 28px; line-height: 40px",
+    );
+    const { table } = mounted;
+    const node = document.getElementById("phrase")!.firstChild!;
+    const comma = document.createRange();
+    comma.setStart(node, node.textContent!.indexOf(","));
+    comma.setEnd(node, node.textContent!.indexOf(",") + 1);
+    const { left, top, width, height } = comma.getBoundingClientRect();
+    const pixels = await readPng(await renderTablePng(table), table);
+    expect(pixels.hasInk(new DOMRect(left, top, width, height))).toBe(true);
+    // Drawn left to right, the word's last letter would cover the comma's place.
+    expect(pixels.hasInk(new DOMRect(left, top, width - 1, height / 2))).toBe(false);
+  });
+
   it("draws list bullets and numbers beside their items", async () => {
     using mounted = mountTable(
       `<tr><td><ul style="padding-left: 60px"><li>Disc</li><li style="list-style-type: none">Plain</li></ul>
