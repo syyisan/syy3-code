@@ -188,6 +188,7 @@ describe("attachment preview classification", () => {
     ["fields.awk", "application/x-awk", "text"],
     ["setup.csh", "application/x-csh", "text"],
     ["main.dart", "application/vnd.dart", "text"],
+    ["schema.dtd", "application/xml-dtd", "text"],
     ["App.tsx", "application/x-tiled-tsx", "text"],
     ["guide.mdx", "application/x-genesis-32x-rom", "markdown"],
     ["game.32x", "application/x-genesis-32x-rom", "unsupported"],
