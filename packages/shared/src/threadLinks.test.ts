@@ -349,6 +349,12 @@ describe("hosted thread links", () => {
           "<https://app.t3.codes/threads/there/t1>",
           "`https://app.t3.codes/threads/there/t1`",
           "https://app.t3.codes/threads/there/t1?prompt=go",
+          "https://app.t3.codes/threads/local/mcp:launch:1234",
+          "https://app.t3.codes/threads/there/t1+extra https://app.t3.codes/threads/there/t1&a=1",
+          "https://app.t3.codes/threads/there/t1;v=2 https://app.t3.codes/threads/there/t1!v2",
+          "[https://app.t3.codes/threads/there/t1] https://app.t3.codes/threads/there/t1。",
+          "https://app.t3.codes/threads/there/t1&amp; https://app.t3.codes/threads/there/t1<br>",
+          "“https://app.t3.codes/threads/there/t1” https://app.t3.codes/threads/there/t1’s https://app.t3.codes/threads/there/t1… https://app.t3.codes/threads/there/t1🎉",
         ].join("\n"),
         local,
         title,
@@ -363,6 +369,12 @@ describe("hosted thread links", () => {
         "[There](t3-thread://v2/there/t1)",
         "`https://app.t3.codes/threads/there/t1`",
         "https://app.t3.codes/threads/there/t1?prompt=go",
+        "https://app.t3.codes/threads/local/mcp:launch:1234",
+        "https://app.t3.codes/threads/there/t1+extra https://app.t3.codes/threads/there/t1&a=1",
+        "https://app.t3.codes/threads/there/t1;v=2 https://app.t3.codes/threads/there/t1!v2",
+        "[[There](t3-thread://v2/there/t1)] [There](t3-thread://v2/there/t1)。",
+        "[There](t3-thread://v2/there/t1)&amp; [There](t3-thread://v2/there/t1)<br>",
+        "“[There](t3-thread://v2/there/t1)” [There](t3-thread://v2/there/t1)’s [There](t3-thread://v2/there/t1)… [There](t3-thread://v2/there/t1)🎉",
       ].join("\n"),
     );
     expect(
@@ -370,6 +382,9 @@ describe("hosted thread links", () => {
     ).toBe("Thread on another machine");
     expect(threadLinkRefs("Open https://app.t3.codes/threads/there/t%3A1", local)).toEqual([
       ref("there", "t:1"),
+    ]);
+    expect(threadLinkRefs("|a|\n|-|\n|https://app.t3.codes/threads/local/t1|", local)).toEqual([
+      ref("local", "t1"),
     ]);
   });
 
