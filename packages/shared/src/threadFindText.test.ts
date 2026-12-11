@@ -104,6 +104,24 @@ it("excludes repeated legacy attachments containing literal context tags", () =>
 const assistantSegments = (text: string, cwd?: string) =>
   searchableMessageSegments({ role: "assistant", text, streaming: false }, cwd);
 
+it("tells apart same-named files cited in a footnote's continuation paragraph", () => {
+  const cite = (path: string) => `:codex-file-citation{path="${path}" line_range_start="3"}`;
+  const text = `Edited ${cite("src/app.ts")}.[^1]\n\n[^1]: Summary\n\n    Also ${cite("lib/app.ts")}.`;
+  expect(assistantSegments(text, "/work")).toEqual([
+    "Edited app.ts · work/src · L3.1",
+    "Summary",
+    "Also app.ts · work/lib · L3. ↩",
+  ]);
+});
+
+it("tells apart same-named files cited right after a bare URL's script punctuation", () => {
+  const cite = (path: string) => `:codex-file-citation{path="${path}" line_range_start="3"}`;
+  const text = `参考 https://example.com。${cite("src/app.ts")} ${cite("lib/app.ts")}`;
+  expect(assistantSegments(text, "/work")).toEqual([
+    "参考 https://example.com。app.ts · work/src · L3 app.ts · work/lib · L3",
+  ]);
+});
+
 it("searches displayed prose and file-chip labels without hidden paths", () => {
   expect(
     assistantSegments("[important description](/tmp/actual.ts). `/tmp/inline-example.ts:42`"),

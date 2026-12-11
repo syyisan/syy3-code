@@ -150,9 +150,9 @@ function markdownThreadFindText(
     });
   const paths = [
     ...resolvedPaths(
-      extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown)).map(
-        decodeMarkdownLinkEscapes,
-      ),
+      extractMarkdownLinkHrefs(
+        renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: markdown.includes("[^") }),
+      ).map(decodeMarkdownLinkEscapes),
     ),
     // Inline `C:\x` that chat keeps as code is not a chip, so it takes no part in naming.
     ...resolvedPaths(
