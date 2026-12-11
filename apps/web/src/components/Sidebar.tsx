@@ -757,6 +757,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       : workingShelfEnabled
         ? sortInboxThreadsByReturn(active, inboxObservation.returnedAt, visible)
         : sortThreadsForSidebar(active, undefined, visible),
+    true,
   );
   return {
     pinnedThreads:
@@ -777,13 +778,14 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
             preferredIds: optimisticDrop.order,
             getId: (thread) => scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
           }),
-    workingThreads: adjacentGroupMembers(sortWorkingThreadsBySend(working)),
+    workingThreads: adjacentGroupMembers(sortWorkingThreadsBySend(working), true),
     snoozedThreads: adjacentGroupMembers(
       snoozed.toSorted(
         (left, right) =>
           firstValidTimestampMs(left.snoozedUntil ?? null) -
           firstValidTimestampMs(right.snoozedUntil ?? null),
       ),
+      true,
     ),
     settledThreads: sortSettledThreads(settled),
     visibleThreads: visible,
@@ -2124,7 +2126,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         // A collapsed group keeps its first row, which shows only the heading.
         if (outline?.collapsed && outline.members[0] !== thread && key !== routeRowThreadKey)
           return [];
-        return [{ kind: "thread", key, section }];
+        return [{ kind: "thread", key, section, ...(outline ? { group: outline.group.id } : {}) }];
       });
     // Boring mode keeps a pinned open project or one the user filtered to, so it can start a thread.
     if (

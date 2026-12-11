@@ -1251,6 +1251,42 @@ describe("Working shelf (beta)", () => {
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
     });
 
+    it("keeps a drop out of a group's rows, and above the groups in Active", () => {
+      const member = (key: string, section: SidebarSection, group: string): SidebarListItem => ({
+        kind: "thread",
+        key,
+        section,
+        group,
+      });
+      const grouped: readonly SidebarListItem[] = [
+        marker("pinned-header"),
+        row("p1", "pinned"),
+        member("pg1", "pinned", "P"),
+        member("pg2", "pinned", "P"),
+        marker("pinned-divider"),
+        member("g1", "active", "G"),
+        member("g2", "active", "G"),
+        row("a1", "active"),
+        row("a2", "active"),
+        marker("settled-header"),
+      ];
+      expect(resolveSidebarDropTarget(grouped, "a2", "pg2")).toBeNull();
+      expect(resolveSidebarDropTarget(grouped, "a2", "pg1")?.pinnedOrder).toEqual([
+        "p1",
+        "a2",
+        "pg1",
+        "pg2",
+      ]);
+      // Active lists its groups first, so nothing lands above them.
+      expect(resolveSidebarDropTarget(grouped, "a2", "g1")).toBeNull();
+      expect(resolveSidebarDropTarget(grouped, "a2", "a1")?.activeOrder).toEqual([
+        "g1",
+        "g2",
+        "a2",
+        "a1",
+      ]);
+    });
+
     it.each([
       ["pinned", "p1"],
       ["active", "a2"],

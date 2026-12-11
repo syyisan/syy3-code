@@ -233,7 +233,13 @@ export function sidebarMarkerId(marker: SidebarListMarker): string {
 }
 
 export type SidebarListItem =
-  | { readonly kind: "thread"; readonly key: string; readonly section: SidebarSection }
+  | {
+      readonly kind: "thread";
+      readonly key: string;
+      readonly section: SidebarSection;
+      /** The thread group the row lists under. */
+      readonly group?: string;
+    }
   | { readonly kind: "marker"; readonly marker: SidebarListMarker };
 
 export function sidebarListItemId(item: SidebarListItem): string {
@@ -271,6 +277,14 @@ export function resolveSidebarDropTarget(
   moved.splice(overIndex, 0, items[activeIndex]!);
   const section = sectionAtSidebarSlot(moved, overIndex);
   if (section === "working" || section === "snoozed") return null;
+  // Groups list as blocks, and in Active above ungrouped threads, so a drop above a group's row
+  // in Active, or between two rows of one group, has no place that the list would keep.
+  const groupOf = (item: SidebarListItem | undefined) =>
+    item?.kind === "thread" ? (item.group ?? null) : null;
+  const below = groupOf(moved[overIndex + 1]);
+  if (below !== null && (section === "active" || groupOf(moved[overIndex - 1]) === below)) {
+    return null;
+  }
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
   let currentSection: SidebarSection = "pinned";
