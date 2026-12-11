@@ -152,5 +152,15 @@ it("keeps adjacent badge labels apart, linked or not", () => {
     assistantText:
       "[![build](https://x/b.svg)](https://x/ci)[![coverage](https://x/c.svg)](https://x/cov)![](https://x/e.svg)![license](https://x/l.svg)",
   });
+
+  it("runs the text inside inline HTML together, as the reply shows it", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText: "Press <kbd><kbd>Ctrl</kbd>+<kbd>C</kbd></kbd>, then <b>`vp test`.</b>",
+    });
+    expect(preview?.assistantText).toBe("Press Ctrl+C, then vp test.");
+  });
   expect(preview?.assistantText).toBe("build coverage license");
 });
