@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
+import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES } from "@t3tools/client-runtime/text-paste";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
@@ -566,6 +567,74 @@ it.each(["thread", "session"] as const)(
     expect(restored?.images).toEqual([]);
   },
 );
+
+it("names folded pastes from the draft's current files", async () => {
+  const target = DraftId.make("intake-folded-paste-names");
+  const store = useComposerDraftStore.getState();
+  using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+  let rejectNext = false;
+  const added: string[] = [];
+  const input = {
+    activeThreadId: ThreadId.make("thread"),
+    activePendingProgress: null,
+    activePendingIsResponding: false,
+    pendingUserInputs: [],
+    supportsQuestionAttachments: false,
+    isLiteralPendingAnswer: false,
+    projectSelectionRequired: false,
+    questionAttachmentTarget: null,
+    attachmentTargetKey: target,
+    attachmentDraftTarget: target,
+    fileStagingLimit: 1024 * 1024,
+    promptRef: { current: "" },
+    composerImagesRef: { current: [] },
+    // Lags the store until React commits, as in the composer.
+    composerFilesRef: { current: [] },
+    composerEditorRef: { current: null },
+    isRevertingCheckpointRef: { current: false },
+    setThreadError: () => {},
+    countReservedAttachments: () => 0,
+    addComposerImage: (image) => [image.id],
+    addComposerImagesToDraft: () => [],
+    addComposerFilesToDraft: (files) => {
+      added.push(...files.map((file) => file.name));
+      if (rejectNext) return { addedIds: [], committedIds: [] };
+      return store.addFiles(target, files);
+    },
+    removeComposerImageFromDraft: () => {},
+    insertAttachmentReferences: () => false,
+  } satisfies IntakeInput;
+  let intake!: Intake;
+  await using _screen = await render(
+    <Harness
+      input={input}
+      ready={(value) => {
+        intake = value;
+      }}
+    />,
+  );
+  const largeText = "x".repeat(PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES);
+  const fold = () => act(async () => void intake.foldPastedText(largeText, false));
+
+  // Two pastes in one tick, then one kept beside them.
+  await act(async () => {
+    intake.foldPastedText(largeText, false);
+    intake.foldPastedText(largeText, false);
+  });
+  await fold();
+  expect(added).toEqual(["pasted-text.txt", "pasted-text-2.txt", "pasted-text-3.txt"]);
+
+  // Removing the chips (or sending) frees the names, and so does a paste the draft did not take.
+  store.clearComposerContent(target);
+  added.length = 0;
+  rejectNext = true;
+  await fold();
+  rejectNext = false;
+  await fold();
+  store.clearComposerContent(target);
+  await fold();
+  expect(added).toEqual(["pasted-text.txt", "pasted-text.txt", "pasted-text.txt"]);
+});
 
 function oversizedFile(name: string, sizeBytes: number, type = "application/x-7z-compressed") {
   const file = new File(["x"], name, { type });
