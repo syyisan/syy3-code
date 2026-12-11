@@ -220,6 +220,9 @@ export function DraftHeroHeadline({
     return true;
   };
 
+  const triggerLabel = isScratchDraft
+    ? gt("No project")
+    : (activeProjectTitle ?? gt("Choose a project"));
   const projectSelector = shouldShowProjectMenu ? (
     <Combobox
       items={pickerItems}
@@ -255,17 +258,14 @@ export function DraftHeroHeadline({
           render={
             <ComboboxTrigger
               render={<InlineButton tone="picker" />}
+              // A combobox is named only by attributes, never by the project name inside it.
+              aria-label={triggerLabel}
               data-draft-project-trigger=""
               className="pointer-events-auto min-w-0 max-w-full align-baseline"
             />
           }
         >
-          <DraftProjectName
-            value={
-              isScratchDraft ? gt("No project") : (activeProjectTitle ?? gt("Choose a project"))
-            }
-            singleLine
-          />
+          <DraftProjectName value={triggerLabel} singleLine />
         </TooltipTrigger>
         {activeProjectTitle && !isScratchDraft ? (
           <TooltipPopup side="top">{activeProjectTitle}</TooltipPopup>
