@@ -483,3 +483,155 @@ it.effect.each([
     assert.equal(result, isolated);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect.each([{ checkoutHasFile: false }, { checkoutHasFile: true }])(
+  "keeps ignored files when a file rewind recreates a worktree that lost its checkout, %s",
+  ({ checkoutHasFile }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const parent = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-restore-leftover-" }),
+      );
+      const worktreesDir = path.join(parent, "worktrees");
+      const worktreePath = path.join(worktreesDir, "repo", "feature");
+      yield* fs.makeDirectory(worktreePath, { recursive: true });
+      // The removal that stopped partway took `.git`; the ignored file is still there.
+      yield* fs.writeFileString(path.join(worktreePath, ".env.local"), "SECRET=1\n");
+      // A submodule whose repository went with the worktree's own.
+      yield* fs.makeDirectory(path.join(worktreePath, "library"));
+      yield* fs.writeFileString(path.join(worktreePath, "library", ".git"), "gitdir: ../gone\n");
+      yield* fs.writeFileString(path.join(worktreePath, "library", ".env"), "LIBRARY=1\n");
+      yield* fs.makeDirectory(path.join(worktreePath, "out"));
+      yield* fs.writeFileString(path.join(worktreePath, "out", "ignored.log"), "log\n");
+      const threadId = ThreadId.make("restore-leftover");
+      const projectId = ProjectId.make("restore-project");
+      const providerThreadId = ProviderThreadId.make("restore-provider");
+      const instanceId = ProviderInstanceId.make("restore-instance");
+      const checkpointId = CheckpointId.make("restore-checkpoint");
+      const scopeId = CheckpointScopeId.make("restore-scope");
+      const providerThread = {
+        id: providerThreadId,
+        providerSessionId: ProviderSessionId.make("restore-session"),
+        providerInstanceId: instanceId,
+        nativeThreadRef: { nativeId: "restore-native-thread" },
+      };
+      const projection = {
+        thread: {
+          id: threadId,
+          projectId,
+          worktreePath,
+          branch: "feature",
+          activeProviderThreadId: providerThreadId,
+          modelSelection: { instanceId, model: "test" },
+          deletedAt: null,
+        },
+        providerThread,
+        providerSession: undefined,
+        providerTurns: [],
+        rootNodes: [],
+        targetAttempt: undefined,
+        rolledBackAttemptIds: [],
+        staleCheckpoints: [],
+        checkpoint: {
+          id: checkpointId,
+          scopeId,
+          status: "ready",
+          runId: null,
+          ordinalWithinScope: 0,
+          appRunOrdinal: null,
+        },
+        scope: { id: scopeId, cwd: worktreePath },
+        runsToRollback: [{ id: "later-run", ordinal: 1, status: "completed", rootNodeId: null }],
+      } as unknown as ProjectionCheckpointRollbackContext;
+      const layerTest = CheckpointRollbackService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as never),
+            ServerSettings.layerTest(),
+            ThreadCommandExecutor.layer,
+            IdAllocator.layer,
+            layerNoTaskFolders,
+            Layer.mock(GitWorkflowService.GitWorkflowService)({
+              pruneWorktrees: () => Effect.void,
+              createWorktree: (input: { path: string }) =>
+                fs
+                  .makeDirectory(input.path, { recursive: true })
+                  .pipe(
+                    Effect.andThen(
+                      fs.writeFileString(path.join(input.path, ".git"), "gitdir: x\n"),
+                    ),
+                    Effect.andThen(fs.makeDirectory(path.join(input.path, "library"))),
+                    Effect.andThen(
+                      checkoutHasFile
+                        ? fs.writeFileString(path.join(input.path, "out"), "tracked\n")
+                        : Effect.void,
+                    ),
+                    Effect.orDie,
+                    Effect.as({} as never),
+                  ),
+            } as never),
+            Layer.mock(ProjectStore.ProjectStoreV2)({
+              get: () => Effect.succeedSome({ workspaceRoot: parent } as never),
+            }),
+            Layer.mock(ProjectionStoreV2)({
+              getThread: () => Effect.succeed(projection.thread),
+              getCheckpointRollbackContext: () => Effect.succeed(projection),
+              getShellSnapshot: () =>
+                Effect.succeed({
+                  schemaVersion: 1,
+                  snapshotSequence: 0,
+                  threads: [],
+                  archivedThreads: [],
+                }),
+              getCheckpointContext: () =>
+                Effect.succeed({ runs: [], checkpoints: [], checkpointScopes: [] }),
+              getThreadProviderContext: () =>
+                Effect.succeed({
+                  thread: projection.thread as never,
+                  providerThreads: [],
+                  providerSessions: [],
+                }),
+            }),
+            Layer.mock(CheckpointServiceV2)({
+              discardRepositorySnapshots: () => Effect.void,
+              // A real restore leaves ignored files alone.
+              restore: () => Effect.void,
+            }),
+            Layer.mock(EventSinkV2)({ write: () => Effect.succeed([]) }),
+            Layer.mock(ProviderSessionManagerV2)({
+              open: () =>
+                Effect.succeed({
+                  rollbackThread: () => Effect.succeed({ providerThread }),
+                } as never),
+            }),
+            Layer.mock(RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
+          ),
+        ),
+      );
+      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2.pipe(
+        Effect.provide(layerTest),
+      );
+      yield* service.execute({
+        threadId,
+        providerThreadId,
+        checkpointId,
+        scopeId,
+        restoreFiles: true,
+      });
+      assert.isTrue(yield* fs.exists(path.join(worktreePath, ".git")));
+      assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env.local")), "SECRET=1\n");
+      const library = path.join(worktreePath, "library");
+      assert.equal(yield* fs.readFileString(path.join(library, ".env")), "LIBRARY=1\n");
+      assert.isFalse(yield* fs.exists(path.join(library, ".git")));
+      const siblings = yield* fs.readDirectory(path.dirname(worktreePath));
+      const aside = siblings.filter((entry) => entry.startsWith(".t3-replaced-"));
+      // What the checkout has no room for stays in the set-aside folder.
+      assert.lengthOf(aside, checkoutHasFile ? 1 : 0);
+      const kept = checkoutHasFile
+        ? path.join(path.dirname(worktreePath), aside[0]!, "folder")
+        : worktreePath;
+      assert.equal(yield* fs.readFileString(path.join(kept, "out", "ignored.log")), "log\n");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
