@@ -65,6 +65,17 @@ describe("main app return location", () => {
     expect(go).not.toHaveBeenCalled();
   });
 
+  it("does not return Back to a utility page loaded at its trailing-slash URL", async () => {
+    await using screen = await render(<ReturnControls />, { router: "/workflows/" });
+    const router = screen.router!;
+    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
+    await settled(router, router.navigate({ href: "/pull-requests" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to app" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).not.toBe("/pull-requests"));
+    expect(router.state.location.pathname).not.toMatch(/^\/workflows\/?$/);
+  });
+
   it("returns to the thread without re-opening the quote source it was opened at", async () => {
     await using screen = await render(<ReturnControls />, { router: THREAD_PATH });
     const router = screen.router!;
