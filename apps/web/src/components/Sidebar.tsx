@@ -3074,6 +3074,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               // With Labs off, an open window still offers its way back.
               canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
               isPoppedOut: wasPoppedOut,
+              ...(threadKey === routeThreadKey
+                ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
+                : {}),
               supports: {
                 settlement: configLoaded,
                 autoSettleOptOut: supportsAutoSettleOptOut,
