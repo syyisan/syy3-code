@@ -5272,6 +5272,32 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("leaves the contents of a PDF without NUL bytes out of commit and PR drafts", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const header = "%PDF-1.4\n" + "1 0 obj << /Type /Catalog >> endobj\n".repeat(250);
+        const body = new Uint8Array(4000).map((_, index) => (index % 40 === 39 ? 10 : index % 7));
+        yield* (yield* FileSystem.FileSystem).writeFile(
+          NodePath.join(cwd, "Watch Later.pdf"),
+          new Uint8Array([...new TextEncoder().encode(header), ...body]),
+        );
+        yield* writeTextFile(cwd, "zone.db", "example.com. IN A 192.0.2.1\n");
+
+        yield* git(cwd, ["add", "Watch Later.pdf", "zone.db"]);
+        const context = yield* driver.prepareCommitContext(cwd);
+        assert.notInclude(context?.stagedPatch, "%PDF-1.4");
+        assert.include(context?.stagedPatch, "Binary files /dev/null and b/Watch Later.pdf differ");
+        assert.include(context?.stagedPatch, "+example.com. IN A 192.0.2.1");
+        yield* git(cwd, ["commit", "-m", "add pdf"]);
+        const range = yield* driver.readRangeContext(cwd, "HEAD~1");
+        assert.notInclude(range.diffPatch, "%PDF-1.4");
+        assert.include(range.diffPatch, "Binary files /dev/null and b/Watch Later.pdf differ");
+        assert.include(range.diffPatch, "+example.com. IN A 192.0.2.1");
+      }),
+    );
+
     it.effect("reviews untracked files outside the sparse-checkout cone", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
