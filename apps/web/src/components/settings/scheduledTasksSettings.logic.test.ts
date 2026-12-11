@@ -200,6 +200,20 @@ describe("editing scheduled task branch settings", () => {
 });
 
 describe("fixed-time scheduled tasks", () => {
+  it("restores the saved thread when the project changes back", () => {
+    const task: ScheduledTask = {
+      ...legacyTask,
+      threadId: ThreadId.make("thread:bound"),
+      threadMode: "continue",
+    };
+    const moved = changeDraftProject(taskToDraft(task), "project:other", task);
+    expect(moved.threadId).toBe("");
+    expect(changeDraftProject(moved, task.projectId, task).threadId).toBe("thread:bound");
+    expect(
+      changeDraftProject({ ...moved, threadMode: "new_thread" }, task.projectId, task).threadId,
+    ).toBe("");
+  });
+
   it("pads a stored single-digit hour so the time input shows it", () => {
     const draft = taskToDraft({
       ...legacyTask,
