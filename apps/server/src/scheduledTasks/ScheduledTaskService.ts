@@ -43,6 +43,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -56,6 +57,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
   OrchestratorDispatchError,
@@ -116,6 +118,7 @@ const isScheduledTaskError = Schema.is(ScheduledTaskError);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
 const isOrchestratorThreadMovedError = Schema.is(OrchestratorThreadMovedError);
+const GATE_TIMEOUT = "60 seconds";
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
 const WEBHOOK_DELIVERY_RETENTION = 50;
 const WEBHOOK_DEDUPE_DELIVERY_RETENTION = 20;
@@ -207,6 +210,7 @@ const RUN_SETTINGS = [
   "model_selection_json",
   "runtime_mode",
   "interaction_mode",
+  "gate_script",
   "creation_source",
   "created_at",
   "next_run_at",
@@ -319,11 +323,6 @@ interface ScheduledTaskRow {
   readonly usage_limit_attempts: number;
   readonly gate_script: string | null;
 }
-
-// Upstream T3 Code runs a task's gate script before each scheduled run and starts it only on exit 0.
-// This build cannot check one, so the schedule of a task that has one waits rather than run unchecked.
-const UNCHECKED_GATE_MESSAGE =
-  "Scheduled runs are on hold: this task has a gate script from T3 Code, which syy3code cannot check yet.";
 
 interface WebhookDeliverySummaryRow {
   readonly delivery_id: string;
@@ -585,11 +584,8 @@ const decodeRow = Effect.fnUntraced(
       lastRunError: row.last_run_error,
       ...(row.pending_outcome_message_id === null ? {} : { lastRunInProgress: true }),
       runCount: row.run_count,
+      ...(row.gate_script === null ? {} : { gateScript: row.gate_script }),
       ...(webhook === undefined ? {} : { webhook }),
-      // Upstream checks the gate for scheduled runs only. A row read without the column has none.
-      ...(typeof row.gate_script === "string" && schedule.type !== "webhook"
-        ? { blockedByPolicy: UNCHECKED_GATE_MESSAGE }
-        : {}),
       // next_run_at is the retry time while the message marks a postponed run.
       ...(row.usage_limit_message === null || row.next_run_at === null
         ? {}
@@ -620,7 +616,7 @@ export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(funct
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<ScheduledTaskRow>`
     SELECT * FROM scheduled_tasks
-    WHERE enabled = 1 AND next_run_at IS NOT NULL AND gate_script IS NULL
+    WHERE enabled = 1 AND next_run_at IS NOT NULL
       AND next_run_at <= ${iso(now)} AND last_run_status <> 'running'
     ORDER BY next_run_at ASC, task_id ASC
   `.pipe(NodeSqliteClient.readOnly);
@@ -666,6 +662,7 @@ export const layer = Layer.effect(
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const serverSettings = yield* ServerSettingsService;
     const usageLimitWindows = yield* ScheduledTaskUsageLimitWindows;
+    const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
@@ -905,6 +902,7 @@ export const layer = Layer.effect(
           last_run_status,
           last_run_error,
           run_count,
+          gate_script,
           webhook_token,
           webhook_secret
         )
@@ -930,6 +928,7 @@ export const layer = Layer.effect(
           ${task.lastRunStatus},
           ${task.lastRunError},
           ${task.runCount},
+          ${task.gateScript ?? null},
           ${webhook.token},
           ${webhook.secret}
         WHERE ${requireExisting ? 0 : 1} = 1
@@ -953,6 +952,7 @@ export const layer = Layer.effect(
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
+          gate_script = excluded.gate_script,
           creation_source = excluded.creation_source,
           updated_at = excluded.updated_at,
           next_run_at = CASE
@@ -1578,6 +1578,41 @@ export const layer = Layer.effect(
         Effect.asVoid,
       );
 
+    // Passed: exit 0. Skipped: any other exit. A longer string: the command could not finish.
+    const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
+      task: ScheduledTask,
+      script: string,
+    ) {
+      if (Option.isNone(processRunner)) return "Gate scripts cannot run on this server.";
+      const [project] = yield* sql<{ readonly workspace_root: string }>`
+        SELECT workspace_root FROM projection_projects
+        WHERE project_id = ${task.projectId} AND deleted_at IS NULL
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.orElseSucceed(() => []),
+      );
+      const cwd =
+        task.workspaceStrategy.type === "existing_worktree"
+          ? task.workspaceStrategy.worktreePath
+          : project?.workspace_root;
+      if (cwd === undefined) return "Could not find the project folder for the gate script.";
+      const result = yield* processRunner.value
+        .run({
+          command: (yield* HostProcess.isWindows) ? "cmd.exe" : "/bin/sh",
+          args: [script],
+          shell: true,
+          cwd,
+          timeout: GATE_TIMEOUT,
+          timeoutBehavior: "timedOutResult",
+          maxOutputBytes: 4096,
+          outputMode: "truncate",
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(result)) return `Gate script could not run: ${result.failure.message}`;
+      if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
+      return result.success.code === 0 ? "passed" : "skipped";
+    });
+
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
       task: ScheduledTask,
       trigger: "scheduled" | "manual" | "webhook",
@@ -1706,6 +1741,25 @@ export const layer = Layer.effect(
                 ? "previous occurrence still awaiting background work"
                 : "previous occurrence still queued",
               occurrence === "held" ? HELD_OCCURRENCE_ERROR : undefined,
+            );
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
+        }
+        // Run now and webhook deliveries are explicit requests, so only timed runs check first. A
+        // resent or postponed run already passed its gate.
+        if (
+          trigger === "scheduled" &&
+          replay === undefined &&
+          active.usageLimitDeferral === undefined &&
+          active.gateScript !== undefined
+        ) {
+          const gate = yield* checkGate(active, active.gateScript);
+          if (gate !== "passed") {
+            yield* rescheduleMissedRun(
+              active,
+              yield* localNow,
+              "gate script did not pass",
+              gate === "skipped" ? undefined : gate,
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
@@ -2096,7 +2150,7 @@ export const layer = Layer.effect(
       const readVersion = yield* dueTasks.version;
       const [next] = yield* sql<{ next_run_at: string | null }>`
         SELECT MIN(next_run_at) AS next_run_at FROM scheduled_tasks
-        WHERE enabled = 1 AND next_run_at IS NOT NULL AND gate_script IS NULL
+        WHERE enabled = 1 AND next_run_at IS NOT NULL
           AND last_run_status <> 'running'
       `.pipe(
         NodeSqliteClient.readOnly,
@@ -2236,12 +2290,9 @@ export const layer = Layer.effect(
                 claim === null &&
                 Option.isSome(startedAt) &&
                 isMissedFixedTimeRun(task.schedule, startedAt.value, now);
-              // T3 Code checked the gate before this run; sending it again would skip that check.
-              const gated = trigger === "scheduled" && row.gate_script !== null;
               if (
                 task.enabled &&
                 trigger !== undefined &&
-                !gated &&
                 !landed &&
                 !missed &&
                 task.lastRunAt !== null &&
@@ -2604,6 +2655,8 @@ export const layer = Layer.effect(
               return { token, secret, secretChanged };
             })
           : { token: null, secret: null, secretChanged: true };
+      const gateScript =
+        input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
       const task: ScheduledTask = {
         id,
         title: input.title,
@@ -2629,6 +2682,7 @@ export const layer = Layer.effect(
         lastRunError: existingTask?.lastRunError ?? null,
         ...(existingTask?.lastRunInProgress === true ? { lastRunInProgress: true } : {}),
         runCount: existingTask?.runCount ?? 0,
+        ...(gateScript == null ? {} : { gateScript }),
       };
       yield* saveTask(
         task,

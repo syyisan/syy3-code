@@ -1134,7 +1134,7 @@ const interruptedRunCases = [
     status: "failed",
   },
   {
-    // A run T3 Code started after its gate passed: this build cannot check the gate again.
+    // The run started, so its gate had passed: the resend does not check it again.
     name: "scheduled interval run of a task with a gate script",
     origin: "scheduled",
     gated: true,
@@ -1142,9 +1142,8 @@ const interruptedRunCases = [
     next: utc("09:00"),
     startedAt: utc("08:00"),
     restartedAt: utc("08:01"),
-    sends: 0,
+    sends: 1,
     nextAfter: utc("09:00"),
-    status: "failed",
   },
   {
     name: "manual interval run of a task with a gate script",
@@ -1390,7 +1389,7 @@ const interruptedRunCases = [
   readonly origin: "scheduled" | "manual" | "postponed";
   readonly limitedThread?: "alive" | "gone";
   readonly paused?: true;
-  /** Has a gate script from T3 Code, which only scheduled runs wait for. */
+  /** Has a gate script, which this server has no way to run. */
   readonly gated?: true;
   readonly receipt?: true;
   readonly refused?: true;

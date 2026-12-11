@@ -14043,5 +14043,8 @@
     " tokens)"
   ],
   "372a8f2a46112c87": "Prepara el contexto mientras el agente trabaja con {providers}. Esto consume más tokens, aunque el contexto preparado nunca se use. En {openCode}, los cambios se aplican la próxima vez que {appName} inicia el servidor. En pruebas con Codex, las pausas pasaron de 7–8 segundos a unos 20 ms. Codex necesita compactación remota v2 y aplica los cambios en el siguiente turno.",
-  "d47e410e79270e13": "beta compactar compactación contexto ventana de contexto resumir pausa codex claude opencode tokens uso"
+  "d47e410e79270e13": "beta compactar compactación contexto ventana de contexto resumir pausa codex claude opencode tokens uso",
+  "cc9c1f3566b98b13": "Script de control",
+  "253f645e9911c794": "opcional",
+  "b751a2090c6d9411": "Se ejecuta antes de cada ejecución programada. El agente solo empieza si termina con 0."
 }

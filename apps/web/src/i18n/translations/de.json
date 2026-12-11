@@ -14046,5 +14046,8 @@
     " Tokens)"
   ],
   "372a8f2a46112c87": "Kontext vorbereiten, während der Agent mit {providers} arbeitet. Das verbraucht mehr Tokens, auch wenn der vorbereitete Kontext nie gebraucht wird. Für {openCode} werden Änderungen beim nächsten Start des Servers durch {appName} wirksam. In Codex-Tests sanken Pausen von 7–8 Sekunden auf etwa 20 ms. Codex benötigt Remote-Kompaktierung v2 und übernimmt Änderungen im nächsten Zug.",
-  "d47e410e79270e13": "beta komprimieren komprimierung kontext kontextfenster zusammenfassen pause compact codex claude opencode tokens verbrauch"
+  "d47e410e79270e13": "beta komprimieren komprimierung kontext kontextfenster zusammenfassen pause compact codex claude opencode tokens verbrauch",
+  "cc9c1f3566b98b13": "Gate-Skript",
+  "253f645e9911c794": "optional",
+  "b751a2090c6d9411": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet."
 }

@@ -14055,5 +14055,8 @@
     " token)"
   ],
   "372a8f2a46112c87": "Förbered kontexten medan agenten arbetar med {providers}. Det förbrukar fler token, även om den förberedda kontexten aldrig används. För {openCode} börjar ändringarna gälla nästa gång {appName} startar servern. I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur.",
-  "d47e410e79270e13": "beta komprimera komprimering kontext kontextfönster sammanfatta paus codex claude opencode token förbrukning"
+  "d47e410e79270e13": "beta komprimera komprimering kontext kontextfönster sammanfatta paus codex claude opencode token förbrukning",
+  "cc9c1f3566b98b13": "Kontrollskript",
+  "253f645e9911c794": "valfritt",
+  "b751a2090c6d9411": "Körs före varje schemalagd körning. Agenten startar bara om skriptet avslutas med 0."
 }

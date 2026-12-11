@@ -25,6 +25,7 @@ import { usageLimitRetryClaimExists } from "../orchestration-v2/usageLimitRetryO
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
@@ -70,6 +71,8 @@ const runScript = <A, E, R>(
     readonly deleteTaskAtBrokenOrigin?: true;
     // The thread takes this bound send attempt (1-based) just after its acceptance was last read.
     readonly lateAcceptOfSend?: number;
+    // One-time tasks get a gate script, which exits with these codes in turn.
+    readonly gateExits?: ReadonlyArray<number>;
   },
   body: (context: {
     readonly service: ScheduledTaskService.ScheduledTaskService["Service"];
@@ -93,6 +96,7 @@ const runScript = <A, E, R>(
     const lateAcceptCommandId = yield* Ref.make<string | null>(null);
     const sql = yield* SqlClient.SqlClient;
     const sentCount = yield* Ref.make(0);
+    const gateRuns = yield* Ref.make(0);
     const sendAttempts = yield* Ref.make(0);
     const lastMessage = yield* Ref.make("");
     const failsAccepted = (count: number) => count >= (options.failAcceptedFrom ?? Infinity);
@@ -238,6 +242,14 @@ const runScript = <A, E, R>(
               }),
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ProcessRunner.ProcessRunner)({
+            run: () =>
+              Ref.getAndUpdate(gateRuns, (count) => count + 1).pipe(
+                Effect.map(
+                  (index) => ({ code: options.gateExits?.[index] ?? 1, timedOut: false }) as never,
+                ),
+              ),
+          }),
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
             namedProjectsRoot: "/projects",
             isScratchProject: () => Effect.succeed(false),
@@ -265,7 +277,11 @@ const runScript = <A, E, R>(
             ...(options.newThread
               ? { threadMode: "new_thread" as const }
               : { threadId: ThreadId.make("thread:once") }),
-            workspaceStrategy: { type: "root" },
+            workspaceStrategy:
+              options.gateExits === undefined
+                ? { type: "root" }
+                : { type: "existing_worktree", worktreePath: "/repo" },
+            ...(options.gateExits === undefined ? {} : { gateScript: "test -f ready" }),
             modelSelection: { instanceId, model: "gpt-5.4" },
             runtimeMode: "full-access",
             interactionMode: "default",
@@ -817,4 +833,23 @@ it.effect.each([false, true])(
           }
         }),
     ),
+);
+
+it.effect("a postponed run that passed its gate script does not check it again", () =>
+  runScript(
+    [limited("2026-11-01T12:00:00.000Z"), { status: "completed" }],
+    { gateExits: [0, 1] },
+    ({ sends, settled, sentCount, advanceTo, flush, createOnce }) =>
+      Effect.gen(function* () {
+        yield* createOnce("2026-11-01T07:01:00.000Z");
+        yield* advanceTo("2026-11-01T07:01:00.000Z");
+        yield* Queue.take(sends);
+        yield* Queue.take(settled);
+        yield* flush;
+
+        yield* advanceTo("2026-11-01T12:00:31.000Z");
+        yield* Queue.take(sends);
+        assert.equal(yield* Ref.get(sentCount), 2);
+      }),
+  ),
 );

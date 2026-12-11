@@ -119,6 +119,13 @@ Settled without a completion alert. The thread stays if, for example, it is pinn
 auto-settle turned off, or waits on you or on other work. If that changes later, the
 earlier check does not settle it. A reply, a failure, or a question works as usual.
 
+To start the agent only when there is something to do, enter a shell command under **Gate script**
+when you edit the task in the web or desktop app. The command runs on the task's environment with
+the same access as the syy3code server, in the thread's worktree or else the project folder, before
+each scheduled run. The agent starts only if it exits 0 within 60 seconds. Any other exit code skips
+that run, and a command that can't start or takes too long marks it failed. **Run now** and webhook
+requests don't check it.
+
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Webhook tasks only run when their URL is called, so they can't be run
 immediately.

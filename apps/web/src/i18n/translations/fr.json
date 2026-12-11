@@ -14047,5 +14047,8 @@
     " tokens)"
   ],
   "372a8f2a46112c87": "Prépare le contexte pendant que l’agent travaille avec {providers}. Cela consomme plus de jetons, même si le contexte préparé n’est jamais utilisé. Pour {openCode}, les changements prennent effet au prochain démarrage du serveur par {appName}. Lors des tests avec Codex, les pauses sont passées de 7 à 8 secondes à environ 20 ms. Codex nécessite la compaction à distance v2 et applique les changements au tour suivant.",
-  "d47e410e79270e13": "bêta compacter compactage contexte fenêtre de contexte résumer pause codex claude opencode jetons utilisation"
+  "d47e410e79270e13": "bêta compacter compactage contexte fenêtre de contexte résumer pause codex claude opencode jetons utilisation",
+  "cc9c1f3566b98b13": "Script de contrôle",
+  "253f645e9911c794": "facultatif",
+  "b751a2090c6d9411": "S'exécute avant chaque exécution planifiée. L'agent ne démarre que si le script se termine avec 0."
 }

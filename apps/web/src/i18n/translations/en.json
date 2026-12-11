@@ -14059,5 +14059,8 @@
     " tokens)"
   ],
   "372a8f2a46112c87": "Prepare context while the agent works with {providers}. This uses more tokens, even if the prepared context is never needed. For {openCode}, changes apply the next time {appName} starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn.",
-  "d47e410e79270e13": "beta compact compaction context window summarize pause codex claude opencode tokens usage"
+  "d47e410e79270e13": "beta compact compaction context window summarize pause codex claude opencode tokens usage",
+  "cc9c1f3566b98b13": "Gate script",
+  "253f645e9911c794": "optional",
+  "b751a2090c6d9411": "Runs before each scheduled run. The agent starts only if it exits 0."
 }

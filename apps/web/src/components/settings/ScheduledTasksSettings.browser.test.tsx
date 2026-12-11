@@ -61,6 +61,7 @@ const threadFamilyRead = {
 
 const state = vi.hoisted(() => ({
   connected: true,
+  capabilities: {} as Record<string, boolean>,
   pendingPhase: null as "connecting" | "connected" | null,
   tasksLoaded: true,
   remove: vi.fn(),
@@ -85,6 +86,7 @@ function taskList(id: string) {
 
 function setup() {
   state.connected = true;
+  state.capabilities = { oneTimeSchedules: true };
   state.pendingPhase = null;
   state.tasksLoaded = true;
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
@@ -116,7 +118,7 @@ function environment() {
     entry: { target: { _tag: "PrimaryConnectionTarget" } },
     connection: { phase: state.pendingPhase ?? (state.connected ? "connected" : "disconnected") },
     serverConfig: state.connected
-      ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
+      ? { environment: { platform: "linux", capabilities: state.capabilities } }
       : null,
   };
 }
@@ -497,6 +499,29 @@ describe("ScheduledTasksSettings", () => {
     state.connected = true;
     await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
     await expect.element(name).toHaveValue("Review stale issues");
+  });
+
+  it("saves an edited gate script, and only offers one on servers that run it", async () => {
+    setupEffortTask();
+    state.capabilities = { oneTimeSchedules: true, scheduledTaskGateScripts: true };
+    state.tasks = [{ ...state.tasks[0]!, gateScript: "test -f ready" }];
+    {
+      await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+      const gate = page.getByRole("textbox", { name: /^Gate script/ });
+      await expect.element(gate).toHaveValue("test -f ready");
+      await userEvent.fill(gate, " ");
+      await userEvent.click(page.getByRole("button", { name: "Save task" }));
+      await vi.waitFor(() =>
+        expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+          environmentId,
+          input: expect.objectContaining({ gateScript: null }),
+        }),
+      );
+    }
+    state.capabilities = { oneTimeSchedules: true };
+    await using _older = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await expect.element(page.getByRole("textbox", { name: "Name" })).toBeVisible();
+    expect(page.getByRole("textbox", { name: /^Gate script/ }).query()).toBeNull();
   });
 
   it("offers no model choice for a task bound to a thread, whose runs use the thread's model", async () => {
