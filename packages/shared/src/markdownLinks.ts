@@ -447,6 +447,11 @@ export function parseMarkdownSandboxFileLink(href: string): FilePathPosition | n
   return ELIDED_PATH_SEGMENT_PATTERN.test(position.path) ? null : position;
 }
 
+// Models sometimes emit a zero-width character before an absolute path. Only a single `/` or a
+// drive root may follow, so `//host` shares and every other destination keep their spelling.
+const STRAY_INVISIBLE_ABSOLUTE_PATH_PREFIX =
+  /^[\u200B-\u200D\u2060\uFEFF]+(?=\/(?![\\/])|[A-Za-z]:[\\/])/;
+
 export function parseMarkdownFileLink(href: string): FilePathPosition | null {
   const normalized = normalizeMarkdownLinkDestination(href);
   if (normalized.length === 0 || normalized.startsWith("#") || normalized.startsWith("//")) {
@@ -459,7 +464,9 @@ export function parseMarkdownFileLink(href: string): FilePathPosition | null {
   const source =
     (normalized.toLowerCase().startsWith("file:") ? parseFileUrlHref(normalized) : null) ??
     splitMarkdownLinkSearchAndHash(normalized);
-  const path = stripSlashPrefixedWindowsDrive(safeDecodeURIComponent(source.path.trim()));
+  const path = stripSlashPrefixedWindowsDrive(
+    safeDecodeURIComponent(source.path.trim()).replace(STRAY_INVISIBLE_ABSOLUTE_PATH_PREFIX, ""),
+  );
   const hash = safeDecodeURIComponent(source.hash.trim());
   if (path.length === 0 || hasExternalScheme(path)) return null;
 

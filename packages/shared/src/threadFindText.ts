@@ -21,6 +21,7 @@ import {
   shouldRenderMarkdownImageAsFileLink,
 } from "./markdownLinks.ts";
 import { mediaKindFromPath } from "./mediaPreview.ts";
+import { fileBasename } from "./path.ts";
 import { isWindowsDrivePath } from "./path.ts";
 import { upgradeLegacyContextMessage } from "./composerContextLegacy.ts";
 import {
@@ -70,6 +71,7 @@ interface TextTree {
   readonly value?: string;
   readonly properties?: ChatMarkdownImageProperties & {
     readonly href?: unknown;
+    readonly alt?: unknown;
     readonly dataInlineCode?: unknown;
     readonly dataBareDrivePath?: unknown;
   };
@@ -130,7 +132,7 @@ function markdownThreadFindText(
     if (text.trim()) segments.push(text);
     text = "";
   };
-  const visit = (node: TextTree, inPre = false, inlineSkills = false) => {
+  const visit = (node: TextTree, inPre = false, inlineSkills = false, inAnchor = false) => {
     const href = node.properties?.href ?? node.properties?.src;
     if (userMessage && typeof href === "string" && parseComposerContextHref(href)) {
       flush();
@@ -183,9 +185,13 @@ function markdownThreadFindText(
       if (candidate && resolved) {
         const labelText = (node: TextTree): string =>
           node.value ?? (node.children ?? []).map(labelText).join("");
-        const label = labelText(node);
-        if (node.tagName === "a" && !isMarkdownFileLinkLabel(label, candidate)) text += `${label} `;
-        text += fileLinkLabel(resolved.position, parentSuffixes);
+        // A descriptive link label is the link itself; path, empty, and image-only labels are chips.
+        if (node.tagName === "a" && !isMarkdownFileLinkLabel(labelText(node), candidate)) {
+          node.children?.forEach((child) => visit(child, inPre, false, true));
+        } else if (node.tagName === "img" && inAnchor) {
+          // A chip inside a link would nest links, so ChatMarkdown shows the alt text instead.
+          text += String(node.properties?.alt ?? "") || fileBasename(resolved.position.path);
+        } else text += fileLinkLabel(resolved.position, parentSuffixes);
         return;
       }
     }
@@ -218,7 +224,7 @@ function markdownThreadFindText(
         ? false
         : inlineSkills || node.tagName === "p" || node.tagName === "li";
     for (const child of node.children ?? [])
-      visit(child, inPre || node.tagName === "pre", renderSkills);
+      visit(child, inPre || node.tagName === "pre", renderSkills, inAnchor || node.tagName === "a");
     if (block) flush();
   };
   visit(tree);
