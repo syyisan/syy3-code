@@ -56,10 +56,18 @@ Vocabulary hints are not sent to OpenRouter; dictionary spellings are applied
 after transcription. If OpenRouter stops listing your model, dictation stops
 until you choose another.
 
+## Find a setting
+
+**Settings → Voice** shows what most people change: **Transcribe with**, the model in use,
+**Language**, **Your dictionary**, and **Clean up transcripts**. Everything else is under
+**Advanced**: the microphone list and tests, the dictation shortcut, recognition options, the
+model list, the project dictionary, and cleanup options. Settings search opens **Advanced** for you.
+
 ## Set up a model
 
-In **Settings → Voice → Transcription**, download a model and choose **Use model** if it
-isn’t already selected. **Test model** lets you try it without sending a message.
+In **Settings → Voice**, the **Model** line downloads and selects a model for you. To pick
+another, open **Advanced → Models**, download it, and choose **Use model**. **Test model** there
+lets you try the selected model without sending a message.
 If you use the composer microphone before a model is installed, it offers to download one.
 The recommendation uses your Voice language, or your system’s preferred languages with **Auto-detect**.
 
@@ -80,13 +88,13 @@ matching the selected environment's transcription backend. Recommendations use
 the same reference tier for every selected language. Choose **All languages** to
 browse without a language preference. Filtering does not switch your model.
 
-**Advanced** controls GPU or CPU use and when an idle model is unloaded. Pointing at or
+**Advanced → Recognition** controls GPU or CPU use and when an idle model is unloaded. Pointing at or
 focusing the microphone loads the model ahead, so dictation starts sooner; set the unload time
 to **Immediately** to load it only for a recording. With hardware set to
 **Auto**, a recording that fails on the GPU is retried once on that same
 environment's CPU; a GPU you picked yourself reports the error instead. Nothing
 is ever retried on another environment. Models marked **Live preview** show
-text while you speak. On web and desktop, turn off **Advanced → Streaming transcription**
+text while you speak. On web and desktop, turn off **Streaming transcription** there
 to transcribe with the same model after stopping instead. This may help when live
 transcription falls behind. The preference is saved on this device and only applies
 to models that support native streaming. Other models can process long recordings in chunks at pauses
@@ -115,7 +123,7 @@ when none does. In the desktop browser's annotation editor, the microphone and
 the shortcut work while the page has focus; the page you are annotating never
 sees the recording, which runs in syy3code itself.
 
-**Dictation shortcut** in Voice settings picks how the keybinding behaves:
+**Dictation shortcut** in **Settings → Voice → Advanced** picks how the keybinding behaves:
 **Auto** tap-toggles or records while held, **Hold** records only while the keys
 are down, and **Toggle** always needs a second press. Change the chord itself in
 [Keybindings settings](./keybindings.md).
@@ -128,7 +136,7 @@ are down, and **Toggle** always needs a second press. Change the chord itself in
   under a term when transcription keeps producing a particular misspelling.
   Your dictionary is saved on this device. The name of the project you dictate
   in is sent along as a hint.
-- **Project dictionary** is vocabulary saved with a project on its environment,
+- **Project dictionary**, under **Advanced**, is vocabulary saved with a project on its environment,
   so everyone who dictates in that project gets the same spellings. Pick the
   project at the top of Settings to edit it; with an environment selected, the
   entries apply to every project there. Project spellings win when they overlap
@@ -165,7 +173,7 @@ the model hears the cue as a dictionary hint.
 
 ## Test and troubleshoot
 
-In **Settings → Voice**, voice input uses the first connected microphone in the
+In **Settings → Voice → Advanced**, voice input uses the first connected microphone in the
 **Microphone** list. A microphone joins the list below System default the first
 time it is seen, so nothing changes until you move it up. If a preferred
 microphone is unplugged, the next connected one is used.
