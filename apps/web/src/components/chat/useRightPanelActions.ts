@@ -21,6 +21,7 @@ import {
 import { useDiffPanelStore } from "../../diffPanelStore";
 import { type ThreadPanelPresentation } from "../../rightPanelLayout";
 import {
+  selectSelectedRightPanelSurface,
   selectThreadPanelOpen,
   selectThreadRightPanelState,
   type FileTabMode,
@@ -34,7 +35,7 @@ import { addBrowserSurface } from "../preview/addBrowserSurface";
 import { focusActivePanelTerminal, focusTerminal } from "../../lib/terminalFocus";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { subscribePreviewAction } from "../preview/previewActionBus";
-import { floatDeviceSurface } from "../preview/agentOpenedPreviews";
+import { floatDeviceSurface, panelBrowserTabId } from "../preview/agentOpenedPreviews";
 import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../../previewMiniPlayerStore";
 import type { threadPullRequestPanelTarget } from "../pullRequest/pullRequestDetail.logic";
 import type { useDeviceState } from "../../state/device";
@@ -221,9 +222,16 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       return;
     }
     if (!canOperatePreview) return;
-    const activeTabId = activePreviewState.activeTabId;
-    if (activeTabId) {
-      useRightPanelStore.getState().openBrowser(activeThreadRef, activeTabId);
+    const panelSurface = selectSelectedRightPanelSurface(
+      useRightPanelStore.getState().byThreadKey,
+      activeThreadRef,
+    );
+    const tabId = panelBrowserTabId(
+      activePreviewState,
+      panelSurface?.kind === "preview" ? panelSurface.resourceId : null,
+    );
+    if (tabId) {
+      useRightPanelStore.getState().openBrowser(activeThreadRef, tabId);
     } else {
       createBrowserSurface();
     }

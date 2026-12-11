@@ -56,6 +56,24 @@ export function revealServerTabs(
   }
 }
 
+const isHiddenFromPanel = (session: PreviewSessionSnapshot) =>
+  session.runtime === "server" && session.reveal === false;
+
+/** The tab the browser shortcut opens: never one an agent keeps in the background. */
+export function panelBrowserTabId(
+  state: ThreadPreviewState,
+  panelTabId: string | null,
+): string | null {
+  const shown = (session: PreviewSessionSnapshot | undefined) =>
+    session && !isHiddenFromPanel(session) ? session : undefined;
+  return (
+    shown(state.activeTabId ? state.sessions[state.activeTabId] : undefined)?.tabId ??
+    shown(panelTabId ? state.sessions[panelTabId] : undefined)?.tabId ??
+    Object.values(state.sessions).findLast((session) => shown(session))?.tabId ??
+    null
+  );
+}
+
 /**
  * Keeps a thread's browser panel tabs and floating browser in step with its
  * preview sessions. Server-hosted sessions are only complete once the first
@@ -67,11 +85,7 @@ export function followPreviewSessions(threadRef: ScopedThreadRef, state: ThreadP
   useRightPanelStore.getState().reconcileBrowserSurfaces(
     threadRef,
     sessions.map((session) => session.tabId),
-    new Set(
-      sessions
-        .filter((session) => session.runtime === "server" && session.reveal === false)
-        .map((session) => session.tabId),
-    ),
+    new Set(sessions.filter(isHiddenFromPanel).map((session) => session.tabId)),
   );
   const miniPlayer = usePreviewMiniPlayerStore.getState();
   const source = miniPlayer.byThreadKey[scopedThreadKey(threadRef)]?.source;
