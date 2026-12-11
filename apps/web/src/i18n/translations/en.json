@@ -2106,6 +2106,7 @@
   "e74139c17fab1fa1": "Confirm",
   "78da54214f570092": "{label}. Show details",
   "b4daab4983e50891": "Open {kind} {label}: {title}",
+  "7612a6dc242f0355": "Image attachment, {name}, {size}, {status}",
   "c5d4a1b01d27c81d": "Image attachment, {name}, {size}",
   "baa023ab89b1e31f": "Unavailable context, {label}",
   "913fc23f62321556": "Choose a valid date and time in the future.",
