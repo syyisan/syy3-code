@@ -13922,5 +13922,23 @@
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "O nome desta pasta termina com um caractere em branco que os caminhos de projeto não podem manter. Renomeie a pasta e selecione-a novamente.",
   "8e88c79246f9b4a5": "Este dispositivo não está mais disponível. Abra-o novamente para continuar.",
-  "6fa081a65a3eed5a": "Copiar outros"
+  "6fa081a65a3eed5a": "Copiar outros",
+  "ab8db0a9891286d5": "Verificando o acesso em {target}…",
+  "c3d18bfa6be7085f": "{target} está desativado neste app.",
+  "9e6d1e8da566a787": "Ative-o para vincular sem um código de pareamento.",
+  "d4bcddd147d9eaf3": "Conectando a {target}…",
+  "400de52f3af3ca41": "{target} ainda não aprovou este dispositivo.",
+  "a446062e59b24a42": "Não foi possível conectar a {target}.",
+  "5cbbf1af619699a5": "{target} não está online no {appName}.",
+  "bef6283314b0121e": "Inicie o {appName} lá e reconecte para vincular sem um código de pareamento.",
+  "4168173e027a261c": [
+    "Sua sessão em ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " não pode criar códigos de pareamento."
+  ],
+  "906ff163a619191c": "Usar um código de pareamento em vez disso"
 }

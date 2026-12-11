@@ -13934,5 +13934,23 @@
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
   "8e88c79246f9b4a5": "This device is no longer available. Open it again to continue.",
-  "6fa081a65a3eed5a": "Copy other"
+  "6fa081a65a3eed5a": "Copy other",
+  "ab8db0a9891286d5": "Checking access on {target}…",
+  "c3d18bfa6be7085f": "{target} is turned off in this app.",
+  "9e6d1e8da566a787": "Turn it on to link without a pairing code.",
+  "d4bcddd147d9eaf3": "Connecting to {target}…",
+  "400de52f3af3ca41": "{target} has not approved this device yet.",
+  "a446062e59b24a42": "Could not connect to {target}.",
+  "5cbbf1af619699a5": "{target} is not online in {appName}.",
+  "bef6283314b0121e": "Start {appName} there, then reconnect to link without a pairing code.",
+  "4168173e027a261c": [
+    "Your session on ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " cannot create pairing codes."
+  ],
+  "906ff163a619191c": "Use a pairing code instead"
 }

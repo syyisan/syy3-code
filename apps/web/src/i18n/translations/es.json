@@ -13918,5 +13918,23 @@
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "El nombre de esta carpeta termina con un espacio en blanco, que las rutas de proyecto no pueden conservar. Cambia el nombre de la carpeta y vuelve a seleccionarla.",
   "8e88c79246f9b4a5": "Este dispositivo ya no está disponible. Ábrelo de nuevo para continuar.",
-  "6fa081a65a3eed5a": "Copiar otros"
+  "6fa081a65a3eed5a": "Copiar otros",
+  "ab8db0a9891286d5": "Comprobando el acceso en {target}…",
+  "c3d18bfa6be7085f": "{target} está desactivado en esta app.",
+  "9e6d1e8da566a787": "Actívalo para vincular sin un código de emparejamiento.",
+  "d4bcddd147d9eaf3": "Conectando con {target}…",
+  "400de52f3af3ca41": "{target} aún no ha aprobado este dispositivo.",
+  "a446062e59b24a42": "No se pudo conectar con {target}.",
+  "5cbbf1af619699a5": "{target} no está en línea en {appName}.",
+  "bef6283314b0121e": "Inicia {appName} allí y vuelve a conectar para vincular sin un código de emparejamiento.",
+  "4168173e027a261c": [
+    "Tu sesión en ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " no puede crear códigos de emparejamiento."
+  ],
+  "906ff163a619191c": "Usar un código de emparejamiento en su lugar"
 }

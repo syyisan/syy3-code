@@ -13921,5 +13921,23 @@
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "Der Ordnername endet mit einem Leerzeichen oder einem anderen Leerraumzeichen. Projektpfade können diese Zeichen am Ende nicht beibehalten. Benenne den Ordner um und wähle ihn erneut aus.",
   "8e88c79246f9b4a5": "Dieses Gerät ist nicht mehr verfügbar. Öffne es erneut, um fortzufahren.",
-  "6fa081a65a3eed5a": "Anderes kopieren"
+  "6fa081a65a3eed5a": "Anderes kopieren",
+  "ab8db0a9891286d5": "Zugriff auf {target} wird geprüft…",
+  "c3d18bfa6be7085f": "{target} ist in dieser App ausgeschaltet.",
+  "9e6d1e8da566a787": "Einschalten, um ohne Kopplungscode zu verknüpfen.",
+  "d4bcddd147d9eaf3": "Verbindung zu {target} wird hergestellt…",
+  "400de52f3af3ca41": "{target} hat dieses Gerät noch nicht genehmigt.",
+  "a446062e59b24a42": "Verbindung zu {target} konnte nicht hergestellt werden.",
+  "5cbbf1af619699a5": "{target} ist in {appName} nicht online.",
+  "bef6283314b0121e": "Starte {appName} dort und verbinde dich neu, um ohne Kopplungscode zu verknüpfen.",
+  "4168173e027a261c": [
+    "Deine Sitzung auf ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " kann keine Kopplungscodes erstellen."
+  ],
+  "906ff163a619191c": "Stattdessen einen Kopplungscode verwenden"
 }
