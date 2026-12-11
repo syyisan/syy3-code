@@ -80,6 +80,50 @@ const INLINE_PARENTS = new Set([
   "span",
   "sup",
   "sub",
+  // Inline raw HTML the chat keeps.
+  "b",
+  "i",
+  "s",
+  "strike",
+  "ins",
+  "kbd",
+  "q",
+  "samp",
+  "tt",
+  "var",
+  // Raw HTML blocks that hold one run of text, like a paragraph.
+  "summary",
+  "dt",
+  "dd",
+  // Inline raw HTML the chat unwraps to its text.
+  "u",
+  "mark",
+  "small",
+  "big",
+  "abbr",
+  "cite",
+  "dfn",
+  "font",
+  "time",
+]);
+
+// Blocks stay apart even inside an element whose inline children run together, like paragraphs in a dd.
+const BLOCK_CHILDREN = new Set([
+  "p",
+  "div",
+  "pre",
+  "blockquote",
+  "ul",
+  "ol",
+  "dl",
+  "table",
+  "details",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
 ]);
 
 function markdownNodeText(node: Nodes): string {
@@ -90,8 +134,16 @@ function markdownNodeText(node: Nodes): string {
     return node.properties.checked ? "[x]" : "[ ]";
   }
   if (node.type !== "element" && node.type !== "root") return "";
-  const separator = node.type === "element" && INLINE_PARENTS.has(node.tagName) ? "" : " ";
-  const text = node.children.map(markdownNodeText).join(separator);
+  const text =
+    node.type === "element" && INLINE_PARENTS.has(node.tagName)
+      ? node.children
+          .map((child) =>
+            child.type === "element" && BLOCK_CHILDREN.has(child.tagName)
+              ? ` ${markdownNodeText(child)} `
+              : markdownNodeText(child),
+          )
+          .join("")
+      : node.children.map(markdownNodeText).join(" ");
   // A thread autolink's only text is its URL.
   return node.type === "element" && node.tagName === "a" && parseThreadLinkHref(text) !== null
     ? "a thread"
