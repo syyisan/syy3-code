@@ -81,6 +81,13 @@ describe("resolveAddressBarInput", () => {
     expect(resolveAddressBarInput("127.0.0.1:3000#a b")).toBe("http://127.0.0.1:3000/#a%20b");
     expect(resolveAddressBarInput("example.com:8080")).toBe("https://example.com:8080/");
     expect(resolveAddressBarInput("[::1]:3000")).toBe("http://[::1]:3000/");
+    expect(resolveAddressBarInput("app.localhost:5173")).toBe("http://app.localhost:5173/");
+    expect(resolveAddressBarInput("app.localhost:5173/hello world")).toBe(
+      "http://app.localhost:5173/hello%20world",
+    );
+    expect(resolveAddressBarInput("api.dev.localhost:3000#my section")).toBe(
+      "http://api.dev.localhost:3000/#my%20section",
+    );
     expect(resolveAddressBarInput("localhost./health")).toBe("http://localhost./health");
     expect(resolveAddressBarInput("localhost.?debug=1")).toBe("http://localhost./?debug=1");
     expect(resolveAddressBarInput("192.168.1.5:3000")).toBe("https://192.168.1.5:3000/");
@@ -101,6 +108,7 @@ describe("resolveAddressBarInput", () => {
     "127.0.0.0/8 loopback range",
     "1.1.1.1/ dns",
     "localhost:3000 is not responding",
+    "-a.localhost:3000/hello world",
     "16:9/4:3 aspect ratio",
     "user@localhost:3000/a b",
     "localhost:3000\\a b",
