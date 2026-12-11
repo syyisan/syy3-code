@@ -1187,7 +1187,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "privacy-policy",
     title: msg("Privacy policy"),
     to: "/settings/about",
-    searchTerms: [msg("usage data tracking legal opt out")],
+    searchTerms: [msg("Legal"), msg("usage data tracking legal opt out")],
   },
   {
     id: "diagnostics",
@@ -1207,6 +1207,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "open-source-licenses",
     title: msg("Open source licenses"),
     to: "/settings/about",
+    searchTerms: [msg("Legal")],
   },
   {
     id: "uninstall-app",
