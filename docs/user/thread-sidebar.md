@@ -221,8 +221,9 @@ project's folder comes last and shows only while it has active threads. Click a 
 close it. A closed folder shows how many threads it holds, and a dot when one of them
 needs you. Use the pen button on a folder, or right-click it, to start a thread in that project.
 Pinned threads stay above the folders, and Snoozed and Settled stay below them. In this mode you
-can drag a thread onto the composer to mention it, but not within the sidebar, and the Working
-section is off. Each device keeps its own choice.
+can drag a thread onto the composer to mention it, but not reorder it within the sidebar, and the
+Working section is off. Drop a thread on another project's folder to open **Move to project…** with
+that project chosen. Each device keeps its own choice.
 
 ## Settle finished work
 
