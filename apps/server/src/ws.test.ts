@@ -56,6 +56,7 @@ import * as Deferred from "effect/Deferred";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
@@ -3536,25 +3537,16 @@ it.effect("a worktree's thread ids include an archived thread that still uses it
       Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
         latestApplicationSequence: Effect.succeed(0),
       }),
-      // Like the projection store: a pinned `location` leaves the other location's rows out.
-      Layer.mock(ThreadManagement.ThreadManagementService)({
-        readShellSnapshot: (options) =>
-          Effect.succeed(
-            Effect.succeed({
-              schemaVersion: 1,
-              snapshotSequence: 0,
-              threads: (options?.location === "archive" ? [] : active).filter(
-                (thread) =>
-                  options?.worktreePath === undefined ||
-                  thread.worktreePath === options.worktreePath,
-              ),
-              archivedThreads: (options?.location === "active" ? [] : archived).filter(
-                (thread) =>
-                  options?.worktreePath === undefined ||
-                  thread.worktreePath === options.worktreePath,
-              ),
-            } as never),
-          ),
+      // The lookup itself is real; only the stored thread paths are made up.
+      Layer.mock(TaskFolders.TaskFolders)({
+        worktreeThreadIds: (path) =>
+          TaskFolders.findWorktreeThreadIds(
+            [...active, ...archived].map((thread) => ({
+              threadId: thread.id,
+              worktreePath: thread.worktreePath!,
+            })),
+            path,
+          ).pipe(Effect.provide(NodeServices.layer)),
       }),
     );
     const client = yield* RpcTest.makeClient(

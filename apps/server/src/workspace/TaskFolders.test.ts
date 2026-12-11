@@ -1788,3 +1788,22 @@ it.live("leaves an approved layout command unrun when policy turns layout comman
     },
   ),
 );
+
+it.live("finds a thread that stores a symlink alias of the worktree", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const tmp = yield* fileSystem.makeTempDirectoryScoped();
+    const worktree = path.join(tmp, "feature");
+    const alias = path.join(tmp, "feature-alias");
+    yield* fileSystem.makeDirectory(worktree);
+    yield* fileSystem.symlink(worktree, alias);
+
+    const threadIds = yield* TaskFolders.findWorktreeThreadIds(
+      [{ threadId, worktreePath: alias }],
+      worktree,
+    );
+
+    assert.deepEqual(threadIds, [threadId]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
