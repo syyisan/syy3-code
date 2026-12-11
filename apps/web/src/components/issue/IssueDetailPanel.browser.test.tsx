@@ -107,6 +107,21 @@ function setComments(comments: IssueDetail["comments"]) {
 }
 
 describe("IssueDetailPanel", () => {
+  it("puts the description before the labels and assignees", async () => {
+    setComments([]);
+    await using screen = await render(
+      <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
+    );
+    const description = screen.getByRole("button", { name: "Edit description" });
+    await expect.element(description).toBeInTheDocument();
+    for (const label of ["Labels", "Assignees"]) {
+      const row = screen.getByText(label, { exact: true }).element();
+      expect(description.element().compareDocumentPosition(row)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    }
+  });
+
   it("Escape cancels the title edit without closing the right panel sheet", async () => {
     setComments([]);
     const onCloseSheet = vi.fn();
