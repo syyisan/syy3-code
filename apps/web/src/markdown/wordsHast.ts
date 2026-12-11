@@ -294,6 +294,11 @@ function tokenize(
       const paragraph = openParagraph(stack);
       if (paragraph > 0) stack.length = paragraph;
     }
+    // A heading start tag closes the heading it opens in, as `<h1>Title<h2>` does in an HTML parser.
+    const current = stack.at(-1)!;
+    if (!inSvg && HEADING.test(tagName) && current.type === "element") {
+      if (HEADING.test(current.tagName)) stack.length--;
+    }
     const element: Element = {
       type: "element",
       // SVG keeps its children's camelCase names; the svg element itself is `svg` in any case.
