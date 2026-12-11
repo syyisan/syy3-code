@@ -49,6 +49,13 @@ describe("textDirection", () => {
       "one\u200Btwo\u200Bthree\u200Bfour\u200Bfive.\u200Bשלום עולם.\u200Bשלום עולם",
       "rtl",
     ],
+    ["slash-joined Hebrew words", "English. שלום/עולם", "rtl"],
+    ["Arabic around a path with an Arabic file name", "راجع src/components/ui/forms/زر.tsx", "rtl"],
+    [
+      "Arabic around a file mention",
+      "راجع @apps/web/src/components/ChatView.tsx وأصلح الخطأ",
+      "rtl",
+    ],
   ])("reads %s", (_, text, direction) => {
     expect(textDirection(text)).toBe(direction);
   });
