@@ -13,6 +13,16 @@ describe("reading qualifiers out of a typed query", () => {
       text: "Fix the parser",
       filters: { labels: [["needs design"]], excludedLabels: ["wip"] },
     });
+    expect(
+      ['"fix bug"', '"" docs', 'label:ui "say \\"hi\\"" now', 'role="button"'].map((query) =>
+        parsePullRequestQuery(query),
+      ),
+    ).toEqual([
+      { text: "fix bug", filters: {} },
+      { text: "docs", filters: {} },
+      { text: 'say "hi" now', filters: { labels: [["ui"]] } },
+      { text: 'role="button"', filters: {} },
+    ]);
   });
 
   it("keeps the spaces in a quoted name of a list, and drops an empty part", () => {
