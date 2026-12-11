@@ -67,6 +67,26 @@ function ImagePreviewOpener({ onStop }: { onStop?: () => void }) {
 }
 
 describe("ExpandedImageDialog", () => {
+  it("disables Draw on image when the image fails to load", async () => {
+    const file = new File(["not an image"], "shot.png", { type: "image/png" });
+    const edit = { file, name: "shot.png", mimeType: "image/png", save: vi.fn() };
+    await using screen = await render(
+      <ExpandedImageDialog
+        preview={{
+          images: [
+            { src: "data:image/png;base64,AAAA", name: "shot.png", mimeType: "image/png", edit },
+          ],
+          index: 0,
+        }}
+        onClose={vi.fn()}
+      />,
+      { router: false },
+    );
+
+    await expect.element(screen.getByText(/could not be loaded|Image unavailable/)).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Draw on image" })).toBeDisabled();
+  });
+
   it("cancels unfinished images when advancing and closing the gallery", async () => {
     const session = cdp();
     // Await the CDP events themselves: on a busy runner they arrive later than waitFor's 1s.
