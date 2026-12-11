@@ -1294,8 +1294,10 @@ describe("ChatMarkdown copy", () => {
     "See ![\\<https://example.com\\> and \\<dev@example.com\\>](missing.png) now.",
     'See <img src="missing.png" alt="&amp;#10; one&#10;&#10;# two"> now.',
     'See <img src="missing.png" alt="Shot" title="one&#13;&#10;&#13;&#10;two"> now.',
+    "See ![costs \\$a\\$ or \\$b\\$](missing.png) now.",
   ])("copies an image's literal Markdown as text: %s", async (source) => {
     setup();
+    settingsOverrides.mathRenderingEnabled = true;
     await using screen = await renderText(source);
     const paragraph = screen.container.querySelector("p")!;
     const range = document.createRange();
