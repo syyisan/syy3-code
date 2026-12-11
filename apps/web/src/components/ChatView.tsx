@@ -1813,6 +1813,7 @@ export default function ChatView(props: ChatViewProps) {
         ? presentProviderStarting({
             instanceId: selectedProviderEntry.instanceId,
             driver: selectedProviderEntry.driverKind,
+            displayName: selectedProviderEntry.snapshot.displayName,
           })
         : null;
   const activeRunPreparing = activeActivityRun?.status === "preparing";
