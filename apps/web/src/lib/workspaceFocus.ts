@@ -308,8 +308,12 @@ export function createWorkspaceFocusController(doc: Document) {
   const recover = (event: FocusEvent) => {
     const lost = event.target;
     if (!(lost instanceof HTMLElement) || event.relatedTarget) return;
-    const areaName = workspaceArea(lost)?.dataset.workspaceArea;
+    const area = workspaceArea(lost);
+    const areaName = area?.dataset.workspaceArea;
     const recoveryArea = areaName === "conversation" ? "composer" : areaName;
+    // A side chat reuses the main chat's area names and control labels, so focus stays in its chat.
+    const pane = lost.closest("[data-side-chat-pane]");
+    const inSameChat = (element: Element) => element.closest("[data-side-chat-pane]") === pane;
     const label = lost.getAttribute("aria-label");
     requestAnimationFrame(() => {
       if (
@@ -324,14 +328,22 @@ export function createWorkspaceFocusController(doc: Document) {
         return;
       const remounted = Array.from(doc.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).find(
         (element) =>
+          inSameChat(element) &&
           element.tagName === lost.tagName &&
           ((lost.id && element.id === lost.id) ||
             (label && element.getAttribute("aria-label") === label)) &&
           isWorkspaceElementVisible(element) &&
           !element.matches(":disabled"),
       );
+      const paneArea = pane
+        ? (Array.from(pane.querySelectorAll<HTMLElement>(AREA_SELECTOR)).find(
+            (element) =>
+              element.dataset.workspaceArea === recoveryArea && isWorkspaceElementVisible(element),
+          ) ?? (area && pane.contains(area) && isWorkspaceElementVisible(area) ? area : undefined))
+        : undefined;
       if (remounted) remounted.focus({ preventScroll: true });
-      else if (!recoveryArea || !focus(recoveryArea)) focus("content");
+      else if (!recoveryArea || !(paneArea ? focusArea(paneArea) : focus(recoveryArea)))
+        focus("content");
     });
   };
   doc.addEventListener("focusout", recover);
