@@ -88,6 +88,14 @@ export function runLauncher(
     readonly allowFailure?: boolean;
     // The desktop publishes runtime and removes the marker right after the first runtime read.
     readonly publishAfterFirstRuntimeRead?: boolean;
+    // Writing a lock owner fails after the file is created (a full disk) until this clock time.
+    readonly lockWritesFailUntil?: number;
+    // Pre-existing launch locks to test recovery lock handling.
+    readonly launchLocks?: {
+      readonly lock?: string;
+      readonly breakLock?: string;
+      readonly releaseAt?: number;
+    };
   },
 ) {
   const root = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
@@ -165,6 +173,10 @@ fi
 if [ -n "$TEST_CLOCK_JUMP" ] && [ ! -e "$HOME/jumped" ]; then
   printf '%s' "$TEST_CLOCK_JUMP" > "$HOME/clock"
   touch "$HOME/jumped"
+fi
+if [ -n "$TEST_RELEASE_LOCKS_AT" ] && [ ! -e "$HOME/released-locks" ] && [ "$(cat "$HOME/clock")" -ge "$TEST_RELEASE_LOCKS_AT" ]; then
+  rm -f "$HOME/.syy3code/ssh-launch/.launch.lock" "$HOME/.syy3code/ssh-launch/.launch.lock.break"
+  touch "$HOME/released-locks"
 fi`,
     );
     executable("nohup", 'printf "%s" "$$" > "$HOME/started-server"');
@@ -188,6 +200,17 @@ if [ -n "$TEST_SERVER_UID$TEST_SERVER_RUID" ] && [ "$*" = "-o ruid= -o uid= -p $
 fi
 PATH=/usr/bin:/bin exec ps "$@"`,
     );
+    const sshLaunchDir = NodePath.join(home, ".syy3code/ssh-launch");
+    if (options.launchLocks) {
+      NodeFS.mkdirSync(sshLaunchDir, { recursive: true });
+      if (options.launchLocks.lock !== undefined)
+        NodeFS.writeFileSync(NodePath.join(sshLaunchDir, ".launch.lock"), options.launchLocks.lock);
+      if (options.launchLocks.breakLock !== undefined)
+        NodeFS.writeFileSync(
+          NodePath.join(sshLaunchDir, ".launch.lock.break"),
+          options.launchLocks.breakLock,
+        );
+    }
     if (options.recordedKind) {
       const state = NodePath.join(home, ".syy3code/ssh-launch/test-target");
       NodeFS.mkdirSync(state, { recursive: true });
@@ -259,6 +282,9 @@ ${script}`,
         TEST_SERVER_RUID:
           options.recordedServer?.ruid === undefined ? "" : String(options.recordedServer.ruid),
         TEST_PUBLISH_AFTER_FIRST_READ: options.publishAfterFirstRuntimeRead ? "1" : "0",
+        TEST_LOCK_WRITES_FAIL_UNTIL: String(options.lockWritesFailUntil ?? 0),
+        TEST_RELEASE_LOCKS_AT:
+          options.launchLocks?.releaseAt === undefined ? "" : String(options.launchLocks.releaseAt),
       },
     });
     if (result.error || (result.status !== 0 && !options.allowFailure))
@@ -272,6 +298,7 @@ ${script}`,
       events: NodeFS.readFileSync(NodePath.join(home, "events"), "utf8").trim().split("\n"),
       now: Number(NodeFS.readFileSync(NodePath.join(home, "clock"), "utf8")),
       markerExists: NodeFS.existsSync(markerPath),
+      breakLockExists: NodeFS.existsSync(NodePath.join(sshLaunchDir, ".launch.lock.break")),
     };
   } finally {
     NodeFS.rmSync(home, { recursive: true, force: true });
