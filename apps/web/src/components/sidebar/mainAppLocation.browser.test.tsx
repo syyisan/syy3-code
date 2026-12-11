@@ -135,4 +135,15 @@ describe("main app return location", () => {
     await userEvent.click(screen.getByRole("button", { name: "Close modal" }));
     await vi.waitFor(() => expect(router.state.location.pathname).not.toMatch(/^\/usage\/?$/));
   });
+
+  it("does not return Back to a utility page loaded at its trailing-slash URL", async () => {
+    await using screen = await render(<ReturnControls />, { router: "/workflows/" });
+    const router = screen.router!;
+    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
+    await settled(router, router.navigate({ href: "/pull-requests" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to app" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).not.toBe("/pull-requests"));
+    expect(router.state.location.pathname).not.toMatch(/^\/workflows\/?$/);
+  });
 });
