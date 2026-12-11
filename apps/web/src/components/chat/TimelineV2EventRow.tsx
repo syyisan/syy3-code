@@ -58,7 +58,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
       />
     );
   }
-  const lifecycle = (
+  const lifecycleRow = (
     <V2LifecycleRow
       environmentId={ctx.activeThreadEnvironmentId}
       item={item}
@@ -70,10 +70,10 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
       }
     />
   );
-  return item.type === "subagent" ? (
-    <WorkLogBlock continues={row.continuesWorkLog}>{lifecycle}</WorkLogBlock>
+  return item.type === "subagent" || item.type === "run_interrupt_result" ? (
+    <WorkLogBlock continues={row.continuesWorkLog}>{lifecycleRow}</WorkLogBlock>
   ) : (
-    lifecycle
+    lifecycleRow
   );
 }
 
