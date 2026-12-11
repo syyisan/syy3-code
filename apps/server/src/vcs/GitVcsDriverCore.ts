@@ -5487,7 +5487,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "-m",
         subject,
       ];
-      const trimmedBody = body.trim();
+      const trimmedBody = body.replace(/^(?:[ \t]*\n)+/, "").trimEnd();
       if (trimmedBody.length > 0) {
         args.push("-m", trimmedBody);
       }
