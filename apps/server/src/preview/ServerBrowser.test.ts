@@ -139,9 +139,9 @@ function makeSession(
           executionContextId: worldContexts[(input as { worldName: string }).worldName] ?? 7,
         };
       }
-      // A title watch settles only when the document's title changes.
+      // A title watch answers at once and reports a change through its binding.
       if (method === "Runtime.evaluate" && (input as { contextId?: number }).contextId === 11)
-        return new Promise(() => {});
+        return { result: { type: "undefined" } };
       if (method === "Runtime.evaluate" && (input as { contextId?: number }).contextId === 1) {
         return { result: { value: [] } };
       }
@@ -4570,8 +4570,8 @@ it.live("a page's title change without navigation reaches its session", () =>
         if (
           args[0] === "Runtime.evaluate" &&
           args[1] &&
-          "awaitPromise" in args[1] &&
-          args[1].awaitPromise
+          "expression" in args[1] &&
+          args[1].expression.includes("__t3PreviewTitleChanged")
         ) {
           void send("Runtime.evaluate", { expression: "0" }).then(
             () => watched.resolve(),
