@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   type EnvironmentSpeechModel,
 } from "@t3tools/contracts";
+import { encodeSpeechPcmRequest, speechPcm16ToFloat32 } from "@t3tools/shared/speech";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -11,11 +12,13 @@ import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { BearerConnectionTarget, type PreparedConnection } from "../connection/model.ts";
+import * as RpcHttp from "../rpc/http.ts";
 import {
   downloadEnvironmentSpeechModel,
   installEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
   transcribeCloudPcm,
+  transcribeEnvironmentPcm,
 } from "./environment.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
@@ -111,6 +114,46 @@ describe("installEnvironmentSpeechModel", () => {
         Effect.provideService(HttpClient.HttpClient, client),
       );
       expect(models).toEqual([downloaded]);
+    }),
+  );
+});
+
+describe("transcribeEnvironmentPcm", () => {
+  const s16le = new Uint8Array(new Int16Array([16384, -32768]).buffer);
+  it.effect.each([
+    { name: "uploads 16-bit PCM as recorded to a server that reads it", voicePcm16: true },
+    { name: "widens 16-bit PCM to Float32 for an older server", voicePcm16: false },
+  ])("$name", ({ voicePcm16 }) =>
+    Effect.gen(function* () {
+      let body: ArrayBuffer | undefined;
+      yield* transcribeEnvironmentPcm(
+        {
+          ...PREPARED,
+          descriptor: {
+            environmentId: PREPARED.environmentId,
+            label: "Speech",
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "1.0.0",
+            capabilities: { repositoryIdentity: true, voicePcm16 },
+          },
+        },
+        { s16le },
+        DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        () => true,
+      ).pipe(
+        Effect.provide(
+          RpcHttp.layerRemoteHttpClient(async (input, init) => {
+            body = await new Request(input, init).arrayBuffer();
+            return Response.json({ text: "hello" });
+          }),
+        ),
+      );
+      expect(new Uint8Array(body!)).toEqual(
+        encodeSpeechPcmRequest(
+          voicePcm16 ? { s16le } : speechPcm16ToFloat32(s16le),
+          DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        ),
+      );
     }),
   );
 });

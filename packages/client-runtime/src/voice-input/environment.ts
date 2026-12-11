@@ -1,4 +1,9 @@
-import { encodeSpeechPcmRequest, speechPcmDurationMs } from "@t3tools/shared/speech";
+import {
+  encodeSpeechPcmRequest,
+  speechPcm16ToFloat32,
+  speechPcmDurationMs,
+  type SpeechPcm,
+} from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -126,10 +131,16 @@ export const setCloudSpeechKey = (
       }),
   });
 
+// Older servers read only Float32, so 16-bit PCM is widened for them before upload.
+const uploadablePcm = (prepared: PreparedConnection, pcm: SpeechPcm) =>
+  "s16le" in pcm && prepared.descriptor?.capabilities.voicePcm16 !== true
+    ? speechPcm16ToFloat32(pcm.s16le)
+    : pcm;
+
 export const transcribeCloudPcm = (
   prepared: PreparedConnection,
   provider: CloudSpeechProvider,
-  pcm: Uint8Array,
+  pcm: SpeechPcm,
   options: SpeechTranscriptionOptions,
   canSend: () => boolean,
   model?: CloudSpeechModelId,
@@ -141,14 +152,14 @@ export const transcribeCloudPcm = (
     method: "POST",
     canSend,
     // The environment allows two minutes plus the recording's length, after receiving the upload.
-    timeoutMs: 130_000 + 2 * speechPcmDurationMs(pcm.byteLength),
+    timeoutMs: 130_000 + 2 * speechPcmDurationMs(pcm),
     path: (urls) => urls.transcribeCloud({ params: { provider }, query }),
     run: ({ client, headers }) =>
       client.transcribeCloud({
         headers,
         params: { provider },
         query,
-        payload: encodeSpeechPcmRequest(pcm, options),
+        payload: encodeSpeechPcmRequest(uploadablePcm(prepared, pcm), options),
       }),
   }).pipe(
     Effect.mapError((error) =>
@@ -255,7 +266,7 @@ export const cancelEnvironmentSpeechModelDownload = (
 
 export const transcribeEnvironmentPcm = (
   prepared: PreparedConnection,
-  pcm: Uint8Array,
+  pcm: SpeechPcm,
   options: SpeechTranscriptionOptions,
   canSend: () => boolean,
 ) =>
@@ -269,7 +280,7 @@ export const transcribeEnvironmentPcm = (
     run: ({ client, headers }) =>
       client.transcribe({
         headers,
-        payload: encodeSpeechPcmRequest(pcm, options),
+        payload: encodeSpeechPcmRequest(uploadablePcm(prepared, pcm), options),
       }),
   });
 

@@ -60,8 +60,12 @@ export function decodeSpeechPcm(pcmBytes: Uint8Array): Float32Array {
     });
   }
   // WebSocket frames can be pooled Node Buffers whose backing storage is larger
-  // than the frame. Copy the view so only the received bytes are decoded.
-  const pcm = new Float32Array(Uint8Array.from(pcmBytes).buffer);
+  // than the frame. Copy such a view so only the received bytes are decoded.
+  const pcm = new Float32Array(
+    pcmBytes.byteLength === pcmBytes.buffer.byteLength
+      ? pcmBytes.buffer
+      : Uint8Array.from(pcmBytes).buffer,
+  );
   for (const sample of pcm) {
     if (!Number.isFinite(sample) || sample < -1 || sample > 1) {
       throw new SpeechInvalidAudioError({
