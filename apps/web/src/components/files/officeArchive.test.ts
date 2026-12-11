@@ -310,4 +310,20 @@ describe("Worksheet bounding", () => {
       });
     }
   });
+
+  it("cuts a long cell before an emoji it cannot hold whole", async () => {
+    const family = "👨‍👩‍👧‍👦";
+    const text = "a".repeat(4096 - 3) + family + "tail";
+    const target = "worksheets/sheet1.xml";
+    const worksheet = `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row></sheetData></worksheet>`;
+    const result = await prepareOffice(
+      await workbookFile(target, `xl/${target}`, "", "Internal", worksheet),
+      "xlsx",
+    );
+    const zip = await JSZip.loadAsync(result.bytes);
+    expect(result.truncated).toBe(true);
+    expect(await zip.file(`xl/${target}`)?.async("string")).toContain(
+      `<t>${"a".repeat(4096 - 3)}</t>`,
+    );
+  });
 });

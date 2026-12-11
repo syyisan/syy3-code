@@ -269,6 +269,8 @@ function omitPhoneticRuns(xml: string, maxDepth = Infinity) {
   return kept + xml.slice(offset);
 }
 
+const cellGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 function boundedWorksheet(
   xml: string,
   strings: readonly string[],
@@ -444,7 +446,11 @@ function boundedWorksheet(
       const end = cell.selfClosing ? cell.start : xml.lastIndexOf("<", parser.position - 1);
       const raw = cell.opening + xml.slice(cell.start, end) + `</${cell.name}>`;
       const shown = cell.shared ? (strings[Number(cell.value)] ?? "") : cell.text || cell.value;
-      const kept = shown.slice(0, Math.min(4096, budget.remaining));
+      let limit = Math.min(4096, budget.remaining);
+      // Many cells can share one huge string, so segment only a short stretch around the limit.
+      if (shown.length > limit)
+        limit = cellGraphemes.segment(shown.slice(0, limit + 256)).containing(limit)!.index;
+      const kept = shown.slice(0, limit);
       budget.remaining -= kept.length;
       if (kept.length < shown.length) {
         truncated = true;
