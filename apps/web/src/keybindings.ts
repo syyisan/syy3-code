@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import {
   createKeybindingShortcutMatcher,
+  EVENT_CODE_SHORTCUT_KEYS,
   isMacPlatform,
   matchesKeybindingShortcutModifiers,
   normalizeEventKey,
@@ -252,6 +253,8 @@ function bindingIndexesByKey(
   return indexesByKey;
 }
 
+const SHORTCUT_SYMBOL_KEYS: ReadonlySet<string> = new Set(Object.values(EVENT_CODE_SHORTCUT_KEYS));
+
 export function resolveShortcutCommand(
   event: ShortcutEventLike,
   keybindings: ResolvedKeybindingsConfig,
@@ -269,7 +272,12 @@ export function resolveShortcutCommand(
     if (indexes) candidates.push(...indexes);
   }
   if (candidates.length === 0) return null;
-  candidates.sort((left, right) => right - left);
+  // A key that types a shortcut symbol is that symbol first; its US position is only a fallback
+  // (a JIS "[" key sits at BracketRight and must not resolve to the "]" binding).
+  const typedKey = normalizeEventKey(event.key);
+  const typedSymbol = SHORTCUT_SYMBOL_KEYS.has(typedKey) ? typedKey : undefined;
+  const typedRank = (index: number) => (keybindings[index]?.shortcut.key === typedSymbol ? 1 : 0);
+  candidates.sort((left, right) => typedRank(right) - typedRank(left) || right - left);
   const matchesKey = (binding: ResolvedKeybindingRule) => {
     const modifierShortcut = resolveShortcutForComposerModifier(binding, true);
     return (
