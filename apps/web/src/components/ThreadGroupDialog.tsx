@@ -178,6 +178,7 @@ function ThreadGroupDialog({ request }: { request: Request }) {
             {removing ? null : (
               <Input
                 aria-label={gt("Group name")}
+                dir="auto"
                 autoFocus
                 placeholder={gt("Group name")}
                 value={name}
