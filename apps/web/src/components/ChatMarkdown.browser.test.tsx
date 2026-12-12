@@ -364,6 +364,20 @@ it("fades a streaming reply's blocks in once, not again when it remounts", async
   expect(parsedSources.filter((source) => source.includes("Finished block"))).toHaveLength(1);
 });
 
+it("keeps a relative workflow run link in the app instead of opening a new window", async () => {
+  setup();
+  await using screen = await render(
+    <ChatMarkdown cwd={undefined} text="[Open workflow run](/workflows?env=env-1&run=run-1)" />,
+  );
+  await expect.element(screen.getByText("Open workflow run")).toBeVisible();
+  expect(screen.container.querySelectorAll("a[target=_blank]")).toHaveLength(0);
+  await userEvent.click(screen.getByRole("link", { name: "Open workflow run" }));
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe("/workflows");
+    expect(screen.router?.state.location.search).toMatchObject({ env: "env-1", run: "run-1" });
+  });
+});
+
 it("reuses the parse of a remounted message that has stable extensions", async () => {
   setup();
   const extensions = { userMessage: true };
