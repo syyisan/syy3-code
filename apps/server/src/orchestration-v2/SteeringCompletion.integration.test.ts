@@ -24,6 +24,7 @@ import {
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
 } from "@t3tools/contracts";
 import {
@@ -2871,6 +2872,54 @@ it.effect("refuses an agent's steer into a turn blocked on a live question", () 
       yield* orchestrator.dispatch(send("relay", "mcp"));
       yield* worker.drain();
       assert.lengthOf(steered, 2);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a linked agent's queued message only holds back its own later sends", () =>
+  Effect.gen(function* () {
+    const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness("linked-order");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const targetRunId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+      const sender = {
+        environmentId: EnvironmentId.make("one"),
+        threadId: ThreadId.make("thread:sender"),
+        title: "Sender",
+      };
+      const send = (text: string, linkedSender?: OrchestrationV2LinkedSender) =>
+        orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(text),
+            threadId,
+            messageId: MessageId.make(`message:${text}`),
+            text,
+            attachments: [],
+            dispatchMode: { type: "steer_active", targetRunId },
+            deliveryIntent: "auto",
+            createdBy: "agent",
+            creationSource: "mcp",
+            ...(linkedSender === undefined ? {} : { linkedSender }),
+          })
+          .pipe(Effect.andThen(worker.drain()));
+      yield* send("/context", sender);
+      yield* send("same sender", { ...sender, title: "Renamed" });
+      assert.deepEqual(steered, []);
+
+      yield* send("other thread", { ...sender, threadId: ThreadId.make("thread:other") });
+      yield* send("other environment", { ...sender, environmentId: EnvironmentId.make("two") });
+      yield* send("local");
+      assert.lengthOf(steered, 3);
+      assert.match(steered[0]!, /other thread$/);
+      assert.match(steered[1]!, /other environment$/);
+      assert.match(steered[2]!, /local$/);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
+        ["running", "queued", "queued"],
+      );
     }).pipe(Effect.provide(layer));
   }),
 );
