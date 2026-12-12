@@ -8,7 +8,8 @@ declare function registerProcessor(name: string, processor: typeof AudioWorkletP
 
 class PcmCaptureProcessor extends AudioWorkletProcessor {
   private readonly resampler = new PcmResampler(sampleRate);
-  private chunk = new Float32Array(8_000);
+  // 100 ms at 16 kHz: a shorter chunk reaches the recognizer sooner.
+  private chunk = new Float32Array(1_600);
   private monoScratch = new Float32Array(128);
   private length = 0;
   private recording = false;
@@ -78,7 +79,7 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
         for (let i = 0; i < frames; i++) mono[i]! += channel[i]! * scale;
       }
     }
-    // Metering must not wait for the half-second transcription chunks.
+    // Metering must not wait for the transcription chunks.
     for (let i = 0; i < frames; i++) {
       const sample = mono[i]!;
       this.levelEnergy += sample * sample;

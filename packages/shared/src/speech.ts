@@ -193,6 +193,16 @@ export function resolveSpeechVocabulary(input: {
   return { speechCustomWords, speechHints };
 }
 
+/** Rounds Float32 samples to the 16-bit PCM a live stream sends, halving its bytes. */
+export function encodeSpeechPcm16(pcm: Float32Array): Uint8Array<ArrayBuffer> {
+  const samples = new Int16Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) {
+    const sample = Math.max(-1, Math.min(1, pcm[i]!));
+    samples[i] = Math.round(sample < 0 ? sample * 32768 : sample * 32767);
+  }
+  return new Uint8Array(samples.buffer);
+}
+
 /** 16 kHz mono PCM: Float32 bytes, or the 16-bit samples a phone records. */
 export type SpeechPcm = Uint8Array | { readonly s16le: Uint8Array };
 

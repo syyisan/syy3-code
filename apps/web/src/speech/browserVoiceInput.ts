@@ -147,6 +147,7 @@ export function createBrowserVoiceInputPlatform(input: {
         url,
         canSend: input.hasAudioConsent,
         options: recordingOptions,
+        audioEncoding: status.supportsStreamPcm16 ? "pcm16" : "float32",
         signal: options.signal,
         onText: input.onText,
         onError: (error) => {
