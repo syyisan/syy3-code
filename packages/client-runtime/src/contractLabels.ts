@@ -216,7 +216,7 @@ export function managedCapabilityDenial(
 
 export const backgroundCompactionDescription = msg(
   "Prepare context while the agent works with {providers}. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn.",
-  { providers: "Codex" },
+  { providers: "Codex, Claude" },
 );
 
 const IDLE_COMPACTION_MODE_LABELS: Record<IdleCompactionMode | "default", string> = {
