@@ -1,4 +1,9 @@
 {
+  "47487404442d3c14": "Filutdrag",
+  "a077167f06cea247": "Citera",
+  "10f1cd6123dcb73b": "Citera markering i inmatningsfältet",
+  "f645c99cbbebd99e": "Kommentera markering",
+  "276a8d41570c43be": "Kommentera",
   "ccae41e656b3966e": "Förhandsvisning: sök på sidan eller i Markdown-filen",
   "dde180accbcfcc4c": "En ny konversation startades och stoppade detta bakgrundsarbete: {work}",
   "ec868c8538b5c31d": "Claude startade utan dessa MCP-servrar eftersom en av dem aldrig blev klar med anslutningen: {servers}. Om du vill använda dem igen åtgärdar du eller stänger av servern som inte kan ansluta. Låt sedan tråden vara inaktiv i några minuter utan bakgrundsarbete och skicka ett meddelande.",

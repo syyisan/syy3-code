@@ -9,6 +9,11 @@ import {
   findDiffExcerpt,
   formatDiffExcerpt,
 } from "@t3tools/shared/diffExcerpt";
+import {
+  FILE_COMMENT_SECTION_TITLE,
+  inferReviewCommentFenceLanguage,
+  isFileReviewSectionId,
+} from "@t3tools/shared/reviewCommentFormat";
 
 import { isLineInFileDiff } from "./components/pullRequest/pullRequestDiff.logic";
 
@@ -59,6 +64,8 @@ export function formatReviewCommentFence(language: string, contents: string): st
   return [`${fence}${language}`, contents.trimEnd(), fence].join("\n");
 }
 
+export { inferReviewCommentFenceLanguage };
+
 export function buildFileReviewComment(input: {
   id: string;
   filePath: string;
@@ -76,8 +83,8 @@ export function buildFileReviewComment(input: {
   return {
     id: input.id,
     sectionId: `file:${input.filePath}`,
-    // oxlint-disable-next-line t3code/no-untranslated-copy -- stored in the review comment record sent to the agent
-    sectionTitle: "File comment",
+    // Quotes keep this title too: it is sent to the agent, and the UI names them from the empty text.
+    sectionTitle: FILE_COMMENT_SECTION_TITLE,
     filePath: input.filePath,
     startIndex: startLine - 1,
     endIndex: endLine - 1,
@@ -87,19 +94,6 @@ export function buildFileReviewComment(input: {
     diff: selectedLines.join("\n"),
     fenceLanguage: inferReviewCommentFenceLanguage(input.filePath),
   };
-}
-
-export function inferReviewCommentFenceLanguage(filePath: string): string {
-  const normalizedPath = filePath.replaceAll("\\", "/");
-  const fileName = normalizedPath.slice(normalizedPath.lastIndexOf("/") + 1).toLowerCase();
-  const extensionIndex = fileName.lastIndexOf(".");
-  if (extensionIndex > 0 && extensionIndex < fileName.length - 1) {
-    return fileName.slice(extensionIndex + 1);
-  }
-  if (fileName.startsWith(".") && fileName.length > 1) {
-    return fileName.slice(1);
-  }
-  return "text";
 }
 
 function stripTrailingNewline(value: string): string {
@@ -598,7 +592,7 @@ function relocateDiffReviewCommentUncached(
 
 export function buildReviewCommentRenderablePatch(comment: ReviewCommentContext): string {
   // A Files panel comment quotes file lines, not hunks, even when the file is a `.diff`.
-  if ((comment.fenceLanguage ?? "diff") !== "diff" || comment.sectionId.startsWith("file:")) {
+  if ((comment.fenceLanguage ?? "diff") !== "diff" || isFileReviewSectionId(comment.sectionId)) {
     return "";
   }
   if (comment.diff.trim().length === 0) {

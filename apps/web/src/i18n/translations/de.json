@@ -1,4 +1,9 @@
 {
+  "47487404442d3c14": "Dateiauszug",
+  "a077167f06cea247": "Zitieren",
+  "10f1cd6123dcb73b": "Auswahl im Eingabefeld zitieren",
+  "f645c99cbbebd99e": "Auswahl kommentieren",
+  "276a8d41570c43be": "Kommentieren",
   "ccae41e656b3966e": "Vorschau: Auf Seite oder in Markdown-Datei suchen",
   "dde180accbcfcc4c": "Durch den Start einer neuen Unterhaltung wurde diese Hintergrundarbeit beendet: {work}",
   "ec868c8538b5c31d": "Claude wurde ohne diese MCP-Server gestartet, weil einer davon die Verbindung nie abgeschlossen hat: {servers}. Um sie wieder zu nutzen, repariere den Server, der keine Verbindung herstellen kann, oder schalte ihn aus. Lass diesen Thread dann einige Minuten ohne Hintergrundarbeit ruhen und sende eine Nachricht.",

@@ -1,4 +1,9 @@
 {
+  "47487404442d3c14": "File excerpt",
+  "a077167f06cea247": "Quote",
+  "10f1cd6123dcb73b": "Quote selection in composer",
+  "f645c99cbbebd99e": "Comment on selection",
+  "276a8d41570c43be": "Comment",
   "ccae41e656b3966e": "Preview: Find on Page or in Markdown File",
   "dde180accbcfcc4c": "Starting a new conversation stopped this background work: {work}",
   "ec868c8538b5c31d": "Claude started without these MCP servers because one of them never finished connecting: {servers}. To use them again, fix or turn off the server that can't connect. Then let this thread sit idle for a few minutes with no background work, and send a message.",

@@ -1,4 +1,9 @@
 {
+  "47487404442d3c14": "Trecho do arquivo",
+  "a077167f06cea247": "Citar",
+  "10f1cd6123dcb73b": "Citar seleção no editor de mensagens",
+  "f645c99cbbebd99e": "Comentar seleção",
+  "276a8d41570c43be": "Comentar",
   "ccae41e656b3966e": "Pré-visualização: localizar na página ou no arquivo Markdown",
   "dde180accbcfcc4c": "Iniciar uma nova conversa interrompeu este trabalho em segundo plano: {work}",
   "ec868c8538b5c31d": "O Claude foi iniciado sem estes servidores MCP porque um deles não terminou de se conectar: {servers}. Para usá-los de novo, corrija ou desative o servidor que não consegue se conectar. Depois, deixe esta thread parada por alguns minutos, sem trabalho em segundo plano, e envie uma mensagem.",

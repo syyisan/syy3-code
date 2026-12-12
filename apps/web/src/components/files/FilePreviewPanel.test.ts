@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { promptFileCommentEntries, remapFileCommentAnnotations } from "./fileCommentAnnotations";
+import { resolveEditorSelectedLineRange } from "./FileSelectionToolbar";
 import {
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
@@ -1056,5 +1057,44 @@ describe("unlockOpenDocument", () => {
   it("leaves a document without encryption alone when its manifest is damaged", async () => {
     const archive = new JSZip().file("META-INF/manifest.xml", "<manifest");
     await expect(unlockOpenDocument(archive)).resolves.toBeUndefined();
+  });
+});
+
+describe("resolveEditorSelectedLineRange", () => {
+  it("converts single, multi-line, trailing-column-0, backward, and multi selections", () => {
+    expect(resolveEditorSelectedLineRange(undefined, 10)).toBeNull();
+    expect(
+      resolveEditorSelectedLineRange(
+        [{ start: { line: 2, character: 4 }, end: { line: 2, character: 4 } }],
+        10,
+      ),
+    ).toBeNull();
+    expect(
+      resolveEditorSelectedLineRange(
+        [{ start: { line: 0, character: 2 }, end: { line: 0, character: 9 } }],
+        10,
+      ),
+    ).toEqual({ startLine: 1, endLine: 1 });
+    expect(
+      resolveEditorSelectedLineRange(
+        [{ start: { line: 1, character: 0 }, end: { line: 4, character: 0 } }],
+        10,
+      ),
+    ).toEqual({ startLine: 2, endLine: 4 });
+    expect(
+      resolveEditorSelectedLineRange(
+        [{ start: { line: 5, character: 3 }, end: { line: 2, character: 1 } }],
+        10,
+      ),
+    ).toEqual({ startLine: 3, endLine: 6 });
+    expect(
+      resolveEditorSelectedLineRange(
+        [
+          { start: { line: 1, character: 0 }, end: { line: 2, character: 5 } },
+          { start: { line: 6, character: 1 }, end: { line: 7, character: 0 } },
+        ],
+        10,
+      ),
+    ).toEqual({ startLine: 2, endLine: 7 });
   });
 });
