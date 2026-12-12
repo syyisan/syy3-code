@@ -986,3 +986,23 @@ it("keeps right-to-left dictionary entries and text fields in their own directio
     .element(screen.getByRole("textbox", { name: "Add a word or phrase to the dictionary" }))
     .toHaveAttribute("dir", "auto");
 });
+
+it("lets cleanup instructions and the correction cue follow the direction of their text", async () => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  chooseTranscriptCleanup(true);
+  __setClientSettingsForTests({
+    ...getClientSettings(),
+    speechPostProcessingPrompt: { mode: "custom", customInstructions: "תקן פיסוק" },
+    speechCorrectionWord: "סליחה",
+  });
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  for (const name of ["Custom cleanup instructions", "Correction cue"]) {
+    await expect.element(screen.getByRole("textbox", { name })).toHaveAttribute("dir", "auto");
+  }
+});
