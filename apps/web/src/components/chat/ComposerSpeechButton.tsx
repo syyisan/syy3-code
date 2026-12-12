@@ -125,6 +125,8 @@ export function ComposerSpeechButton(props: {
   /** Compact matches the `xs` buttons beside text-field editors. */
   size?: "default" | "compact";
   onStart(): void;
+  /** Called when the pointer or focus reaches the mic, so the model loads before a press. */
+  onPrewarm(): void;
 }) {
   const gt = useGT();
   if (props.state.phase !== "idle") return null;
@@ -139,6 +141,8 @@ export function ComposerSpeechButton(props: {
         aria-label={label}
         disabled={props.disabled}
         onPointerDown={keepFocus}
+        onPointerEnter={props.onPrewarm}
+        onFocus={props.onPrewarm}
         onClick={() => {
           if (!props.disabled) props.onStart();
         }}

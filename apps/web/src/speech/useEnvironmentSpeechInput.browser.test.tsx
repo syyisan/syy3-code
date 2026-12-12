@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => ({
   prepared: new Map<string, unknown>(),
   primaryEnvironmentId: "primary-env",
   statusRequests: [] as string[],
+  prewarms: [] as string[],
   statusUnavailable: false,
   statusTier: "accelerated" as "cpu" | "accelerated",
   modelState: "ready" as "ready" | "missing-model",
@@ -153,6 +154,9 @@ vi.mock("./runEnvironmentSpeech", () => ({ runEnvironmentSpeech: Effect.runPromi
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: vi.fn() } }));
 vi.mock("@t3tools/client-runtime/voice-input", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@t3tools/client-runtime/voice-input")>()),
+  prewarmEnvironmentSpeech: (prepared: PreparedConnection) => {
+    mocks.prewarms.push(prepared.environmentId);
+  },
   getEnvironmentSpeechStatus: (prepared: PreparedConnection) =>
     Effect.sync(() => {
       mocks.statusRequests.push(prepared.environmentId);
@@ -276,6 +280,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.canDictate = new Set(mocks.voiceCapable);
   mocks.prepared.clear();
   mocks.statusRequests = [];
+  mocks.prewarms = [];
   mocks.statusUnavailable = false;
   mocks.modelState = "ready";
   mocks.statusTier = "accelerated";
@@ -1344,4 +1349,18 @@ it("does not re-render the recording editor for microphone levels", async () => 
   expect(mocks.renders).toBe(renders);
   await act(() => mocks.platformInput!.onText({ committed: "live", tentative: "" }));
   expect(mocks.voice.preview).toEqual({ committed: "live", tentative: "" });
+});
+
+it("loads the model ahead only where this device agreed to send audio, and not while recording", async () => {
+  setup({ destination: null });
+  await using screen = await render(<Probe />);
+  mocks.voice.prewarm();
+  expect(mocks.prewarms).toEqual([]);
+  await act(() => setDestination("env-a"));
+  await screen.rerender(<Probe />);
+  mocks.voice.prewarm();
+  expect(mocks.prewarms).toEqual(["env-a"]);
+  await act(() => mocks.voice.start());
+  mocks.voice.prewarm();
+  expect(mocks.prewarms).toEqual(["env-a"]);
 });

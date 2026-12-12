@@ -5066,6 +5066,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           shortcutLabel={dictationShortcutLabel}
                           disabled={dictationDisabled}
                           onStart={() => void speechInput.start()}
+                          onPrewarm={speechInput.prewarm}
                         />
                       </>
                     ) : null}

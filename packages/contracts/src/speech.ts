@@ -234,6 +234,8 @@ const SupportedSpeechStatus = Schema.Struct({
    * its start message. Uploads are separate: the environment's `voicePcm16` capability covers them.
    */
   supportsStreamPcm16: Schema.optionalKey(Schema.Boolean),
+  /** Preparing the selected model can share its load with a recording that starts meanwhile. */
+  supportsConcurrentPreparation: Schema.optionalKey(Schema.Boolean),
   supportsTranslation: Schema.Boolean,
   languages: Schema.optionalKey(Schema.Array(Schema.String)),
   supportsLanguageDetection: Schema.optionalKey(Schema.Boolean),

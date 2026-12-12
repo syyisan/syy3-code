@@ -382,6 +382,7 @@ it("preserves withheld audio on VAD failure while keeping ASR failures distinct"
     new AbortController().signal,
     vadFixture({ failVadLoad: true }),
     "cpu",
+    "vad.gguf",
   );
   try {
     expect(

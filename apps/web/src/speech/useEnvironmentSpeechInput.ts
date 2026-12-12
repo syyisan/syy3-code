@@ -5,6 +5,7 @@ import {
   getEnvironmentSpeechModels,
   getEnvironmentSpeechStatus,
   getSpeechModelDownloadOutcome,
+  prewarmEnvironmentSpeech,
   selectEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
   voiceInputBlocksSubmission,
@@ -619,6 +620,12 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     freezesEditor:
       voiceInputBlocksSubmission(state) && (!input.allowDraftEdits || snapshot.sendPending),
     start,
+    prewarm: useStableCallback(() => {
+      if (!grantId || !prepared || cloudProvider || onDevice || state.phase !== "idle") return;
+      // A cached missing-model status can predate a model selection; the environment decides.
+      if (currentStatus?.supported === false) return;
+      prewarmEnvironmentSpeech(prepared, runEnvironmentSpeech);
+    }),
     submitAfterDictation,
     stop: useStableCallback(() => (owns && session ? session.stop() : Promise.resolve())),
     /** Controls this draft's recording later, even once the editor shows another draft. */

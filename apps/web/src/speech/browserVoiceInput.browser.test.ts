@@ -583,7 +583,8 @@ it.each([
   await vi.waitFor(() => expect(live).toEqual(levels));
   await platform.recorder.stop();
   const uri = platform.recorder.uri!;
-  const recorded = new Int16Array(await fetch(uri).then((response) => response.arrayBuffer()));
+  const response = await fetch(uri);
+  const recorded = new Int16Array(await response.arrayBuffer());
   platform.deleteRecording(uri);
   expect(recorded).toHaveLength(2_000_000);
   expect(levels.map((_, index) => recorded[index * 400_000]! / 32768)).toEqual(levels);

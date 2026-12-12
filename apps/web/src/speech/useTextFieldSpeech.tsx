@@ -103,6 +103,7 @@ export function TextFieldSpeechControls({
           shortcutLabel={speech.shortcutLabel}
           disabled={disabled}
           onStart={() => void speech.start()}
+          onPrewarm={speech.prewarm}
         />
       ) : null}
       <VoiceInputSetup
