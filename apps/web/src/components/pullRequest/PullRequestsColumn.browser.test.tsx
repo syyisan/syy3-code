@@ -63,6 +63,7 @@ vi.mock(import("~/state/server"), async (original) => {
   return {
     ...(await original()),
     primaryServerKeybindingsAtom: Atom.make(DEFAULT_RESOLVED_KEYBINDINGS) as never,
+    environmentServerConfigsAtom: Atom.make(new Map([["env-1", {}]])) as never,
   };
 });
 vi.mock(import("~/state/environments"), async (original) => ({
@@ -72,6 +73,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
 vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: () => prPageState.projects,
+  readProjects: () => prPageState.projects,
   useAllEnvironmentShellsBootstrapped: () => true,
 }));
 vi.mock(import("~/state/pullRequests"), async (original) => ({
@@ -83,6 +85,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => ({
 }));
 
 import { act, render } from "../../../test/render";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { PullRequestSearchInput } from "./PullRequestListFilters";
@@ -194,7 +197,7 @@ function CondensedSearchColumn({
   onSubmit,
 }: {
   scrollRef: RefObject<HTMLDivElement | null>;
-  onSubmit: (value: string) => void;
+  onSubmit: (value: string) => boolean | void;
 }) {
   const [query, setQuery] = useState("label:bug");
   return (
@@ -466,5 +469,60 @@ describe("PullRequestsPage host filter", () => {
     await expect
       .element(page.getByRole("menuitemradio", { name: "GitHub" }))
       .not.toBeInTheDocument();
+  });
+});
+
+describe("PullRequestsPage search", () => {
+  it("opens a pasted pull request URL and empties the field, and searches any other text", async () => {
+    const previousProjects = prPageState.projects;
+    prPageState.projects = [
+      {
+        id: ProjectId.make("project-1"),
+        environmentId: EnvironmentId.make("env-1"),
+        title: "alpha",
+        workspaceRoot: "/repos/alpha",
+        repositoryIdentity: {
+          canonicalKey: "github.com/acme/web",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://github.com/acme/web.git",
+          },
+          displayName: "acme/web",
+          provider: "github",
+          owner: "acme",
+          name: "web",
+        },
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-07-20T00:00:00.000Z",
+        updatedAt: "2026-07-20T00:00:00.000Z",
+      },
+    ];
+    const previousOpen = useRightPanelStore.getState().openPullRequest;
+    const openPullRequest = vi.fn();
+    useRightPanelStore.setState({ openPullRequest });
+    using _restore = {
+      [Symbol.dispose]: () => {
+        prPageState.projects = previousProjects;
+        useRightPanelStore.setState({ openPullRequest: previousOpen });
+      },
+    };
+    await using screen = await render(<PullRequestsPage />);
+    const search = screen.getByRole("searchbox", { name: "Search pull requests" });
+
+    await search.fill("label:bug");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(search).toHaveValue("label:bug");
+    expect(openPullRequest).not.toHaveBeenCalled();
+
+    const url = "https://github.com/acme/web/pull/7";
+    await search.fill(url);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(search).toHaveValue("");
+    expect(openPullRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ repository: "acme/web", number: 7, projectId: "project-1", url }),
+    );
   });
 });
