@@ -13007,6 +13007,7 @@
   "fb8673013abe3773": "Se actualizó esta app",
   "e2fa3d950855c417": "Actualizar {servers, plural, one {{servers} servidor} other {{servers} servidores}}",
   "cfff36105c1543b3": "{servers, plural, one {Se actualizó {servers} servidor} other {Se actualizaron {servers} servidores}}",
+  "1abcde1d5e08c5d2": "Actualizar {providers, plural, one {{providers} proveedor} other {{providers} proveedores}} en {machines, plural, one {{machines} máquina} other {{machines} máquinas}}",
   "798e0b640c8a677c": "Actualizar {providers, plural, one {{providers} proveedor} other {{providers} proveedores}}",
   "66985b1a22e981f8": "{providers, plural, one {Se actualizó {providers} proveedor} other {Se actualizaron {providers} proveedores}}",
   "d13e6ed5f93fc0a0": "Actualizar {items}",

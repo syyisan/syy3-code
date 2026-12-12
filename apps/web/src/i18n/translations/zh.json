@@ -13037,6 +13037,7 @@
   "fb8673013abe3773": "已更新此应用",
   "e2fa3d950855c417": "更新 {servers, plural, other {{servers} 台服务器}}",
   "cfff36105c1543b3": "已更新 {servers, plural, other {{servers} 台服务器}}",
+  "1abcde1d5e08c5d2": "在 {machines, plural, other {{machines} 台机器}}上更新 {providers, plural, other {{providers} 个提供方}}",
   "798e0b640c8a677c": "更新 {providers, plural, other {{providers} 个提供方}}",
   "66985b1a22e981f8": "已更新 {providers, plural, other {{providers} 个提供方}}",
   "d13e6ed5f93fc0a0": "更新 {items}",

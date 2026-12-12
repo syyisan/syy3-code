@@ -13022,6 +13022,7 @@
   "fb8673013abe3773": "Updated this app",
   "e2fa3d950855c417": "Update {servers, plural, one {{servers} server} other {{servers} servers}}",
   "cfff36105c1543b3": "Updated {servers, plural, one {{servers} server} other {{servers} servers}}",
+  "1abcde1d5e08c5d2": "Update {providers, plural, one {{providers} provider} other {{providers} providers}} on {machines, plural, one {{machines} machine} other {{machines} machines}}",
   "798e0b640c8a677c": "Update {providers, plural, one {{providers} provider} other {{providers} providers}}",
   "66985b1a22e981f8": "Updated {providers, plural, one {{providers} provider} other {{providers} providers}}",
   "d13e6ed5f93fc0a0": "Update {items}",

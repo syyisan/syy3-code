@@ -13011,6 +13011,7 @@
   "fb8673013abe3773": "Cette app a été mise à jour",
   "e2fa3d950855c417": "Mettre à jour {servers, plural, one {{servers} serveur} other {{servers} serveurs}}",
   "cfff36105c1543b3": "{servers, plural, one {{servers} serveur mis à jour} other {{servers} serveurs mis à jour}}",
+  "1abcde1d5e08c5d2": "Mettre à jour {providers, plural, one {{providers} fournisseur} other {{providers} fournisseurs}} sur {machines, plural, one {{machines} machine} other {{machines} machines}}",
   "798e0b640c8a677c": "Mettre à jour {providers, plural, one {{providers} fournisseur} other {{providers} fournisseurs}}",
   "66985b1a22e981f8": "{providers, plural, one {{providers} fournisseur mis à jour} other {{providers} fournisseurs mis à jour}}",
   "d13e6ed5f93fc0a0": "Mettre à jour {items}",

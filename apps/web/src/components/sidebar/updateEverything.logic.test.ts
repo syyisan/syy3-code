@@ -1,4 +1,8 @@
-import { EnvironmentId, type ServerSelfUpdateCapability } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  type ServerSelfUpdateCapability,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -521,7 +525,9 @@ describe("runUpdateEverything", () => {
 describe("describeUpdateEverything", () => {
   it(`gives each machine one row with its ${APP_BASE_NAME} and provider updates`, () => {
     const id = EnvironmentId.make;
-    const { rows } = describeUpdateEverything({
+    const codex = { driver: ProviderDriverKind.make("codex") };
+    const claude = { driver: ProviderDriverKind.make("claudeAgent") };
+    const { rows, providerCount } = describeUpdateEverything({
       localVersion: "1.1.0",
       localMachines: [
         { environmentId: id("local"), label: "Mainbook" },
@@ -536,9 +542,9 @@ describe("describeUpdateEverything", () => {
         },
       ],
       providerMachines: [
-        { environmentId: id("npm"), label: "bb-1", providers: ["Codex", "Claude"] },
-        { environmentId: id("local"), label: "Mainbook", providers: ["Codex"] },
-        { environmentId: id("manual"), label: "alvin", providers: ["Claude"] },
+        { environmentId: id("npm"), label: "bb-1", candidates: [codex, claude] },
+        { environmentId: id("local"), label: "Mainbook", candidates: [codex] },
+        { environmentId: id("manual"), label: "alvin", candidates: [claude] },
       ],
       skipped: [
         { environmentId: id("manual"), label: "alvin", reason: "needs a manual update" },
@@ -555,6 +561,8 @@ describe("describeUpdateEverything", () => {
       ["alvin", null, "needs a manual update", ["Claude"]],
       ["TheoRoom", null, "not connected", []],
     ]);
+    // Codex and Claude each count once, however many machines get them.
+    expect(providerCount).toBe(2);
   });
 });
 
@@ -651,7 +659,7 @@ it("settles provider-only rows independently and keeps pending server work visib
   });
   const failure = machineProviderFailure([
     { status: "failed", line: "offline" },
-    { status: "updated", message: null },
+    { status: "updated", driver: ProviderDriverKind.make("codex"), message: null },
     { status: "interrupted" },
   ]);
   expect(machineProviderFailure([{ status: "interrupted" }])).toBe("Provider update interrupted");

@@ -12967,6 +12967,7 @@
   "fb8673013abe3773": "이 앱 업데이트됨",
   "e2fa3d950855c417": "{servers, plural, other {서버 {servers}개}} 업데이트",
   "cfff36105c1543b3": "{servers, plural, other {서버 {servers}개}} 업데이트됨",
+  "1abcde1d5e08c5d2": "{machines, plural, other {머신 {machines}대}}에서 {providers, plural, other {제공자 {providers}개}} 업데이트",
   "798e0b640c8a677c": "{providers, plural, other {제공자 {providers}개}} 업데이트",
   "66985b1a22e981f8": "{providers, plural, other {제공자 {providers}개}} 업데이트됨",
   "d13e6ed5f93fc0a0": "{items} 업데이트",

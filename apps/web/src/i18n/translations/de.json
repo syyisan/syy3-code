@@ -13012,6 +13012,7 @@
   "fb8673013abe3773": "Diese App aktualisiert",
   "e2fa3d950855c417": "{servers, plural, one {{servers} Server} other {{servers} Server}} aktualisieren",
   "cfff36105c1543b3": "{servers, plural, one {{servers} Server} other {{servers} Server}} aktualisiert",
+  "1abcde1d5e08c5d2": "{providers, plural, one {{providers} Anbieter} other {{providers} Anbieter}} auf {machines, plural, one {{machines} Rechner} other {{machines} Rechnern}} aktualisieren",
   "798e0b640c8a677c": "{providers, plural, one {{providers} Anbieter} other {{providers} Anbieter}} aktualisieren",
   "66985b1a22e981f8": "{providers, plural, one {{providers} Anbieter} other {{providers} Anbieter}} aktualisiert",
   "d13e6ed5f93fc0a0": "{items} aktualisieren",

@@ -13020,6 +13020,7 @@
   "fb8673013abe3773": "Uppdaterade den här appen",
   "e2fa3d950855c417": "Uppdatera {servers, plural, one {{servers} server} other {{servers} servrar}}",
   "cfff36105c1543b3": "Uppdaterade {servers, plural, one {{servers} server} other {{servers} servrar}}",
+  "1abcde1d5e08c5d2": "Uppdatera {providers, plural, one {{providers} leverantör} other {{providers} leverantörer}} på {machines, plural, one {{machines} dator} other {{machines} datorer}}",
   "798e0b640c8a677c": "Uppdatera {providers, plural, one {{providers} leverantör} other {{providers} leverantörer}}",
   "66985b1a22e981f8": "Uppdaterade {providers, plural, one {{providers} leverantör} other {{providers} leverantörer}}",
   "d13e6ed5f93fc0a0": "Uppdatera {items}",

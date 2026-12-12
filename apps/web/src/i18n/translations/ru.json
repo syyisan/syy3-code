@@ -13013,6 +13013,7 @@
   "fb8673013abe3773": "Приложение обновлено",
   "e2fa3d950855c417": "Обновить {servers, plural, one {{servers} сервер} few {{servers} сервера} many {{servers} серверов} other {{servers} сервера}}",
   "cfff36105c1543b3": "{servers, plural, one {Обновлён {servers} сервер} few {Обновлено {servers} сервера} many {Обновлено {servers} серверов} other {Обновлено {servers} сервера}}",
+  "1abcde1d5e08c5d2": "Обновить {providers, plural, few {{providers} провайдера} many {{providers} провайдеров} one {{providers} провайдер} other {{providers} провайдера}} на {machines, plural, few {{machines} машинах} many {{machines} машинах} one {{machines} машине} other {{machines} машины}}",
   "798e0b640c8a677c": "Обновить {providers, plural, one {{providers} провайдер} few {{providers} провайдера} many {{providers} провайдеров} other {{providers} провайдера}}",
   "66985b1a22e981f8": "{providers, plural, one {Обновлён {providers} провайдер} few {Обновлено {providers} провайдера} many {Обновлено {providers} провайдеров} other {Обновлено {providers} провайдера}}",
   "d13e6ed5f93fc0a0": "Обновить: {items}",
