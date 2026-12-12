@@ -580,11 +580,12 @@ function piRequestText(text: string): string {
   return skill ? skill[2]?.trim() || `/skill:${skill[1]}` : request;
 }
 
-// Claude records injected reminders and Claude Desktop project context as user
-// text ahead of the real request. Skip these leading blocks when deriving a
-// title; imported messages keep them, since a user can quote a reminder too.
+// Claude records injected reminders, IDE context (the open file or selection)
+// and Claude Desktop project context as user text ahead of the real request.
+// Skip these leading blocks when deriving a title; imported messages keep them,
+// since a user can quote a reminder too.
 const CLAUDE_TITLE_PREAMBLE =
-  /^(?:\s*(?:<system-reminder>[\s\S]*?<\/system-reminder>|<project id="chan_[^"\s]+" type="project">(?:[\s\S]*?<\/project>|$)))+/;
+  /^(?:\s*(?:<(system-reminder|ide_opened_file|ide_selection)>[\s\S]*?<\/\1>|<project id="chan_[^"\s]+" type="project">(?:[\s\S]*?<\/project>|$)))+/;
 
 // Codex records each `!` shell run as a whole user message in this envelope, and
 // recognizes it by the opening tag alone: the output may contain the closing one.
