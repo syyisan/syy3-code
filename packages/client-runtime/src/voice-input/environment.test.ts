@@ -185,13 +185,20 @@ describe("prewarmEnvironmentSpeech", () => {
     });
     return { requests, http, prepared: { ...PREPARED } };
   };
-  const hover = Effect.fn("test.hover")(function* (prepared: PreparedConnection) {
+  const hover = Effect.fn("test.hover")(function* (
+    prepared: PreparedConnection,
+    canSend: () => boolean = () => true,
+  ) {
     let request: Parameters<Parameters<typeof prewarmEnvironmentSpeech>[1]>[0] | undefined;
     const settled = Promise.withResolvers<boolean>();
-    prewarmEnvironmentSpeech(prepared, (effect) => {
-      request = effect;
-      return settled.promise;
-    });
+    prewarmEnvironmentSpeech(
+      prepared,
+      (effect) => {
+        request = effect;
+        return settled.promise;
+      },
+      canSend,
+    );
     if (request) settled.resolve(yield* request);
   });
 
@@ -204,6 +211,16 @@ describe("prewarmEnvironmentSpeech", () => {
       yield* selectEnvironmentSpeechModel(prepared, "other");
       yield* hover(prepared);
       expect(requests.filter((path) => path.endsWith("/prepare"))).toHaveLength(2);
+    }).pipe(Effect.provide(http));
+  });
+
+  it.effect("asks for nothing once dictation is off, even between the status and the load", () => {
+    const { requests, prepared, http } = environment();
+    return Effect.gen(function* () {
+      yield* hover(prepared, () => false);
+      expect(requests).toEqual([]);
+      yield* Effect.exit(hover(prepared, () => requests.length === 0));
+      expect(requests).toEqual(["/api/voice/status"]);
     }).pipe(Effect.provide(http));
   });
 
