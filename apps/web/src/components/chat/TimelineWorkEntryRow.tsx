@@ -405,12 +405,12 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         }
       >
         {!warning ? (
-          <p className="ms-7 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
+          <p className="ms-7.5 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
             {failureItem.failure.message}
           </p>
         ) : null}
         {verificationUrl !== undefined ? (
-          <div className="ms-7 pb-1">
+          <div className="ms-7.5 pb-1">
             <Button
               size="xs"
               variant="outline"
@@ -422,7 +422,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           </div>
         ) : null}
         {retryRunId !== null && onRetryWorkspacePreparation ? (
-          <div className="ms-7 pb-1">
+          <div className="ms-7.5 pb-1">
             <Button
               type="button"
               size="xs"
@@ -842,7 +842,7 @@ function QuestionAnswerHistory({
   }));
   const urls = useAssetUrls(activeThreadEnvironmentId, resources);
   return (
-    <div className="ms-7 mt-2 space-y-2" onClick={stopRowToggle}>
+    <div className="ms-7.5 mt-2 space-y-2" onClick={stopRowToggle}>
       {entries.map((entry) => {
         return (
           <div key={entry.id} className="space-y-1">
