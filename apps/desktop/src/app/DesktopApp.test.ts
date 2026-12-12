@@ -637,6 +637,7 @@ it.effect("registers syy3code protocol on Windows and forwards second-instance l
       "syy3code://new?prompt=second",
     ]);
 
+    appListeners.get("second-instance")?.({}, ["syy3code.exe", "--t3code-dev-supervised"]);
     appListeners.get("second-instance")?.({}, ["syy3code.exe"]);
     yield* Deferred.await(windowActivated);
     assert.deepEqual(activatedWindows, ["activate"]);
