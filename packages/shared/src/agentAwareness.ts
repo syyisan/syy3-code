@@ -56,8 +56,8 @@ export function subagentAwaitsUser(
     (kind !== "user_input" || thread.pendingRuntimeRequest?.userOnly === true) &&
     thread.lineage.relationshipToParent === "subagent" &&
     !isProviderNativeSubagentThread(thread) &&
-    // The activity run stays set when a follow-up is queued behind a blocked run.
-    thread.activityRunStatus != null
+    // A link card can remain pending after the run that posted it ends.
+    (thread.activityRunStatus != null || kind === "user_input")
   );
 }
 
