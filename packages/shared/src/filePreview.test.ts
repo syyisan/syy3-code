@@ -189,6 +189,7 @@ describe("attachment preview classification", () => {
     ["setup.csh", "application/x-csh", "text"],
     ["main.dart", "application/vnd.dart", "text"],
     ["schema.dtd", "application/xml-dtd", "text"],
+    ["t3code.desktop", "application/x-desktop", "text"],
     ["App.tsx", "application/x-tiled-tsx", "text"],
     ["guide.mdx", "application/x-genesis-32x-rom", "markdown"],
     ["game.32x", "application/x-genesis-32x-rom", "unsupported"],
