@@ -30,6 +30,7 @@ import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ShellCommandBlock } from "./ShellCommandBlock";
 import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
+import { labelNamesFile } from "./V2ItemInspector.logic";
 
 interface V2ItemInspectorProps {
   readonly onInitialOutputReady?: (() => void) | undefined;
@@ -40,6 +41,7 @@ interface V2ItemInspectorProps {
   readonly onOpenToolDiff?: ((target: ToolCallDiffTarget) => void) | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly source?: TurnItemSource | undefined;
+  readonly rowLabel?: string | undefined;
 }
 
 function SyntaxTokens({
@@ -264,6 +266,10 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
   );
   const item = fetched.item;
   const outputState = fetched.output;
+  const showFileChangeCounts =
+    item.type === "file_change" && (item.additions !== undefined || item.deletions !== undefined);
+  const rowNamesFile =
+    item.type === "file_change" && labelNamesFile(props.rowLabel ?? "", item.fileName);
   useInitialOutputReady(streamsOutput || outputState.pending, props.onInitialOutputReady);
   return (
     <div className="space-y-2 text-xs" data-v2-item-inspector={item.type}>
@@ -304,10 +310,13 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       {item.type === "file_change" ? (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-muted-foreground">
-              {formatWorkspaceRelativePath(item.fileName, props.workspaceRoot)}
-            </span>
-            {item.additions !== undefined || item.deletions !== undefined ? (
+            {/* Skipped only when the row's label names the file and the panel shows something else. */}
+            {rowNamesFile && (showFileChangeCounts || props.onOpenToolDiff) ? null : (
+              <span className="font-mono text-muted-foreground">
+                {formatWorkspaceRelativePath(item.fileName, props.workspaceRoot)}
+              </span>
+            )}
+            {showFileChangeCounts ? (
               <span>
                 <span className="text-diff-addition">+{formatDiffCount(item.additions ?? 0)}</span>{" "}
                 <span className="text-diff-deletion">-{formatDiffCount(item.deletions ?? 0)}</span>

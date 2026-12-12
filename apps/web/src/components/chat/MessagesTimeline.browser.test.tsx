@@ -846,6 +846,32 @@ describe("MessagesTimeline work rows", () => {
     expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).toContain(output);
   });
 
+  it("names the file of an open edit row once, wrapped instead of cut off", async () => {
+    setup();
+    const fileName = `src/${"long-folder-name/".repeat(20)}app.ts`;
+    const edit = (id: string, path: string) => {
+      const structuredPayload = { type: "file_change", fileName: path } as never;
+      return work(id, {
+        label: "Edited file",
+        tone: "tool",
+        itemType: "file_change",
+        changedFiles: [path],
+        projectedItem: v2Item("file_change", { id, fileName: path, additions: 2, deletions: 1 }),
+        structuredPayload,
+      });
+    };
+    await using screen = await renderTimeline([edit("edit-1", fileName), edit("edit-2", "b.ts")]);
+    await click(screen.button("Changed 2 files"));
+    const toggle = screen.button(fileName);
+    await click(toggle);
+    const row = toggle.closest("[data-work-entry-id]")!;
+    await vi.waitFor(() => expect(row.textContent).toContain("+2"));
+    expect(row.textContent!.split("app.ts")).toHaveLength(2);
+    const label = [...row.querySelectorAll("span")].find((span) => span.textContent === fileName)!;
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+    expect(label.clientHeight).toBeGreaterThan(30);
+  });
+
   it("keeps a standalone tool row expanded across thread switches", async () => {
     setup();
     const props = baseProps();
