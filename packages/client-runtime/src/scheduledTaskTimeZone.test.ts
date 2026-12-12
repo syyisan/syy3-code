@@ -1,6 +1,6 @@
-import { expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { scheduleTimeZoneLabel } from "./scheduledTaskTimeZone.ts";
+import { nextLocalHour, scheduleTimeZoneLabel } from "./scheduledTaskTimeZone.ts";
 
 it("uses short names instead of full IANA zones", () => {
   expect(scheduleTimeZoneLabel(undefined)).toBeUndefined();
@@ -9,4 +9,26 @@ it("uses short names instead of full IANA zones", () => {
   expect(scheduleTimeZoneLabel("America/Los_Angeles")).toMatch(/^(PT|Los Angeles Time)$/);
   expect(scheduleTimeZoneLabel("America/Los_Angeles", "2027-01-15T17:00:00Z")).toBe("PST");
   expect(scheduleTimeZoneLabel("America/Los_Angeles", "2027-07-15T16:00:00Z")).toBe("PDT");
+});
+
+describe("nextLocalHour", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("rounds to the next local hour in a half-hour offset zone", () => {
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    // 10:10 IST; rounding to the UTC hour would suggest 10:30.
+    expect(nextLocalHour(Date.parse("2026-03-10T04:40:00Z")).toISOString()).toBe(
+      "2026-03-10T05:30:00.000Z",
+    );
+  });
+
+  it("skips a half-hour daylight saving gap", () => {
+    vi.stubEnv("TZ", "Australia/Lord_Howe");
+    // 01:10 local before 02:00 jumps to 02:30; suggest 03:00, not 02:30.
+    expect(nextLocalHour(Date.parse("2026-10-03T14:40:00Z")).toISOString()).toBe(
+      "2026-10-03T16:00:00.000Z",
+    );
+  });
 });
