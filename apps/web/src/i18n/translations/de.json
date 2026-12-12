@@ -13728,7 +13728,12 @@
   "d1f5354a78226035": "Dieser Thread ist in einem eigenen Fenster",
   "8f854df0cff4fba4": "Hierher zurückholen",
   "42b160509203f90d": "Fenster anzeigen",
-  "77c9d4f0d77d76af": "Klicke mit der rechten Maustaste auf einen Thread, um ihn in einem eigenen Fenster zu öffnen.",
   "2d0b2861e494ada0": "Thread-Pop-out-Fenster",
-  "8cd5c0c9b133b661": "beta popout ablösen schwebend eigenständig thread fenster"
+  "8cd5c0c9b133b661": "beta popout ablösen schwebend eigenständig thread fenster",
+  "6f1c617019caec7d": "Das Thread-Fenster konnte nicht geöffnet werden",
+  "9bcd5d376f71671d": "Dieser Browser-Tab befindet sich im Hauptfenster",
+  "8d5cae422ef84b98": "Zurück zum Hauptfenster, um den Browser anzuzeigen",
+  "aba0d50522c68b5e": "Kehre zum Hauptfenster zurück, um einen Nebenchat zu starten.",
+  "3db0b5e07ab5b983": "Thread: In eigenem Fenster öffnen",
+  "ef6a7afd9deb92ee": "Öffne einen Thread in einem eigenen Fenster, über sein Titel- oder Rechtsklickmenü."
 }

@@ -33,6 +33,7 @@ import { Button } from "~/components/ui/button";
 import { isElectron } from "~/env";
 import { m } from "~/i18n/messages";
 import { cn, randomUUID } from "~/lib/utils";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useEnvironmentQuery } from "~/state/query";
 import { useTurnItemDetail } from "~/state/queries";
 import { mcpAppEnvironment } from "~/state/mcpApps";
@@ -172,8 +173,10 @@ export function McpAppFrame(props: {
     reportFailure: false,
   });
 
+  const view = useOwnerWindow();
   // Read live values without rebuilding the host and losing the app session.
   const readLive = useStableCallback(() => ({
+    view,
     theme,
     width,
     props,
@@ -253,7 +256,7 @@ export function McpAppFrame(props: {
     // Return inline so approvals stay visible above the app.
     const ask = async (message: string) => {
       flushSync(() => setDisplayMode("inline"));
-      const approved = await requestConfirmDialog(message);
+      const approved = await requestConfirmDialog(message, undefined, readLive().view);
       if (approved === undefined) {
         throw new McpAppHostRefusal({
           message: `${APP_BASE_NAME} could not ask for approval here.`,
@@ -318,10 +321,14 @@ export function McpAppFrame(props: {
         return result.value;
       },
       openLink: async (url) => {
-        if (document.activeElement !== frameRef.current || !navigator.userActivation?.isActive) {
+        const { view } = readLive();
+        if (
+          view.document.activeElement !== frameRef.current ||
+          !view.navigator.userActivation?.isActive
+        ) {
           throw new McpAppHostRefusal({ message: "Links open only from a click in the app." });
         }
-        window.open(url, "_blank", "noopener,noreferrer");
+        view.open(url, "_blank", "noopener,noreferrer");
       },
       sendMessage: async (text) => {
         const send = readLive().props.onSendMessage;
