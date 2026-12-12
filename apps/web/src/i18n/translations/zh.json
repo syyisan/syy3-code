@@ -14063,5 +14063,8 @@
   "f505b62311ba6476": "其他环境",
   "e2785467ac011d2a": "取消置顶 {label}",
   "d31be69e1822fc92": "置顶 {label}",
-  "d8ce3f7287cadb41": "在文件中查找"
+  "d8ce3f7287cadb41": "在文件中查找",
+  "767baa46791fbdd6": "当智能体使用 {providers} 工作时准备上下文。在 Codex 测试中，暂停时间从 7–8 秒缩短至约 20 毫秒。Codex 需要远程压缩 v2，更改从下一轮生效。",
+  "4fd62ecdaafad38f": "后台压缩",
+  "5b772ef49cd659d8": "测试版 压缩 上下文 上下文窗口 摘要 停顿 compact codex claude pi opencode"
 }

@@ -14056,5 +14056,8 @@
   "f505b62311ba6476": "Other environments",
   "e2785467ac011d2a": "Unpin {label}",
   "d31be69e1822fc92": "Pin {label}",
-  "d8ce3f7287cadb41": "Find in file"
+  "d8ce3f7287cadb41": "Find in file",
+  "767baa46791fbdd6": "Prepare context while the agent works with {providers}. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn.",
+  "4fd62ecdaafad38f": "Background compaction",
+  "5b772ef49cd659d8": "beta compact compaction context window summarize pause codex claude pi opencode"
 }

@@ -14044,5 +14044,8 @@
   "f505b62311ba6476": "Outros ambientes",
   "e2785467ac011d2a": "Desafixar {label}",
   "d31be69e1822fc92": "Fixar {label}",
-  "d8ce3f7287cadb41": "Localizar no arquivo"
+  "d8ce3f7287cadb41": "Localizar no arquivo",
+  "767baa46791fbdd6": "Prepara o contexto enquanto o agente trabalha com {providers}. Nos testes com o Codex, as pausas caíram de 7–8 segundos para cerca de 20 ms. O Codex requer compactação remota v2 e aplica as alterações no próximo turno.",
+  "4fd62ecdaafad38f": "Compactação em segundo plano",
+  "5b772ef49cd659d8": "beta compactar compactação contexto janela de contexto resumir pausa codex claude pi opencode"
 }
