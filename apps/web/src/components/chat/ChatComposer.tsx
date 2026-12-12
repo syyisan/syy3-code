@@ -72,7 +72,7 @@ import {
 import { isProviderInstancePickerReady } from "../../providerInstances";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
+import { isTriggerAtPromptStart, serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import {
   canFallbackLocalFileToPath,
   type FolderDropTarget,
@@ -1329,9 +1329,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerEnvironmentContexts.length,
   });
   const composerTriggerKind = composerTrigger?.kind ?? null;
+  const slashCommandAtPromptStart =
+    composerTrigger?.kind === "slash-command" &&
+    isTriggerAtPromptStart(
+      activePendingProgress ? activePendingProgress.customAnswer : prompt,
+      composerTrigger,
+    );
   const compactSlashCommandAvailable =
     composerTrigger?.kind === "slash-command" &&
-    prompt.slice(0, composerTrigger.rangeStart).trim() === "" &&
     !compactThreadUnavailable &&
     prompt.slice(composerTrigger.rangeEnd).trim() === "" &&
     composerImages.length + composerFiles.length === 0 &&
@@ -1361,6 +1366,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       allPreparingComposerImages.length === 0,
     freshSessionAvailable: props.onFreshSession !== undefined,
     compactSlashCommandAvailable,
+    slashCommandAtPromptStart,
     selectedProvider,
     selectedProviderSkills,
     selectedProviderSlashCommands,
