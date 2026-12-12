@@ -30,7 +30,10 @@ const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
 const otherProjectId = ProjectId.make("other-project");
 
-function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environmentId]) {
+function makeHarness(
+  environmentIds: ReadonlyArray<EnvironmentId> = [environmentId],
+  hiddenThreadTags: ReadonlyArray<string> | null = null,
+) {
   const connectionPhaseAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<EnvironmentConnectionPhase>("connected"),
   );
@@ -66,7 +69,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
       catalogValueAtom,
       snapshotAtom,
       connectionPhaseAtom,
-      hiddenThreadTagsAtom: () => Atom.make(null),
+      hiddenThreadTagsAtom: Atom.family(() => Atom.make(hiddenThreadTags)),
       threadGroupsEnabledAtom,
     }),
   };
@@ -226,7 +229,7 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
-  it("keeps navigation stable on hidden subagent updates and retains user forks", () => {
+  it("publishes whole families and keeps only the parent and forks in navigation", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const root = v2ThreadShell;
     const child = {
@@ -243,8 +246,13 @@ describe("v2 thread shell lists", () => {
       id: ThreadId.make("fork"),
       lineage: { ...child.lineage, relationshipToParent: "fork" as const },
     };
+    const lists: ThreadId[][] = [];
+    const stop = registry.subscribe(threads.quietThreadShellsAtom, (rows) => {
+      lists.push(rows.map((row) => row.id));
+    });
     const snapshot = { ...v2ShellSnapshot, threads: [root, child, fork] };
     registry.set(snapshotAtom(environmentId), snapshot);
+    expect(lists).toEqual([[root.id, child.id, fork.id]]);
     const dispose = registry.mount(threads.navigationThreadShellsAtom);
     const before = registry.get(threads.navigationThreadShellsAtom);
     expect(before.map((thread) => thread.id)).toEqual([root.id, fork.id]);
@@ -254,6 +262,79 @@ describe("v2 thread shell lists", () => {
     });
     expect(registry.get(threads.navigationThreadShellsAtom)).toBe(before);
     expect(registry.get(threads.threadShellsAtom)).toHaveLength(3);
+    lists.length = 0;
+    registry.set(snapshotAtom(environmentId), v2ShellSnapshot);
+    expect(lists).toEqual([[root.id]]);
+    stop();
+    dispose();
+    registry.dispose();
+  });
+
+  it("never publishes a hidden family's threads while its list changes", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId], ["private"]);
+    const root = v2ThreadShell;
+    const hiddenRoot = { ...root, id: ThreadId.make("hidden-root"), tags: ["private"] };
+    const child = {
+      ...root,
+      id: ThreadId.make("hidden-child"),
+      lineage: {
+        ...root.lineage,
+        parentThreadId: hiddenRoot.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const visible: ThreadId[][] = [];
+    const quiet: ThreadId[][] = [];
+    const stops = [
+      registry.subscribe(threads.visibleThreadShellsAtom, (rows) => {
+        visible.push(rows.map((row) => row.id));
+      }),
+      registry.subscribe(threads.quietThreadShellsAtom, (rows) => {
+        quiet.push(rows.map((row) => row.id));
+      }),
+    ];
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, hiddenRoot, child],
+    });
+    expect({ visible, quiet }).toEqual({ visible: [], quiet: [] });
+    for (const stop of stops) stop();
+    registry.dispose();
+  });
+
+  it("keeps a running thread's quiet row when a family loads ahead of it", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const runId = RunId.make("run-after-family");
+    const running: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: ThreadId.make("running-after-family"),
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+    };
+    const child: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: ThreadId.make("child-ahead"),
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: v2ThreadShell.id,
+        relationshipToParent: "subagent",
+      },
+    };
+    const setThreads = (list: ReadonlyArray<OrchestrationV2ThreadShell>) =>
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: list });
+    setThreads([v2ThreadShell, running]);
+    const dispose = registry.mount(threads.quietThreadShellsAtom);
+    const held = registry.get(threads.quietThreadShellsAtom)[1];
+    const tick = { ...running, updatedAt: DateTime.add(v2Now, { seconds: 1 }) };
+    setThreads([v2ThreadShell, child, tick]);
+    const after = registry.get(threads.quietThreadShellsAtom);
+    expect(after.map((thread) => thread.id)).toEqual([v2ThreadShell.id, child.id, running.id]);
+    expect(after[2]).toBe(held);
+    // Once the run ends, the row shows its current values again.
+    const ended = { ...tick, activeRunId: null, status: "completed" as const };
+    setThreads([v2ThreadShell, child, ended]);
+    expect(registry.get(threads.quietThreadShellsAtom)[2]?.source).toBe(ended);
     dispose();
     registry.dispose();
   });
