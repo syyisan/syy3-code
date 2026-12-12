@@ -963,3 +963,26 @@ it("records from the first connected microphone in the saved order", async () =>
     .element(screen.getByRole("button", { name: "Forget System default" }))
     .not.toBeInTheDocument();
 });
+
+it("keeps right-to-left dictionary entries and text fields in their own direction", async () => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  __setClientSettingsForTests({
+    ...previous,
+    speechCustomWords: [{ term: "קוד (T3)", aliases: ["קוד טי 3", "tee three"] }],
+  });
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  await expect.element(screen.getByText("קוד (T3)", { exact: true })).toHaveAttribute("dir", "rtl");
+  await expect.element(screen.getByText("קוד טי 3", { exact: true })).toHaveAttribute("dir", "rtl");
+  await expect
+    .element(screen.getByText("tee three", { exact: true }))
+    .toHaveAttribute("dir", "ltr");
+  await expect
+    .element(screen.getByRole("textbox", { name: "Add a word or phrase to the dictionary" }))
+    .toHaveAttribute("dir", "auto");
+});
