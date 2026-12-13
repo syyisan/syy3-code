@@ -161,6 +161,11 @@ export interface IssueTrackerApi {
       },
   ) => Effect.Effect<TrackerIssuePage, IssueTrackerError>;
 
+  /** Summaries for the requested keys only. Omit issues the viewer cannot read. */
+  readonly getIssueSummaries?: (
+    input: IssueScopeTarget & { readonly keys: ReadonlyArray<string> },
+  ) => Effect.Effect<ReadonlyArray<TrackerIssueSummary>, IssueTrackerError>;
+
   /**
    * The issue with its first page of conversation, in one read where the tracker allows. A `brief`
    * read may leave out reactions, events and permissions, which only the issue page uses.

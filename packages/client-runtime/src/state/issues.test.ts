@@ -468,11 +468,11 @@ describe("sidebarState", () => {
       scope: "acme/app",
       key: `${index + 1}`,
     })) as unknown as Parameters<typeof environment.sidebarState>[1];
-    const unmount = registry.mount(environment.sidebarState(environmentId, links));
+    const unmount = registry.mount(environment.sidebarState(environmentId, links, "detail"));
     try {
-      expect(registry.get(environment.sidebarState(environmentId, links))).toBeNull();
+      expect(registry.get(environment.sidebarState(environmentId, links, "detail"))).toBeNull();
       const read = links.filter((link) =>
-        registry.getNodes().has(environment.linked(environmentId, link, "sidebar")),
+        registry.getNodes().has(environment.linked(environmentId, link, "detail", "sidebar")),
       );
       expect(read.map(({ key }) => key)).toEqual(["1", "2", "3", "4"]);
     } finally {
