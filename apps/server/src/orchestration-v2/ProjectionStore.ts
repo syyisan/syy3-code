@@ -9777,7 +9777,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 }
                 const batch = yield* materialize(candidates.slice(start, end));
                 for (const row of batch.reverse()) {
-                  const bytes = projectedRowEncodedBytes(row);
+                  // Measure the zero-based page position the wire carries, not the canonical one
+                  // that inherited rows shift. Counting backwards spends the same digits.
+                  const bytes = projectedRowEncodedBytes({ ...row, position: loaded.length });
                   projectedBytes.set(row, bytes);
                   wireBytes += bytes;
                   // Keep the first excluded row so the selector knows to emit a continuation.
