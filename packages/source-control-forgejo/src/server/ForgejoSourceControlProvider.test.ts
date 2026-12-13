@@ -1937,6 +1937,47 @@ it.effect("routes mounted Forgejo repositories without repeating the mount in AP
   ),
 );
 
+it.effect("ignores stale fj logins and uses a matching gt login only when gt is installed", () =>
+  Effect.gen(function* () {
+    const spec = yield* ForgejoSourceControlProvider.makeDiscovery;
+    assert.strictEqual(spec.type, "managed-cli");
+    if (spec.type !== "managed-cli") return;
+    const refine = spec.refineUnknownRemote({
+      cwd: "/repo",
+      context: {
+        provider: {
+          kind: SourceControlProviderKind.make("unknown"),
+          name: "forgejo.test",
+          baseUrl: "https://forgejo.test",
+        },
+        remoteName: "origin",
+        remoteUrl: "https://forgejo.test/git/maria/project.git",
+      },
+    });
+    assert.isNull(
+      yield* refine.pipe(Effect.provideService(SpawnExecutableResolution, () => undefined)),
+    );
+    const provider = yield* refine.pipe(
+      Effect.provideService(SpawnExecutableResolution, (command) =>
+        command === "gt" ? onPath(command) : undefined,
+      ),
+    );
+    assert.strictEqual(provider?.baseUrl, "https://forgejo.test/git");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        TestSourceControlHost.layer(),
+        Layer.mock(ForgejoCli.ForgejoCli)({
+          listLogins: ({ command }) => {
+            const url = command === "fj" ? "https://forgejo.test" : "https://forgejo.test/git";
+            return Effect.succeed([{ name: "maria", url, user: "maria", default: "true" }]);
+          },
+        }),
+      ),
+    ),
+  ),
+);
+
 it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
   const commands: string[] = [];
   const requests: string[] = [];
