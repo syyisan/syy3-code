@@ -1202,10 +1202,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     watchTurn,
     cancel: (runId, reason) => cancel(runId, reason),
     list: Effect.fn("WorkflowEngine.list")(function* (filter) {
-      if (filter.before !== undefined && (yield* store.run(filter.before)) === undefined) {
+      if (filter.before !== undefined && !(yield* store.runExists(filter.before))) {
         return yield* Effect.die(new Error(`runs' \`before\` names no run: ${filter.before}.`));
       }
-      return (yield* store.runsWhere(filter)).map((row) => ({
+      return (yield* store.runsWhere({ ...filter, omitResult: true })).map((row) => ({
         id: row.run_id,
         workflow: row.workflow,
         key: row.idempotency_key,

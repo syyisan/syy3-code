@@ -423,6 +423,7 @@ export class WorkflowStore extends Context.Service<
     readonly mailDelete: (signalId: string) => Effect.Effect<void>;
     readonly mailExpire: Effect.Effect<void>;
     readonly run: (runId: string) => Effect.Effect<RunRow | undefined>;
+    readonly runExists: (runId: string) => Effect.Effect<boolean>;
     /** The run a workflow was started as under `key`, of whichever version. */
     readonly runByKey: (workflow: string, key: string) => Effect.Effect<RunRow | undefined>;
     readonly runs: (
@@ -444,6 +445,8 @@ export class WorkflowStore extends Context.Service<
       readonly before?: string | undefined;
       /** At most this many. Defaults to 500. */
       readonly limit?: number | undefined;
+      /** Return null in place of the stored result. */
+      readonly omitResult?: boolean | undefined;
     }) => Effect.Effect<ReadonlyArray<RunSummaryRow>>;
     readonly triggerNext: (triggerId: string) => Effect.Effect<string | undefined>;
     readonly triggerSet: (triggerId: string, nextAt: string) => Effect.Effect<void>;
@@ -1213,6 +1216,12 @@ export const make = Effect.gen(function* () {
       );
       return rows[0];
     }),
+    runExists: Effect.fn("WorkflowStore.runExists")(function* (runId) {
+      const rows = yield* sql`SELECT 1 FROM workflow_runs WHERE run_id = ${runId}`.pipe(
+        Effect.orDie,
+      );
+      return rows.length > 0;
+    }),
     runByKey: Effect.fn("WorkflowStore.runByKey")(function* (workflow, key) {
       const rows = yield* sql<RunRow>`
         SELECT * FROM workflow_runs WHERE workflow = ${workflow} AND idempotency_key = ${key}
@@ -1261,8 +1270,9 @@ export const make = Effect.gen(function* () {
         filter.status !== undefined && filter.tag !== undefined && filter.workflow === undefined
           ? sql`INDEXED BY workflow_runs_status_tags`
           : sql``;
+      const columns = filter.omitResult ? sql`${runColumns}, NULL AS result_json` : summaryColumns;
       return yield* sql<RunSummaryRow>`
-        SELECT ${summaryColumns} FROM workflow_runs r ${index}
+        SELECT ${columns} FROM workflow_runs r ${index}
         WHERE ${where}
         ORDER BY started_at DESC, rowid DESC LIMIT ${filter.limit ?? 500}
       `.pipe(Effect.orDie);
