@@ -121,3 +121,16 @@ export function groupDifferences<T extends GroupMember>(
       (differs((t) => projectKey(t) === projectKey(first)) ? 8 : 0)
   ]!;
 }
+
+type Listed = Grouped & Pick<EnvironmentThreadShell, "archivedAt" | "settledOverride">;
+
+/**
+ * The groups a thread can join: one per id among the unarchived `threads`, by name. A group
+ * whose members have all settled is left out; reopen it to add threads again.
+ */
+export function listedThreadGroups(threads: readonly Listed[]): ThreadGroup[] {
+  return [...threadGroups(threads.filter((thread) => thread.archivedAt === null)).values()]
+    .filter((members) => members.some((thread) => thread.settledOverride !== "settled"))
+    .map((members) => members[0]!.group!)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}

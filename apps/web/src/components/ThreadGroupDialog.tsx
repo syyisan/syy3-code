@@ -2,7 +2,7 @@ import { randomUUID } from "../lib/utils";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
+import { listedThreadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import type { ThreadGroup } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { ListTreeIcon } from "lucide-react";
@@ -59,7 +59,8 @@ export function ungrouped(threads: readonly Thread[]): GroupChange[] {
 }
 
 /**
- * The groups a menu offers for `threads`, by name: each group that does not hold all of them.
+ * The groups a menu offers for `threads`, by name: each unsettled group that does not hold all
+ * of them.
  * Null when a thread's machine has Thread groups off, so the menu has no group items.
  */
 const NO_KEYS: ReadonlySet<string> = new Set();
@@ -67,12 +68,9 @@ const NO_KEYS: ReadonlySet<string> = new Set();
 export function joinableGroups(threads: readonly Thread[]): ThreadGroup[] | null {
   if (!threads.every((thread) => readEnvironmentThreadGroupsEnabled(thread.environmentId)))
     return null;
-  return [
-    ...threadGroups(filterSidebarV2VisibleThreads(readThreadShells(), null, NO_KEYS)).values(),
-  ]
-    .map((members) => members[0]!.group!)
-    .filter((group) => threads.some((thread) => thread.group?.id !== group.id))
-    .toSorted((a, b) => a.name.localeCompare(b.name));
+  return listedThreadGroups(
+    filterSidebarV2VisibleThreads(readThreadShells(), null, NO_KEYS),
+  ).filter((group) => threads.some((thread) => thread.group?.id !== group.id));
 }
 
 /**
@@ -109,12 +107,12 @@ function ThreadGroupDialog({ request }: { request: Request }) {
   const gt = useGT();
   const shells = useThreadShells();
   const all = filterSidebarV2VisibleThreads(shells, null, useDelegatedUnderParent());
-  const groups = [...threadGroups(all).values()].map((members) => members[0]!.group!);
+  const groups = listedThreadGroups(all);
   const [name, setName] = useState(request.kind === "rename" ? request.group.name : "");
   const [busy, setBusy] = useState(false);
   const setGroups = useSetThreadGroups();
   const removing = request.kind === "dissolve";
-  // Typing an existing name joins that group. Two groups with one name are hard to tell apart.
+  // Match only offered groups so typing a name cannot silently reopen a settled group.
   const namedGroup =
     request.kind === "add"
       ? groups.find((g) => g.name.toLowerCase() === name.trim().toLowerCase())
