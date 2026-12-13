@@ -734,6 +734,8 @@ function makeCodexReplayTurn(input: {
 }
 
 function codexReplayPreamble(input: {
+  readonly codexVersion?: string;
+  readonly clientUserMessageId?: string;
   readonly backgroundCompaction?: boolean;
   readonly mcpToolRefresh?: boolean;
   readonly nativeThreadId: string;
@@ -772,7 +774,7 @@ function codexReplayPreamble(input: {
       frame: {
         id: 1,
         result: {
-          userAgent: "syy3code Beta/0.156.1",
+          userAgent: `syy3code Beta/${input.codexVersion ?? "0.156.1"}`,
           codexHome: "/tmp/codex-home",
           platformFamily: "unix",
           platformOs: "macos",
@@ -846,6 +848,9 @@ function codexReplayPreamble(input: {
         method: "turn/start",
         params: {
           threadId: input.nativeThreadId,
+          ...(input.clientUserMessageId === undefined
+            ? {}
+            : { clientUserMessageId: input.clientUserMessageId }),
           input: [{ type: "text", text: input.sentPrompt ?? input.prompt }],
           cwd: "/workspace",
           model: "gpt-5.4",
@@ -3401,6 +3406,222 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
         ),
       ),
+  );
+
+  it.effect.each([
+    { codex: "drops it", version: "0.166.0", end: "interrupted", reported: ["pending"] },
+    { codex: "records it", version: "0.166.0", recorded: true, end: "interrupted", reported: [] },
+    { codex: "refuses it", version: "0.166.0", rejected: true, end: "interrupted", reported: [] },
+    { codex: "finishes its turn", version: "0.166.0", end: "completed", reported: [] },
+    { codex: "is too old for receipts", version: "0.165.0", end: "interrupted", reported: [] },
+  ] as ReadonlyArray<{
+    codex: string;
+    version: string;
+    recorded?: boolean;
+    rejected?: boolean;
+    end: "completed" | "interrupted";
+    reported: ReadonlyArray<string>;
+  }>)(
+    "reports a person's steer unread before its turn ends only when dropped: $codex",
+    (scenario) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "user-steer-thread";
+        const nativeTurnId = "user-steer-turn";
+        const messageId = MessageId.make("message-user-steer");
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "user-steer-receipt",
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt: "Work.",
+                codexVersion: scenario.version,
+                mcpToolRefresh: true,
+              }),
+              {
+                type: "expect_outbound",
+                label: "turn/steer",
+                frame: {
+                  id: 4,
+                  method: "turn/steer",
+                  params: {
+                    threadId: nativeThreadId,
+                    ...(scenario.version === "0.165.0" ? {} : { clientUserMessageId: messageId }),
+                    expectedTurnId: nativeTurnId,
+                    input: [{ type: "text", text: "Also this." }],
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: scenario.rejected
+                  ? { id: 4, error: { code: -32600, message: "no active turn to steer" } }
+                  : { id: 4, result: { turnId: nativeTurnId } },
+              },
+              ...(scenario.recorded
+                ? [
+                    {
+                      type: "emit_inbound" as const,
+                      frame: {
+                        method: "item/completed",
+                        params: {
+                          threadId: nativeThreadId,
+                          turnId: nativeTurnId,
+                          completedAtMs: 1,
+                          item: {
+                            type: "userMessage",
+                            id: "user-steer-item",
+                            clientId: messageId,
+                            content: [{ type: "text", text: "Also this.", text_elements: [] }],
+                          },
+                        },
+                      },
+                    },
+                  ]
+                : []),
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: scenario.end }),
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("user-steer-attempt"),
+          text: "Work.",
+        });
+        yield* harness.runtime.startTurn(turnInput);
+        const isRunning = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+          event.type === "provider_turn.updated" &&
+          event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId;
+        yield* harness.until(() => harness.events.some(isRunning));
+        const running = harness.events.find(isRunning);
+        if (running?.type !== "provider_turn.updated") return assert.fail("turn did not start");
+        yield* harness.runtime
+          .steerTurn({
+            ...turnInput,
+            providerTurnId: running.providerTurn.id,
+            message: { ...turnInput.message, messageId, text: "Also this." },
+          })
+          .pipe(Effect.result);
+        yield* harness.firstTerminal;
+        const outcome = harness.events.flatMap((event) =>
+          event.type === "steer.updated"
+            ? [event.status]
+            : event.type === "provider_turn.updated" && event.providerTurn.status !== "running"
+              ? ["turn ended"]
+              : [],
+        );
+        assert.deepEqual(outcome, [...scenario.reported, "turn ended"]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect("a recorded restart prompt confirms the steers it carries, once", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "restart-prompt-thread";
+      const nativeTurnId = "restart-prompt-turn";
+      const attemptId = RunAttemptId.make("restart-prompt-attempt");
+      const promptId = MessageId.make(`message-${attemptId}`);
+      const recorded = (clientId: string) => ({
+        type: "emit_inbound" as const,
+        frame: {
+          method: "item/completed",
+          params: {
+            threadId: nativeThreadId,
+            turnId: nativeTurnId,
+            completedAtMs: 1,
+            item: {
+              type: "userMessage",
+              id: `item-${clientId}`,
+              clientId,
+              content: [{ type: "text", text: "one", text_elements: [] }],
+            },
+          },
+        },
+      });
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "restart-prompt-receipt",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId,
+              prompt: "one\n\ntwo\n\nreplacement",
+              codexVersion: "0.166.0",
+              mcpToolRefresh: true,
+              clientUserMessageId: promptId,
+            }),
+            recorded("another-message"),
+            recorded(promptId),
+            recorded(promptId),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        }),
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId,
+        text: "one\n\ntwo\n\nreplacement",
+      });
+      yield* harness.runtime.startTurn({
+        ...turnInput,
+        message: {
+          ...turnInput.message,
+          carriedSteerMessageIds: [MessageId.make("one"), MessageId.make("two")],
+        },
+      });
+      yield* harness.firstTerminal;
+      assert.deepEqual(
+        harness.events.flatMap((event) =>
+          event.type === "steer.updated" ? [[event.messageId, event.status, event.runId]] : [],
+        ),
+        [
+          ["one", "completed", turnInput.runId],
+          ["two", "completed", turnInput.runId],
+        ],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
   );
 
   // regression: #38541 an MCP app note that changes mid-turn reaches the next steer, once.

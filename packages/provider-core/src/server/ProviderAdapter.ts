@@ -86,6 +86,8 @@ export const ProviderAdapterV2TurnMessage = Schema.Struct({
   delegatedCompletion: OrchestrationV2ConversationMessage.fields.delegatedCompletion,
   scheduledTaskId: OrchestrationV2ConversationMessage.fields.scheduledTaskId,
   senderThreadId: OrchestrationV2ConversationMessage.fields.senderThreadId,
+  /** Pending steers included in this prompt, in delivery order. */
+  carriedSteerMessageIds: Schema.optional(Schema.Array(MessageId)),
 });
 export type ProviderAdapterV2TurnMessage = typeof ProviderAdapterV2TurnMessage.Type;
 
@@ -828,6 +830,11 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly canResumeAfterRestart?: boolean;
   /** Reports `steer.updated` as `completed` once the agent reads a steer sent with `requeuedIfUnread`. */
   readonly reportsSteerAcceptance?: boolean;
+  /**
+   * Whether the running provider can confirm which restart prompt it recorded. It then also reports
+   * a person's steer as `pending` when an interrupt dropped it unread.
+   */
+  readonly supportsRestartSteerReceipts?: () => boolean;
   /** Overrides how long this session may sit idle before its process is released. */
   readonly idleTimeoutMs?: number;
   readonly events: Stream.Stream<ProviderAdapterV2Event, ProviderAdapterV2Error>;
