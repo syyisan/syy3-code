@@ -92,6 +92,11 @@ const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =
       : [event.threadId],
   );
 
+type EffectCancellation = Omit<
+  Parameters<EffectOutbox.EffectOutboxV2Shape["cancelUnsettled"]>[0],
+  "threadId"
+>;
+
 export interface EventSinkV2Shape {
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
   readonly consumeProviderEvents: <A extends { readonly type: string }, E, R, E2, R2>(
@@ -156,6 +161,7 @@ export interface EventSinkV2Shape {
     readonly unchangedQueuedRuns?: ReadonlyArray<OrchestrationV2Run>;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects?: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
+    readonly cancelUnsettledEffects?: EffectCancellation;
   }) => Effect.Effect<
     {
       readonly committed: boolean;
@@ -220,11 +226,7 @@ export interface EventSinkV2Shape {
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly usageLimitContinuationOfRunId?: RunId;
-    readonly cancelUnsettledEffects?: {
-      readonly threadIds?: ReadonlyArray<ThreadId>;
-      readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
-      readonly reason: string;
-    };
+    readonly cancelUnsettledEffects?: EffectCancellation;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
   }) => Effect.Effect<
@@ -550,6 +552,11 @@ const layerBase: Layer.Layer<
       return committed;
     });
 
+    const cancelUnsettledEffects = (threadId: ThreadId, cancellation?: EffectCancellation) =>
+      cancellation === undefined
+        ? Effect.succeed([])
+        : effectOutbox.cancelUnsettled({ threadId, ...cancellation });
+
     const writeIfRunCurrentEffect = Effect.fn("orchestrationV2.EventSink.writeIfRunCurrent")(
       function* (input: Parameters<EventSinkV2Shape["writeIfRunCurrent"]>[0]) {
         yield* Effect.annotateCurrentSpan({
@@ -632,12 +639,19 @@ const layerBase: Layer.Layer<
               events: normalized,
             });
             yield* applyStoredEvents(storedEvents);
+            const cancelledEffectIds = yield* cancelUnsettledEffects(
+              input.threadId,
+              input.cancelUnsettledEffects,
+            );
             yield* effectOutbox.enqueue(input.effects ?? []);
-            return { committed: true as const, storedEvents };
+            return { committed: true as const, storedEvents, cancelledEffectIds };
           }),
           (result) =>
             Effect.gen(function* () {
               if (!result.committed) return;
+              if (result.cancelledEffectIds.length > 0) {
+                yield* effectOutbox.signalCancellations(result.cancelledEffectIds);
+              }
               if (input.effects !== undefined && input.effects.length > 0) {
                 yield* effectOutbox.notifyAvailable(input.effects.length);
               }
@@ -927,13 +941,10 @@ const layerBase: Layer.Layer<
             );
           }
           yield* applyStoredEvents(storedEvents);
-          const cancelledEffectIds =
-            input.cancelUnsettledEffects === undefined
-              ? []
-              : yield* effectOutbox.cancelUnsettled({
-                  threadId: input.threadId,
-                  ...input.cancelUnsettledEffects,
-                });
+          const cancelledEffectIds = yield* cancelUnsettledEffects(
+            input.threadId,
+            input.cancelUnsettledEffects,
+          );
           yield* effectOutbox.enqueue(input.effects);
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
