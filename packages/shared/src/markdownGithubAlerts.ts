@@ -28,7 +28,7 @@ function alertSource(file: unknown): string | undefined {
 }
 
 function readGithubAlert(node: MarkdownAstNode, source: string | undefined): void {
-  if (node.type !== "blockquote") return;
+  if (node.type !== "blockquote" || node.data?.hProperties?.dataAlert) return;
   const paragraph = node.children?.[0];
   const text = paragraph?.children?.[0];
   if (paragraph?.type !== "paragraph" || text?.type !== "text" || typeof text.value !== "string") {
