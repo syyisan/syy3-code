@@ -28,6 +28,7 @@ import * as Stream from "effect/Stream";
 import {
   resolvePullRequestAuthorFilter,
   PositiveInt,
+  PullRequestMergeMethod,
   TrimmedNonEmptyString,
   type PullRequestAction,
   type PullRequestStackHead,
@@ -39,7 +40,7 @@ import {
   type PullRequestInvolvement,
   type PullRequestListFilters,
   type PullRequestListState,
-  type PullRequestMergeMethod,
+  type PullRequestMergeCapabilities,
   type PullRequestOmittedFileStat,
   type PullRequestReactionContent,
   type PullRequestReviewCommentDraft,
@@ -66,15 +67,20 @@ import {
 } from "./pullRequestMutations.graphql.ts";
 import {
   PullRequestActionState,
+  PullRequestActionStateEnterprise,
   PullRequestCheckContexts,
   PullRequestCore,
+  PullRequestCoreEnterprise,
   PullRequestOverview,
   PullRequestReadsGraphQLGroup,
+  type PullRequestMergeRules,
+  type RepositoryMergeMethods,
 } from "./pullRequestReads.graphql.ts";
 import { PullRequestReviewsGraphQLGroup } from "./pullRequestReviews.graphql.ts";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import {
+  applyPullRequestMergeRules,
   buildReviewSubmission,
   buildReviewerRequest,
   decodeCommitFilesJson,
@@ -101,6 +107,7 @@ import {
   referenceSearchQuery,
   searchPhrase,
   toRepositoryLabels,
+  toRepositoryMergeCapabilities,
   toPullRequestActivityPage,
   toPullRequestActionSummary,
   toPullRequestCommitStats,
@@ -139,7 +146,6 @@ import {
   type GitHubPullRequestSearchItem,
   type GitHubPullRequestStack,
   type GitHubReviewThreadComments,
-  type GitHubRepositoryAccess,
   type GitHubWorkflowRunApproval,
   type GitHubUnfinishedWorkflowRun,
   type GitHubReviewThreadEntry,
@@ -334,8 +340,23 @@ export class GitHubBranchDeletionRefusedError extends Schema.TaggedError<GitHubB
   }
 }
 
+class GitHubMergeMethodUnavailableError extends Schema.TaggedError<GitHubMergeMethodUnavailableError>()(
+  "GitHubMergeMethodUnavailableError",
+  {
+    branch: Schema.String,
+    requested: Schema.optional(PullRequestMergeMethod),
+    allowed: Schema.Array(PullRequestMergeMethod),
+  },
+) {
+  override get message(): string {
+    if (this.allowed.length === 0) return `No merge method is allowed for ${this.branch}.`;
+    return `The ${this.requested} merge method is unavailable for ${this.branch}. Allowed methods: ${this.allowed.join(", ")}.`;
+  }
+}
+
 export type GitHubPullRequestApiError =
   | GitHubBranchDeletionRefusedError
+  | GitHubMergeMethodUnavailableError
   | GitHubStackActionError
   | GitHubRequestPolicy.GitHubApiError
   | GitHubPullRequestReadError
@@ -421,6 +442,9 @@ const tolerating =
 const toleratingMissingPullRef = tolerating(isMissingPullRef);
 const toleratingCheckSuitesErrors = tolerating(isCheckSuitesError);
 const decodePullRequestCore = Schema.decodeUnknownEffect(PullRequestCore.result);
+const decodePullRequestCoreEnterprise = Schema.decodeUnknownEffect(
+  PullRequestCoreEnterprise.result,
+);
 const decodePullRequestOverview = Schema.decodeUnknownEffect(PullRequestOverview.result);
 const decodePullRequestCheckContexts = Schema.decodeUnknownEffect(PullRequestCheckContexts.result);
 /** Drops the suites whole: an error can blank one field and leave the rest looking finished. */
@@ -440,6 +464,9 @@ const decodeWithoutCheckSuites = (data: unknown) =>
     }),
   );
 const decodePullRequestActionState = Schema.decodeUnknownEffect(PullRequestActionState.result);
+const decodePullRequestActionStateEnterprise = Schema.decodeUnknownEffect(
+  PullRequestActionStateEnterprise.result,
+);
 
 /** A large pull request can produce a multi-megabyte patch; past this it is truncated. */
 const DIFF_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -814,7 +841,7 @@ export class GitHubPullRequestApi extends Context.Service<
       /** Also answers whether this review thread is on the pull request. */
       readonly threadId?: string | undefined;
     }) => Effect.Effect<
-      GitHubViewerAccess & GitHubRepositoryAccess & { readonly threadVerified?: boolean },
+      GitHubViewerAccess & { readonly threadVerified?: boolean },
       GitHubPullRequestApiError
     >;
 
@@ -1173,10 +1200,26 @@ const decodeMergeBase = Schema.decodeUnknownOption(
   ),
 );
 
-// GitHub has no fast-forward-only merge; the service refuses methods a host does not advertise.
-const GRAPHQL_MERGE_METHODS: Partial<
-  Record<PullRequestMergeMethod, "MERGE" | "SQUASH" | "REBASE">
-> = { merge: "MERGE", squash: "SQUASH", rebase: "REBASE" };
+const GRAPHQL_MERGE_METHODS = { merge: "MERGE", squash: "SQUASH", rebase: "REBASE" } as const;
+const GITHUB_MERGE_METHODS = ["merge", "squash", "rebase"] as const;
+
+function resolveGitHubMergeMethod(
+  branch: string,
+  capabilities: PullRequestMergeCapabilities,
+  requested: PullRequestMergeMethod | undefined,
+) {
+  const allowed = GITHUB_MERGE_METHODS.filter((method) => capabilities[method]);
+  const method =
+    requested === undefined ? allowed[0] : allowed.find((method) => method === requested);
+  return method === undefined
+    ? Effect.fail(new GitHubMergeMethodUnavailableError({ branch, requested, allowed }))
+    : Effect.succeed(method);
+}
+
+interface MergeRuleRef {
+  readonly rules?: PullRequestMergeRules | null | undefined;
+  readonly refUpdateRule?: { readonly requiresLinearHistory: boolean } | null | undefined;
+}
 
 const PullRequestGraphQLGroup = GraphQLGroup.merge(
   PullRequestBatchesGraphQLGroup,
@@ -1810,6 +1853,70 @@ export const make = Effect.gen(function* () {
     lookup: (_ids: string) => Effect.succeed(toPullRequestCommitStats({ nodes: [] })),
   });
 
+  const readBranchMergeCapabilities = Effect.fn("GitHubPullRequestApi.readBranchMergeCapabilities")(
+    function* (
+      target: Parameters<typeof graphql>[0] & { readonly repository: string },
+      branch: string,
+      prefetched?: {
+        readonly repository: RepositoryMergeMethods;
+        readonly ref: MergeRuleRef | null;
+      },
+    ) {
+      const { owner, name } = parseRepositorySelector(target.repository);
+      const readPage = (after: string | null) =>
+        client.PullRequestBaseMergeRules({ owner, name, ref: `refs/heads/${branch}`, after }).pipe(
+          graphql(target),
+          Effect.map((result) => result.repository),
+          Effect.flatMap(found(target)),
+          Effect.map((repository) => ({ repository, ref: repository.ref })),
+        );
+      const first = prefetched ?? (yield* readPage(null));
+      let capabilities = toRepositoryMergeCapabilities(first.repository);
+      if (first.ref?.refUpdateRule?.requiresLinearHistory) {
+        capabilities = { ...capabilities, merge: false };
+      }
+      let rules: PullRequestMergeRules | null | undefined = first.ref?.rules;
+      const seen = new Set<string>();
+      while (rules != null) {
+        capabilities = applyPullRequestMergeRules(capabilities, rules);
+        if (!rules.pageInfo.hasNextPage) break;
+        const after: string | null = rules.pageInfo.endCursor;
+        if (after === null || seen.has(after)) {
+          return yield* readError(target.cwd, target.operation, new Error("Invalid rules cursor."));
+        }
+        seen.add(after);
+        const next = yield* readPage(after);
+        rules = yield* found(target)(next.ref?.rules ?? null);
+      }
+      return capabilities;
+    },
+  );
+
+  const readPullRequestMergeCapabilities = (
+    target: Parameters<typeof readBranchMergeCapabilities>[0],
+    repository: RepositoryMergeMethods & {
+      readonly defaultBranchRef?: (MergeRuleRef & { readonly name: string }) | null;
+    },
+    pr: {
+      readonly baseRefName: string;
+      readonly baseRef: MergeRuleRef | null;
+      readonly stack?: { readonly baseRefName: string } | null | undefined;
+    },
+  ) => {
+    const branch = pr.stack?.baseRefName ?? pr.baseRefName;
+    const ref =
+      branch === pr.baseRefName
+        ? pr.baseRef
+        : repository.defaultBranchRef?.name === branch
+          ? repository.defaultBranchRef
+          : undefined;
+    return readBranchMergeCapabilities(
+      target,
+      branch,
+      ref === undefined ? undefined : { repository, ref },
+    );
+  };
+
   const getPullRequestDetail: GitHubPullRequestApi["Service"]["getPullRequestDetail"] = Effect.fn(
     "GitHubPullRequestApi.getPullRequestDetail",
   )(function* (input) {
@@ -1818,17 +1925,24 @@ export const make = Effect.gen(function* () {
     const allowReserve = yield* SourceControlRateLimit.Interactive;
     const subject = { owner, name, number: input.number };
     const headRef = `refs/pull/${input.number}/head`;
-    const readCore = (requestedReviewers: number) =>
-      client
-        .PullRequestCore({
-          ...subject,
-          headRef,
-          required: asksRequired(input.host),
-          deployments: isCloud(input.host),
-          requestedReviewers,
-          mergeQueue: isCloud(input.host),
-        })
-        .pipe(toleratingMissingPullRef(decodePullRequestCore));
+    const githubDotCom = asksRequired(input.host);
+    const readCore = (requestedReviewers: number) => {
+      const variables = {
+        ...subject,
+        headRef,
+        required: githubDotCom,
+        deployments: isCloud(input.host),
+        requestedReviewers,
+        mergeQueue: isCloud(input.host),
+      };
+      return githubDotCom
+        ? client
+            .PullRequestCore({ ...variables, branchRules: true })
+            .pipe(toleratingMissingPullRef(decodePullRequestCore))
+        : client
+            .PullRequestCoreEnterprise(variables)
+            .pipe(toleratingMissingPullRef(decodePullRequestCoreEnterprise));
+    };
     // The same answer from three documents read side by side. Null when they saw different heads.
     const readCoreParts = Effect.fn("GitHubPullRequestApi.readCoreParts")(function* () {
       const [overview, mergeState, checks] = yield* Effect.all(
@@ -1856,8 +1970,8 @@ export const make = Effect.gen(function* () {
       };
       return { result, workflowRuns: toHeadWorkflowRuns(checks) };
     });
-    const { result, workflowRuns } = yield* Effect.gen(function* () {
-      const parts = asksRequired(input.host) ? yield* readCoreParts() : null;
+    const read = yield* Effect.gen(function* () {
+      const parts = githubDotCom ? yield* readCoreParts() : null;
       return (
         parts ?? {
           result: yield* readRequestedReviewers(input, 100, readCore),
@@ -1865,10 +1979,21 @@ export const make = Effect.gen(function* () {
         }
       );
     }).pipe(graphql({ ...input, operation, allowReserve }));
-    const core = {
-      ...(yield* found({ ...input, operation })(toPullRequestCore(result))),
-      workflowRuns,
+    const result: PullRequestCore.Result = read.result;
+    const target = { ...input, operation, allowReserve };
+    let core: GitHubPullRequestCore = {
+      ...(yield* found(target)(toPullRequestCore(result))),
+      workflowRuns: read.workflowRuns,
     };
+    const repository = result.repository;
+    if (githubDotCom && repository?.pullRequest != null) {
+      const mergeCapabilities = yield* readPullRequestMergeCapabilities(
+        target,
+        repository,
+        repository.pullRequest,
+      );
+      core = { ...core, viewerAccess: { ...core.viewerAccess, mergeCapabilities } };
+    }
     if (!core.checksTruncated) return core;
     const all = yield* readAllCheckContexts(
       input,
@@ -3197,7 +3322,17 @@ export const make = Effect.gen(function* () {
             ),
           );
         const stackAction = (action: typeof input.action) =>
-          runGitHubStackAction({ ...input, action, stackNumber }).pipe(
+          runGitHubStackAction({
+            ...input,
+            action,
+            stackNumber,
+            resolveMergeMethod: (branch) =>
+              readBranchMergeCapabilities({ ...target, allowReserve: true }, branch).pipe(
+                Effect.flatMap((capabilities) =>
+                  resolveGitHubMergeMethod(branch, capabilities, input.mergeMethod),
+                ),
+              ),
+          }).pipe(
             Effect.provideService(GitHubRest.GitHubRest, api),
             Effect.provideService(GitHubAppAccess.GitHubAppAccess, appAccess),
             Effect.provideService(GitHubRequestPolicy.GitHubRequestPolicy, policy),
@@ -3205,32 +3340,37 @@ export const make = Effect.gen(function* () {
             Effect.provideService(SourceControlHost.SourceControlHost, sourceControlHost),
             Effect.provideService(FileSystem.FileSystem, fileSystem),
           );
-        if (input.action !== "enable-auto-merge") return stackAction(input.action);
+        if (input.action !== "enable-auto-merge")
+          return stackAction(input.action).pipe(Effect.asVoid);
         const expectedHeadOid = input.expectedStackHeads?.find(
           (layer) => layer.number === input.number,
         )?.headSha;
         return stackAction("enable-auto-merge").pipe(
-          Effect.andThen(pullRequestNodeId(target)),
-          Effect.flatMap((pullRequestId) =>
-            actionSummary(
-              client
-                .EnablePullRequestAutoMerge({
-                  input: {
-                    pullRequestId,
-                    mergeMethod: GRAPHQL_MERGE_METHODS[input.mergeMethod ?? "merge"] ?? "MERGE",
-                    ...(expectedHeadOid === undefined ? {} : { expectedHeadOid }),
-                    includeStack: true,
-                  },
-                })
-                .pipe(Effect.map((result) => result.enablePullRequestAutoMerge?.pullRequest)),
-            ).pipe(graphql(target)),
-          ),
+          Effect.flatMap((method) => {
+            if (method === undefined) return Effect.void;
+            return pullRequestNodeId(target).pipe(
+              Effect.flatMap((pullRequestId) =>
+                actionSummary(
+                  client
+                    .EnablePullRequestAutoMerge({
+                      input: {
+                        pullRequestId,
+                        mergeMethod: GRAPHQL_MERGE_METHODS[method],
+                        ...(expectedHeadOid === undefined ? {} : { expectedHeadOid }),
+                        includeStack: true,
+                      },
+                    })
+                    .pipe(Effect.map((result) => result.enablePullRequestAutoMerge?.pullRequest)),
+                ).pipe(graphql(target)),
+              ),
+            );
+          }),
           // Like `gh pr merge --auto`: a stack that can merge now merges, re-pinned to its heads.
           Effect.catchIf(
             (error) =>
               error._tag === "GitHubApiResponseError" &&
               (error.githubErrors ?? []).some((message) => message.includes("already mergeable")),
-            () => stackAction("merge"),
+            () => stackAction("merge").pipe(Effect.asVoid),
           ),
         );
       }
@@ -3338,19 +3478,29 @@ export const make = Effect.gen(function* () {
         const { owner, name } = parseRepositorySelector(input.repository);
         // Fresh head and merge-queue state determine the mutation's revision and route.
         const target = { ...input, operation: "runPullRequestAction" };
-        const state = yield* client
-          .PullRequestActionState({
-            owner,
-            name,
-            number: input.number,
-            headRef: `refs/pull/${input.number}/head`,
-          })
-          .pipe(
-            toleratingMissingPullRef(decodePullRequestActionState),
-            graphql({ ...target, allowReserve: true }),
-            Effect.map((result) => result.repository?.pullRequest ?? null),
-            Effect.flatMap(found(target)),
-          );
+        const variables = {
+          owner,
+          name,
+          number: input.number,
+          headRef: `refs/pull/${input.number}/head`,
+        };
+        const read =
+          input.host.toLowerCase() === "github.com"
+            ? client
+                .PullRequestActionState({
+                  ...variables,
+                  branchRules: action === "merge" || action === "enable-auto-merge",
+                })
+                .pipe(toleratingMissingPullRef(decodePullRequestActionState))
+            : client
+                .PullRequestActionStateEnterprise(variables)
+                .pipe(toleratingMissingPullRef(decodePullRequestActionStateEnterprise));
+        const repository = yield* read.pipe(
+          graphql({ ...target, allowReserve: true }),
+          Effect.map((result: PullRequestActionState.Result) => result.repository),
+          Effect.flatMap(found(target)),
+        );
+        const state = yield* found(target)(repository.pullRequest);
         if (action === "update-branch") {
           if (state.baseRef?.compare?.behindBy === 0) return;
           return yield* client
@@ -3365,15 +3515,29 @@ export const make = Effect.gen(function* () {
               graphql(target),
             );
         }
+        const capabilities = yield* readPullRequestMergeCapabilities(
+          { ...target, allowReserve: true },
+          repository,
+          state,
+        );
+        const method = yield* resolveGitHubMergeMethod(
+          state.stack?.baseRefName ?? state.baseRefName,
+          capabilities,
+          state.isMergeQueueEnabled ? undefined : input.mergeMethod,
+        );
         let body: string | undefined;
         let expectedHead: string | undefined;
-        if (input.removeAgentCreditsOnMerge === true && input.mergeMethod !== "rebase") {
+        if (
+          !state.isMergeQueueEnabled &&
+          input.removeAgentCreditsOnMerge === true &&
+          method !== "rebase"
+        ) {
           const message = yield* client
             .PullRequestMergeMessage({
               owner,
               name,
               number: input.number,
-              method: input.mergeMethod === "squash" ? "SQUASH" : "MERGE",
+              method: GRAPHQL_MERGE_METHODS[method],
             })
             .pipe(
               graphql({ ...target, allowReserve: true }),
@@ -3397,7 +3561,7 @@ export const make = Effect.gen(function* () {
             !IMMEDIATELY_MERGEABLE.has(state.mergeStateStatus?.toUpperCase() ?? ""));
         const merge = {
           pullRequestId: state.id,
-          mergeMethod: GRAPHQL_MERGE_METHODS[input.mergeMethod ?? "merge"] ?? "MERGE",
+          mergeMethod: GRAPHQL_MERGE_METHODS[method],
           ...((input.expectedHeadSha ?? expectedHead) === undefined
             ? {}
             : { expectedHeadOid: input.expectedHeadSha ?? expectedHead }),

@@ -84,6 +84,18 @@ fragment CheckContext on StatusCheckRollupContext {
   }
 }
 
+fragment RepositoryMergeMethods on Repository {
+  mergeCommitAllowed
+  squashMergeAllowed
+  rebaseMergeAllowed
+}
+
+fragment PullRequestLinearHistory on Ref {
+  refUpdateRule {
+    requiresLinearHistory
+  }
+}
+
 fragment PullRequestOverviewFields on PullRequest {
   number
   title
@@ -193,21 +205,27 @@ query PullRequestCore(
   $deployments: Boolean!
   $requestedReviewers: Int!
   $mergeQueue: Boolean!
+  $branchRules: Boolean!
 ) {
   repository(owner: $owner, name: $name) {
-    mergeCommitAllowed
-    squashMergeAllowed
-    rebaseMergeAllowed
+    ...RepositoryMergeMethods
     autoMergeAllowed
     viewerPermission
     pullRequest(number: $number) {
       ...PullRequestOverviewFields
       mergeStateStatus
       viewerCanUpdateBranch
+      stack @include(if: $branchRules) {
+        baseRefName
+      }
       baseRef {
         compare(headRef: $headRef) {
           behindBy
         }
+        rules(first: 100) @include(if: $branchRules) {
+          ...PullRequestMergeRules
+        }
+        ...PullRequestLinearHistory @include(if: $branchRules)
       }
       commits(last: 1) {
         nodes {
@@ -241,17 +259,30 @@ query PullRequestOverview(
   $mergeQueue: Boolean!
 ) {
   repository(owner: $owner, name: $name) {
-    mergeCommitAllowed
-    squashMergeAllowed
-    rebaseMergeAllowed
+    ...RepositoryMergeMethods
     autoMergeAllowed
     viewerPermission
+    # A stacked pull request lands on the stack's base, which is nearly always this branch.
+    defaultBranchRef {
+      name
+      rules(first: 100) {
+        ...PullRequestMergeRules
+      }
+      ...PullRequestLinearHistory
+    }
     pullRequest(number: $number) {
       ...PullRequestOverviewFields
+      stack {
+        baseRefName
+      }
       baseRef {
         compare(headRef: $headRef) {
           behindBy
         }
+        rules(first: 100) {
+          ...PullRequestMergeRules
+        }
+        ...PullRequestLinearHistory
       }
     }
   }
@@ -263,6 +294,78 @@ query PullRequestMergeState($owner: String!, $name: String!, $number: Int!) {
       headRefOid
       mergeStateStatus
       viewerCanUpdateBranch
+    }
+  }
+}
+
+# GraphQL validates even skipped fields. GHES does not expose all of the cloud branch fields.
+query PullRequestCoreEnterprise(
+  $owner: String!
+  $name: String!
+  $number: Int!
+  $headRef: String!
+  $required: Boolean!
+  $deployments: Boolean!
+  $requestedReviewers: Int!
+  $mergeQueue: Boolean!
+) {
+  repository(owner: $owner, name: $name) {
+    ...RepositoryMergeMethods
+    autoMergeAllowed
+    viewerPermission
+    pullRequest(number: $number) {
+      ...PullRequestOverviewFields
+      mergeStateStatus
+      viewerCanUpdateBranch
+      baseRef {
+        compare(headRef: $headRef) {
+          behindBy
+        }
+      }
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first: 100) {
+                nodes {
+                  ...CheckContext
+                }
+                pageInfo {
+                  hasNextPage
+                  endCursor
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fragment PullRequestMergeRules on RepositoryRuleConnection {
+  nodes {
+    type
+    parameters {
+      ... on PullRequestParameters {
+        allowedMergeMethods
+      }
+    }
+  }
+  pageInfo {
+    hasNextPage
+    endCursor
+  }
+}
+
+query PullRequestBaseMergeRules($owner: String!, $name: String!, $ref: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    ...RepositoryMergeMethods
+    ref(qualifiedName: $ref) {
+      ...PullRequestLinearHistory
+      rules(first: 100, after: $after) {
+        ...PullRequestMergeRules
+      }
     }
   }
 }
@@ -536,9 +639,6 @@ query SubjectPermissions($owner: String!, $name: String!, $number: Int!, $subjec
 }
 
 fragment ViewerPermissionsFields on Repository {
-  mergeCommitAllowed
-  squashMergeAllowed
-  rebaseMergeAllowed
   autoMergeAllowed
   viewerPermission
   pullRequest(number: $number) {
@@ -748,14 +848,52 @@ query PullRequestMergeMessage(
   }
 }
 
+fragment PullRequestActionFields on PullRequest {
+  id
+  headRefOid
+  baseRefName
+  isMergeQueueEnabled
+  mergeStateStatus
+}
+
 # What `gh pr merge` and `gh pr update-branch` read before they act.
-query PullRequestActionState($owner: String!, $name: String!, $number: Int!, $headRef: String!) {
+query PullRequestActionState(
+  $owner: String!
+  $name: String!
+  $number: Int!
+  $headRef: String!
+  $branchRules: Boolean!
+) {
   repository(owner: $owner, name: $name) {
+    ...RepositoryMergeMethods
     pullRequest(number: $number) {
-      id
-      headRefOid
-      isMergeQueueEnabled
-      mergeStateStatus
+      ...PullRequestActionFields
+      stack @include(if: $branchRules) {
+        baseRefName
+      }
+      baseRef {
+        compare(headRef: $headRef) @skip(if: $branchRules) {
+          behindBy
+        }
+        rules(first: 100) @include(if: $branchRules) {
+          ...PullRequestMergeRules
+        }
+        ...PullRequestLinearHistory @include(if: $branchRules)
+      }
+    }
+  }
+}
+
+query PullRequestActionStateEnterprise(
+  $owner: String!
+  $name: String!
+  $number: Int!
+  $headRef: String!
+) {
+  repository(owner: $owner, name: $name) {
+    ...RepositoryMergeMethods
+    pullRequest(number: $number) {
+      ...PullRequestActionFields
       baseRef {
         compare(headRef: $headRef) {
           behindBy

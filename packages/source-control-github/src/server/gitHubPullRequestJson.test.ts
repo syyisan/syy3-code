@@ -1274,7 +1274,6 @@ describe("viewer permission decoding", () => {
         ),
       ),
     ).toEqual({
-      mergeCapabilities: { merge: true, squash: false, rebase: true },
       headSha: "abc123",
       autoMergeAllowed: true,
       canWrite: false,
@@ -1291,7 +1290,6 @@ describe("viewer permission decoding", () => {
         decodeViewerPermissionsJson(viewerJson({ viewerPermission: "READ", pullRequest: null })),
       ),
     ).toEqual({
-      mergeCapabilities: { merge: true, squash: false, rebase: true },
       autoMergeAllowed: true,
       canWrite: false,
       canTriage: false,
