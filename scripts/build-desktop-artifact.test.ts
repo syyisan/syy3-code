@@ -29,7 +29,9 @@ import {
   BuildCommandFailedError,
   parseWslRuntimeArchiveMembers,
   readWorkspaceConfig,
+  assertStagedPathWithinStageDir,
   createBuildConfig,
+  StagePackageMutationOutsideStageError,
   DESKTOP_FILE_EXCLUSIONS,
   InvalidMacPasskeyRpDomainError,
   InvalidMacPasskeyPublishableKeyError,
@@ -1660,6 +1662,30 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         const error = yield* validateMacPackagedPayload({ stageDistDir }).pipe(Effect.flip);
 
         assert.instanceOf(error, BundleNotSelfContainedError);
+      }),
+    ),
+  );
+
+  it.effect("refuses to change staged packages that resolve outside the stage", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stage-gvs-guard-" });
+        const stageDir = path.join(root, "stage");
+        const local = path.join(stageDir, "node_modules/example");
+        const external = path.join(root, "global-virtual-store/example");
+        yield* fs.makeDirectory(local, { recursive: true });
+        yield* fs.makeDirectory(external, { recursive: true });
+
+        assert.equal(
+          yield* assertStagedPathWithinStageDir(stageDir, local, "prune"),
+          yield* fs.realPath(local),
+        );
+        const error = yield* Effect.flip(
+          assertStagedPathWithinStageDir(stageDir, external, "prune"),
+        );
+        assert.instanceOf(error, StagePackageMutationOutsideStageError);
       }),
     ),
   );
