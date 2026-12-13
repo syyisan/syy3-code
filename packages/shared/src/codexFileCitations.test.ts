@@ -97,6 +97,13 @@ describe("resolveCodexFileCitationLink", () => {
     },
   );
 
+  it.each(["C:\\Users\\test\\report.md", "sandbox:C:/Users/test/report.md"])(
+    "preserves Windows drive paths: %s",
+    (path) => {
+      expect(resolveCodexFileCitationLink({ path })?.href).toBe(path);
+    },
+  );
+
   it("preserves URL syntax characters in file paths", () => {
     expect(
       resolveCodexFileCitationLink({
