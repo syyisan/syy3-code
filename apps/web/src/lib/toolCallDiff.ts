@@ -82,11 +82,13 @@ function relativeHeaderPaths(patch: string | undefined, workspaceRoot: string | 
         inHeader = true;
         // Split the names as Pierre's parser does, so a name containing a space stays whole.
         const names =
-          /^diff --git ("a\/(?:[^"\\]|\\.)*"|a\/.+?) ("b\/(?:[^"\\]|\\.)*"|b\/.+?)$/.exec(line);
-        return names ? `diff --git ${relative(names[1]!)} ${relative(names[2]!)}` : line;
+          /^diff --git ("a\/(?:[^"\\]|\\.)*"|a\/.+?) ("b\/(?:[^"\\]|\\.)*"|b\/.+?)(\r?)$/.exec(
+            line,
+          );
+        return names ? `diff --git ${relative(names[1]!)} ${relative(names[2]!)}${names[3]}` : line;
       }
       if (line.startsWith("@@")) inHeader = false;
-      const name = inHeader ? /^(---|\+\+\+)(\s+)(.*)$/.exec(line) : null;
+      const name = inHeader ? /^(---|\+\+\+)(\s+)(.*)$/s.exec(line) : null;
       return name ? `${name[1]}${name[2]}${relative(name[3]!)}` : line;
     })
     .join("\n");
