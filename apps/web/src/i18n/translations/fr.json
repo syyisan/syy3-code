@@ -6814,8 +6814,20 @@
   "a5575aaa5aa20757": "URL de la pull request ou #42",
   "2f8c6c481472d521": "Association...",
   "2ca5970220a74140": "Associer",
+  "a50ef1a38b4f92e8": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " veut fusionner dans ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "2fa87a620c5db1e0": "Associer une pull request",
-  "49c4ec00e1d9271b": "Rattachez une pull request à ce fil par son URL, ou par son numéro pour le dépôt de ce fil.",
   "56ac2bb7a15e029f": "Impossible d’enregistrer l’accès des mainteneurs",
   "fd5a4c44472e53c7": "Impossible de copier le lien de la {term, select, mr {MR} cr {demande de modification} other {PR}}",
   "3de814733baff799": "Impossible de copier le numéro de la {term, select, mr {MR} cr {demande de modification} other {PR}}",

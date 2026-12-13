@@ -6817,8 +6817,20 @@
   "a5575aaa5aa20757": "Pull request URL or #42",
   "2f8c6c481472d521": "Linking...",
   "2ca5970220a74140": "Link",
+  "a50ef1a38b4f92e8": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " wants to merge into ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "2fa87a620c5db1e0": "Link pull request",
-  "49c4ec00e1d9271b": "Attach a pull request to this thread by its URL, or by its number for this thread's repository.",
   "56ac2bb7a15e029f": "Could not save maintainer access",
   "fd5a4c44472e53c7": "Failed to copy {term, select, mr {MR} cr {change request} other {PR}} link",
   "3de814733baff799": "Failed to copy {term, select, mr {MR} cr {change request} other {PR}} number",

@@ -6820,8 +6820,20 @@
   "a5575aaa5aa20757": "PR URL 或 #42",
   "2f8c6c481472d521": "正在关联…",
   "2ca5970220a74140": "关联",
+  "a50ef1a38b4f92e8": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 想要合并到 ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "2fa87a620c5db1e0": "关联 PR",
-  "49c4ec00e1d9271b": "通过 URL 或此会话仓库中的编号，将 pull request 关联到此会话。",
   "56ac2bb7a15e029f": "无法保存维护者权限",
   "fd5a4c44472e53c7": "复制 {term, select, mr {MR} cr {change request} other {PR}} 链接失败",
   "3de814733baff799": "复制 {term, select, mr {MR} cr {change request} other {PR}} 编号失败",

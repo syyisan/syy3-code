@@ -6813,8 +6813,20 @@
   "a5575aaa5aa20757": "URL de la pull request o #42",
   "2f8c6c481472d521": "Vinculando...",
   "2ca5970220a74140": "Vincular",
+  "a50ef1a38b4f92e8": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " quiere fusionar en ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "2fa87a620c5db1e0": "Vincular pull request",
-  "49c4ec00e1d9271b": "Adjunta una pull request a este hilo por su URL, o por su número para el repositorio de este hilo.",
   "56ac2bb7a15e029f": "No se pudo guardar el acceso de los mantenedores",
   "fd5a4c44472e53c7": "No se pudo copiar el enlace de la {term, select, mr {MR} cr {solicitud de cambios} other {PR}}",
   "3de814733baff799": "No se pudo copiar el número de la {term, select, mr {MR} cr {solicitud de cambios} other {PR}}",

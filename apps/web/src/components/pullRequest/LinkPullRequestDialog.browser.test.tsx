@@ -1,19 +1,47 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
+const changeLink = vi.hoisted(() => vi.fn());
 vi.mock(import("~/hooks/usePullRequestLinking"), async (original) => ({
   ...(await original()),
   usePullRequestLinking: (() => ({
     mode: "multiple",
     canLink: () => true,
-    changeLink: vi.fn(),
+    changeLink,
   })) as never,
 }));
 vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: () => [],
   useThreadShell: () => null,
+}));
+
+vi.mock(import("~/lib/openPullRequestLink"), async (original) => ({
+  ...(await original()),
+  usePullRequestPreviewTarget: ((environmentId: string, url: string) => ({
+    environmentId,
+    input: { url },
+  })) as never,
+}));
+vi.mock(import("~/state/pullRequests"), async (original) => ({
+  ...(await original()),
+  linkedPullRequestDetailAtom: ((target: unknown) => target) as never,
+}));
+vi.mock(import("~/state/query"), async (original) => ({
+  ...(await original()),
+  useEnvironmentQuery: ((target: unknown) => ({
+    data:
+      target === null
+        ? null
+        : {
+            title: "Fix the login",
+            state: "open",
+            isDraft: true,
+            author: null,
+            baseBranch: "main",
+          },
+  })) as never,
 }));
 
 import { RegistryContext } from "@effect/atom-react";
@@ -36,4 +64,33 @@ it("focuses the reference input when the dialog opens", async () => {
   );
 
   await expect.element(page.getByPlaceholder("Pull request URL or #42")).toHaveFocus();
+});
+
+it("shows the pull request a reference names, and Enter that confirms an IME does not link it", async () => {
+  await using _screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <LinkPullRequestDialogHost />
+    </RegistryContext.Provider>,
+  );
+  await act(() =>
+    openLinkPullRequestDialog({
+      environmentId: EnvironmentId.make("environment"),
+      threadId: ThreadId.make("other-thread"),
+    }),
+  );
+  const input = page.getByPlaceholder("Pull request URL or #42");
+  await userEvent.fill(input, "https://github.com/acme/web/pull/7");
+
+  await expect.element(page.getByText("Fix the login", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("ghost wants to merge into main")).toBeVisible();
+  await expect.element(page.getByText("Draft", { exact: true })).toBeVisible();
+
+  await act(() => {
+    input
+      .element()
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }),
+      );
+  });
+  expect(changeLink).not.toHaveBeenCalled();
 });
