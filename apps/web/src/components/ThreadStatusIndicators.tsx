@@ -9,6 +9,7 @@ import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePull
 import { useStableCallback } from "~/hooks/useStableCallback";
 
 import { pullRequestDetailToVcsStatus } from "@t3tools/client-runtime/state/pull-requests";
+import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   type EnvironmentId,
@@ -240,6 +241,8 @@ export interface ThreadPullRequestBadgePresentation {
   readonly toneClassName: string;
   readonly label: string;
   readonly text: string | number;
+  /** Links folded into the badge beyond the one it names: stack layers or unrelated links. */
+  readonly more: number;
 }
 
 type PullRequestBadgeState = ThreadPullRequestBadge["state"];
@@ -405,6 +408,7 @@ function resolveThreadPullRequestBadgePresentation(
         resolve,
       ),
       text: badge.layers,
+      more: badge.layers - 1,
     };
   }
   if (number === undefined || url === undefined) return null;
@@ -424,6 +428,7 @@ function resolveThreadPullRequestBadgePresentation(
       toneClassName: aggregate.toneClassName,
       label: moreLinkedBadgeLabel(badge.state, tooltip, badge.others, resolve),
       text: `+${badge.others + 1}`,
+      more: badge.others,
     };
   }
   return {
@@ -431,6 +436,7 @@ function resolveThreadPullRequestBadgePresentation(
     toneClassName: status?.colorClass ?? "text-muted-foreground",
     label: tooltip,
     text: number,
+    more: 0,
   };
 }
 
@@ -1221,16 +1227,27 @@ export function ThreadSearchPullRequestNumber({
       (reference) =>
         reference != null && pullRequestMatchesSearchQuery({ linkedPullRequest: reference }, query),
     );
+  const currentNumber = pr?.number ?? stored?.number;
   const presentation = resolveThreadPullRequestBadgePresentation(
     {
       badge,
-      number: pr?.number ?? stored?.number,
+      number: currentNumber,
       url: pr?.url ?? stored?.url,
       status: prStatusIndicator(pr, linked?.sourceControlProvider, m),
     },
     m,
   );
   if (presentation === null) return null;
+  // An exact number search names the link it found; other searches keep the current number.
+  const searchedNumber = Number(/^#?(\d+)$/.exec(query.trim())?.[1]);
+  const number = threadSearchPullRequests(thread).some((link) => link.number === searchedNumber)
+    ? searchedNumber
+    : currentNumber;
+  // Only stacks omit the current number. A branch match can differ even with one linked PR.
+  let label = presentation.label;
+  if (number !== undefined && (badge?.kind === "stack" || number !== currentNumber)) {
+    label = presentation.more > 0 ? `#${number}, ${presentation.label}` : `#${number}`;
+  }
   const aggregate = badge !== null && (badge.kind === "stack" || badge.others > 0);
   const state = aggregate
     ? badge.state
@@ -1241,7 +1258,8 @@ export function ThreadSearchPullRequestNumber({
         : pr.state;
   return (
     <span
-      aria-label={presentation.label}
+      role="img"
+      aria-label={label}
       className={cn(
         "inline-flex shrink-0 items-center gap-0.5 text-xs tabular-nums",
         settled
@@ -1249,9 +1267,18 @@ export function ThreadSearchPullRequestNumber({
           : presentation.toneClassName,
       )}
     >
-      {/* text-current opts out of the command palette's muted icon color. */}
-      <presentation.Icon aria-hidden className="size-3 shrink-0 text-current" />
-      <span>{presentation.text}</span>
+      {number !== undefined ? (
+        <>
+          <span className="font-mono">#{number}</span>
+          {presentation.more > 0 ? <span className="opacity-60">+{presentation.more}</span> : null}
+        </>
+      ) : (
+        <>
+          {/* text-current opts out of the command palette's muted icon color. */}
+          <presentation.Icon aria-hidden className="size-3 shrink-0 text-current" />
+          <span>{presentation.text}</span>
+        </>
+      )}
     </span>
   );
 }
