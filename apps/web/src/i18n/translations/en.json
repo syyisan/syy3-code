@@ -7315,6 +7315,7 @@
   "e0aad7464221ee8b": "Add a reaction",
   "592fc2a3701afa9d": "Unresolve",
   "ccab0165663bc6dc": "Resolve",
+  "3f03008ac1e0f0b5": "Comments must be anchored to a line within the diff.",
   "bca1cd3b358dcf2c": "Discard this comment",
   "c0257180840458bc": "{count, plural, =1 {Resolved conversation} other {{count} resolved conversations}}",
   "9e65f6bc12538296": "Resolved",
