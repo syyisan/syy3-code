@@ -105,6 +105,25 @@ const layerRunExecutionTest = RunExecutionService.layer.pipe(
   ),
 );
 
+// Runs on a shared runtime subscribe through the snapshot filter, as Codex and OpenCode do.
+const sharedSession = {
+  providerSession: {
+    capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: true } },
+  },
+} as Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "providerSession">;
+const subscribeFiltered =
+  (
+    subscribe: Effect.Effect<ProviderAdapter.ProviderAdapterV2EventSubscription>,
+  ): NonNullable<ProviderAdapter.ProviderAdapterV2SessionRuntime["subscribeEvents"]> =>
+  (accept) =>
+    Effect.map(subscribe, (subscription) => ({
+      ...subscription,
+      events:
+        accept === undefined
+          ? subscription.events
+          : Stream.filter(subscription.events, (event) => accept(event)),
+    }));
+
 it.effect("routes shared-runtime events only to their owning root run", () =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -191,10 +210,16 @@ it.effect("routes shared-runtime events only to their owning root run", () =>
     assert.isFalse(
       RunExecutionService.routeProviderEvent(messageEvent, second, secondAfterTurn)[0],
     );
+    const forward = RunExecutionService.makeProviderSnapshotFilter(second);
+    assert.isTrue(forward(turnEvent));
+    assert.isFalse(forward(messageEvent));
+    assert.isTrue(RunExecutionService.makeProviderSnapshotFilter(first)(messageEvent));
     assert.isTrue(RunExecutionService.routeProviderEvent(terminalEvent, first, firstAfterTurn)[0]);
     assert.isFalse(
       RunExecutionService.routeProviderEvent(terminalEvent, second, secondAfterTurn)[0],
     );
+    assert.isTrue(forward(terminalEvent));
+    assert.isFalse(forward(messageEvent));
   }),
 );
 
@@ -471,9 +496,10 @@ it("moves a child thread to the run that shows its subagent now", () => {
     runId: RunId.make("run:handoff:2"),
     attemptId: RunAttemptId.make("attempt:handoff:2"),
   };
+  const resumedTurnId = ProviderTurnId.make("provider-turn:handoff:2");
   const resumingState = RunExecutionService.makeProviderEventRoutingState({
     identity: resuming,
-    providerTurnId: ProviderTurnId.make("provider-turn:handoff:2"),
+    providerTurnId: resumedTurnId,
   });
   assert.isFalse(
     RunExecutionService.routeProviderEvent(childMessage(resumedChild), resuming, resumingState)[0],
@@ -487,6 +513,45 @@ it("moves a child thread to the run that shows its subagent now", () => {
   assert.isTrue(
     RunExecutionService.routeProviderEvent(childMessage(resumedChild), resuming, afterTake)[0],
   );
+
+  // The pump sees the whole burst before the run processes the handoff.
+  const forward = RunExecutionService.makeProviderSnapshotFilter(
+    resuming,
+    [siblingChild],
+    resumedTurnId,
+  );
+  const descendant = ThreadId.make("thread:handoff:descendant");
+  assert.isTrue(forward(childMessage(siblingChild)));
+  assert.isFalse(forward(childMessage(resumedChild)));
+  assert.isTrue(
+    forward({
+      type: "subagent.updated",
+      driver,
+      subagent: subagent(resumedChild, resuming.runId),
+    }),
+  );
+  assert.isTrue(forward(childMessage(resumedChild)));
+  assert.isTrue(
+    forward({
+      type: "app_thread.created",
+      driver,
+      appThread: { id: descendant, lineage: { parentThreadId: resumedChild } },
+    } as ProviderAdapter.ProviderAdapterV2Event),
+  );
+  assert.isTrue(forward(childMessage(descendant)));
+  assert.isTrue(
+    forward({
+      type: "turn.terminal",
+      driver,
+      providerThreadId: resuming.providerThreadId,
+      providerTurnId: resumedTurnId,
+      runOrdinal: 2,
+      status: "completed",
+      failure: null,
+      threadDisposition: "reusable",
+    }),
+  );
+  assert.isTrue(forward(childMessage(ThreadId.make("thread:other"))));
 });
 
 it("does not route a superseded attempt through a reused provider thread", () => {
@@ -2599,98 +2664,101 @@ it.effect(
           providerSessionId: ProviderSessionId.make("session:subagent-interrupt-cascade"),
           session: {
             events: Stream.empty,
-            subscribeEvents: Effect.succeed({
-              events: Stream.fromIterable([
-                childThreadCreatedEvent(ids),
-                {
-                  type: "subagent.updated",
-                  driver,
-                  subagent: runningSubagent,
-                },
-                {
-                  type: "node.updated",
-                  driver,
-                  node: runningNode,
-                },
-                {
-                  type: "node.updated",
-                  driver,
-                  node: runningChildNode,
-                },
-                {
-                  type: "node.updated",
-                  driver,
-                  node: unrelatedChildNode,
-                },
-                {
-                  type: "turn_item.updated",
-                  driver,
-                  turnItem: runningTurnItem,
-                },
-                {
-                  type: "turn_item.updated",
-                  driver,
-                  turnItem: runningChildTurnItem,
-                },
-                {
-                  type: "turn_item.updated",
-                  driver,
-                  turnItem: suppressedChildAssistantTurnItem,
-                },
-                {
-                  type: "turn_item.updated",
-                  driver,
-                  turnItem: unrelatedChildTurnItem,
-                },
-                { type: "subagent.updated", driver, subagent: runningMember },
-                { type: "subagent.updated", driver, subagent: foreignSubagent },
-                { type: "node.updated", driver, node: runningMemberRoot },
-                { type: "node.updated", driver, node: foreignChildNode },
-                { type: "turn_item.updated", driver, turnItem: foreignChildTurnItem },
-                rootTerminalEvent(ids, "interrupted"),
-                {
-                  type: "subagent.updated",
-                  driver,
-                  subagent: {
-                    ...runningSubagent,
-                    status: "completed" as const,
-                    result: "should-not-apply",
-                    completedAt: runningSubagent.updatedAt,
+            ...sharedSession,
+            subscribeEvents: subscribeFiltered(
+              Effect.succeed({
+                events: Stream.fromIterable([
+                  childThreadCreatedEvent(ids),
+                  {
+                    type: "subagent.updated",
+                    driver,
+                    subagent: runningSubagent,
                   },
-                },
-                {
-                  type: "turn_item.updated",
-                  driver,
-                  turnItem: {
-                    ...runningTurnItem,
-                    status: "completed" as const,
-                    result: "should-not-apply",
-                    completedAt: runningTurnItem.updatedAt,
-                    updatedAt: runningTurnItem.updatedAt,
+                  {
+                    type: "node.updated",
+                    driver,
+                    node: runningNode,
                   },
-                },
-                {
-                  type: "turn_item.updated",
-                  driver,
-                  turnItem: {
-                    ...runningChildTurnItem,
-                    status: "completed" as const,
-                    completedAt: runningChildTurnItem.updatedAt,
-                    updatedAt: runningChildTurnItem.updatedAt,
+                  {
+                    type: "node.updated",
+                    driver,
+                    node: runningChildNode,
                   },
-                },
-                {
-                  type: "node.updated",
-                  driver,
-                  node: {
-                    ...runningChildNode,
-                    status: "completed" as const,
-                    completedAt: runningChildNode.startedAt,
+                  {
+                    type: "node.updated",
+                    driver,
+                    node: unrelatedChildNode,
                   },
-                },
-              ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>),
-              close: Deferred.succeed(ingestionDone, undefined),
-            }),
+                  {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: runningTurnItem,
+                  },
+                  {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: runningChildTurnItem,
+                  },
+                  {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: suppressedChildAssistantTurnItem,
+                  },
+                  {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: unrelatedChildTurnItem,
+                  },
+                  { type: "subagent.updated", driver, subagent: runningMember },
+                  { type: "subagent.updated", driver, subagent: foreignSubagent },
+                  { type: "node.updated", driver, node: runningMemberRoot },
+                  { type: "node.updated", driver, node: foreignChildNode },
+                  { type: "turn_item.updated", driver, turnItem: foreignChildTurnItem },
+                  rootTerminalEvent(ids, "interrupted"),
+                  {
+                    type: "subagent.updated",
+                    driver,
+                    subagent: {
+                      ...runningSubagent,
+                      status: "completed" as const,
+                      result: "should-not-apply",
+                      completedAt: runningSubagent.updatedAt,
+                    },
+                  },
+                  {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: {
+                      ...runningTurnItem,
+                      status: "completed" as const,
+                      result: "should-not-apply",
+                      completedAt: runningTurnItem.updatedAt,
+                      updatedAt: runningTurnItem.updatedAt,
+                    },
+                  },
+                  {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: {
+                      ...runningChildTurnItem,
+                      status: "completed" as const,
+                      completedAt: runningChildTurnItem.updatedAt,
+                      updatedAt: runningChildTurnItem.updatedAt,
+                    },
+                  },
+                  {
+                    type: "node.updated",
+                    driver,
+                    node: {
+                      ...runningChildNode,
+                      status: "completed" as const,
+                      completedAt: runningChildNode.startedAt,
+                    },
+                  },
+                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>),
+                close: Deferred.succeed(ingestionDone, undefined),
+              }),
+            ),
             startTurn: () => Effect.void,
           } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
           run: {
@@ -2966,21 +3034,24 @@ it.effect("settles native subagents when a workspace handoff completes the root 
         providerSessionId: ProviderSessionId.make("session:subagent-workspace-handoff"),
         session: {
           events: Stream.empty,
-          subscribeEvents: Effect.succeed({
-            // The provider event stream stays open: only settled children may end ingestion.
-            events: Stream.concat(
-              Stream.fromIterable([
-                childThreadCreatedEvent(ids),
-                { type: "subagent.updated", driver, subagent: runningSubagent },
-                { type: "node.updated", driver, node: runningNode },
-                { type: "node.updated", driver, node: runningChildNode },
-                { type: "turn_item.updated", driver, turnItem: runningTurnItem },
-                rootTerminalEvent(ids, "interrupted"),
-              ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>),
-              Stream.never,
-            ),
-            close: Deferred.succeed(ingestionDone, undefined),
-          }),
+          ...sharedSession,
+          subscribeEvents: subscribeFiltered(
+            Effect.succeed({
+              // The provider event stream stays open: only settled children may end ingestion.
+              events: Stream.concat(
+                Stream.fromIterable([
+                  childThreadCreatedEvent(ids),
+                  { type: "subagent.updated", driver, subagent: runningSubagent },
+                  { type: "node.updated", driver, node: runningNode },
+                  { type: "node.updated", driver, node: runningChildNode },
+                  { type: "turn_item.updated", driver, turnItem: runningTurnItem },
+                  rootTerminalEvent(ids, "interrupted"),
+                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>),
+                Stream.never,
+              ),
+              close: Deferred.succeed(ingestionDone, undefined),
+            }),
+          ),
           startTurn: () => Effect.void,
         } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
         run: {
@@ -4288,37 +4359,40 @@ function captureRootRunTermination(input: {
         session: {
           driver,
           events: Stream.empty,
-          subscribeEvents: Effect.succeed({
-            events:
-              input.events?.(ids) ??
-              Stream.fromIterable([
-                ...(input.seedOpenSubagent
-                  ? [
-                      { type: "subagent.updated", driver, subagent: runningSubagent } as const,
-                      {
-                        type: "node.updated",
-                        driver,
-                        node: makeRunOwnedSubagentNodeFixture({ ids, status: "running" }),
-                      } as const,
-                      {
-                        type: "turn_item.updated",
-                        driver,
-                        turnItem: makeRunOwnedSubagentTurnItemFixture({
-                          ids,
-                          providerInstanceId,
-                          childThreadId: ids.childThreadId,
+          ...sharedSession,
+          subscribeEvents: subscribeFiltered(
+            Effect.succeed({
+              events:
+                input.events?.(ids) ??
+                Stream.fromIterable([
+                  ...(input.seedOpenSubagent
+                    ? [
+                        { type: "subagent.updated", driver, subagent: runningSubagent } as const,
+                        {
+                          type: "node.updated",
                           driver,
-                          status: "running",
-                        }),
-                      } as const,
-                    ]
-                  : []),
-                rootTerminalEvent(ids, "interrupted"),
-              ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>),
-            close: Deferred.succeed(ingestionDone, undefined).pipe(
-              Effect.andThen(input.onSubscriptionClose ?? Effect.void),
-            ),
-          }),
+                          node: makeRunOwnedSubagentNodeFixture({ ids, status: "running" }),
+                        } as const,
+                        {
+                          type: "turn_item.updated",
+                          driver,
+                          turnItem: makeRunOwnedSubagentTurnItemFixture({
+                            ids,
+                            providerInstanceId,
+                            childThreadId: ids.childThreadId,
+                            driver,
+                            status: "running",
+                          }),
+                        } as const,
+                      ]
+                    : []),
+                  rootTerminalEvent(ids, "interrupted"),
+                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>),
+              close: Deferred.succeed(ingestionDone, undefined).pipe(
+                Effect.andThen(input.onSubscriptionClose ?? Effect.void),
+              ),
+            }),
+          ),
           startTurn: input.startTurn ?? (() => Effect.void),
           interruptTurn: input.interruptTurn ?? (() => Effect.void),
           hasPendingBackgroundWorkForThread: input.hasPendingBackgroundWorkForThread,
@@ -4876,27 +4950,30 @@ function runBackgroundItemScenario(
           ...(options?.hasPendingBackgroundWorkForThread === undefined
             ? {}
             : { hasPendingBackgroundWorkForThread: options.hasPendingBackgroundWorkForThread }),
-          subscribeEvents: Effect.gen(function* () {
-            yield* options?.onSubscribe ?? Effect.void;
-            const source = makeEvents(ids);
-            const events = (Stream.isStream(source) ? source : Stream.fromIterable(source)).pipe(
-              Stream.concat(
-                Stream.fromEffect(
-                  Effect.andThen(
-                    options?.onEventsConsumed ?? Effect.void,
-                    options?.afterEvents?.(previewActivity) ?? Effect.void,
-                  ),
-                ).pipe(Stream.drain),
-              ),
-            );
-            return {
-              events:
-                options?.keepEventStreamOpen === true
-                  ? events.pipe(Stream.concat(Stream.never))
-                  : events,
-              close: Deferred.succeed(ingestionDone, undefined),
-            };
-          }),
+          ...sharedSession,
+          subscribeEvents: subscribeFiltered(
+            Effect.gen(function* () {
+              yield* options?.onSubscribe ?? Effect.void;
+              const source = makeEvents(ids);
+              const events = (Stream.isStream(source) ? source : Stream.fromIterable(source)).pipe(
+                Stream.concat(
+                  Stream.fromEffect(
+                    Effect.andThen(
+                      options?.onEventsConsumed ?? Effect.void,
+                      options?.afterEvents?.(previewActivity) ?? Effect.void,
+                    ),
+                  ).pipe(Stream.drain),
+                ),
+              );
+              return {
+                events:
+                  options?.keepEventStreamOpen === true
+                    ? events.pipe(Stream.concat(Stream.never))
+                    : events,
+                close: Deferred.succeed(ingestionDone, undefined),
+              };
+            }),
+          ),
           startTurn: () => Effect.void,
         } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
         run: {
