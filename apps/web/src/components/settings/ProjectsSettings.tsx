@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { LayersIcon } from "lucide-react";
 
+import { textDirection } from "~/textDirection";
 import { Button } from "../ui/button";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -43,7 +44,7 @@ export function ProjectsSettings() {
         <div className="shrink-0 border-b border-border/60 px-6 py-3">
           <SettingsRow
             title={gt("Import projects and their threads")}
-            description={environment.label}
+            description={<span dir={textDirection(environment.label)}>{environment.label}</span>}
             control={
               <Button
                 size="sm"
