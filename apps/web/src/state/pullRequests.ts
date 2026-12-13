@@ -578,27 +578,45 @@ export function observedPullRequestTitle(
   );
 }
 
+const emptyPullRequestSummaryAtom = Atom.make(null);
+
+const sharedPullRequestSummaries = Atom.family((key: string) => {
+  const [environmentId, reference] = JSON.parse(key) as [EnvironmentId, PullRequestRef];
+  return Atom.make(
+    (get) =>
+      applyPullRequestSummaryEdits(
+        reference,
+        newestPullRequestSummary(
+          get(savedPullRequestSummaryAtom(savedPullRequestKey(environmentId, reference))),
+          observedPullRequestSummary(
+            get(pullRequestObservationsAtom(pullRequestSummaryKey(environmentId, reference))),
+          ),
+        ),
+        get(pullRequestPendingEditsFor(environmentId, reference)),
+      ),
+    // A reread that changes no field leaves its readers alone.
+  ).pipe(Atom.withEquality((previous, next) => JSON.stringify(previous) === JSON.stringify(next)));
+});
+
 /** The newest of every list, detail, checks and linked-summary answer and the thread's saved link. */
+export function sharedPullRequestSummaryAtom(
+  environmentId: EnvironmentId | null,
+  reference: PullRequestRef | null,
+): Atom.Atom<PullRequestSummary | null> {
+  if (environmentId === null || reference === null) return emptyPullRequestSummaryAtom;
+  const { projectId, host, repository, number } = reference;
+  return sharedPullRequestSummaries(
+    JSON.stringify([environmentId, { projectId, host, repository, number }]),
+  );
+}
+
 export function useSharedPullRequestSummary(
   environmentId: EnvironmentId | null,
   reference: PullRequestRef | null,
 ): PullRequestSummary | null {
-  const key =
-    environmentId === null || reference === null
-      ? "none"
-      : pullRequestSummaryKey(environmentId, reference);
-  // Selected, so a reread that changes no field leaves its readers alone.
-  const observed = useAtomValue(pullRequestObservationsAtom(key), observedPullRequestSummary);
-  const edits = useAtomValue(pullRequestPendingEditsFor(environmentId, reference));
-  const saved = useAtomValue(
-    savedPullRequestSummaryAtom(
-      environmentId === null || reference === null
-        ? ""
-        : savedPullRequestKey(environmentId, reference),
-    ),
-  );
-  return applyPullRequestSummaryEdits(reference, newestPullRequestSummary(saved, observed), edits);
+  return useAtomValue(sharedPullRequestSummaryAtom(environmentId, reference));
 }
+
 export const pullRequestStackAtom = createPullRequestStackAtomFamily(
   connectionAtomRuntime,
   pullRequestEnvironment.refreshes,

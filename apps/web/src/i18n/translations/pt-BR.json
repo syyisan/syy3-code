@@ -7580,6 +7580,15 @@
   "b935e8d2dad4d8ba": "Issues vinculadas",
   "95a1e3c7a0fe0870": "{count, plural, one {{count} vinculado} other {{count} vinculados}}",
   "80ab154e532ca2a5": "{count, plural, one {{count} aberto} other {{count} abertos}}",
+  "d48283f6adc6df23": [
+    "vinculado",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "106c1bf3308a8c33": "Acompanhando: o agente é ativado quando as verificações terminam, alguém comenta ou o branch entra em conflito",
   "15a560968264b0ed": "Abrir",
   "a4e0e1e0bad3dcd8": "Nenhum pull request vinculado",

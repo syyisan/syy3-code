@@ -7586,6 +7586,15 @@
   "b935e8d2dad4d8ba": "Länkade ärenden",
   "95a1e3c7a0fe0870": "{count, plural, one {{count} länkad} other {{count} länkade}}",
   "80ab154e532ca2a5": "{count, plural, one {{count} öppen} other {{count} öppna}}",
+  "d48283f6adc6df23": [
+    "länkad",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "106c1bf3308a8c33": "Bevakar: agenten vaknar när kontrollerna är klara, någon kommenterar eller grenen får konflikter",
   "15a560968264b0ed": "Öppna",
   "a4e0e1e0bad3dcd8": "Inga länkade pull requests",

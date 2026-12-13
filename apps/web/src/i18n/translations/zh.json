@@ -7594,6 +7594,15 @@
   "b935e8d2dad4d8ba": "已关联的 issue",
   "95a1e3c7a0fe0870": "{count, plural, other {{count} 个已关联}}",
   "80ab154e532ca2a5": "{count, plural, other {{count} 个开放}}",
+  "d48283f6adc6df23": [
+    "关联于",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "106c1bf3308a8c33": "关注中：检查完成、有人评论或分支出现冲突时，智能体会被唤醒",
   "15a560968264b0ed": "打开",
   "a4e0e1e0bad3dcd8": "没有已关联的 PR",

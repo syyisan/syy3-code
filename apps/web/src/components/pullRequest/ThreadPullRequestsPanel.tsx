@@ -1,4 +1,12 @@
-import type { ProjectId, ScopedThreadRef, ThreadPullRequestLink } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import type {
+  EnvironmentId,
+  ProjectId,
+  PullRequestRef,
+  PullRequestState,
+  ScopedThreadRef,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts";
 import {
   sourceControlClients,
   UNKNOWN_SOURCE_CONTROL_CLIENT,
@@ -18,6 +26,7 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
 } from "lucide-react";
+import { Atom } from "effect/reactivity";
 import { LegendList } from "@legendapp/list/react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo, useState } from "react";
@@ -35,7 +44,7 @@ import { usePullRequestIntentPrefetch } from "./usePullRequestIntentPrefetch";
 import { cn } from "~/lib/utils";
 import { useShortcutModifierState } from "~/shortcutModifierState";
 import { useProjects, useServerConfigs, useQuietThreadShell } from "~/state/entities";
-import { useSharedPullRequestSummary } from "~/state/pullRequests";
+import { sharedPullRequestSummaryAtom, useSharedPullRequestSummary } from "~/state/pullRequests";
 import { PullRequestChangeBreakdownStat } from "./PullRequestChangeBreakdownStat";
 import { PullRequestsUnavailableState } from "./PullRequestsUnavailableState";
 import { threadEnvironment } from "~/state/threads";
@@ -95,6 +104,13 @@ function ChecksGlyph({
   );
 }
 
+function linkedPullRequestReference(
+  projectId: ProjectId | null,
+  { host, repository, number }: ThreadPullRequestLink,
+): PullRequestRef | null {
+  return projectId === null ? null : { projectId, host, repository, number };
+}
+
 function LinkRowImpl({
   line,
   threadRef,
@@ -104,6 +120,7 @@ function LinkRowImpl({
   onSetWatching,
   onIntent,
   canStartWatch,
+  showRepository,
 }: {
   line: PullRequestListLine;
   threadRef: ScopedThreadRef;
@@ -113,6 +130,8 @@ function LinkRowImpl({
   onSetWatching: ((link: ThreadPullRequestLink, watching: boolean) => void) | null;
   onIntent: (link: ThreadPullRequestLink | null) => void;
   canStartWatch: boolean;
+  /** Only when the links span several repositories; the number's tooltip names it either way. */
+  showRepository: boolean;
 }) {
   const gt = useGT();
   const resolve = useMessages();
@@ -124,10 +143,7 @@ function LinkRowImpl({
     : undefined;
   const { link, depth, stack } = line;
   const snapshot = link.snapshot;
-  const reference =
-    projectId === null
-      ? null
-      : { projectId, host: link.host, repository: link.repository, number: link.number };
+  const reference = linkedPullRequestReference(projectId, link);
   const summary = useSharedPullRequestSummary(threadRef.environmentId, reference);
   const status = summary ?? snapshot;
   const isDraft = status?.isDraft ?? snapshot?.isDraft ?? false;
@@ -142,6 +158,7 @@ function LinkRowImpl({
     reference !== null && status !== null && status.state !== "merged"
       ? {
           ...reference,
+          host: link.host,
           environmentId: threadRef.environmentId,
           state: status.state,
           isDraft,
@@ -209,11 +226,33 @@ function LinkRowImpl({
         <PullRequestRowLines
           number={
             <Tooltip>
-              <TooltipTrigger render={<span className={PULL_REQUEST_ROW_NUMBER_CLASS} />}>
-                #{link.number}
+              <TooltipTrigger
+                // The number and the title beside it share a baseline; the row's glyphs stay centered.
+                render={
+                  <span
+                    className={cn(
+                      PULL_REQUEST_ROW_NUMBER_CLASS,
+                      "self-baseline [&+span]:self-baseline",
+                    )}
+                  />
+                }
+              >
+                {showRepository ? null : <span className="sr-only">{`${link.repository} `}</span>}
+                {`#${link.number}`}
               </TooltipTrigger>
               <TooltipPopup>
-                {resolve(SOURCE_LABELS[link.source])} · <RelativeTime timestamp={link.linkedAt} />
+                <span className="flex flex-col gap-0.5">
+                  <span>{link.repository}</span>
+                  <span>{resolve(SOURCE_LABELS[link.source])}</span>
+                  <span>
+                    <T context="followed by a relative time such as 5m ago or just now">
+                      linked{" "}
+                      <Var>
+                        <RelativeTime timestamp={link.linkedAt} />
+                      </Var>
+                    </T>
+                  </span>
+                </span>
               </TooltipPopup>
             </Tooltip>
           }
@@ -295,13 +334,19 @@ function LinkRowImpl({
               ) : null}
               {status !== null ? (
                 <>
-                  <Tooltip>
-                    <TooltipTrigger render={<span className="flex min-w-0 max-w-32 font-mono" />}>
-                      <MiddleTruncate value={link.repository} showTitle={false} />
-                    </TooltipTrigger>
-                    <TooltipPopup>{link.repository}</TooltipPopup>
-                  </Tooltip>
-                  <PullRequestRowBranches head={snapshot.headBranch} base={snapshot.baseBranch} />
+                  {showRepository ? (
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="flex min-w-0 max-w-32 font-mono" />}>
+                        <MiddleTruncate
+                          value={link.repository}
+                          showTitle={false}
+                          variant="cap-aligned"
+                        />
+                      </TooltipTrigger>
+                      <TooltipPopup>{link.repository}</TooltipPopup>
+                    </Tooltip>
+                  ) : null}
+                  <PullRequestRowBranches head={status.headBranch} base={status.baseBranch} />
                 </>
               ) : (
                 <span className="truncate font-mono">
@@ -419,6 +464,20 @@ export function ThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
   return <EnabledThreadPullRequestsPanel threadRef={threadRef} />;
 }
 
+const linkedOpenCountAtom = Atom.family((key: string) => {
+  const [environmentId, entries] = JSON.parse(key) as [
+    EnvironmentId,
+    ReadonlyArray<readonly [PullRequestRef | null, PullRequestState]>,
+  ];
+  return Atom.make(
+    (get) =>
+      entries.filter(
+        ([reference, saved]) =>
+          (get(sharedPullRequestSummaryAtom(environmentId, reference))?.state ?? saved) === "open",
+      ).length,
+  );
+});
+
 function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const thread = useQuietThreadShell(threadRef);
@@ -432,11 +491,31 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
   // Derive lines before later hooks to preserve compiler caching and avoid LegendList renders.
   const links = visibleThreadPullRequests(thread?.pullRequests ?? []);
   const lines = pullRequestListLines(resolveThreadPullRequestChains(links));
-  const openCount = links.filter(
-    (link) => link.snapshot === null || link.snapshot.state === "open",
-  ).length;
+  const openCount = useAtomValue(
+    linkedOpenCountAtom(
+      JSON.stringify([
+        threadRef.environmentId,
+        links.map((link) => [
+          linkedPullRequestReference(
+            findProjectForChangeRequest(environmentProjects, link)?.id ?? thread?.projectId ?? null,
+            link,
+          ),
+          link.snapshot?.state ?? "open",
+        ]),
+      ]),
+    ),
+  );
   const lastSynced = latestSyncedAt(links);
   const linkCount = links.length;
+  const showRepository = new Set(links.map((link) => `${link.host}/${link.repository}`)).size > 1;
+  // Rows drop a lone repository, so name it once where keyboard and touch users can read it.
+  const sharedRepository = showRepository ? null : (links[0]?.repository ?? null);
+  const sharedRepositoryLabel =
+    sharedRepository === null ? null : (
+      <span className="flex min-w-0 font-mono font-normal">
+        <MiddleTruncate value={sharedRepository} />
+      </span>
+    );
   const modifiers = useShortcutModifierState(true);
   const speedMode =
     modifiers.shiftKey && !modifiers.metaKey && !modifiers.ctrlKey && !modifiers.altKey;
@@ -503,6 +582,7 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
 
   // Legend rows update only for data/extraData changes; include all external inputs.
   const rowInputs = {
+    showRepository,
     speedMode,
     environmentProjects,
     capabilities,
@@ -557,11 +637,18 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
                   />
                 </section>
                 {linkCount > 0 ? (
-                  <h2 className="mt-2 border-t border-border/60 px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground">
-                    <T>Pull requests</T>
+                  <h2 className="mt-2 flex min-w-0 items-baseline justify-between gap-3 border-t border-border/60 px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground">
+                    <span className="shrink-0">
+                      <T>Pull requests</T>
+                    </span>
+                    {sharedRepositoryLabel}
                   </h2>
                 ) : null}
               </>
+            ) : sharedRepositoryLabel !== null ? (
+              <h2 className="flex min-w-0 px-2 pt-0.5 pb-1 text-xs text-muted-foreground">
+                {sharedRepositoryLabel}
+              </h2>
             ) : null
           }
           renderItem={({ item: line }) => (
@@ -580,6 +667,7 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
               onSetWatching={supportsWatch ? handleSetWatching : null}
               onIntent={intendLink}
               canStartWatch={canStartWatch}
+              showRepository={showRepository}
             />
           )}
           estimatedItemSize={44}

@@ -7588,6 +7588,15 @@
   "b935e8d2dad4d8ba": "Linked issues",
   "95a1e3c7a0fe0870": "{count, plural, one {{count} linked} other {{count} linked}}",
   "80ab154e532ca2a5": "{count, plural, one {{count} open} other {{count} open}}",
+  "d48283f6adc6df23": [
+    "linked",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "106c1bf3308a8c33": "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts",
   "15a560968264b0ed": "Open",
   "a4e0e1e0bad3dcd8": "No linked pull requests",
