@@ -493,6 +493,8 @@ const makeBackgroundCompactionHarness = Effect.fn("makeBackgroundCompactionHarne
     readonly copy: ReadonlyArray<unknown>;
     readonly sourceRevert?: boolean;
     readonly copyHasChild?: boolean;
+    readonly onCopyAbort?: (sessions: Map<string, ReadonlyArray<unknown>>, id: string) => void;
+    readonly onCopyDelete?: () => void;
     readonly duringTurn?: boolean;
     readonly onPrompt?: (
       events: ReturnType<typeof asyncEventStream>,
@@ -576,9 +578,10 @@ const makeBackgroundCompactionHarness = Effect.fn("makeBackgroundCompactionHarne
           );
           return { data: { id, time: { created: 1, updated: 1 } } };
         },
-        delete: async ({ sessionID }: { sessionID: string }) => ({
-          data: sessions.delete(sessionID),
-        }),
+        delete: async ({ sessionID }: { sessionID: string }) => {
+          if (sessionID === copyId) fixture.onCopyDelete?.();
+          return { data: sessions.delete(sessionID) };
+        },
         summarize: async (input: unknown) => {
           calls.summarize.push(input);
           sessions.set(copyId, fixture.copy);
@@ -604,8 +607,9 @@ const makeBackgroundCompactionHarness = Effect.fn("makeBackgroundCompactionHarne
           calls.promptAsync.push(input);
           return { data: true };
         },
-        abort: async () => {
+        abort: async ({ sessionID }: { sessionID: string }) => {
           calls.abort += 1;
+          if (sessionID === copyId) fixture.onCopyAbort?.(sessions, copyId);
           return { data: true };
         },
         children: async ({ sessionID }: { sessionID: string }) => ({
@@ -622,6 +626,7 @@ const makeBackgroundCompactionHarness = Effect.fn("makeBackgroundCompactionHarne
     providerThread: harness.providerThread,
     modelSelection: harness.modelSelection,
   });
+  assert.isNotNull(prepared);
   sessions.set(sourceId, fixture.source);
   if (!fixture.duringTurn) calls.fork.length = 0;
   return { ...harness, calls, copyId, nativeEvents, prepared, sessions, sourceId };
@@ -4487,6 +4492,110 @@ describe("OpenCodeAdapterV2", () => {
         ],
       }).pipe(Effect.flip);
       assert.propertyVal(empty, "detail", "OpenCode did not compact the copy");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each(["streaming", "completed", "edited", "replaced"])(
+    "retries a failed abort on close only for our own summary (%s)",
+    (outcome) =>
+      Effect.gen(function* () {
+        let attempts = 0;
+        let sessions: Map<string, ReadonlyArray<unknown>> | undefined;
+        const copy = [
+          ...compactedCopy("copy", 4).slice(0, -1),
+          nativeAssistant("summary", [], {
+            summary: true,
+            parentID: "copy-compaction",
+            time: { created: 4 },
+          }),
+        ];
+        yield* Effect.scoped(
+          makeBackgroundCompactionHarness("retry", {
+            source: BACKGROUND_COMPACTION_SOURCE,
+            copy,
+            onCopyAbort: (stored, id) => {
+              sessions = stored;
+              if (++attempts === 1) {
+                if (outcome === "edited") stored.set(id, [...copy, nativeUser("new", "keep this")]);
+                else {
+                  const completed = outcome === "completed";
+                  stored.set(id, [
+                    ...compactedCopy("copy", 4, completed ? 2 : undefined).slice(0, -1),
+                    nativeAssistant("summary", [{ type: "text", text: "new text" }], {
+                      summary: true,
+                      parentID: "copy-compaction",
+                      time: { created: 4, ...(completed ? { completed: 5 } : {}) },
+                    }),
+                  ]);
+                }
+                throw new Error("abort failed");
+              }
+              if (outcome === "replaced") {
+                stored.set(id, [
+                  ...copy.slice(0, -1),
+                  nativeAssistant("replacement", [], {
+                    summary: true,
+                    parentID: "copy-compaction",
+                  }),
+                ]);
+              }
+            },
+          }).pipe(Effect.flip),
+        );
+        const edited = outcome === "edited";
+        assert.equal(attempts, edited ? 1 : 2);
+        assert.isTrue(sessions?.has("bg-retry"));
+        assert.equal(sessions?.has("bg-retry-copy"), edited || outcome === "replaced");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("releases only unused compaction forks before the provider disconnects", () =>
+    Effect.gen(function* () {
+      for (const action of ["idle", "discard", "apply", "reject", "retry", "edited"]) {
+        const harness = yield* Effect.scoped(
+          Effect.gen(function* () {
+            let failDelete = action === "retry" || action === "edited";
+            const h = yield* makeBackgroundCompactionHarness("idle", {
+              source: BACKGROUND_COMPACTION_SOURCE,
+              copy: compactedCopy("copy", 4),
+              sourceRevert: action === "reject",
+              onCopyDelete: () => {
+                if (!failDelete) return;
+                failDelete = false;
+                throw new Error("delete failed");
+              },
+            });
+            if (action === "discard") {
+              yield* Effect.forkChild(h.runtime.discardPreparedCompaction!(h.prepared), {
+                startImmediately: true,
+              });
+            } else if (failDelete) {
+              yield* h.runtime.discardPreparedCompaction!(h.prepared);
+              assert.isTrue(h.sessions.has(h.copyId));
+              if (action === "edited")
+                h.sessions.set(h.copyId, [
+                  ...compactedCopy("copy", 4),
+                  nativeUser("new", "keep this"),
+                ]);
+            }
+            if (action === "apply" || action === "reject" || action === "retry") {
+              const moved = yield* h.runtime.applyPreparedCompaction!({
+                providerThread: h.providerThread,
+                prepared: h.prepared,
+                modelSelection: h.modelSelection,
+              });
+              if (action === "apply") assert.equal(moved?.nativeThreadRef?.nativeId, h.copyId);
+              else assert.isNull(moved);
+            }
+            return h;
+          }),
+        );
+        assert.isTrue(harness.sessions.has(harness.sourceId));
+        assert.equal(
+          harness.sessions.has(harness.copyId),
+          action === "apply" || action === "edited",
+        );
+      }
     }).pipe(Effect.provide(layerSession)),
   );
 

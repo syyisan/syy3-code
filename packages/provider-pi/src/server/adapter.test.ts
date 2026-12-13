@@ -6817,6 +6817,7 @@ describe("PiAdapterV2", () => {
           providerThread,
           modelSelection: modelSelection("default"),
         });
+        assert.isNotNull(prepared);
         assert.isTrue(prepared.isInstalled?.());
         assert.deepInclude(prepared, {
           nativeThreadId: sessionFile,
@@ -6907,6 +6908,7 @@ describe("PiAdapterV2", () => {
           providerThread,
           modelSelection: modelSelection("default"),
         });
+        assert.isNotNull(installed);
         yield* reportPoint({ model: "extension/model-x", tokens: 32_000 - 16_384, cleared: true });
         yield* reportUsage(12_000);
         assert.isFalse(installed.isInstalled?.());

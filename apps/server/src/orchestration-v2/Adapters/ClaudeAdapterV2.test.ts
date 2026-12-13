@@ -3709,7 +3709,7 @@ describe("ClaudeAdapterV2 background compaction", () => {
   });
 
   it.effect(
-    "compacts a fork mid-turn, then moves the thread to it with the work done after the cut",
+    "lets native compaction finish first, prepares an idle fork and preserves post-cut work and rollback",
     () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -3777,7 +3777,7 @@ describe("ClaudeAdapterV2 background compaction", () => {
             attachment: { type: "queued_command", prompt: [document] },
           }),
         ];
-        yield* fileSystem.writeFileString(sourcePath, `${beforeCut.join("\n")}\n`);
+        yield* fileSystem.writeFileString(sourcePath, `${beforeCut[0]}\n`);
 
         const realRunner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner.pipe(
           Effect.provide(
@@ -3846,16 +3846,30 @@ describe("ClaudeAdapterV2 background compaction", () => {
                 // Stands in for Claude's /compact on the copy: a boundary and a summary.
                 const copyPath = NodePath.join(projectDir, `${copyId}.jsonl`);
                 const copied = (yield* fileSystem.readFileString(copyPath)).trim().split("\n");
-                const head = JSON.parse(copied.at(-1)!).uuid;
+                const head = copied
+                  .map((line) => JSON.parse(line))
+                  .findLast((row) => row.forkedFrom)?.uuid;
                 yield* fileSystem.writeFileString(
                   copyPath,
                   `${[
+                    {
+                      type: "assistant",
+                      uuid: uuid(99),
+                      parentUuid: head,
+                      sessionId: copyId,
+                      message: {
+                        model: "<synthetic>",
+                        stop_reason: "stop_sequence",
+                        content: [{ type: "text", text: "No response requested." }],
+                      },
+                    },
+                    { type: "last-prompt", leafUuid: uuid(99), sessionId: copyId },
                     {
                       type: "system",
                       subtype: "compact_boundary",
                       uuid: uuid(100),
                       parentUuid: null,
-                      logicalParentUuid: head,
+                      logicalParentUuid: uuid(99),
                       compactMetadata: {
                         preservedMessages: { uuids: [JSON.parse(copied[0]!).uuid] },
                       },
@@ -3923,21 +3937,80 @@ describe("ClaudeAdapterV2 background compaction", () => {
           runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
         });
         const now = yield* DateTime.now;
-        yield* runtime.startTurn(
-          makeClaudeTestTurnInput({
-            threadId,
-            providerThread,
-            now,
-            attemptId: RunAttemptId.make("attempt-claude-bg-compaction"),
-            text: "Run the steps",
-            attachments: [],
-          }),
+        const terminals = yield* Queue.unbounded<void>();
+        yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runForEach(() => Queue.offer(terminals, undefined)),
+          Effect.forkScoped({ startImmediately: true }),
         );
+        let turns = 0;
+        const startTurn = (text: string) =>
+          runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId,
+              providerThread,
+              now,
+              attemptId: RunAttemptId.make(`attempt-claude-bg-compaction-${++turns}`),
+              text,
+              attachments: [],
+            }),
+          );
+        const endTurn = (index: number, result: string) =>
+          Queue.offer(
+            liveMessages,
+            frame({
+              type: "result",
+              subtype: "success",
+              duration_ms: 10,
+              duration_api_ms: 10,
+              is_error: false,
+              num_turns: 1,
+              result,
+              stop_reason: "end_turn",
+              total_cost_usd: 0,
+              usage: {
+                input_tokens: 1,
+                output_tokens: 1,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 0,
+              },
+              modelUsage: {},
+              permission_denials: [],
+              uuid: uuid(index),
+              session_id: sourceSessionId,
+              terminal_reason: "completed",
+            }),
+          ).pipe(Effect.andThen(Queue.take(terminals)));
+        yield* startTurn("Run the steps");
 
-        const prepared = yield* runtime.prepareCompaction!({
+        const prepare = runtime.prepareCompaction!({
           providerThread,
           modelSelection: CLAUDE_TEST_MODEL_SELECTION,
         });
+        // A valid tool result is already available, but a native cut must not pay for a fork.
+        yield* fileSystem.writeFileString(sourcePath, `${beforeCut.join("\n")}\n`);
+        const native = yield* prepare.pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Queue.offer(
+          liveMessages,
+          frame({
+            type: "system",
+            subtype: "compact_boundary",
+            compact_metadata: { trigger: "auto", pre_tokens: 170_000, post_tokens: 40_000 },
+            uuid: uuid(197),
+            session_id: sourceSessionId,
+          }),
+        );
+        assert.isNull(yield* Fiber.join(native));
+        yield* endTurn(198, "continue");
+        yield* fileSystem.writeFileString(sourcePath, `${beforeCut[0]}\n`);
+        yield* startTurn("Continue the steps");
+        const pending = yield* prepare.pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* endTurn(199, "step one done");
+        assert.isNull(yield* Fiber.join(pending));
+        assert.lengthOf(openedQueries, 1);
+        yield* fileSystem.writeFileString(sourcePath, `${beforeCut.join("\n")}\n`);
+        const prepared = yield* prepare;
+        assert.isNotNull(prepared);
         const applyInput = {
           providerThread: {
             ...providerThread,
@@ -3977,43 +4050,14 @@ describe("ClaudeAdapterV2 background compaction", () => {
           ["/compact"],
         );
         // Applying waits for the turn boundary.
+        yield* startTurn("Finish the steps");
         assert.isNull(yield* runtime.applyPreparedCompaction!(applyInput));
 
         yield* fileSystem.writeFileString(
           sourcePath,
           `${[...beforeCut, ...afterCut].join("\n")}\n`,
         );
-        const terminal = yield* runtime.events.pipe(
-          Stream.filter((event) => event.type === "turn.terminal"),
-          Stream.runHead,
-          Effect.forkScoped,
-        );
-        yield* Queue.offer(
-          liveMessages,
-          frame({
-            type: "result",
-            subtype: "success",
-            duration_ms: 10,
-            duration_api_ms: 10,
-            is_error: false,
-            num_turns: 1,
-            result: "done",
-            stop_reason: "end_turn",
-            total_cost_usd: 0,
-            usage: {
-              input_tokens: 1,
-              output_tokens: 1,
-              cache_creation_input_tokens: 0,
-              cache_read_input_tokens: 0,
-            },
-            modelUsage: {},
-            permission_denials: [],
-            uuid: uuid(200),
-            session_id: sourceSessionId,
-            terminal_reason: "completed",
-          }),
-        );
-        yield* Fiber.join(terminal);
+        yield* endTurn(200, "done");
 
         // A /compact the source ran itself since the cut makes the copy stale.
         const compactedSource = JSON.stringify({
@@ -4051,9 +4095,16 @@ describe("ClaudeAdapterV2 background compaction", () => {
         );
         assert.isNull(yield* runtime.applyPreparedCompaction!(applyInput));
 
-        // Another Claude client continued the fork. Neither apply nor cleanup may take it.
         const forkPath = NodePath.join(projectDir, `${prepared.nativeThreadId}.jsonl`);
         const original = yield* fileSystem.readFileString(forkPath);
+        // An interrupted /compact leaves the synthetic stop without a boundary.
+        const rows = original.trimEnd().split("\n");
+        const boundary = rows.findIndex((line) => JSON.parse(line).subtype === "compact_boundary");
+        yield* fileSystem.writeFileString(forkPath, rows.slice(0, boundary).join("\n"));
+        assert.isNull(yield* runtime.applyPreparedCompaction!(applyInput));
+        yield* runtime.discardPreparedCompaction!(prepared);
+        assert.isFalse(yield* fileSystem.exists(forkPath));
+        // Another Claude client continued the fork. Neither apply nor cleanup may take it.
         const continued = original + entry(9, "user", "another session");
         yield* fileSystem.writeFileString(forkPath, continued);
         assert.isNull(yield* runtime.applyPreparedCompaction!(applyInput));
