@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { getQuestionAnswerPreview, getQuestionAnswerText } from "./userInput.js";
+import { getQuestionAnswerHistory, getQuestionAnswerText } from "./userInput.js";
 
 // Shape the web client submits for an answer holding a review-comment chip.
 const answerWithReviewComment = [
@@ -56,7 +56,7 @@ describe("answers to questions whose option values differ from their labels", ()
       "Add focused tests, Refactor the module",
     );
     expect(
-      getQuestionAnswerPreview(
+      getQuestionAnswerHistory(
         {
           requestId: "request-1",
           answers: { q1: "1" },
@@ -64,7 +64,7 @@ describe("answers to questions whose option values differ from their labels", ()
           questionTextById: { q1: "What should happen next?" },
         },
         [numberedQuestion],
-      ),
+      ).preview,
     ).toBe("Add focused tests");
   });
 });
