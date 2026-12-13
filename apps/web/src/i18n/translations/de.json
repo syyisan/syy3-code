@@ -13682,5 +13682,9 @@
   "5b9fda36b610d25c": "Stoppen",
   "1d372f6d555dde3c": "Alle Geräte stoppen",
   "7fa955edb7c10801": "{count, plural, one {{count} laufendes Gerät stoppen?} other {{count} laufende Geräte stoppen?}}",
-  "149aca39883c5249": "Dadurch werden sie ausgeschaltet, auch solche, die andere Threads verwenden."
+  "149aca39883c5249": "Dadurch werden sie ausgeschaltet, auch solche, die andere Threads verwenden.",
+  "ab830753e879ac5f": "Archivierte Threads durchsuchen",
+  "701964090d7b3438": "Suche leeren",
+  "3d6d6b5ee8c25e90": "Keine passenden archivierten Threads",
+  "5cc59723cb0af565": "Versuch einen anderen Titel, ein anderes Projekt oder eine andere Umgebung."
 }
