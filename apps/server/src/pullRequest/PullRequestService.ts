@@ -574,7 +574,7 @@ function withRateLimitBackoff(
               Effect.provideService(SourceControlRateLimit.Interactive, allowPaused),
               Effect.tap(() => limits.recordSuccess({ ...key, lease })),
               Effect.tapError((error) =>
-                error.reason === "rate-limited" && error.rateLimitResource !== "endpoint"
+                error.reason === "rate-limited" && error.rateLimitResource === undefined
                   ? limits.recordRateLimit({
                       ...key,
                       lease,

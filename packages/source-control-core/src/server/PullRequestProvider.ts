@@ -63,8 +63,11 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
     ]),
     detail: Schema.String,
     retryAt: Schema.optional(Schema.Number),
-    /** One endpoint's own limit, such as search; the host's other reads go on. */
-    rateLimitResource: Schema.optional(Schema.Literal("endpoint")),
+    /**
+     * The quota that ran out, when the provider enforces it itself, or `endpoint` for one
+     * endpoint's own limit, such as search; the host's other reads go on.
+     */
+    rateLimitResource: Schema.optional(Schema.String),
     /**
      * Why the host would not return a repository and what to change, in the reader's terms.
      * Shown beside that repository in the list; `detail` is about the failed call instead.
@@ -123,7 +126,7 @@ export interface ProviderChangeRequestWatchFingerprint {
 export interface PullRequestProviderFailure {
   readonly reason: PullRequestProviderError["reason"];
   readonly retryAt?: number | undefined;
-  readonly rateLimitResource?: "endpoint" | undefined;
+  readonly rateLimitResource?: string | undefined;
   readonly accessHint?: string | undefined;
 }
 
