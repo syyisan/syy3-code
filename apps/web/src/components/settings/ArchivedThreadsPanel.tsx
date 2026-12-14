@@ -208,7 +208,11 @@ export function ArchivedThreadsPanel() {
     return { groups: sortedGroups, hasMultipleEnvironments };
   })();
 
-  const filteredGroups = filterArchivedThreadGroups(archivedGroups, searchQuery);
+  const filteredGroups = filterArchivedThreadGroups(
+    archivedGroups,
+    searchQuery,
+    hasMultipleEnvironments,
+  );
 
   type ArchivedThread = (typeof archivedGroups)[number]["threads"][number];
 
