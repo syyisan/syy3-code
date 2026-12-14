@@ -1260,7 +1260,7 @@ function TranscriptionTest(props: {
             <ComposerSpeechRecordingPill
               state={speech.state}
               progress={null}
-              level={speech.level}
+              levelSource={speech.levelSource}
               recordingLimitSeconds={speech.recordingLimitSeconds}
               onStart={() => void speech.start()}
               onStop={() => void speech.stop()}

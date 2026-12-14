@@ -7,6 +7,7 @@ import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
 import { VoiceInputPill, VoiceWaveform } from "./VoiceInputPill";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
+import { useVoiceLevel, type VoiceLevelSource } from "~/speech/voiceInputSession";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -53,8 +54,12 @@ function formatElapsed(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function RecordingLevel(props: { source: VoiceLevelSource | null }) {
+  return <VoiceWaveform level={useVoiceLevel(props.source)} />;
+}
+
 function RecordingStatus(props: {
-  level: number;
+  levelSource: VoiceLevelSource | null;
   preparing: boolean;
   recordingStartedAt?: number | null | undefined;
   recordingLimitSeconds?: number | null | undefined;
@@ -91,7 +96,7 @@ function RecordingStatus(props: {
           : ""}
       </span>
       <div className="me-1.5 flex w-16 min-w-0 shrink grow">
-        <VoiceWaveform level={props.level} />
+        <RecordingLevel source={props.levelSource} />
       </div>
     </>
   );
@@ -150,7 +155,7 @@ export function ComposerSpeechRecordingPill(props: {
   progress: DownloadProgress;
   finishShortcutLabel?: string | null;
   cancelShortcutLabel?: string | null;
-  level: number;
+  levelSource: VoiceLevelSource | null;
   recordingStartedAt?: number | null | undefined;
   recordingLimitSeconds?: number | null | undefined;
   /** Compact matches the `xs` buttons beside text-field editors. */
@@ -216,7 +221,7 @@ export function ComposerSpeechRecordingPill(props: {
             {starting && <span className="sr-only">{presentation.status}</span>}
             <RecordingStatus
               preparing={starting}
-              level={starting ? 0 : props.level}
+              levelSource={starting ? null : props.levelSource}
               recordingStartedAt={props.recordingStartedAt}
               recordingLimitSeconds={props.recordingLimitSeconds}
             />

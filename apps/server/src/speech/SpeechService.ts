@@ -794,9 +794,11 @@ const make = Effect.gen(function* () {
       correct = makeSpeechTextCorrector(vocabulary ? [] : customWords, dictionary);
       started = true;
     };
-    // Audio already fed is kept for the final pass or a CPU restart; the limit caps it at one recording.
+    // Audio already fed is kept only while the final pass or a CPU restart can still read it.
     const received: Float32Array[] = [];
     let retriedOnCpu = false;
+    const keepsAudio = () =>
+      finalPass() || (!retriedOnCpu && canRetryOnCpu(settings.speechAcceleration, streamModel));
     const recoverOnCpu = async (cause: unknown) => {
       started = false;
       if (closed || signal.aborted || retriedOnCpu) throw cause;
@@ -814,6 +816,7 @@ const make = Effect.gen(function* () {
         if (closed || signal.aborted) throw new Error("Speech stream is closed.");
         update = await streamModel.feed(chunk);
       }
+      if (!keepsAudio()) received.length = 0;
       return update;
     };
     yield* attempt(operation, async () => {
@@ -827,6 +830,7 @@ const make = Effect.gen(function* () {
     // Client revisions stay monotonic across a native restart, whose own counter resets.
     let revisionBase = 0;
     let lastNativeRevision = 0;
+    let committed = { raw: "", corrected: "" };
     const run = <A>(work: () => Promise<A>) =>
       attempt(operation, async () => {
         if (busy || finishing || closed || !started || signal.aborted)
@@ -847,7 +851,7 @@ const make = Effect.gen(function* () {
               message: "Speech stream audio limit exceeded.",
             });
           const pcm = decodeSpeechPcm(bytes);
-          received.push(pcm);
+          if (keepsAudio()) received.push(pcm);
           let update: Awaited<ReturnType<LoadedModel["feed"]>> | undefined;
           try {
             update = await streamModel.feed(pcm);
@@ -855,13 +859,19 @@ const make = Effect.gen(function* () {
             update = await recoverOnCpu(cause);
             revisionBase += lastNativeRevision;
             lastNativeRevision = 0;
+            committed = { raw: "", corrected: "" };
           }
           if (update) lastNativeRevision = update.revision;
+          if (update?.text && update.text.committed !== committed.raw)
+            committed = {
+              raw: update.text.committed,
+              corrected: correct(update.text.committed),
+            };
           return {
             revision: revisionBase + (update?.revision ?? lastNativeRevision),
             text: update?.text
               ? {
-                  committed: correct(update.text.committed),
+                  committed: committed.corrected,
                   tentative: correct(update.text.tentative),
                 }
               : null,

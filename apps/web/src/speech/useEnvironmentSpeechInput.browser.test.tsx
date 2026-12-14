@@ -75,6 +75,11 @@ const mocks = vi.hoisted(() => ({
   draft: "",
   appleSpeech: false,
   storedDraft: "" as string | null,
+  renders: 0,
+  platformInput: null as Pick<
+    Parameters<typeof createBrowserVoiceInputPlatform>[0],
+    "onLevel" | "onText"
+  > | null,
 }));
 
 vi.mock("../components/sidebar/mainAppLocation", () => ({
@@ -219,6 +224,7 @@ function mockPlatform(
   readEnvironmentId: () => string,
   input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "prepared">,
 ) {
+  mocks.platformInput = input;
   return {
     recorder: {
       uri: "blob:recording",
@@ -340,6 +346,7 @@ function Probe(props: {
   });
   useLayoutEffect(() => {
     mocks.voice = value;
+    mocks.renders++;
   });
   return props.showWizard ? (
     <VoiceInputSetup
@@ -1323,4 +1330,18 @@ it.each([
   await act(() => vi.advanceTimersByTimeAsync(2 * 60_000));
   expect(mocks.transcribeCalls).toEqual(cloud ? ["openai via env-a"] : []);
   expect(mocks.committed).toHaveBeenCalledTimes(cloud ? 1 : 0);
+});
+
+it("does not re-render the recording editor for microphone levels", async () => {
+  setup({ destination: THREAD_ENV });
+  await using _screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  const renders = mocks.renders;
+  await act(() => {
+    for (let tick = 1; tick <= 5; tick++) mocks.platformInput!.onLevel(tick / 5);
+  });
+  expect(mocks.voice.levelSource?.getActivity().level).toBe(1);
+  expect(mocks.renders).toBe(renders);
+  await act(() => mocks.platformInput!.onText({ committed: "live", tentative: "" }));
+  expect(mocks.voice.preview).toEqual({ committed: "live", tentative: "" });
 });

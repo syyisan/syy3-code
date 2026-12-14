@@ -17,6 +17,7 @@ import { useComposerDraftStore } from "~/composerDraftStore";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useDictationShortcut, type DictationKeyHandlers } from "~/speech/useDictationShortcut";
 import { useEnvironmentSpeechInput } from "~/speech/useEnvironmentSpeechInput";
+import { useVoiceLevel } from "~/speech/voiceInputSession";
 import { useProject, useThreadWorkspace } from "~/state/entities";
 import { previewBridge } from "./previewBridge";
 
@@ -90,7 +91,8 @@ export function PreviewAnnotationSpeech({
     ownsFocus: () => guestFocused.current,
     subscribeKeys,
   });
-  const { available, state, preview, freezesEditor, blocksSubmission, level } = speech;
+  const { available, state, preview, freezesEditor, blocksSubmission } = speech;
+  const level = useVoiceLevel(speech.levelSource);
   const voiceState = {
     tabId,
     sessionId: config.sessionId,

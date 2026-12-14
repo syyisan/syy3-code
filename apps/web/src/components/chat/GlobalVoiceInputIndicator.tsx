@@ -2,7 +2,6 @@ import { useGT } from "gt-react";
 import { useVoiceTranscriptionDestination } from "../../speech/useEnvironmentSpeechInput";
 import {
   useRetainedVoiceInputSession,
-  useVoiceInputSessionActivity,
   useVoiceInputSessionSnapshot,
   useVoiceOwnerPresented,
 } from "../../speech/voiceInputSession";
@@ -19,10 +18,6 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
   const { state, target, recordingStartedAt, recordingLimitSeconds } =
     useVoiceInputSessionSnapshot(session);
   const presented = useVoiceOwnerPresented(target?.ownerKey ?? null);
-  const { level } = useVoiceInputSessionActivity(
-    hidden || presented ? null : session,
-    target?.ownerKey ?? null,
-  );
   if (hidden || !session || !target || state.phase === "idle" || presented) return null;
 
   return (
@@ -41,7 +36,7 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
         <ComposerSpeechRecordingPill
           state={state}
           progress={null}
-          level={level}
+          levelSource={session}
           recordingStartedAt={recordingStartedAt}
           recordingLimitSeconds={recordingLimitSeconds}
           onStart={() => void session.start(target)}

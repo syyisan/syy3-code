@@ -409,3 +409,29 @@ it("preserves withheld audio on VAD failure while keeping ASR failures distinct"
     await model.dispose();
   }
 });
+
+it("serves a chunked recording from one session and releases it afterwards", async () => {
+  const model = await loadNativeSpeechModel(
+    "asr.gguf",
+    new AbortController().signal,
+    `data:text/javascript,${encodeURIComponent(`
+      let opened = 0, live = 0;
+      export const TranscribeModel = { load: async () => ({
+        capabilities: { supportsStreaming: false, maxAudioMs: 4000 }, supports: () => false,
+        createSession: () => {
+          opened++; live++;
+          return { dispose() { live--; }, run: async () => ({ text: opened + "/" + live }) };
+        },
+      }) };
+    `)}`,
+  );
+  try {
+    const pcm = new Float32Array(80_000);
+    const first = await model.transcribe(pcm, { timestamps: "none" }, false);
+    expect(first.text).toMatch(/^1\/1( 1\/1)+$/);
+    const second = await model.transcribe(pcm, { timestamps: "none" }, false);
+    expect(second.text).toMatch(/^2\/1( 2\/1)+$/);
+  } finally {
+    await model.dispose();
+  }
+});

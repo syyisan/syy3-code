@@ -51,7 +51,7 @@ import {
   IDLE_VOICE_STATE,
   presentVoiceOwner,
   useRetainedVoiceInputSession,
-  useVoiceInputSessionActivity,
+  useVoiceInputSessionPreview,
   useVoiceInputSessionSnapshot,
   type VoiceInputTarget,
 } from "./voiceInputSession";
@@ -245,7 +245,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   });
   const snapshot = useVoiceInputSessionSnapshot(session);
   const owns = snapshot.target?.ownerKey === input.ownerKey;
-  const activity = useVoiceInputSessionActivity(session, input.ownerKey);
+  const preview = useVoiceInputSessionPreview(session, input.ownerKey);
   const state = owns ? snapshot.state : IDLE_VOICE_STATE;
   // One microphone: another draft's recording leaves this editor without voice input until it ends.
   const busyElsewhere = !owns && voiceInputBlocksSubmission(snapshot.state);
@@ -609,9 +609,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       },
     },
     state,
-    preview:
-      state.phase === "recording" || state.phase === "transcribing" ? activity.preview : null,
-    level: activity.level,
+    preview: state.phase === "recording" || state.phase === "transcribing" ? preview : null,
+    levelSource: owns ? session : null,
     recordingStartedAt: owns ? snapshot.recordingStartedAt : null,
     recordingLimitSeconds: owns ? snapshot.recordingLimitSeconds : null,
     preparing: state.phase === "preparing",
