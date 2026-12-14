@@ -182,6 +182,37 @@ it("keeps separate cancelled tasks that share a kind and label", () => {
   assert.lengthOf(mergeRestartCancelledBackgroundWork([legacy], [legacy]), 1);
 });
 
+it("lists a native subagent once across restarts, including older saved notes", () => {
+  const legacyChild = {
+    kind: "subagent" as const,
+    id: "turn-item:provider:codex:native-item:call_1%3Aagent-thread",
+    label: "Audit (id agent-thread)",
+  };
+  const resumedChild = cancelledTurnItemWork(
+    {
+      id: "item-after-restart",
+      type: "subagent",
+      origin: "provider_native",
+      driver: "codex",
+      title: "Continue audit",
+      nativeItemRef: { driver: "codex", nativeId: "call_2:agent", strength: "strong" },
+    } as never,
+    "agent-thread",
+  )!;
+  const original = run(1, codexThread, {
+    status: "cancelled",
+    restartCancelledBackgroundWork: [legacyChild],
+  });
+  const resumed = run(2, codexThread, {
+    status: "cancelled",
+    restartContinuationOfRunId: original.id,
+    restartCancelledBackgroundWork: [resumedChild],
+  });
+  assert.deepEqual(restartContinuationNote(resumed, [original, resumed], [], []).work, [
+    legacyChild,
+  ]);
+});
+
 it("does not repeat the note when a steer restarts the run on a new attempt", () => {
   const root = run(1, claudeThread, { restartCancelledBackgroundWork: lost });
   const steered = run(2, claudeThread, {
