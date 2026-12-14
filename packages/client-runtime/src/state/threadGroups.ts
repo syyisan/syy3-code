@@ -145,3 +145,23 @@ export function threadGroupPullRequestCount(members: readonly GroupMember[]) {
   }
   return count;
 }
+
+/**
+ * `listedThreadGroups` that returns the previous array while the groups and their names stay
+ * the same, so list rows that take it re-render only when a group changes.
+ */
+export function createListedThreadGroupsCache() {
+  let previous: ThreadGroup[] = [];
+  let previousKey = "";
+  return (threads: readonly Listed[]) => {
+    const groups = listedThreadGroups(threads);
+    const key = groups
+      .map((group) => `${group.id}\u0000${group.name}\u0000${JSON.stringify(group.icon ?? null)}`)
+      .join("\n");
+    if (key !== previousKey) {
+      previous = groups;
+      previousKey = key;
+    }
+    return previous;
+  };
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { listedThreadGroups } from "./threadGroups.ts";
+import { createListedThreadGroupsCache, listedThreadGroups } from "./threadGroups.ts";
 
 describe("listedThreadGroups", () => {
   it("lists each open group once by name, leaving out settled and archived ones", () => {
@@ -23,5 +23,19 @@ describe("listedThreadGroups", () => {
         thread(null),
       ]).map((group) => group.name),
     ).toEqual(["api", "release"]);
+  });
+});
+
+describe("createListedThreadGroupsCache", () => {
+  it("keeps the same array until a group changes", () => {
+    const read = createListedThreadGroupsCache();
+    const thread = (name: string) => ({
+      group: { id: "g", name },
+      settledOverride: null,
+      archivedAt: null,
+    });
+    const first = read([thread("api")]);
+    expect(read([thread("api"), thread("api")])).toBe(first);
+    expect(read([thread("docs")]).map((group) => group.name)).toEqual(["docs"]);
   });
 });
