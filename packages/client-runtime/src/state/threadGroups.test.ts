@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { createListedThreadGroupsCache, listedThreadGroups } from "./threadGroups.ts";
+import {
+  type EnvironmentId,
+  type ProjectId,
+  ProviderInstanceId,
+  type ThreadPullRequestLink,
+} from "@t3tools/contracts";
+
+import {
+  createListedThreadGroupsCache,
+  listedThreadGroups,
+  threadGroupPullRequestCount,
+} from "./threadGroups.ts";
 
 describe("listedThreadGroups", () => {
   it("lists each open group once by name, leaving out settled and archived ones", () => {
@@ -37,5 +48,29 @@ describe("createListedThreadGroupsCache", () => {
     const first = read([thread("api")]);
     expect(read([thread("api"), thread("api")])).toBe(first);
     expect(read([thread("docs")]).map((group) => group.name)).toEqual(["docs"]);
+  });
+});
+
+describe("threadGroupPullRequestCount", () => {
+  it("counts a pull request that a fork kept from its source once", () => {
+    const link = (number: number): ThreadPullRequestLink => ({
+      host: "github.com",
+      repository: "team/repo",
+      number,
+      url: `https://github.com/team/repo/pull/${number}`,
+      source: "manual",
+      linkedAt: "2026-01-01T00:00:00.000Z",
+      snapshot: null,
+      stack: null,
+    });
+    const member = (pullRequests: ThreadPullRequestLink[]) => ({
+      environmentId: "env" as EnvironmentId,
+      projectId: "project" as ProjectId,
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      pullRequests,
+      linkedPullRequest: null,
+      branchPullRequest: null,
+    });
+    expect(threadGroupPullRequestCount([member([link(1)]), member([link(1), link(2)])])).toBe(2);
   });
 });
