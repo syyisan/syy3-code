@@ -116,6 +116,9 @@ legacy `.agent/skills` directory. Among these project locations, the first copy
 wins in this order: `.gemini/skills`, `.agents/skills`, `.agent/skills`. See
 [commands and skills](./composer.md#commands-and-skills) for invoking them.
 
+`~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md` and the rule files in
+`~/.gemini/config/rules` apply to every Antigravity thread.
+
 ## MCP servers
 
 Servers in `~/.gemini/config/mcp_config.json` are available in Antigravity threads.
