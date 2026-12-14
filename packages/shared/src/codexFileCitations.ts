@@ -1,4 +1,4 @@
-import { parseMarkdownFileLink } from "./markdownLinks.ts";
+import { parseMarkdownFileLink, parseMarkdownSandboxFileLink } from "./markdownLinks.ts";
 
 export interface CodexFileCitationLink {
   readonly path: string;
@@ -22,8 +22,9 @@ function citationLabel(path: string): string {
 
 const FILE_URL_PATTERN = /^file:\//i;
 
-function decodeFileUrl(path: string): string | null {
-  if (!FILE_URL_PATTERN.test(path)) return null;
+// File and sandbox URIs are already percent-encoded; every other citation path is literal.
+function decodeUriPath(path: string): string | null {
+  if (!FILE_URL_PATTERN.test(path) && !parseMarkdownSandboxFileLink(path)) return null;
   try {
     return decodeURIComponent(path);
   } catch {
@@ -32,7 +33,7 @@ function decodeFileUrl(path: string): string | null {
 }
 
 function markdownDestinationPath(path: string, isEncoded: boolean): string {
-  // A file URL is already percent-encoded; escaping its `%` again would name a different file.
+  // An encoded URI's `%` escapes are part of its spelling; escaping them again names a different file.
   const destination = (isEncoded ? path : path.replaceAll("%", "%25"))
     .replaceAll("#", "%23")
     .replaceAll("?", "%3F");
@@ -52,12 +53,12 @@ export function resolveCodexFileCitationLink(
   if (!path) return null;
 
   const lineRangeStart = positiveInteger(attributes?.line_range_start);
-  const decodedFileUrl = decodeFileUrl(path);
-  const destinationPath = markdownDestinationPath(path, decodedFileUrl !== null);
+  const decodedUriPath = decodeUriPath(path);
+  const destinationPath = markdownDestinationPath(path, decodedUriPath !== null);
   return {
     path,
     href: lineRangeStart === undefined ? destinationPath : `${destinationPath}#L${lineRangeStart}`,
-    label: citationLabel(decodedFileUrl ?? path),
+    label: citationLabel(decodedUriPath ?? path),
     ...(lineRangeStart === undefined ? {} : { lineRangeStart }),
   };
 }
