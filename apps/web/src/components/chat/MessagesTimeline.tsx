@@ -52,6 +52,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  type ComponentRef,
   type ReactNode,
   type Ref,
   type SyntheticEvent,
@@ -937,8 +938,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
           ...(alwaysRenderKeys.length === 0 ? {} : { keys: alwaysRenderKeys }),
         };
   const [minimapHitStrip, setMinimapHitStrip] = useState({ left: 0, width: 0 });
-  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);
-  const [minimapAtEnd, setMinimapAtEnd] = useState(false);
+  const minimapRef = useRef<ComponentRef<typeof TimelineMinimap>>(null);
+  // Turn navigation reads the position when a shortcut fires, so it needs no render of its own.
+  const turnPositionRef = useRef<{ currentIndex: number | null; atEnd: boolean }>({
+    currentIndex: null,
+    atEnd: false,
+  });
   const handleAnchorReady = (info: { anchorIndex: number | undefined }) => {
     if (anchorMessageId !== null && info.anchorIndex !== undefined) {
       onAnchorReady(anchorMessageId, info.anchorIndex);
@@ -1015,14 +1020,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
       visibleEnd: currentRange.end,
       rowIndices: minimapRowIndices,
     });
-    setMinimapCurrentIndex((current) =>
-      current === nextCurrentIndex ? current : nextCurrentIndex,
-    );
     // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.
-    setMinimapAtEnd(
+    const atEnd =
       viewport !== undefined &&
-        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,
-    );
+      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1;
+    turnPositionRef.current = { currentIndex: nextCurrentIndex, atEnd };
+    minimapRef.current?.setCurrentIndex(nextCurrentIndex);
+    minimapRef.current?.setAtEnd(atEnd);
   });
 
   const minimapRefreshFrameRef = useRef<number | null>(null);
@@ -1513,8 +1517,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       if (!listRef.current || restoringThreadPosition) return false;
       const step = resolveTimelineTurnStep({
         direction,
-        currentIndex: minimapCurrentIndex,
-        atEnd: minimapAtEnd,
+        ...turnPositionRef.current,
         items: minimapItems,
         rows,
         gapSeamsByRow,
@@ -1623,11 +1626,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
               ListFooterComponent={timelineListFooter}
             />
             <TimelineMinimap
+              ref={minimapRef}
               items={minimapItems}
               hasPersistentGutter={minimapHasPersistentGutter}
               hitStrip={minimapHitStrip}
-              currentIndex={minimapCurrentIndex}
-              atEnd={minimapAtEnd}
               stripMap={minimapStripMap}
               onWheel={forwardMinimapWheel}
               onSelect={selectTurn}
