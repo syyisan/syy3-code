@@ -2,11 +2,11 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   groupDifferences,
+  threadGroupPullRequestCount,
   threadGroups,
   type GroupDifferences,
 } from "@t3tools/client-runtime/state/thread-groups";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import { useState } from "react";
@@ -66,14 +66,6 @@ interface Outline {
   readonly active: boolean;
   readonly collapsed: boolean;
   readonly sharedWakeAt: string | null;
-}
-
-function hasVisiblePullRequest(thread: Thread) {
-  return (
-    resolveThreadCurrentPullRequestLink(thread.pullRequests) !== null ||
-    thread.linkedPullRequest != null ||
-    thread.branchPullRequest != null
-  );
 }
 
 // Snoozed and Settled hold threads set aside, so their groups start collapsed.
@@ -225,7 +217,7 @@ export function SidebarThreadGroup(props: {
     ? snoozeWakeLabel(props.outline.sharedWakeAt, { now: props.snoozeNow }, m)
     : null;
   const dot = collapsed ? resolveSidebarFolderDot(members) : null;
-  const pullRequestCount = members.filter(hasVisiblePullRequest).length;
+  const pullRequestCount = threadGroupPullRequestCount(members);
   const pullRequestLabel = `${pullRequestCount}${props.outline.partial ? "+" : ""}`;
   // Rendered inside its first row's list item, so drags measure the heading with that row.
   return (
@@ -293,10 +285,7 @@ export function SidebarThreadGroup(props: {
             <PullRequestGlyph.pullRequest aria-hidden className="size-3" />
             <span aria-hidden>{pullRequestLabel}</span>
             <span className="sr-only">
-              {gt(
-                "{count, plural, one {{shown} thread with a pull request} other {{shown} threads with a pull request}}",
-                { count: pullRequestCount, shown: pullRequestLabel },
-              )}
+              {gt("Pull requests: {count}", { count: pullRequestLabel })}
             </span>
           </span>
         ) : null}

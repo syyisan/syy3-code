@@ -134,3 +134,13 @@ export function listedThreadGroups(threads: readonly Listed[]): ThreadGroup[] {
     .map((members) => members[0]!.group!)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
+
+export function threadGroupPullRequestCount(members: readonly GroupMember[]) {
+  let count = 0;
+  for (const thread of members) {
+    const visible = visibleThreadPullRequests(thread.pullRequests).length;
+    count +=
+      visible || (thread.linkedPullRequest != null || thread.branchPullRequest != null ? 1 : 0);
+  }
+  return count;
+}
