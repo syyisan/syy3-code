@@ -149,9 +149,10 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
       delimiter = csvPreviewDelimiter(new TextDecoder().decode(prefix));
     }
     while (true) {
-      const { value, done } = prefix ? { value: prefix, done: false } : await reader.read();
+      const next = prefix ? { value: prefix, done: false as const } : await reader.read();
       prefix = undefined;
-      if (done) break;
+      if (next.done) break;
+      const value = next.value;
       if (size + value.length > LARGE_TEXT_MAX_BYTES)
         throw new PreviewError({ code: "text-too-large" });
       chunks.push({ start: size, blob: new Blob([value]) });
