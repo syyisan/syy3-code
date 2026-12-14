@@ -5481,9 +5481,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         // Staging can take a while, and another client may switch the checkout meanwhile.
         yield* requireExpectedBranch();
       }
+      // Git labels the UTF-8 bytes passed to -m with i18n.commitEncoding without converting them.
       const args = [
         ...config,
         ...(selection ? ["-c", "core.abbrev=no"] : []),
+        "-c",
+        "i18n.commitEncoding=UTF-8",
         "commit",
         "-m",
         subject,
@@ -6225,6 +6228,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             "--no-color",
             "--no-decorate",
             "--no-show-signature",
+            "--encoding=UTF-8",
             "--end-of-options",
             commitRange,
           ],
@@ -6770,7 +6774,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const result = yield* executeGit(
       "GitVcsDriver.readReviewCommitMessage",
       cwd,
-      ["show", "-s", "--no-notes", "--no-show-signature", "--format=%B", sha],
+      ["show", "-s", "--no-notes", "--no-show-signature", "--encoding=UTF-8", "--format=%B", sha],
       { maxOutputBytes: 8_192, appendTruncationMarker: true },
     );
     const endOfSubject = result.stdout.indexOf("\n");
@@ -6810,6 +6814,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "-z",
         "--no-notes",
         "--no-show-signature",
+        "--encoding=UTF-8",
         "--format=%H%x00%s%x00%cI",
         `--max-count=${REVIEW_BRANCH_COMMIT_LIMIT + 1}`,
         `${mergeBase}..HEAD`,
