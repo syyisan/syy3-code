@@ -547,3 +547,33 @@ it.effect("reports active runs, workflows, and pending scheduled tasks over HTTP
     expect((yield* readActiveWork()).status).toBe(403);
   }),
 );
+
+it.effect("throughStart returns the first page of the thread apart from the loaded rows", () =>
+  Effect.gen(function* () {
+    const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+    yield* eventSink.write({
+      events: items.map((item) => ({
+        id: EventId.make(`through-start-${item.id}`),
+        type: "turn-item.updated" as const,
+        threadId: thread.id,
+        occurredAt: now,
+        payload: item,
+      })),
+    });
+    const read = (path: string) =>
+      Effect.promise(() =>
+        handler(
+          new Request(`http://localhost/api/orchestration/threads/${thread.id}/${path}`, {
+            headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+          }),
+        ).then((response) => response.json()),
+      );
+    const { historyCursor } = yield* read("bounded");
+    expect(historyCursor).toEqual(expect.any(String));
+    const page = yield* read(
+      `history?cursor=${encodeURIComponent(historyCursor)}&deferWork=1&detach=1&throughStart=1`,
+    );
+    expect(page.items[0]?.sourceItemId).toBe("item-0");
+    expect(page.hasMoreHistory).toBe(false);
+  }),
+);
