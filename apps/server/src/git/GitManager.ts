@@ -4622,13 +4622,13 @@ export const make = Effect.gen(function* () {
     "GitManager.pullRequestRead",
   )(function* ({ cwd, reference, diff }) {
     // Warms the conversation cache while the detail loads; the read below decides the result.
-    yield* pullRequests.activity(reference).pipe(Effect.ignore, Effect.forkScoped);
+    yield* pullRequests.activity(reference, "conversation").pipe(Effect.ignore, Effect.forkScoped);
     // A detail refresh after this checkout's own push moves the cache keys, so the reads
     // below never get the warm read when it could be stale.
     const detail = yield* pullRequestDetail({ cwd, reference });
     const [activity, diffResult] = yield* Effect.all(
       [
-        pullRequests.activity(reference),
+        pullRequests.activity(reference, "conversation"),
         diff === undefined
           ? Effect.succeedNone
           : pullRequests

@@ -36,6 +36,8 @@ import {
   ViewerPermissions,
 } from "./pullRequestReads.graphql.ts";
 import {
+  ConversationThreadComments,
+  PullRequestConversation,
   ReviewThreadComments,
   ReviewThreadPages,
   ReviewThreads,
@@ -1526,7 +1528,10 @@ describe("review thread decoding", () => {
 });
 
 describe("ReviewThreads", () => {
-  it("caps the initial query after the 104-point rate-limit regression", () => {
+  it("bounds the nested comment cost of the initial review query", () => {
+    for (const query of [PullRequestConversation, ConversationThreadComments]) {
+      expect(query.document).not.toMatch(/reactors|reactionGroups|commits\(|reviewRequests/u);
+    }
     const match = ReviewThreads.document.match(
       /reviewThreads\(first:(\d+)[\s\S]*?\.\.\.ThreadComment[\s\S]*$/u,
     );
