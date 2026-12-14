@@ -4699,6 +4699,51 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("records turnTokenUsage summed over every assistant message of the turn", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "response", command: "prompt", success: true });
+      yield* fake.emit({ type: "agent_start" });
+      // A tool call then the answer: two model requests in one turn.
+      for (const usage of [
+        { input: 10, cacheRead: 0, cacheWrite: 41_825, output: 130 },
+        { input: 8, cacheRead: 41_825, cacheWrite: 173, output: 46 },
+      ]) {
+        yield* fake.emit({ type: "message_start", message: { role: "assistant" } });
+        yield* fake.emit({
+          type: "message_end",
+          message: { role: "assistant", content: [], usage },
+        });
+      }
+      yield* fake.emit({ type: "agent_settled" });
+      const completed = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.deepInclude(
+        completed.type === "provider_turn.updated"
+          ? completed.providerTurn.turnTokenUsage
+          : undefined,
+        {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          inputTokens: 83_841,
+          cachedInputTokens: 41_825,
+          cacheCreationTokens: 41_998,
+          outputTokens: 176,
+        },
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect.each(["turn window", "full tree"] as const)(
     "finishes a turn whose %s has a parentId cycle",
     (cycleIn) =>
