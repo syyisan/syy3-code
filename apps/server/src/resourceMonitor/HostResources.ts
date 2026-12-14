@@ -31,6 +31,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Config from "../config.ts";
 import * as NativeMonitorClient from "./NativeMonitorClient.ts";
+import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
 
 export class HostResources extends Context.Service<
   HostResources,
@@ -836,9 +837,8 @@ export function parseDarwinMounts(
 
 const windowsDriveLetter = (path: string) => /^([A-Za-z]):/.exec(path.trim())?.[1]?.toUpperCase();
 
-/** Local fixed drives from PowerShell `[System.IO.DriveInfo]::GetDrives()` TSV output. */
-function parseWindowsDrives(
-  output: string,
+function buildWindowsMounts(
+  drives: ReadonlyArray<WindowsFixedDrive>,
   t3Dirs: ReadonlyArray<string>,
 ): ReadonlyArray<DiscoveredMount> {
   const t3Letters = new Set<string>();
@@ -847,11 +847,9 @@ function parseWindowsDrives(
     if (letter) t3Letters.add(letter);
   }
   const kept = new Map<string, DiscoveredMount>();
-  for (const rawLine of output.split(/\r?\n/)) {
-    if (!rawLine.trim()) continue;
-    const tab = rawLine.indexOf("\t");
-    const rawMount = (tab === -1 ? rawLine : rawLine.slice(0, tab)).trim();
-    const rawLabel = tab === -1 ? "" : rawLine.slice(tab + 1).trim();
+  for (const drive of drives) {
+    const rawMount = drive.mount.trim();
+    const rawLabel = drive.label.trim();
     if (!/^[A-Za-z]:\\?$/.test(rawMount)) continue;
     const letter = rawMount[0]!.toUpperCase();
     if (kept.has(letter)) continue;
@@ -862,6 +860,22 @@ function parseWindowsDrives(
     });
   }
   return [...kept.values()];
+}
+
+/** Local fixed drives from PowerShell `[System.IO.DriveInfo]::GetDrives()` TSV output. */
+function parseWindowsDrives(
+  output: string,
+  t3Dirs: ReadonlyArray<string>,
+): ReadonlyArray<DiscoveredMount> {
+  const drives: Array<WindowsFixedDrive> = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    if (!rawLine.trim()) continue;
+    const tab = rawLine.indexOf("\t");
+    const mount = (tab === -1 ? rawLine : rawLine.slice(0, tab)).trim();
+    const label = tab === -1 ? "" : rawLine.slice(tab + 1).trim();
+    drives.push({ mount, label });
+  }
+  return buildWindowsMounts(drives, t3Dirs);
 }
 
 function cgroupNumber(text: string, pattern: RegExp): number | null {
@@ -1094,6 +1108,10 @@ const make = Effect.fn("makeHostResources")(function* () {
       return parseDarwinMounts(output, resolvedDirs);
     }
     if (platform === "win32") {
+      const nativeDrives = yield* readWindowsFixedDrivesNative();
+      if (nativeDrives !== null) {
+        return buildWindowsMounts(nativeDrives, resolvedDirs);
+      }
       const output = yield* spawner
         .string(
           ChildProcess.make(
