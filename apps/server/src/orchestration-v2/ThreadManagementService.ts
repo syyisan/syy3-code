@@ -33,6 +33,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadReference,
+  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
@@ -73,6 +74,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -744,6 +746,11 @@ const make = Effect.gen(function* () {
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const commandOutput = yield* CommandOutputHub.CommandOutputHub;
+  const withLiveRow = (row: OrchestrationV2ProjectedTurnItem) =>
+    commandOutput
+      .withLiveOutput(row.item)
+      .pipe(Effect.map((item) => (item === row.item ? row : { ...row, item })));
   const layerScope = yield* Effect.scope;
   const pendingCloses = yield* FiberMap.make<string>();
   const agentScope = yield* AgentScope;
@@ -870,7 +877,7 @@ const make = Effect.gen(function* () {
         title: projection.thread.title,
         updatedAt: projection.updatedAt,
         // An agent reads these rows as a file, so what they say changes only with an eval.
-        items: projection.visibleTurnItems.map((row) => {
+        items: (yield* Effect.forEach(projection.visibleTurnItems, withLiveRow)).map((row) => {
           if (row.item.type !== "dynamic_tool" || !row.item.outputExpired) return row;
           const { outputExpired: _, ...item } = row.item;
           return { ...row, item };
@@ -2594,6 +2601,11 @@ const make = Effect.gen(function* () {
       function (threadId, options) {
         return ensureProjectionTranscript(threadId).pipe(
           Effect.andThen(orchestrator.getTimelinePage(threadId, options)),
+          Effect.flatMap((page) =>
+            Effect.forEach(page.items, withLiveRow).pipe(
+              Effect.map((items) => ({ ...page, items })),
+            ),
+          ),
         );
       },
     ),
@@ -2617,6 +2629,9 @@ const make = Effect.gen(function* () {
     getTurnItem: Effect.fn("ThreadManagementService.getTurnItem")(function (input) {
       return ensureProjectionTranscript(input.threadId).pipe(
         Effect.andThen(orchestrator.getTurnItem(input)),
+        Effect.flatMap((item) =>
+          item === null ? Effect.succeed(null) : commandOutput.withLiveOutput(item),
+        ),
         Effect.map((item) => ({
           item: item === null || isToolOutputExpired(item) ? null : projectTurnItemForDetail(item),
         })),
@@ -2715,6 +2730,10 @@ const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
   }),
 });
 
+const layerCommandOutputPassThrough = Layer.mock(CommandOutputHub.CommandOutputHub)({
+  withLiveOutput: Effect.succeed,
+});
+
 const layerLegacyV1ThreadImporterNoop = Layer.succeed(
   LegacyV1ThreadImporter.LegacyV1ThreadImporter,
   LegacyV1ThreadImporter.LegacyV1ThreadImporter.of({
@@ -2735,6 +2754,7 @@ export const layer: Layer.Layer<
   | ServerSettings.ServerSettingsService
   | CommandReceiptStore.CommandReceiptStoreV2
 > = Layer.effect(ThreadManagementService, make).pipe(
+  Layer.provide(layerCommandOutputPassThrough),
   Layer.provide(layerLegacyV1ThreadImporterNoop),
   Layer.provide(layerThreadWorktreeRestoreNoop),
   Layer.provide(ThreadCommandExecutor.layer),
@@ -2749,4 +2769,5 @@ export const layerWithLegacyImporter: Layer.Layer<
   | ProviderSessionManager.ProviderSessionManagerV2
   | ServerSettings.ServerSettingsService
   | CommandReceiptStore.CommandReceiptStoreV2
+  | CommandOutputHub.CommandOutputHub
 > = Layer.effect(ThreadManagementService, make).pipe(Layer.provide(ThreadCommandExecutor.layer));

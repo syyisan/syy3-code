@@ -1491,7 +1491,13 @@ export const layerWithOptions = (
               ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
               driver,
               occurredAt: now,
-              payload: { ...item, status: "interrupted", completedAt: now, updatedAt: now },
+              payload: {
+                // The row holds only a command's first output; the rest ends with the process.
+                ...(yield* commandOutput.withLiveOutput(item)),
+                status: "interrupted",
+                completedAt: now,
+                updatedAt: now,
+              },
             });
             yield* eventSink.writeIfTurnItemUnchanged({ expected: item, events });
           }
@@ -3682,6 +3688,21 @@ export const layerWithOptions = (
         return { persist, cancel };
       };
 
+      // Only once pinned, so frequent output of a running turn never restarts timers.
+      const refreshPinnedIdle = (entry: LiveSessionEntry) =>
+        Ref.get(sessions).pipe(
+          Effect.flatMap((current) => {
+            const { providerSessionId } = entry.runtime;
+            const latest = current.get(sessionKey(providerSessionId));
+            return latest?.runtime !== entry.runtime || latest.pinnedSinceMs === null
+              ? Effect.void
+              : observeActivity(
+                  providerSessionId,
+                  touchActivity(providerSessionId, { providerActivity: true }),
+                );
+          }),
+        );
+
       const startEventPump = (
         entry: LiveSessionEntry,
         sessionClosed: Deferred.Deferred<void>,
@@ -3698,7 +3719,9 @@ export const layerWithOptions = (
             if (shutdownSignal.received) return Effect.void;
             // Live output bypasses persistence and subscribers so floods cannot delay domain events.
             if (nativeEvent.type === "command_output.delta") {
-              return commandOutput.append(nativeEvent);
+              return refreshPinnedIdle(entry).pipe(
+                Effect.andThen(commandOutput.append(nativeEvent)),
+              );
             }
             // A query process can exit under a live session, after the run's last event.
             if (nativeEvent.type === "background_work.lost") {
