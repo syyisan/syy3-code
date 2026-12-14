@@ -61,6 +61,7 @@ describe("splitMarkdownBlocks", () => {
     "- a\n\n  ```\n  x\n\n```\n\nb",
     "- a\n\n  ```\n  x\n\ny\n\n  ```\n\nb",
     "```a``` is inline.\n\nprose\n\n```\none\n\ntwo\n```\n\nafter",
+    "Intro\n\n\ufeff★ Insight ───\nThe note\n───",
     "intro\n\n★ Insight ─────\nfirst\n\n```\n─────\n```\n\n- point\n─────\n\nafter\n\n`★ Insight ─────`\nsecond\n`─────`\n\nend",
     "\\[\nx\n\ny\n\\]",
     "## Review\n\nIntro\n\n- one\n- two\n-  \n\n- three\n-\n---",
@@ -74,6 +75,7 @@ describe("splitMarkdownBlocks", () => {
     "a ` b\nUse `<details>` x\n\nbody</details>",
     "## `foo`\n\ntext\n\n## **foo**\n\n[back](#foo-1)",
     '## `foo`\n\nSee <a id="foo">x</a>\n\n[foo](#foo)',
+    'See <a id="foo">x</a>\n\n## `foo`\n\n[foo](#foo)',
   ])("renders each block as the whole text renders it, at every streamed prefix: %j", (text) => {
     for (let end = 0; end <= text.length; end++) {
       const source = text.slice(0, end);
@@ -101,6 +103,15 @@ describe("splitMarkdownBlocks", () => {
     ]);
     expect(splitMarkdownBlocks("a\n\n---\n\nb")).toEqual(["a\n\n", "---\n\n", "b"]);
     expect(splitMarkdownBlocks("Use `<details>`\n\nb")).toEqual(["Use `<details>`\n\n", "b"]);
+  });
+
+  it("keeps splitting when a later chunk resumes from the last finished block", () => {
+    splitMarkdownBlocks("# One\n\n## Two\n\n");
+    expect(splitMarkdownBlocks("# One\n\n## Two\n\nPara")).toEqual([
+      "# One\n\n",
+      "## Two\n\n",
+      "Para",
+    ]);
   });
 
   it.each([
