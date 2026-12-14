@@ -264,4 +264,18 @@ describe("SidebarUpdatePill update everything", () => {
     await using screen = await render(<SidebarUpdatePill />);
     await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
   });
+
+  it("keeps the button only for a failed check when there is nothing to update", async () => {
+    const upToDate: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      status: "up-to-date",
+      availableVersion: null,
+    };
+    setup(upToDate);
+    await using screen = await render(<SidebarUpdatePill />);
+    await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
+
+    await publish({ ...upToDate, status: "error", errorContext: "check", message: "offline" });
+    await expect.element(screen.getByRole("button", { name: /Check for updates/ })).toBeVisible();
+  });
 });
