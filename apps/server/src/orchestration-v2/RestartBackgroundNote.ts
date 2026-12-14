@@ -475,6 +475,19 @@ const PERMANENT_START_FAILURES: ReadonlySet<string | undefined> = new Set([
   "validation_error",
 ]);
 
+export function latestRestartContinuation(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  run: OrchestrationV2Run,
+): OrchestrationV2Run {
+  let current = run;
+  for (let hops = 0; hops < runs.length; hops++) {
+    const next = runs.find((candidate) => candidate.restartContinuationOfRunId === current.id);
+    if (next === undefined) break;
+    current = next;
+  }
+  return current;
+}
+
 /** Backoff before restarting a continuation that failed to start, or undefined to let it fail. */
 export function continuationStartRetryDelayMs(
   run: OrchestrationV2Run,
