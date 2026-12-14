@@ -1,5 +1,8 @@
 import { ComposerContextRecord, ForwardCompatibleArray } from "@t3tools/contracts";
-import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import {
+  collectComposerContextReferences,
+  toKindScopedComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 
@@ -175,6 +178,7 @@ interface PromptStashStoreState {
   finalizeEntryImages: (
     entryId: string,
     images: {
+      sourceImageIds: ReadonlyArray<string>;
       attachments: ReadonlyArray<PersistedComposerImageAttachment>;
       droppedImageNames: ReadonlyArray<string>;
       unreadableImageNames: ReadonlyArray<string>;
@@ -214,9 +218,19 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
     const index = entries.findIndex((candidate) => candidate.id === entryId);
     const existing = index === -1 ? undefined : entries[index];
     if (!existing) return { attached: false, durable: true };
+    const keptImageIds = new Set(images.attachments.map((image) => image.id));
+    let prompt = existing.prompt;
+    for (const id of images.sourceImageIds) {
+      if (keptImageIds.has(id)) continue;
+      prompt = removeInlineContextReference(
+        prompt,
+        toKindScopedComposerContextId("image", id),
+      ).prompt;
+    }
     const nextEntries = [...entries];
     nextEntries[index] = {
       ...existing,
+      prompt,
       attachments: images.attachments,
       droppedImageNames: images.droppedImageNames,
       unreadableImageNames: images.unreadableImageNames,
