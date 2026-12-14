@@ -4147,6 +4147,52 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("ends a named preamble at a tool call, and resumes the message after it", () =>
+    Effect.gen(function* () {
+      const tool = [
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "tool-1",
+          title: "jj status",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: { command: "jj status" },
+        },
+        { sessionUpdate: "tool_call_update", toolCallId: "tool-1", status: "completed" },
+      ] satisfies ReadonlyArray<ScriptedTextStep>;
+      const assistants = Effect.fnUntraced(function* (steps: ReadonlyArray<ScriptedTextStep>) {
+        const latest = new Map<string, OrchestrationV2TurnItem>();
+        for (const event of yield* runScriptedTextTurn(steps)) {
+          if (event.type === "turn_item.updated") latest.set(event.turnItem.id, event.turnItem);
+        }
+        return [...latest.values()].flatMap((item) =>
+          item.type === "assistant_message" ? [item] : [],
+        );
+      });
+
+      const replies = yield* assistants([
+        answer("preamble", "Checking the branch."),
+        ...tool,
+        answer("reply", "Ready to merge."),
+      ]);
+      assert.deepEqual(
+        replies.map(({ text }) => text),
+        ["Checking the branch.", "Ready to merge."],
+      );
+      assert.isUndefined(replies[0]?.phase);
+
+      const resumed = yield* assistants([
+        answer("same", "First. "),
+        ...tool,
+        answer("same", "Second."),
+      ]);
+      assert.deepEqual(
+        resumed.map(({ text, status }) => [text, status]),
+        [["First. Second.", "completed"]],
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("ignores a text flush scheduled before an ACP segment resumed", () =>
     Effect.gen(function* () {
       const events = yield* runScriptedTextTurn([
