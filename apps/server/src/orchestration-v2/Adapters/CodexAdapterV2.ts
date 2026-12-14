@@ -74,6 +74,7 @@ import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
+import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
 import { oauthCallbackUrl } from "@t3tools/shared/oauthCallback";
 import type {
   ChatAttachment,
@@ -6263,7 +6264,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const entryText = (kind: string) =>
               payload.run.entries
                 .filter((entry) => entry.kind === kind)
-                .map((entry) => entry.text.trim())
+                .map((entry) => terminalOutputPlainText(entry.text).trim())
                 .filter(Boolean)
                 .join("\n");
             const source = payload.run.source === undefined ? "" : ` (${payload.run.source})`;

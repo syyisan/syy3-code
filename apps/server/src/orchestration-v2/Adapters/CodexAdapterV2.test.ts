@@ -6535,7 +6535,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   startedAt: 1782622440,
                   completedAt: 1782622440,
                   durationMs: 16,
-                  entries: [{ kind: "warning", text: "Test hook warning" }],
+                  entries: [
+                    { kind: "warning", text: "Test hook warning" },
+                    {
+                      kind: "warning",
+                      text: "\u001b[1m\u001b[38;2;166;227;161m[catellect]\u001b[0m \u001b[1mmain*\u001b[0m +25 -1 ?3",
+                    },
+                  ],
                 },
               },
             },
@@ -6570,7 +6576,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           : [],
       );
       assert.isTrue(
-        notices.some((notice) => notice.includes("Test hook warning")),
+        // Colour codes are stripped (upstream `55308`).
+        notices.some((notice) => notice.includes("Test hook warning\n[catellect] main* +25 -1 ?3")),
         `expected a notice carrying the hook warning, got ${JSON.stringify(notices)}`,
       );
       assert.equal(harness.terminalEvents()[0]?.status, "completed");
