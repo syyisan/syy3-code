@@ -12,6 +12,7 @@ import {
   type ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
@@ -78,6 +79,43 @@ export function createTerminalEnvironmentAtoms<R, E>(
   const terminalMetadataSummaries = Atom.family((feed: ReturnType<typeof metadataFeed>) =>
     Atom.mapResult(feed, ({ terminals }) => terminals),
   );
+  // An attach that reaches the server before a pending open is answered from the session that
+  // open replaces. An ended one reads as a shell that just exited, and the viewer closes the launch.
+  const pendingOpens = new Map<string, Set<Deferred.Deferred<void>>>();
+  // An attach does not know its environment. Thread ids are unique across environments.
+  const pendingOpenKey = (input: { readonly threadId: string; readonly terminalId?: string }) =>
+    JSON.stringify([input.threadId, input.terminalId ?? null]);
+  const awaitPendingOpens = (key: string) =>
+    Effect.suspend(() =>
+      Effect.forEach(pendingOpens.get(key) ?? [], (opened) => Deferred.await(opened), {
+        discard: true,
+      }),
+    );
+  const openCommand = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:terminal:open",
+    tag: WS_METHODS.terminalOpen,
+    scheduler: lifecycleScheduler,
+    concurrency: lifecycleConcurrency,
+  });
+  const open: typeof openCommand = {
+    ...openCommand,
+    run: (registry, target) =>
+      Effect.suspend(() => {
+        const key = pendingOpenKey(target.input);
+        const opened = Deferred.makeUnsafe<void>();
+        const pending = pendingOpens.get(key) ?? new Set();
+        pendingOpens.set(key, pending.add(opened));
+        return openCommand.run(registry, target).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              pending.delete(opened);
+              if (pending.size === 0) pendingOpens.delete(key);
+              Deferred.doneUnsafe(opened, Effect.void);
+            }),
+          ),
+        );
+      }),
+  };
   const atoms = {
     observe: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:terminal:observe",
@@ -99,7 +137,7 @@ export function createTerminalEnvironmentAtoms<R, E>(
         // Retry an unanswered first attach unchanged so it can still open the shell.
         let replied = false;
         return subscribeDynamic(WS_METHODS.terminalAttach, () =>
-          Effect.sync(() => ({
+          Effect.map(awaitPendingOpens(pendingOpenKey(input)), () => ({
             ...input,
             ...(replied ? { resume: true } : {}),
             maxHistoryBytes: DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
@@ -118,12 +156,7 @@ export function createTerminalEnvironmentAtoms<R, E>(
     metadataFeed,
     metadata: (target: { readonly environmentId: EnvironmentId; readonly input: null }) =>
       terminalMetadataSummaries(metadataFeed(target)),
-    open: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:terminal:open",
-      tag: WS_METHODS.terminalOpen,
-      scheduler: lifecycleScheduler,
-      concurrency: lifecycleConcurrency,
-    }),
+    open,
     write: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:terminal:write",
       tag: WS_METHODS.terminalWrite,
