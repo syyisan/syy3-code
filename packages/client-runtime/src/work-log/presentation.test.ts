@@ -7,6 +7,7 @@ import type { MFunctionType } from "gt-i18n/types";
 
 import {
   resolveViewedImageAsset,
+  contextCompactionTokenCounts,
   summarizeToolGroup,
   workEntryCommandDescription,
   workEntryFileLabel,
@@ -17,6 +18,17 @@ import {
   workEntryIndicatesToolFailure,
   workEntryDisplayIndicatesToolFailure,
 } from "./presentation.js";
+
+describe("contextCompactionTokenCounts", () => {
+  it("formats both counts in the given locale", () => {
+    expect(
+      contextCompactionTokenCounts(
+        { status: "completed", beforeTokenCount: 45_600, afterTokenCount: 12_500 },
+        "de",
+      ),
+    ).toEqual({ before: "45,6K", after: "12,5K" });
+  });
+});
 
 describe("liveThoughtLine", () => {
   it.each(["The area is 3 * 4 * 5 cubic units.", "Matching glob * and the * literal."])(
