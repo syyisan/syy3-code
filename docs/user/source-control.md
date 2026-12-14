@@ -92,11 +92,16 @@ Images and videos uploaded to a private project's merge requests load through th
 
 Open **Settings → Source control & issues**, expand **Bitbucket**, and enter one of:
 
-- **Access token**: a token created for one repository, project, or workspace. It can only reach
-  what it was created for.
+- **Access token**: a token created in the settings of one repository, project, or workspace. It can
+  only reach what it was created for. Give it read and write access to repositories and pull
+  requests. To publish new repositories, use a workspace access token with the `repository:admin`
+  scope.
 - **Atlassian account email** and **API token**: an Atlassian API token for your account. It can
-  reach every repository you can. Give it read/write access to repositories and pull requests, plus
-  user read access (`read:user:bitbucket`) and workspace read access (`read:workspace:bitbucket`).
+  reach every repository you can. **Create an API token** under the field opens Atlassian's token
+  page with the scopes syy3code uses and a 30-day expiry already selected. The scopes are
+  `read:user`, `read:workspace`, `read:repository`, `write:repository`, `admin:repository` (only
+  needed to publish new repositories), `read:pullrequest`, and `write:pullrequest`, each ending in
+  `:bitbucket`. Use the same ones for a token you set in the server's environment.
 
 A field saves when you leave it, and applies right away. The access token wins when both are saved.
 Credentials are saved on the environment's server, so select a remote environment to configure
