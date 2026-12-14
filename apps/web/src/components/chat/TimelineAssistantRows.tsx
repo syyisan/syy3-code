@@ -68,7 +68,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
                 const reply = row.projectedItem;
                 if (!threadRef || !reply) return [];
                 const items = readThreadTurnItems(threadRef);
-                const visited = agentWorkingDirectories(items, reply);
+                const visited = agentWorkingDirectories(items, reply, ctx.markdownCwd ?? "");
                 return [
                   () => visited,
                   async () =>
