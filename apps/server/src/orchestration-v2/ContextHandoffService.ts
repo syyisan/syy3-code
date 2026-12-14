@@ -26,6 +26,7 @@ import {
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { appendComposerContextEntries } from "@t3tools/shared/composerContextReferences";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
 import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
@@ -426,6 +427,21 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
   return [header, ...selected].join("\n\n");
 }
 
+// The stored text only links to an answer the user replied to, so it names the answer the way the
+// turn that sent the reply did.
+function withReplySources(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  return item.type !== "user_message" || item.context === undefined
+    ? item
+    : {
+        ...item,
+        text: appendComposerContextEntries({
+          text: item.text,
+          records: item.context.records,
+          kinds: ["response"],
+        }),
+      };
+}
+
 const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffService.layer")(
   function* () {
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -609,7 +625,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       });
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {
-          const message = historicalMessage(limitCommandOutput(item));
+          const message = historicalMessage(limitCommandOutput(withReplySources(item)));
           return message === null
             ? []
             : [
