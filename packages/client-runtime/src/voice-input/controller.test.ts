@@ -235,6 +235,7 @@ describe("resolveTranscriptCommit", () => {
     ["Hello", "world", "Hello world"],
     ["Hello", "世界", "Hello世界"],
     ["Hello", "𝟚", "Hello 𝟚"],
+    ["আগে", "কোড দেখো", "আগে কোড দেখো"],
     ["你好", "世界", "你好世界"],
     ["café", "fermé", "café fermé"],
     ["Nghe\u0323\u0302", "An", "Nghe\u0323\u0302 An"],
@@ -256,6 +257,7 @@ describe("resolveTranscriptCommit", () => {
     ["a non-ASCII word after the caret", "Änderungen", 0, "Weitere", "de_DE", "Weitere Änderungen"],
     ["an accented word after the caret in auto", "école", 0, "une", "auto", "une école"],
     ["a decomposed transcript in auto", "ouvert", 0, "ferme\u0301", "auto", "ferme\u0301 ouvert"],
+    ["Bangla after the caret", "কোডটা", 0, "আগে", "auto", "আগে কোডটা"],
     ["spaceless Japanese", "修正キャッシュ", 7, "テストも", "ja-JP", "修正キャッシュテストも"],
     ["spaceless Thai", "โลก", 0, "สวัสดี", "th-TH", "สวัสดีโลก"],
   ])(
