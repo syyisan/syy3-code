@@ -758,6 +758,26 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
               ),
           ),
         ),
+      getShellSnapshot: (snapshotOptions) => {
+        if (options.projections) return options.projections.getShellSnapshot(snapshotOptions);
+        const inWorktree = (options.currentThreads ?? []).filter(
+          (thread) =>
+            thread.deletedAt === null &&
+            (snapshotOptions?.worktreePath === undefined ||
+              thread.worktreePath === snapshotOptions.worktreePath),
+        );
+        // Settle scripts read only ids, lineage and settlement fields from these shells.
+        const shells = (archived: boolean) =>
+          inWorktree.filter(
+            (thread) => (thread.archivedAt !== null) === archived,
+          ) as unknown as ReadonlyArray<OrchestrationV2ThreadShell>;
+        return Effect.succeed({
+          schemaVersion: 1,
+          snapshotSequence: 0,
+          threads: shells(false),
+          archivedThreads: shells(true),
+        });
+      },
       getThread: (threadId) => {
         if (options.projections) return options.projections.getThread(threadId);
         const thread = options.currentThreads?.find((candidate) => candidate.id === threadId);
@@ -2607,6 +2627,38 @@ describe("ThreadSettlementServiceV2 terminals", () => {
     }),
   );
 
+  it.effect("holds a shared worktree's settle script until its last open thread settles", () =>
+    Effect.gen(function* () {
+      const first = appThread("first-in-shared", "settled", "/worktrees/shared");
+      const open = appThread("second-in-shared", "active", "/worktrees/shared");
+      const marker = appThread("marker-thread", "settled", "/worktrees/marker");
+      const currentThreads = [first, open, marker];
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads,
+        existingWorktreePaths: ["/worktrees/shared", "/worktrees/marker"],
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* fixture.publishEvent(settledEvent(first));
+        yield* fixture.publishEvent(settledEvent(marker));
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
+
+        const second = { ...open, settledOverride: "settled" as const, settledAt: first.settledAt };
+        currentThreads[1] = second;
+        yield* fixture.publishEvent(settledEvent(second));
+        assert.strictEqual(
+          (yield* Queue.take(fixture.scriptRuns)).worktreePath,
+          "/worktrees/shared",
+        );
+        yield* service.drain;
+        assert.isTrue(Option.isNone(yield* Queue.poll(fixture.scriptRuns)));
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect.each(["re-engaged", "deleted"] as const)(
     "skips the settle script for a thread %s while its shells close",
     (state) =>
@@ -3033,5 +3085,31 @@ describe("isSnoozed", () => {
     expect(
       ThreadSettlementService.resolveAutoSettlementAt({ ...input, pullRequest: null }),
     ).toBeNull();
+  });
+});
+
+describe("worktreeUsedByOtherThread", () => {
+  it("waits for the last open thread in the worktree, not for children of a thread there", () => {
+    const settling = ThreadId.make("thread-1");
+    const sibling = (id: string, overrides: Partial<SettlementShell> = {}) =>
+      shell({ id: ThreadId.make(id), ...overrides });
+    const childOf = (parentThreadId: ThreadId) =>
+      sibling("child", {
+        lineage: { rootThreadId: parentThreadId, parentThreadId, relationshipToParent: "subagent" },
+      });
+    const used = (
+      others: ReadonlyArray<SettlementShell>,
+      archivedThreads: ReadonlyArray<SettlementShell> = [],
+    ) =>
+      ThreadSettlementService.worktreeUsedByOtherThread(settling, {
+        threads: [shell(), ...others],
+        archivedThreads,
+      });
+
+    expect(used([sibling("open")])).toBe(true);
+    expect(used([sibling("settled", { settledOverride: "settled" })])).toBe(false);
+    expect(used([childOf(settling)])).toBe(false);
+    const archivedParent = sibling("archived-parent", { archivedAt: at(-1) });
+    expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
   });
 });
