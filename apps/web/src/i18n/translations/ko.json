@@ -1965,6 +1965,8 @@
   "e4b61c891fed297e": "파일로 이동",
   "2e353baebd669317": "Clone repository",
   "594bcbef04093f72": "WSL 폴더 열기",
+  "b7d863c206e8d923": "단순 사이드바 끄기",
+  "792c796ade151268": "단순 사이드바 켜기",
   "04fd71efaa2c3b92": "풀 리퀘스트 열기",
   "57e875b79b98ab82": "이슈 열기",
   "3cb89b2c6f54c6db": "Use {appName} in another app (MCP)",
