@@ -5752,6 +5752,109 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("streamed updates leave the indexes alone until an indexed column changes", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* addRolledBackRecoveryCandidate("streamed-index-writes");
+      const runId = RunId.make("run:streamed-index-writes:rolled-back");
+      const createdAt = DateTime.makeUnsafe("2026-01-02T03:04:05.000Z");
+      const messageId = MessageId.make("message:streamed-index-writes");
+      const itemId = TurnItemId.make("item:streamed-index-writes");
+      const nodeId = NodeId.make("node:streamed-index-writes");
+      const providerTurnId = ProviderTurnId.make("provider-turn:streamed-index-writes");
+      // Fires only for a statement that names an indexed column in SET.
+      yield* sql`CREATE TEMP TABLE index_writes (row_id TEXT)`;
+      yield* sql`CREATE TEMP TRIGGER message_index_writes
+        AFTER UPDATE OF thread_id ON main.orchestration_v2_projection_messages
+        BEGIN INSERT INTO index_writes VALUES (new.message_id); END`;
+      yield* sql`CREATE TEMP TRIGGER item_index_writes
+        AFTER UPDATE OF thread_id ON main.orchestration_v2_projection_turn_items
+        BEGIN INSERT INTO index_writes VALUES (new.turn_item_id); END`;
+
+      const write = (step: number, late: boolean) =>
+        Effect.gen(function* () {
+          const updatedAt = DateTime.add(createdAt, { seconds: step });
+          yield* store.apply({
+            id: EventId.make(`event:streamed-index-writes:message:${step}`),
+            type: "message.updated",
+            threadId,
+            occurredAt: updatedAt,
+            payload: {
+              createdBy: "agent",
+              creationSource: "server",
+              id: messageId,
+              threadId,
+              runId,
+              nodeId: late ? nodeId : null,
+              role: "assistant",
+              text: "x".repeat(step),
+              attachments: [],
+              streaming: true,
+              createdAt,
+              updatedAt,
+            },
+          });
+          yield* store.apply({
+            id: EventId.make(`event:streamed-index-writes:item:${step}`),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            occurredAt: updatedAt,
+            payload: {
+              id: itemId,
+              threadId,
+              runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: late ? providerTurnId : null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              type: "assistant_message",
+              status: "running",
+              title: "Assistant",
+              messageId,
+              text: "x".repeat(step),
+              streaming: true,
+              startedAt: createdAt,
+              completedAt: null,
+              updatedAt,
+            },
+          });
+        });
+      const rows = Effect.gen(function* () {
+        const [message] = yield* sql`
+          SELECT updated_at, node_id, json_extract(payload_json, '$.text') AS text
+          FROM orchestration_v2_projection_messages WHERE message_id = ${messageId}`;
+        const [item] = yield* sql`
+          SELECT updated_at, provider_turn_id, json_extract(payload_json, '$.text') AS text
+          FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${itemId}`;
+        return { message, item };
+      });
+
+      yield* write(1, false);
+      yield* write(2, false);
+      assert.deepStrictEqual(yield* sql`SELECT row_id FROM index_writes`, []);
+      const second = DateTime.formatIso(DateTime.add(createdAt, { seconds: 2 }));
+      assert.deepStrictEqual(yield* rows, {
+        message: { updated_at: second, node_id: null, text: "xx" },
+        item: { updated_at: second, provider_turn_id: null, text: "xx" },
+      });
+
+      yield* write(3, true);
+      assert.deepStrictEqual(yield* sql`SELECT row_id FROM index_writes`, [
+        { row_id: messageId },
+        { row_id: itemId },
+      ]);
+      const third = DateTime.formatIso(DateTime.add(createdAt, { seconds: 3 }));
+      assert.deepStrictEqual(yield* rows, {
+        message: { updated_at: third, node_id: nodeId, text: "xxx" },
+        item: { updated_at: third, provider_turn_id: providerTurnId, text: "xxx" },
+      });
+    }),
+  );
+
   it.effect(
     "SQL recovery selects unfinished runless native subagents",
     () => runlessNativeSubagentNeedsRecovery,

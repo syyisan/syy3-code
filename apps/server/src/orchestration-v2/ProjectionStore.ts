@@ -1,6 +1,7 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
   isIntermediateCheckpointBaseline,
+  isOrchestrationV2WorkActive,
   findProviderHandoffAtRewindBoundary,
   applyOrchestrationV2ThreadVisit,
   pendingGuestMessageCount,
@@ -3787,7 +3788,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const { searchText, cjkBigrams } = event.payload.streaming
                 ? { searchText: null, cjkBigrams: null }
                 : messageSearchColumns(event.payload.text);
-              yield* sql`
+              const insert = sql`
               INSERT INTO orchestration_v2_projection_messages (
                 message_id,
                 thread_id,
@@ -3815,6 +3816,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${cjkBigrams}
               )
               ON CONFLICT(message_id)
+            `;
+              // SQLite rewrites the indexes of every column named in SET, changed or not, so a
+              // streamed update names only the two that change. A row that differs in any other
+              // column falls through to the full write.
+              if (event.payload.streaming) {
+                const written = yield* sql`
+                  ${insert} DO UPDATE SET
+                    updated_at = excluded.updated_at,
+                    payload_json = excluded.payload_json
+                  WHERE thread_id IS excluded.thread_id
+                    AND run_id IS excluded.run_id
+                    AND node_id IS excluded.node_id
+                    AND role IS excluded.role
+                    AND streaming IS excluded.streaming
+                    AND created_at IS excluded.created_at
+                    AND search_text IS excluded.search_text
+                    AND cjk_bigrams IS excluded.cjk_bigrams
+                  RETURNING message_id
+                `;
+                if (written.length > 0) break;
+              }
+              yield* sql`${insert}
               DO UPDATE SET
                 thread_id = excluded.thread_id,
                 run_id = excluded.run_id,
@@ -3864,7 +3887,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "turn-item.updated": {
               const payloadJson = yield* encodeTurnItemPayload(event.payload);
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
-              yield* sql`
+              const insert = sql`
               INSERT INTO orchestration_v2_projection_turn_items (
                 turn_item_id,
                 thread_id,
@@ -3896,6 +3919,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.type === "dynamic_tool" && isInlineWorkOutput(payloadJson) ? 1 : 0}
               )
               ON CONFLICT(turn_item_id)
+            `;
+              // As for messages: leave the indexes alone while the item is still running.
+              if (isOrchestrationV2WorkActive(event.payload.status)) {
+                const written = yield* sql`
+                  ${insert} DO UPDATE SET
+                    updated_at = excluded.updated_at,
+                    payload_json = excluded.payload_json
+                  WHERE thread_id IS excluded.thread_id
+                    AND run_id IS excluded.run_id
+                    AND node_id IS excluded.node_id
+                    AND provider_thread_id IS excluded.provider_thread_id
+                    AND provider_turn_id IS excluded.provider_turn_id
+                    AND parent_item_id IS excluded.parent_item_id
+                    AND ordinal IS excluded.ordinal
+                    AND type IS excluded.type
+                    AND status IS excluded.status
+                    AND inline_work_output IS excluded.inline_work_output
+                  RETURNING turn_item_id
+                `;
+                if (written.length > 0) break;
+              }
+              yield* sql`${insert}
               DO UPDATE SET
                 thread_id = excluded.thread_id,
                 run_id = excluded.run_id,
