@@ -3,6 +3,10 @@ import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import { isServerConfigPending } from "@t3tools/client-runtime/state/shared-settings";
+import {
+  SCHEDULED_TASK_SEND_MODE_COPY,
+  SCHEDULED_TASK_SEND_MODES,
+} from "@t3tools/client-runtime/scheduled-task-send-mode";
 import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult } from "effect/reactivity";
@@ -28,6 +32,7 @@ import type {
   ProjectId,
   ScheduledTask,
   ScheduledTaskId,
+  ScheduledTaskSendMode,
   ScheduledTaskThreadMode,
   ScheduledTaskUpsertInput,
   ScheduledTaskWebhookDeliverySummary,
@@ -54,7 +59,7 @@ import {
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   ProviderInstanceId,
   resolveEnvironmentMachineKind,
-  reportedScheduledRunStatus,
+  displayedScheduledRunStatus,
   scheduledTaskThreadMode,
 } from "@t3tools/contracts";
 import {
@@ -208,6 +213,7 @@ const EMPTY_DRAFT: DraftState = {
   threadId: "",
   savedThreadId: "",
   threadMode: "new_thread",
+  sendMode: "queue",
   workspaceMode: "worktree",
   baseRef: "",
   startFromOrigin: true,
@@ -369,14 +375,17 @@ function deliveryOutcomeVariant(outcome: string) {
   return "outline";
 }
 
-const RUN_STATUS_LABELS: Record<ScheduledTask["lastRunStatus"], string> = {
+type DisplayedRunStatus = ReturnType<typeof displayedScheduledRunStatus>;
+
+const RUN_STATUS_LABELS: Record<DisplayedRunStatus, string> = {
   never: msg("Never run"),
   running: msg("Running", { $context: "scheduled task run status" }),
+  queued: msg("Queued", { $context: "scheduled task run status" }),
   succeeded: msg("Succeeded"),
   failed: msg("Failed", { $context: "scheduled task run status" }),
 };
 
-function statusVariant(status: ScheduledTask["lastRunStatus"]) {
+function statusVariant(status: DisplayedRunStatus) {
   if (status === "failed") return "error";
   if (status === "succeeded") return "success";
   if (status === "running") return "info";
@@ -870,7 +879,7 @@ function ScheduledTaskRow({
   const [busy, setBusy] = useState(false);
   const [deliveriesOpen, setDeliveriesOpen] = useState(false);
   const isWebhook = task.schedule.type === "webhook";
-  const runStatus = reportedScheduledRunStatus(task);
+  const runStatus = displayedScheduledRunStatus(task);
   const toggle = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
     label: "scheduled task enabled",
   });
@@ -1577,6 +1586,8 @@ function ScheduledTaskEditorForm({
     task?.schedule.type === "once";
   const offersThreadModes =
     environment?.serverConfig?.environment.capabilities.scheduledTaskThreadModes === true;
+  const offersSendModes =
+    environment?.serverConfig?.environment.capabilities.scheduledTaskSendMode === true;
   const offersGateScripts =
     environment?.serverConfig?.environment.capabilities.scheduledTaskGateScripts === true;
   const connected =
@@ -1786,6 +1797,8 @@ function ScheduledTaskEditorForm({
       threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
       ...(draft.threadId === "" && draft.savedThreadId !== "" ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
+      // Only an edited mode is sent, so a stale form keeps a mode changed elsewhere.
+      ...(draft.sendMode === (task?.sendMode ?? "queue") ? {} : { sendMode: draft.sendMode }),
       workspaceStrategy,
       modelSelection: selection,
       // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.
@@ -1931,6 +1944,36 @@ function ScheduledTaskEditorForm({
                 : undefined
             }
           />
+
+          {offersSendModes && draft.threadMode === "continue" ? (
+            <Field
+              label={gt("Delivery", { $context: "how a scheduled task sends its prompt" })}
+              htmlFor="scheduled-task-send-mode"
+            >
+              <Select
+                value={draft.sendMode}
+                onValueChange={(value) =>
+                  setDraft((current) => ({ ...current, sendMode: value as ScheduledTaskSendMode }))
+                }
+              >
+                <SelectTrigger size="sm" id="scheduled-task-send-mode">
+                  <SelectValue>
+                    {messages(SCHEDULED_TASK_SEND_MODE_COPY[draft.sendMode].label)}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {SCHEDULED_TASK_SEND_MODES.map((mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      {messages(SCHEDULED_TASK_SEND_MODE_COPY[mode].label)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {messages(SCHEDULED_TASK_SEND_MODE_COPY[draft.sendMode].description)}
+              </p>
+            </Field>
+          ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label={gt("Project")} htmlFor="scheduled-task-project">

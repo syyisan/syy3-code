@@ -14046,5 +14046,11 @@
   "d47e410e79270e13": "beta compactar compactación contexto ventana de contexto resumir pausa codex claude opencode tokens uso",
   "cc9c1f3566b98b13": "Script de control",
   "253f645e9911c794": "opcional",
-  "b751a2090c6d9411": "Se ejecuta antes de cada ejecución programada. El agente solo empieza si termina con 0."
+  "b751a2090c6d9411": "Se ejecuta antes de cada ejecución programada. El agente solo empieza si termina con 0.",
+  "920e5e1ecc65d131": "En cola",
+  "f16732ca84ce9294": "Espera a que termine el turno actual y luego inicia un turno nuevo.",
+  "db372ca1745275fa": "Redirigir o iniciar",
+  "f176841f32adda9c": "Redirige el turno actual cuando puede recibir nuevas instrucciones. Si no, funciona como «En cola», que inicia un turno nuevo cuando el hilo está inactivo.",
+  "fbc459a7d34b4986": "En cola",
+  "7f62a49b219003ce": "Entrega"
 }

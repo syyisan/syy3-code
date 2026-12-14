@@ -14050,5 +14050,11 @@
   "d47e410e79270e13": "bêta compacter compactage contexte fenêtre de contexte résumer pause codex claude opencode jetons utilisation",
   "cc9c1f3566b98b13": "Script de contrôle",
   "253f645e9911c794": "facultatif",
-  "b751a2090c6d9411": "S'exécute avant chaque exécution planifiée. L'agent ne démarre que si le script se termine avec 0."
+  "b751a2090c6d9411": "S'exécute avant chaque exécution planifiée. L'agent ne démarre que si le script se termine avec 0.",
+  "920e5e1ecc65d131": "File d’attente",
+  "f16732ca84ce9294": "Attend la fin du tour en cours, puis démarre un nouveau tour.",
+  "db372ca1745275fa": "Réorienter ou démarrer",
+  "f176841f32adda9c": "Réoriente le tour en cours lorsqu’il peut recevoir de nouvelles instructions. Sinon, fonctionne comme « File d’attente », qui démarre un nouveau tour lorsque le fil est inactif.",
+  "fbc459a7d34b4986": "En file d’attente",
+  "7f62a49b219003ce": "Envoi"
 }

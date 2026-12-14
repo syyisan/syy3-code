@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -73,6 +74,8 @@ const runScript = <A, E, R>(
     readonly lateAcceptOfSend?: number;
     // One-time tasks get a gate script, which exits with these codes in turn.
     readonly gateExits?: ReadonlyArray<number>;
+    // The prompt joined this turn, which someone else's message started.
+    readonly joinedTurn?: true;
   },
   body: (context: {
     readonly service: ScheduledTaskService.ScheduledTaskService["Service"];
@@ -107,7 +110,7 @@ const runScript = <A, E, R>(
       rootNodeId: "node:root",
       providerInstanceId: instanceId,
       modelSelection: { instanceId, model: "gpt-5.4" },
-      userMessageId,
+      userMessageId: options.joinedTurn ? "message:earlier" : userMessageId,
     });
     const layer = ScheduledTaskService.layer.pipe(
       Layer.provide(
@@ -185,6 +188,7 @@ const runScript = <A, E, R>(
                   (isArchived) =>
                     ({
                       projectId,
+                      worktreePath: "/repo",
                       archivedAt: isArchived ? DateTime.makeUnsafe(START) : null,
                       deletedAt: null,
                     }) as never,
@@ -206,10 +210,23 @@ const runScript = <A, E, R>(
                 }
                 return {
                   runs: [run],
-                  messages: [],
+                  messages: options.joinedTurn
+                    ? [{ id: yield* Ref.get(lastMessage), runId: run.id }]
+                    : [],
                   turnItems:
                     outcome.status === "failed"
                       ? [
+                          ...(options.joinedTurn
+                            ? [
+                                {
+                                  type: "user_message",
+                                  status: "completed",
+                                  runId: run.id,
+                                  messageId: yield* Ref.get(lastMessage),
+                                  inputIntent: "steer",
+                                },
+                              ]
+                            : []),
                           {
                             type: "error",
                             id: `error:${count}`,
@@ -232,6 +249,9 @@ const runScript = <A, E, R>(
                       : [],
                 } as never;
               }),
+            awaitActiveSteerDelivery: () => Effect.void,
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: () => Stream.never,
             waitForThread: (input) =>
               Effect.gen(function* () {
                 if (options.holdOutcome === true) yield* Deferred.await(outcomeGate);
@@ -277,10 +297,7 @@ const runScript = <A, E, R>(
             ...(options.newThread
               ? { threadMode: "new_thread" as const }
               : { threadId: ThreadId.make("thread:once") }),
-            workspaceStrategy:
-              options.gateExits === undefined
-                ? { type: "root" }
-                : { type: "existing_worktree", worktreePath: "/repo" },
+            workspaceStrategy: { type: "root" },
             ...(options.gateExits === undefined ? {} : { gateScript: "test -f ready" }),
             modelSelection: { instanceId, model: "gpt-5.4" },
             runtimeMode: "full-access",
@@ -850,6 +867,28 @@ it.effect("a postponed run that passed its gate script does not check it again",
         yield* advanceTo("2026-11-01T12:00:31.000Z");
         yield* Queue.take(sends);
         assert.equal(yield* Ref.get(sentCount), 2);
+      }),
+  ),
+);
+
+it.effect("a usage limit in a turn the prompt only joined fails the run and claims nothing", () =>
+  runScript(
+    [limited("2026-11-01T12:00:00.000Z")],
+    { joinedTurn: true },
+    ({ service, sends, settled, advanceTo, flush, createOnce }) =>
+      Effect.gen(function* () {
+        yield* createOnce("2026-11-01T07:01:00.000Z");
+        yield* advanceTo("2026-11-01T07:01:00.000Z");
+        yield* Queue.take(sends);
+        yield* Queue.take(settled);
+        yield* flush;
+
+        // The thread resumes its own turn, so the task must not send the prompt again.
+        const task = yield* only(service);
+        assert.equal(task.lastRunStatus, "failed");
+        assert.equal(task.lastRunError, LIMIT_MESSAGE);
+        assert.isUndefined(task.usageLimitDeferral);
+        assert.isNull(task.nextRunAt);
       }),
   ),
 );

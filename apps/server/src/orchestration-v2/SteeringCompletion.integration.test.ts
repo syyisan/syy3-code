@@ -3711,6 +3711,113 @@ it.effect("refuses an agent's steer into a turn blocked on a live question", () 
   }),
 );
 
+it.effect("keeps a scheduled steer queued behind a request that lands after the check", () =>
+  Effect.gen(function* () {
+    const { steered, interrupted, layer, startFirstTurn } =
+      yield* nextTurnSelectionHarness("scheduled-steer-request");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const now = yield* DateTime.now;
+      const requestId = RuntimeRequestId.make("request:approval");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const targetRunId = projection.runs[0]!.id;
+      const turn = projection.providerTurns[0]!;
+      const setRequest = (status: "pending" | "resolved") =>
+        Effect.flatMap(EventSink.EventSinkV2, (sink) =>
+          sink.write({
+            events: [
+              {
+                id: EventId.make(`approval:${status}`),
+                type: "runtime-request.updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  id: requestId,
+                  nodeId: turn.nodeId,
+                  providerTurnId: turn.id,
+                  nativeRequestRef: null,
+                  kind: "command",
+                  status,
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: projection.providerSessions[0]!.id,
+                  },
+                  createdAt: now,
+                  resolvedAt: status === "pending" ? null : now,
+                },
+              },
+            ],
+          }),
+        );
+      const send = (name: string, text: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(name),
+          threadId,
+          messageId: MessageId.make(`message:${name}`),
+          scheduledTaskId: ScheduledTaskId.make("task:watchdog"),
+          text,
+          attachments: [],
+          // What the scheduler chose while the turn still looked free.
+          dispatchMode: { type: "steer_active", targetRunId },
+          deliveryIntent: "auto",
+          createdBy: "user",
+          creationSource: "web",
+        });
+      const queuedRuns = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+        runs.filter((run) => run.status === "queued"),
+      );
+
+      yield* setRequest("pending");
+      yield* send("scheduled", "check on the subagents");
+      const [queued, ...others] = yield* queuedRuns;
+      assert.ok(queued);
+      assert.lengthOf(others, 0);
+      const promote = {
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make("scheduled-promotion"),
+        threadId,
+        queuedRunId: queued.id,
+        targetRunId,
+        unattended: true,
+      } as const;
+      const refused = yield* orchestrator.dispatch(promote).pipe(Effect.flip);
+      assert.include(String((refused as { cause?: unknown }).cause), "stays queued");
+      const steerQueued = (name: string, queuedRunId: RunId) =>
+        threads.steerQueuedRun({ threadId, commandId: CommandId.make(name), queuedRunId });
+      assert.isFalse(yield* steerQueued("early-exit", queued.id));
+      assert.deepEqual(yield* queuedRuns, [queued]);
+
+      // Once the request is answered, the waiting copy joins the turn without stopping it.
+      yield* setRequest("resolved");
+      assert.isTrue(yield* steerQueued("after-request", queued.id));
+      yield* worker.drain();
+      const prompts = () => steered.map((text) => text.split("\n").at(-1));
+      assert.deepEqual(prompts(), ["check on the subagents"]);
+      assert.lengthOf(yield* queuedRuns, 0);
+
+      // A free turn takes the next occurrence at once.
+      yield* send("free", "check again");
+      yield* worker.drain();
+      assert.deepEqual(prompts(), ["check on the subagents", "check again"]);
+      assert.deepEqual(interrupted, []);
+    }).pipe(
+      Effect.provide(
+        ThreadManagementService.layer.pipe(
+          Layer.provideMerge(layer),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(
+            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
 it.effect("a linked agent's queued message only holds back its own later sends", () =>
   Effect.gen(function* () {
     const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness("linked-order");

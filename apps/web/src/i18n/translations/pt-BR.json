@@ -14050,5 +14050,11 @@
   "d47e410e79270e13": "beta compactar compactação contexto janela de contexto resumir pausa codex claude opencode tokens uso",
   "cc9c1f3566b98b13": "Script de verificação",
   "253f645e9911c794": "opcional",
-  "b751a2090c6d9411": "Executa antes de cada execução agendada. O agente só começa se o script terminar com 0."
+  "b751a2090c6d9411": "Executa antes de cada execução agendada. O agente só começa se o script terminar com 0.",
+  "920e5e1ecc65d131": "Enfileirar",
+  "f16732ca84ce9294": "Espera o turno atual terminar e então inicia um novo turno.",
+  "db372ca1745275fa": "Direcionar ou iniciar",
+  "f176841f32adda9c": "Direciona o turno atual quando ele pode receber novas instruções. Caso contrário, funciona como “Enfileirar”, que inicia um novo turno quando a thread está ociosa.",
+  "fbc459a7d34b4986": "Na fila",
+  "7f62a49b219003ce": "Entrega"
 }
