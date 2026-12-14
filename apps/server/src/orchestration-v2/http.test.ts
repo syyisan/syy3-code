@@ -6,6 +6,7 @@ import {
   EnvironmentHttpApi,
   EnvironmentId,
   EventId,
+  TurnItemId,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   OrchestrationV2AppThread,
@@ -552,13 +553,21 @@ it.effect("throughStart returns the first page of the thread apart from the load
   Effect.gen(function* () {
     const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
     yield* eventSink.write({
-      events: items.map((item) => ({
-        id: EventId.make(`through-start-${item.id}`),
-        type: "turn-item.updated" as const,
-        threadId: thread.id,
-        occurredAt: now,
-        payload: item,
-      })),
+      events: Array.from({ length: 5 }, (_, batch) =>
+        items.map((item, index) => ({
+          ...item,
+          id: TurnItemId.make(`item-${batch * items.length + index}`),
+          ordinal: batch * items.length + index,
+        })),
+      )
+        .flat()
+        .map((item) => ({
+          id: EventId.make(`through-start-${item.id}`),
+          type: "turn-item.updated" as const,
+          threadId: thread.id,
+          occurredAt: now,
+          payload: item,
+        })),
     });
     const read = (path: string) =>
       Effect.promise(() =>
