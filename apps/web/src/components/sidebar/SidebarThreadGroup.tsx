@@ -18,7 +18,7 @@ import {
   type SnoozePreset,
 } from "../Sidebar.snooze";
 import { requestCustomSnooze } from "../CustomSnoozeDialog";
-import type { ScopedProjectRef, ThreadGroup } from "@t3tools/contracts";
+import type { ProjectIconColor, ScopedProjectRef, ThreadGroup } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
   AlarmClockOffIcon,
@@ -35,6 +35,8 @@ import {
 } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
+import { ThreadGroupIcon } from "../ProjectFavicon";
+import { projectIconTintClassName } from "../../projectIconColors";
 import {
   resolveSidebarFolderDot,
   type SidebarSection,
@@ -86,6 +88,7 @@ function sidebarOutlines(
   activeKey: string | null,
   projects: ReadonlyMap<string, string>,
   settledThreads: readonly Thread[],
+  loadedThreads: readonly Thread[],
 ) {
   const result = new Map<string, Outline>();
   const settledGroups = threadGroups(settledThreads);
@@ -93,13 +96,21 @@ function sidebarOutlines(
     const key = `${t.environmentId}:${t.projectId}`;
     return projects.get(key) ?? key;
   };
+  // A group's icon lives on its members; the first that has one shows in every section.
+  const groupIcons = new Map<string, NonNullable<ThreadGroup["icon"]>>();
+  for (const thread of loadedThreads) {
+    if (thread.group?.icon && !groupIcons.has(thread.group.id))
+      groupIcons.set(thread.group.id, thread.group.icon);
+  }
   for (const [section, threads] of sections) {
     for (const [groupId, members] of threadGroups(threads)) {
       const keys = members.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
       const id = `group:${section}:${groupId}`;
+      const group = members[0]!.group!;
+      const icon = groupIcons.get(groupId);
       const outline = {
         id,
-        group: members[0]!.group!,
+        group: icon ? { ...group, icon } : group,
         section,
         members,
         partial:
@@ -137,6 +148,8 @@ export function useSidebarOutlines(input: {
   readonly projects: ReadonlyMap<string, string>;
   /** Every loaded settled thread, to tell a group the Settled page shows in part. */
   readonly settledThreads: readonly Thread[];
+  /** Every loaded thread, so a heading finds its group's icon in a closed section. */
+  readonly loadedThreads: readonly Thread[];
 }) {
   const { routeKey, threadKeys } = input;
   const [stored, setStored] = useLocalStorage(
@@ -159,6 +172,7 @@ export function useSidebarOutlines(input: {
     routeKey,
     input.projects,
     input.settledThreads,
+    input.loadedThreads,
   );
   return {
     /** By thread key. */
@@ -194,6 +208,7 @@ export function SidebarThreadGroup(props: {
   /** Read when the menu opens: the projects and machines a new thread in the group can start in. */
   newThreadDestinations: () => readonly ThreadGroupDestination[];
   onNewThread: (projectRef: ScopedProjectRef) => void;
+  tint: ProjectIconColor | undefined;
 }) {
   const gt = useGT();
   const { group, active, collapsed, members, id, section } = props.outline;
@@ -222,7 +237,15 @@ export function SidebarThreadGroup(props: {
   // Rendered inside its first row's list item, so drags measure the heading with that row.
   return (
     <div
-      className="group/thread-group relative flex h-9 shrink-0 items-center pt-1"
+      className={cn(
+        "group/thread-group relative flex h-9 shrink-0 items-center pt-1",
+        props.tint &&
+          cn(
+            "isolate before:absolute before:inset-x-0 before:top-1 before:bottom-0 before:-z-10 before:rounded-t-md",
+            collapsed && "before:rounded-b-md",
+            projectIconTintClassName(props.tint),
+          ),
+      )}
       onContextMenu={(event) => {
         event.preventDefault();
         // React bubbles events from the portaled menu here; only the heading's own DOM counts.
@@ -257,6 +280,7 @@ export function SidebarThreadGroup(props: {
         <ChevronDownIcon
           className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")}
         />
+        {group.icon ? <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" /> : null}
         <span className="min-w-0 flex-1 truncate" dir={textDirection(group.name)}>
           {group.name}
         </span>
@@ -431,7 +455,7 @@ export function SidebarThreadGroup(props: {
           <MenuSeparator />
           <MenuItem disabled={!props.canEdit} onClick={() => props.onEdit("rename")}>
             <PencilIcon />
-            <T>Rename group</T>
+            <T>Edit group</T>
           </MenuItem>
           <MenuItem disabled={!props.canEdit} onClick={() => props.onEdit("dissolve")}>
             <UngroupIcon />

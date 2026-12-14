@@ -129,9 +129,10 @@ type Listed = Grouped & Pick<EnvironmentThreadShell, "archivedAt" | "settledOver
  * whose members have all settled is left out; reopen it to add threads again.
  */
 export function listedThreadGroups(threads: readonly Listed[]): ThreadGroup[] {
+  // A member that joined from an older client may lack the icon.
   return [...threadGroups(threads.filter((thread) => thread.archivedAt === null)).values()]
     .filter((members) => members.some((thread) => thread.settledOverride !== "settled"))
-    .map((members) => members[0]!.group!)
+    .map((members) => (members.find((thread) => thread.group?.icon) ?? members[0]!).group!)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 

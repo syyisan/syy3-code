@@ -4,6 +4,7 @@ import { ThreadHoverCard, ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
+import { projectIconTintClassName } from "../../projectIconColors";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { requestCustomSnooze } from "../CustomSnoozeDialog";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
@@ -35,6 +36,7 @@ import {
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type ProjectIconColor,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 
@@ -624,6 +626,8 @@ type SidebarThreadRowProps = {
   lastInGroup?: boolean | undefined;
   /** Rows of a thread group: the open thread is in this group. */
   activeGroup?: boolean | undefined;
+  /** Rows of a thread group: the group's color, drawn behind the row. */
+  groupTint?: ProjectIconColor | undefined;
   navigationParent?: string | undefined;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
@@ -1622,7 +1626,17 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       >
         {props.groupHeading}
         {props.groupCollapsed ? null : grouped ? (
-          <div className="relative ps-5">
+          <div
+            className={cn(
+              "relative ps-5",
+              props.groupTint &&
+                cn(
+                  "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
+                  props.lastInGroup && "before:rounded-b-md",
+                  projectIconTintClassName(props.groupTint),
+                ),
+            )}
+          >
             {/* One opacity group: the rail and the branch share pixels where they meet. */}
             <span
               aria-hidden
