@@ -125,9 +125,20 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   ).pipe(Effect.asVoid),
 );
 
-const layerWakeups = Wakeups.layer({
-  changes: Stream.mergeAll(
+const layerWakeups = Layer.unwrap(
+  Stream.mergeAll(
     [
+      // A lid wake can leave the window visible and the old socket open but silent.
+      Stream.callback<"application-active-long">((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            window.desktopBridge?.onSystemResume?.(() => {
+              Queue.offerUnsafe(queue, "application-active-long");
+            }),
+          ),
+          (unsubscribe) => Effect.sync(() => unsubscribe?.()),
+        ).pipe(Effect.asVoid),
+      ),
       Stream.callback<"application-active">((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
@@ -169,8 +180,12 @@ const layerWakeups = Wakeups.layer({
       networkPathChanges,
     ],
     { concurrency: "unbounded" },
+  ).pipe(
+    // All environments and subscriptions share one Electron listener.
+    Stream.share({ capacity: "unbounded" }),
+    Effect.map((changes) => Wakeups.layer({ changes })),
   ),
-});
+);
 
 export function currentClientMetadata() {
   return clientPresentationMetadata({

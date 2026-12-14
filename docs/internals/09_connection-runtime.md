@@ -12,7 +12,10 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   offline and auth failures wait for an explicit wakeup.
 - Foregrounding, network changes, explicit retries, offline reports, and a request the socket
   leaves unanswered probe the established session rather than blindly reconnecting (OS offline
-  reports are often wrong, especially for loopback). Only a failed probe replaces the socket.
+  reports are often wrong, especially for loopback). Only a failed probe replaces the socket. A
+  socket that died during sleep can give no close event, and a desktop window can stay visible
+  across sleep, so desktop reports Electron's resume event as a long suspension. Ordinary
+  visibility changes still give a busy host time to answer.
 - The [registry](../../packages/client-runtime/src/connection/registry.ts) scopes connections by
   environment. An involuntary disconnect keeps the registration and cached projections; explicit
   removal closes the scope and clears credentials, caches, and drafts. Cloud-account changes apply

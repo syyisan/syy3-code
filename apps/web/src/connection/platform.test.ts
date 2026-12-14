@@ -9,11 +9,14 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import { afterEach, vi } from "vite-plus/test";
 import { ClientCapabilities } from "@t3tools/client-runtime/platform";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
+  Wakeups,
 } from "@t3tools/client-runtime/connection";
 
 import {
@@ -449,4 +452,72 @@ describe("primary topology cache", () => {
       }),
     ).toBe(cached);
   });
+});
+
+describe("connection wakeups", () => {
+  const subscribe = Effect.fnUntraced(function* (wakeups: Wakeups.ConnectionWakeups["Service"]) {
+    const received = yield* Queue.unbounded<Wakeups.ConnectionWakeup>();
+    const fiber = yield* Effect.forkChild(
+      wakeups.changes.pipe(Stream.runForEach((reason) => Queue.offer(received, reason))),
+      { startImmediately: true },
+    );
+    return { received, fiber };
+  });
+
+  it.effect("shares one system resume listener and removes it with the last subscriber", () =>
+    Effect.gen(function* () {
+      const listeners = new Set<() => void>();
+      const listening = Promise.withResolvers<void>();
+      const onSystemResume = vi.fn((listener: () => void) => {
+        listeners.add(listener);
+        listening.resolve();
+        return () => listeners.delete(listener);
+      });
+      const target = new EventTarget();
+      vi.stubGlobal(
+        "window",
+        Object.assign(target, {
+          desktopBridge: { ...makeBridge([]), onSystemResume },
+        }),
+      );
+      vi.stubGlobal("document", new EventTarget());
+      yield* Effect.gen(function* () {
+        const wakeups = yield* Wakeups.ConnectionWakeups;
+        const first = yield* subscribe(wakeups);
+        const second = yield* subscribe(wakeups);
+        yield* Effect.promise(() => listening.promise);
+
+        expect(onSystemResume).toHaveBeenCalledTimes(1);
+        for (const listener of listeners) listener();
+        expect(yield* Queue.take(first.received)).toBe("application-active-long");
+        expect(yield* Queue.take(second.received)).toBe("application-active-long");
+
+        yield* Fiber.interrupt(first.fiber);
+        expect(listeners.size).toBe(1);
+        yield* Fiber.interrupt(second.fiber);
+        expect(listeners.size).toBe(0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("still reports visibility in a browser without the desktop bridge", () =>
+    Effect.gen(function* () {
+      const listening = Promise.withResolvers<void>();
+      const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+      const addEventListener = document.addEventListener.bind(document);
+      document.addEventListener = (...args: Parameters<typeof addEventListener>) => {
+        addEventListener(...args);
+        listening.resolve();
+      };
+      vi.stubGlobal("window", new EventTarget());
+      vi.stubGlobal("document", document);
+      yield* Effect.gen(function* () {
+        const { received, fiber } = yield* subscribe(yield* Wakeups.ConnectionWakeups);
+        yield* Effect.promise(() => listening.promise);
+        document.dispatchEvent(new Event("visibilitychange"));
+        expect(yield* Queue.take(received)).toBe("application-active");
+        yield* Fiber.interrupt(fiber);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
 });
