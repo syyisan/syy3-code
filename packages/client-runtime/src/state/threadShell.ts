@@ -269,6 +269,11 @@ export function childThreadInputsTitle(
 
 const sameWireThreadShell = Schema.toEquivalence(OrchestrationV2ThreadShell);
 
+export interface ThreadWorkspace {
+  readonly projectId: OrchestrationV2ThreadShell["projectId"];
+  readonly worktreePath: OrchestrationV2ThreadShell["worktreePath"];
+}
+
 // While a run streams, the server bumps the shell's timestamps, item counts and
 // latest message several times a second. Only the zero crossing of the counts
 // says anything (whether the thread has started). Once the run stops every
@@ -608,6 +613,21 @@ export function createEnvironmentThreadShellAtoms(input: {
       previous = next;
       return next;
     }).pipe(Atom.withLabel(`environment-quiet-thread-shell:${key}`));
+  });
+
+  // Workspace pickers read only where the thread's files live, so runs, visits and
+  // status changes leave them alone.
+  const threadWorkspaceAtomFamily = Atom.family((key: string) => {
+    let previous: ThreadWorkspace | null = null;
+    return Atom.make((get) => {
+      const shell = get(threadShellAtomFamily(key));
+      if (shell === null) return (previous = null);
+      if (previous?.projectId === shell.projectId && previous.worktreePath === shell.worktreePath) {
+        return previous;
+      }
+      previous = { projectId: shell.projectId, worktreePath: shell.worktreePath };
+      return previous;
+    }).pipe(Atom.withLabel(`environment-thread-workspace:${key}`));
   });
 
   const hasChildThreadInputsAtom = Atom.make((get) => {
@@ -956,6 +976,7 @@ export function createEnvironmentThreadShellAtoms(input: {
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),
     threadShellAtom: (ref: ScopedThreadRef) => threadShellAtomFamily(threadKey(ref)),
     quietThreadShellAtom: (ref: ScopedThreadRef) => quietThreadShellAtomFamily(threadKey(ref)),
+    threadWorkspaceAtom: (ref: ScopedThreadRef) => threadWorkspaceAtomFamily(threadKey(ref)),
     childThreadInputsAtom: (ref: ScopedThreadRef) => childThreadInputsAtomFamily(threadKey(ref)),
     sideChatsAtom: (ref: ScopedThreadRef) => sideChatsAtomFamily(threadKey(ref)),
   };
