@@ -9248,6 +9248,87 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
+  /** A settled turn whose command agy keeps running. */
+  const openDetachedCommand = Effect.fn("openDetachedCommand")(function* (
+    onSteerPrompt?: (
+      databasePath: string,
+    ) => NonNullable<
+      NonNullable<Parameters<typeof openSessionWithRunningCommand>[3]>["onSteerPrompt"]
+    >,
+  ) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-detached-" });
+    const conversations = path.join(profile, "antigravity-acp", "conversations");
+    yield* fileSystem.makeDirectory(conversations, { recursive: true });
+    const databasePath = path.join(conversations, "mock-session-1.db");
+    const agy = yield* openSessionWithRunningCommand(
+      { WaitMsBeforeAsync: 10000 },
+      undefined,
+      { agentVersion: "1.5.29", holdsFirstPrompt: true },
+      {
+        profileDirectory: profile,
+        skipInitialUsage: true,
+        ...(onSteerPrompt === undefined ? {} : { onSteerPrompt: onSteerPrompt(databasePath) }),
+      },
+    );
+    yield* agy.startTurn(1, false);
+    yield* agy.until(
+      (event) => event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+    );
+    writePlannerStep(databasePath, 0, { status: 3 });
+    yield* agy.send(agy.usage);
+    yield* TestClock.adjust("11 seconds");
+    const settled = (yield* agy.throughTerminal).findLast(
+      (event) => event.type === "provider_thread.updated",
+    );
+    assert.lengthOf(
+      settled?.type === "provider_thread.updated"
+        ? (settled.providerThread.pendingBackgroundTasks ?? [])
+        : [],
+      1,
+    );
+    /** agy reports the command's exit; its row ends. */
+    const commandExits = Effect.gen(function* () {
+      yield* agy.send({
+        sessionUpdate: "tool_call_update",
+        ...agy.command,
+        status: "completed",
+        rawOutput: { output: "Command exited with code 0.", exit_code: 0 },
+      });
+      return yield* agy.until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === agy.command.toolCallId &&
+          event.turnItem.status === "completed",
+      );
+    });
+    /** The provider threads sent since the last read. */
+    const threads = Effect.gen(function* () {
+      yield* TestClock.adjust("1 millis");
+      return (yield* Queue.clear(agy.events)).flatMap((event) =>
+        event.type === "provider_thread.updated" ? [event.providerThread] : [],
+      );
+    });
+    return { ...agy, databasePath, commandExits, threads };
+  });
+
+  // regression: the wake turn must not keep advertising the command that woke it
+  it.effect(
+    "drops a finished detached command from pendingBackgroundTasks when its wake turn starts",
+    () =>
+      Effect.gen(function* () {
+        const agy = yield* openDetachedCommand();
+        yield* agy.commandExits;
+        yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+        yield* agy.threads;
+        yield* agy.startTurn(2, true);
+        const started = (yield* agy.threads).find(({ status }) => status === "active");
+        assert.isDefined(started);
+        assert.deepEqual(started?.pendingBackgroundTasks ?? [], []);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   // Guard: do not detach a running command when the native log still records pending tool calls.
   it.effect("keeps an open prompt running when PLANNER_RESPONSE still has pending tool calls", () =>
     Effect.gen(function* () {
