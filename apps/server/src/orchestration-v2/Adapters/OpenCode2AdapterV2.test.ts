@@ -3426,13 +3426,20 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
                 minItems: 1,
                 options: [{ value: "web", label: "Web" }],
               },
+              {
+                key: "pair",
+                type: "multiselect",
+                title: "Pair",
+                minItems: 2,
+                options: ["red", "blue", "green"].map((value) => ({ value, label: value })),
+              },
             ],
           },
         }),
         out("session.form.reply", {
           sessionID: SESSION,
           formID,
-          answer: { extras: [], targets: ["web"] },
+          answer: { extras: [], targets: ["web"], pair: ["red", "blue"] },
         }),
         reply("session.form.reply", null),
         event("session.execution.succeeded", { sessionID: SESSION }),
@@ -3450,17 +3457,18 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           : [],
       );
       assert.deepEqual(
-        questions.map((question) => [question.id, question.required]),
+        questions.map((question) => [question.id, question.required, question.minSelections]),
         [
-          ["extras", undefined],
-          ["targets", true],
+          ["extras", undefined, undefined],
+          ["targets", true, undefined],
+          ["pair", true, 2],
         ],
       );
       const request = events.find((event) => event.type === "runtime_request.updated");
       const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
       yield* runtime.respondToRuntimeRequest({
         requestId: request!.runtimeRequest.id,
-        answers: { extras: [], targets: ["web"] },
+        answers: { extras: [], targets: ["web"], pair: ["red", "blue"] },
       });
       assert.equal((yield* Fiber.join(terminal))?.status, "completed");
     }).pipe(Effect.scoped),
