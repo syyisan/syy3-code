@@ -2223,7 +2223,6 @@ export const layerWsRpc = (
           pastedSecretReferences: true,
           featureFlags: {
             secretProviders: featureFlags.secretProviders,
-            tanstackSource: featureFlags.tanstackSource,
           },
           ...Option.match(scratchWorkspaceRoot, {
             onNone: () => ({}),

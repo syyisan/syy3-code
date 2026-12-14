@@ -1,7 +1,7 @@
 # Source control
 
-syy3code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, GitCafe, and Cursor
-Origin to clone and publish repositories, create pull requests, and review changes.
+syy3code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, GitCafe, TanStack
+Source, and Cursor Origin to clone and publish repositories, create pull requests, and review changes.
 
 ## Review turn changes
 
@@ -161,10 +161,7 @@ Merging a stack lands it through GitCafe, and updating a branch restacks the lay
 
 ### TanStack Source
 
-TanStack Source is in private beta, so the server shows it only when its environment turns the flag
-on: `export T3CODE_FEATURE_FLAGS=tanstack_source` in your shell profile, then restart syy3code. Separate
-several flags with commas. A value already set in the server's own environment, such as a service
-definition, is used instead of the profile. Install its CLI and sign in:
+Install the TanStack Source CLI and sign in:
 
 ```sh
 curl -fsSL https://source.tanstack.com/install | sh
