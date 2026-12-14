@@ -569,7 +569,10 @@ setInterval(() => {}, 1_000);
         expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
       );
 
-      assert.equal(yield* fs.readFileString(unitPath), render("1.1.0"));
+      assert.equal(
+        yield* fs.readFileString(unitPath),
+        render("1.1.0").replace("runtime/versions/1.1.0/t3", "runtime/launcher/t3"),
+      );
     }),
   );
 
@@ -739,6 +742,54 @@ process.exit(0);
       );
 
       assert.isTrue(yield* fs.exists(path.join(versionDir, "started")));
+    }),
+  );
+
+  it.effect("starts the fixed launcher copy's version when the service state file is missing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-no-state-" });
+      const versionDir = (version: string) => path.join(root, "runtime", "versions", version);
+      for (const version of ["1.0.0", "1.1.0"]) {
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          versionDir(version),
+          `
+import { writeFileSync } from "node:fs";
+writeFileSync(new URL("./started", import.meta.url), "");
+process.exit(0);
+`,
+        );
+      }
+      // The launch agent runs the fixed launcher copy; 1.1.0 is only staged.
+      const plistPath = path.join(root, "Library", "LaunchAgents", "t3code.plist");
+      yield* fs.makeDirectory(path.dirname(plistPath), { recursive: true });
+      yield* fs.writeFileString(
+        plistPath,
+        renderBootServicePlist(
+          {
+            ...unitPlan(root, "1.0.0"),
+            program: [`${root}/runtime/launcher/t3`, "__service-launcher"],
+          },
+          { homeDir: root, environmentPath: "/usr/bin" },
+        ),
+      );
+      yield* fs.makeDirectory(path.join(root, "runtime", "launcher"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(root, "runtime", "launcher", ".install-complete"),
+        "1.0.0\n",
+      );
+      vi.stubEnv("HOME", root);
+      vi.stubEnv("T3_BOOT_SERVICE_UNIT", "t3code.plist");
+
+      yield* Effect.promise(() =>
+        expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+      );
+
+      assert.isTrue(yield* fs.exists(path.join(versionDir("1.0.0"), "started")));
+      assert.isFalse(yield* fs.exists(path.join(versionDir("1.1.0"), "started")));
     }),
   );
 
@@ -1523,15 +1574,6 @@ if (context.update?.status === "pending") {
       legacyInstall: true,
     },
     {
-      name: "launchd",
-      legacyInstall: false,
-      render: (plan: Parameters<typeof renderBootServicePlist>[0]) =>
-        renderBootServicePlist(plan, {
-          homeDir: "/Users/test & <user>",
-          environmentPath: "/usr/bin:/custom/runtime/versions/1.0.0",
-        }),
-    },
-    {
       name: "Task Scheduler",
       legacyInstall: false,
       render: (plan: Parameters<typeof renderBootServiceTask>[0]) =>
@@ -1550,6 +1592,54 @@ if (context.update?.status === "pending") {
         assert.equal(unit.loadedContents, expected);
         assert.equal(unit.reloads, 1);
       }),
+  );
+
+  // regression: a remote update moves a versioned launch agent onto the fixed launcher once
+  it.effect("moves a versioned launch agent onto the fixed launcher when it commits", () =>
+    Effect.gen(function* () {
+      const render = (plan: Parameters<typeof renderBootServicePlist>[0]) =>
+        renderBootServicePlist(plan, {
+          homeDir: "/Users/test & <user>",
+          environmentPath: "/usr/bin:/custom/runtime/versions/1.0.0",
+        });
+      const { fs, root, unit, recover } = yield* commitUpdate(render);
+      const expected = render({
+        ...unitPlan(root, "1.1.0"),
+        program: [`${root}/runtime/launcher/t3`, "__service-launcher"],
+      });
+      assert.equal(yield* fs.readFileString(unit.path), expected);
+      assert.equal(
+        yield* fs.readFileString(`${root}/runtime/launcher/t3`),
+        yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
+      );
+      assert.equal(
+        yield* fs.readFileString(`${root}/runtime/launcher/.install-complete`),
+        "1.1.0\n",
+      );
+      yield* recover();
+      assert.equal(yield* fs.readFileString(unit.path), expected);
+    }),
+  );
+
+  // regression: the launch agent's program path must outlive a remote update
+  it.effect("moves the launch agent's fixed launcher to the committed runtime", () =>
+    Effect.gen(function* () {
+      const render = (plan: Parameters<typeof renderBootServicePlist>[0]) =>
+        renderBootServicePlist(
+          { ...plan, program: [`${plan.baseDir}/runtime/launcher/t3`, "__service-launcher"] },
+          { homeDir: "/Users/test", environmentPath: "/usr/bin" },
+        );
+      const { fs, root, unit } = yield* commitUpdate(render);
+      assert.equal(yield* fs.readFileString(unit.path), render(unitPlan(root, "1.0.0")));
+      assert.equal(
+        yield* fs.readFileString(`${root}/runtime/launcher/t3`),
+        yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
+      );
+      assert.equal(
+        yield* fs.readFileString(`${root}/runtime/launcher/.install-complete`),
+        "1.1.0\n",
+      );
+    }),
   );
 
   it.effect(
