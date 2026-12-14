@@ -27,6 +27,7 @@ import * as ServerConfig from "../../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
+  codexViewedIdlePolicy,
   createCodexAdapterV2,
   type CodexAdapterV2DriverEnv,
 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -293,6 +294,7 @@ export const CodexDriver: ProviderDriver<
         Effect.map((capabilities) => withCodexNativeLatestVersion(capabilities, httpClient)),
       );
 
+    let loginChanged = Deferred.makeUnsafe<void>();
     const orchestrationAdapter = yield* createCodexAdapterV2(
       {
         instanceId,
@@ -305,6 +307,7 @@ export const CodexDriver: ProviderDriver<
       },
       {
         onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+        viewedIdlePolicy: () => codexViewedIdlePolicy(Deferred.await(loginChanged)),
         models: Effect.suspend(() => snapshot.getSnapshot).pipe(
           Effect.map((value) => value.models),
         ),
@@ -559,9 +562,15 @@ export const CodexDriver: ProviderDriver<
           Stream.runForEach(() =>
             Effect.gen(function* () {
               const current = yield* readLogin;
+              const otherLogin = (yield* Ref.getAndSet(login, current)) !== current;
+              if (otherLogin) {
+                // A running app-server can keep using the previous login.
+                const previous = loginChanged;
+                loginChanged = Deferred.makeUnsafe<void>();
+                Deferred.doneUnsafe(previous, Exit.void);
+              }
               const signedIn =
-                (yield* Ref.getAndSet(login, current)) !== current ||
-                (yield* snapshot.getSnapshot).auth.status === "unauthenticated";
+                otherLogin || (yield* snapshot.getSnapshot).auth.status === "unauthenticated";
               yield* codexHelper.invalidateAll;
               // Codex also rewrites the file each time it renews a token, which is not a sign-in.
               yield* snapshot.refresh.pipe(Effect.provideService(AutomaticCheck, !signedIn));
