@@ -116,7 +116,7 @@ function shell(overrides: Partial<SettlementShell> = {}): SettlementShell {
 }
 
 function persistedLink(
-  state: "open" | null,
+  state: "open" | "merged" | null,
   linkedAt: DateTime.Utc,
 ): NonNullable<SettlementShell["pullRequests"]>[number] {
   return {
@@ -137,6 +137,7 @@ function persistedLink(
             isDraft: false,
             updatedAt: DateTime.formatIso(linkedAt),
             syncedAt: DateTime.formatIso(linkedAt),
+            ...(state === "merged" && { mergedAt: DateTime.formatIso(at(-1_000)) }),
           },
     stack: null,
   };
@@ -219,25 +220,13 @@ describe("isAutoSettlementCandidate", () => {
 });
 
 describe("resolveAutoSettlementAt", () => {
-  it("settles a review thread in its own worktree once its pull request merges", () => {
-    const linked = persistedLink("open", at(-5 * 60_000));
-    const review = {
-      ...linked,
-      source: "agent" as const,
-      reviewTarget: true,
-      snapshot: {
-        ...linked.snapshot!,
-        state: "merged" as const,
-        mergedAt: DateTime.formatIso(at(-4 * 60_000)),
-      },
-    };
+  it("keeps a planning thread active when the agent merges a PR from another checkout", () => {
+    const link = { ...persistedLink("merged", at(-5 * 60_000)), source: "agent" as const };
     const thread = shell({
-      branch: "review/pr-42",
-      worktreePath: "/reviews/pr-42",
+      branch: "planning",
       latestUserMessageAt: at(-6 * 60_000),
       latestRunCompletedAt: at(-100),
-      branchPullRequest: null,
-      pullRequests: [review],
+      pullRequests: [link],
     });
     const input = {
       thread,
@@ -246,16 +235,37 @@ describe("resolveAutoSettlementAt", () => {
       autoSettleAfterDays: 7,
       autoSettleOnMerge: true,
     };
-    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(
-      thread.latestRunCompletedAt,
-    );
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toBeNull();
+
+    const review = { ...link, reviewTarget: true };
+    const worktree = {
+      ...thread,
+      branch: "review/pr-42",
+      worktreePath: "/reviews/pr-42",
+      branchPullRequest: null,
+    };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: { ...worktree, pullRequests: [review] },
+      }),
+    ).toEqual(thread.latestRunCompletedAt);
     const open = { ...persistedLink("open", at(-60_000)), number: 43 };
     expect(
       ThreadSettlementService.resolveAutoSettlementAt({
         ...input,
-        thread: { ...thread, pullRequests: [review, open] },
+        thread: { ...worktree, pullRequests: [review, open] },
       }),
     ).toBeNull();
+
+    // A checked-out fork can have a different local branch name.
+    const branchPullRequest = { ...link, projectId: thread.projectId };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: { ...thread, branchPullRequest },
+      }),
+    ).toEqual(thread.latestRunCompletedAt);
   });
 
   it("keeps threads with a PR from inactivity settlement only when asked", () => {
@@ -294,7 +304,7 @@ describe("resolveAutoSettlementAt", () => {
     const input = {
       thread: shell({
         latestUserMessageAt: at(-4 * DAY_MS),
-        pullRequests: [persistedLink("open", at(-5 * DAY_MS))],
+        pullRequests: [{ ...persistedLink("open", at(-5 * DAY_MS)), source: "agent" }],
       }),
       pullRequest: null,
       nowMs: NOW_MS,
@@ -309,7 +319,7 @@ describe("resolveAutoSettlementAt", () => {
         autoSettleKeepPullRequests: true,
       }),
     ).toBeNull();
-    // The open link outranks a merged lookup, so only inactivity can settle it.
+    // Even a PR from another checkout keeps the thread's own merge from settling it.
     expect(
       ThreadSettlementService.resolveAutoSettlementAt({
         ...input,
@@ -465,7 +475,7 @@ describe("resolveAutoSettlementAt", () => {
       repository: "owner/repository",
       number,
       url: `https://example.test/owner/repository/pull/${number}`,
-      source: "agent" as const,
+      source: "manual" as const,
       linkedAt: DateTime.formatIso(linkedAt),
       snapshot: {
         state: "merged" as const,
