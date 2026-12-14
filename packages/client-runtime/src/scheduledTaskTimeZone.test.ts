@@ -31,4 +31,12 @@ describe("nextLocalHour", () => {
       "2026-10-03T16:00:00.000Z",
     );
   });
+
+  it("stays in the future while the clock repeats two hours", () => {
+    vi.stubEnv("TZ", "Antarctica/Troll");
+    // 03:00 went back to 01:00 ten minutes ago; the first 02:00 has already passed.
+    expect(nextLocalHour(Date.parse("2026-10-25T01:10:00Z")).toISOString()).toBe(
+      "2026-10-25T02:00:00.000Z",
+    );
+  });
 });
