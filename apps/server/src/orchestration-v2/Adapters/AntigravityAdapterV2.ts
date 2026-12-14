@@ -195,6 +195,7 @@ export function makeAntigravityAcpAdapterFlavor(
             clientFileReads: true,
             sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
             observeSessionUpdate: frames.observe,
+            eagerMcpServers: ["t3-code"],
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));
