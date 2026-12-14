@@ -14,7 +14,6 @@ vi.mock(import("~/hooks/usePullRequestLinking"), async (original) => ({
 vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: () => [],
-  useThreadShell: () => null,
 }));
 
 vi.mock(import("~/lib/openPullRequestLink"), async (original) => ({
