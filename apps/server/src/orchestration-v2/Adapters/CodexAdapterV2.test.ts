@@ -1914,6 +1914,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
     models?: CodexAdapterV2.CodexAdapterV2Options["models"],
+    windowsShellThreads?: Effect.Effect<ReadonlyArray<string>>,
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1949,6 +1950,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   (client) =>
                     ({
                       ...client,
+                      ...(windowsShellThreads === undefined ? {} : { windowsShellThreads }),
                       request: (method, params) =>
                         onRequest(method, params).pipe(
                           Effect.andThen(client.request(method, params)),
@@ -2060,6 +2062,48 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         awaitTerminal: (count: number) => changes.until(() => terminalEvents().length >= count),
       };
     });
+
+  it.effect("keeps the shared Windows job alive only while a thread's shell worker remains", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "native-windows-worker-thread";
+      const workers = yield* Ref.make<ReadonlyArray<string>>([]);
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-windows-shell-workers",
+          entries: codexReplayPreamble({
+            nativeThreadId,
+            nativeTurnId: "turn-windows-worker",
+            prompt: "start a worker",
+          }),
+        }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        Ref.get(workers),
+      );
+      yield* Ref.set(workers, ["another-runtime"]);
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      yield* Ref.set(workers, [nativeThreadId]);
+      assert.isTrue(yield* harness.hasPendingBackgroundWork);
+      yield* Ref.set(workers, []);
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
 
   it.effect.each([
     { serverName: "t3-code", asked: true, expected: { own: true } },
