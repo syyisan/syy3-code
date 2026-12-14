@@ -29,12 +29,26 @@ foreground.
 
 ## Compaction
 
-OpenCode compacts long conversations itself, and syy3code has no setting for it. On
-OpenCode 2, change it under `compaction` in an OpenCode configuration file, such as
-`opencode.json`: `auto` turns
+OpenCode compacts long conversations itself. On OpenCode 2, change it under
+`compaction` in an OpenCode configuration file, such as `opencode.json`: `auto` turns
 automatic compaction on or off, `buffer` sets the token headroom, and `keep.tokens`
 sets how much recent context stays. OpenCode 1.x configures compaction differently.
 Send `/compact` to compact a thread yourself.
+
+Turn on **Settings → Labs → Background compaction** to prepare a summary before the
+context fills up. Preparing a summary uses tokens even if you never need it.
+
+- **OpenCode 1.x**: syy3code prepares the summary in a copy of the session.
+- **OpenCode 2.3.1 and later**: OpenCode prepares the summary itself. The switch takes
+  effect the next time syy3code starts the OpenCode server. It leaves running sessions
+  alone and respects `compaction.background: false` and `compaction.auto: false`. If you
+  set **Server URL**, configure background compaction on that server instead. If syy3code
+  can't parse `OPENCODE_CONFIG_CONTENT`, for example because it contains an unquoted
+  `{env:CONFIG}` substitution, it passes the value on unchanged, so background compaction
+  can stay on even with the switch off. To turn it off then, set `compaction.background`
+  to `false` in OpenCode's configuration.
+- **OpenCode 2.1.4 through 2.3.0**: only OpenCode's experimental `background_compaction`
+  flag controls this. Earlier 2.x versions don't have it.
 
 ## Local or external server
 

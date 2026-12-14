@@ -14045,7 +14045,7 @@
   "e2785467ac011d2a": "Désépingler {label}",
   "d31be69e1822fc92": "Épingler {label}",
   "d8ce3f7287cadb41": "Rechercher dans le fichier",
-  "767baa46791fbdd6": "Prépare le contexte pendant que l’agent travaille avec {providers}. Lors des tests avec Codex, les pauses sont passées de 7 à 8 secondes à environ 20 ms. Codex nécessite la compaction à distance v2 et applique les changements au tour suivant.",
   "4fd62ecdaafad38f": "Compactage en arrière-plan",
-  "5b772ef49cd659d8": "bêta compacter compactage contexte fenêtre de contexte résumer pause codex claude pi opencode"
+  "5b772ef49cd659d8": "bêta compacter compactage contexte fenêtre de contexte résumer pause codex claude pi opencode",
+  "91421ad89afb86dd": "Prépare le contexte pendant que l’agent travaille avec {providers}. Pour {openCode}, les changements prennent effet au prochain démarrage du serveur par {appName}. Lors des tests avec Codex, les pauses sont passées de 7 à 8 secondes à environ 20 ms. Codex nécessite la compaction à distance v2 et applique les changements au tour suivant."
 }

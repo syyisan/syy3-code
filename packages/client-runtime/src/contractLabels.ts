@@ -215,8 +215,12 @@ export function managedCapabilityDenial(
 }
 
 export const backgroundCompactionDescription = msg(
-  "Prepare context while the agent works with {providers}. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn.",
-  { providers: "Codex, Claude, Pi, OpenCode 1.x" },
+  "Prepare context while the agent works with {providers}. For {openCode}, changes apply the next time {appName} starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn.",
+  {
+    providers: "Codex, Claude, Pi, OpenCode 1.x",
+    openCode: "OpenCode 2.3.1+",
+    appName: APP_NAME,
+  },
 );
 
 const IDLE_COMPACTION_MODE_LABELS: Record<IdleCompactionMode | "default", string> = {

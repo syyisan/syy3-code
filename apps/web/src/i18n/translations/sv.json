@@ -14053,7 +14053,7 @@
   "e2785467ac011d2a": "Lossa {label}",
   "d31be69e1822fc92": "Fäst {label}",
   "d8ce3f7287cadb41": "Sök i filen",
-  "767baa46791fbdd6": "Förbered kontexten medan agenten arbetar med {providers}. I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur.",
   "4fd62ecdaafad38f": "Komprimering i bakgrunden",
-  "5b772ef49cd659d8": "beta komprimera komprimering kontext kontextfönster sammanfatta paus codex claude pi opencode"
+  "5b772ef49cd659d8": "beta komprimera komprimering kontext kontextfönster sammanfatta paus codex claude pi opencode",
+  "91421ad89afb86dd": "Förbered kontexten medan agenten arbetar med {providers}. För {openCode} börjar ändringarna gälla nästa gång {appName} startar servern. I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur."
 }
