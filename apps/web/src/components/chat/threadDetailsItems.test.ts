@@ -52,6 +52,18 @@ describe("thread details items", () => {
     },
   );
 
+  it("starts the workspace row as Environment was set, then leaves it alone", () => {
+    const hidden = { threadDetailsItems: { environment: false }, threadDetailsUsageEnabled: false };
+    expect(resolveThreadDetailsVisibility(hidden).workspace).toBe(false);
+    const environment = THREAD_DETAILS_ITEMS.find((item) => item.id === "environment")!;
+    const shown = resolveThreadDetailsVisibility({
+      ...hidden,
+      threadDetailsItems: setThreadDetailsItem(hidden, environment, true),
+    });
+    expect(shown.environment).toBe(true);
+    expect(shown.workspace).toBe(false);
+  });
+
   it("stores only choices that differ from the default", () => {
     const legacyOn = { threadDetailsItems: {}, threadDetailsUsageEnabled: true };
     expect(setThreadDetailsItem(legacyOn, usage, false)).toEqual({ usage: false });

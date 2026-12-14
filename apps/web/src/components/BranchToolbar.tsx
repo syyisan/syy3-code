@@ -123,7 +123,11 @@ export interface BranchToolbarHandle {
 
 interface BranchToolbarProps {
   layout?: "composer" | "panel";
-  panelSection?: "all" | "workspace" | "branch";
+  panelSection?: "all" | "machine" | "workspace" | "branch";
+  /** Marks the machine row's icon with local checkout or worktree, for when no workspace row shows. */
+  badgeWorkspaceMode?: boolean;
+  /** The machine row is hidden, so the workspace row shows even for a folder with no worktrees. */
+  machineRowHidden?: boolean;
   forceNewWorktree?: boolean;
   ref?: Ref<BranchToolbarHandle>;
   environmentId: EnvironmentId;
@@ -190,6 +194,7 @@ function showWorkspaceContextMenu(event: ReactMouseEvent, workspacePath: string)
 
 interface RunContextSelectorProps {
   mode?: "toolbar" | "machine" | "workspace";
+  badgeWorkspaceMode?: boolean;
   workspaceRoot?: string;
   forceNewWorktree: boolean;
   /** False when the folder has no repository a worktree could come from. */
@@ -215,6 +220,7 @@ interface RunContextSelectorProps {
 
 const RunContextSelector = memo(function RunContextSelector({
   mode = "toolbar",
+  badgeWorkspaceMode = false,
   workspaceRoot,
   forceNewWorktree: requestedForceNewWorktree,
   offersWorkspaceModes,
@@ -292,7 +298,7 @@ const RunContextSelector = memo(function RunContextSelector({
   );
   const environmentIcon = (
     <Tooltip>
-      <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
+      <TooltipTrigger render={<span className="relative inline-flex shrink-0" />}>
         {autoEnvironmentLabel ? (
           <ScaleIcon
             className={isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : "size-3 shrink-0"}
@@ -307,8 +313,17 @@ const RunContextSelector = memo(function RunContextSelector({
             }
           />
         )}
+        {badgeWorkspaceMode ? (
+          <WorkspaceIcon
+            className="absolute -end-1 -bottom-1 size-2.5 rounded-xs bg-popover text-muted-foreground"
+            strokeWidth={2.5}
+            aria-hidden="true"
+          />
+        ) : null}
       </TooltipTrigger>
-      <TooltipPopup>{machineLabel}</TooltipPopup>
+      <TooltipPopup>
+        {badgeWorkspaceMode ? `${machineLabel} · ${workspaceLabel}` : machineLabel}
+      </TooltipPopup>
     </Tooltip>
   );
   const icon = showEnvironmentIndicator ? environmentIcon : workspaceIcon;
@@ -667,6 +682,8 @@ function useLabelsOverflow(): readonly [
 export const BranchToolbar = memo(function BranchToolbar({
   layout = "composer",
   panelSection = "all",
+  badgeWorkspaceMode = false,
+  machineRowHidden = false,
   forceNewWorktree = false,
   ref,
   environmentId,
@@ -801,15 +818,18 @@ export const BranchToolbar = memo(function BranchToolbar({
       (!envLocked && addTargets.length > 0);
     return (
       <div className="flex w-full flex-col" data-thread-panel-run-context>
-        {panelSection !== "branch" ? (
-          <>
-            {showMachine ? <RunContextSelector {...runContextProps} mode="machine" /> : null}
-            {showGitControls || !showMachine ? (
-              <RunContextSelector {...runContextProps} mode="workspace" />
-            ) : null}
-          </>
+        {showMachine && (panelSection === "all" || panelSection === "machine") ? (
+          <RunContextSelector
+            {...runContextProps}
+            mode="machine"
+            badgeWorkspaceMode={badgeWorkspaceMode && showGitControls}
+          />
         ) : null}
-        {panelSection !== "workspace" ? (
+        {(showGitControls || !showMachine || machineRowHidden) &&
+        (panelSection === "all" || panelSection === "workspace") ? (
+          <RunContextSelector {...runContextProps} mode="workspace" />
+        ) : null}
+        {panelSection === "all" || panelSection === "branch" ? (
           <BranchToolbarBranchSelector
             displayMode="panel"
             className="w-full"

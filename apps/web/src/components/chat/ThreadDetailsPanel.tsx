@@ -193,6 +193,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         // Section flags follow the rows that will render, so no empty section steals the divider rule.
         const show = {
           environment: density === "full" && visible.environment,
+          workspace: density === "full" && visible.workspace,
           openIn: density !== "essential" && visible.openIn && props.showOpenInPicker,
           scripts: visible.scripts && props.activeProjectScripts !== undefined,
           branch: offersGit && folderIsRepo && visible.branch,
@@ -207,10 +208,20 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           // Also for a project that tracks nothing: a thread can change a submodule.
           repositories: offersGit && density !== "essential" && visible.repositories,
         };
+        const runContextProps = {
+          layout: "panel",
+          availableEnvironments: props.availableEnvironments,
+          ...(props.onEnvironmentChange ? { onEnvironmentChange: props.onEnvironmentChange } : {}),
+          autoEnvironmentLabel: props.autoEnvironmentLabel,
+          onAutoEnvironment: props.onAutoEnvironment,
+          ...branchToolbarProps,
+          // Workspace modes follow the composer's rule, not this folder's own status.
+          showGitControls: props.offersWorkspaceModes,
+        } satisfies ComponentProps<typeof BranchToolbar>;
         return (
           <>
             <div className="group/details-items">
-              {show.environment || show.openIn || show.scripts ? (
+              {show.environment || show.workspace || show.openIn || show.scripts ? (
                 <ThreadDetailsSection
                   headingId="thread-details-workspace-heading"
                   title={gt("Workspace")}
@@ -220,17 +231,16 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                   <div className="flex flex-col">
                     {show.environment ? (
                       <BranchToolbar
-                        layout="panel"
+                        {...runContextProps}
+                        panelSection="machine"
+                        badgeWorkspaceMode={!show.workspace}
+                      />
+                    ) : null}
+                    {show.workspace ? (
+                      <BranchToolbar
+                        {...runContextProps}
                         panelSection="workspace"
-                        availableEnvironments={props.availableEnvironments}
-                        {...(props.onEnvironmentChange
-                          ? { onEnvironmentChange: props.onEnvironmentChange }
-                          : {})}
-                        autoEnvironmentLabel={props.autoEnvironmentLabel}
-                        onAutoEnvironment={props.onAutoEnvironment}
-                        {...branchToolbarProps}
-                        // Workspace modes follow the composer's rule, not this folder's own status.
-                        showGitControls={props.offersWorkspaceModes}
+                        machineRowHidden={!show.environment}
                       />
                     ) : null}
 

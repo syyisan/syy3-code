@@ -4572,7 +4572,7 @@
   "02d9667ff2c8e0b8": "issue {key}：{title}",
   "4276743ee60a3c62": "{count, plural, other {{count} 条评论}}",
   "ebbd5bb8cf5fcaf3": "受理人：{names}",
-  "6cb3c5e8506f5c33": "环境与工作树",
+  "8b0223fb7663a00c": "本地检出或工作树",
   "40ba99d405583425": "分支与 PR",
   "c0910cc360603b7c": "改动",
   "b42b2e806ba09c36": "服务器",
