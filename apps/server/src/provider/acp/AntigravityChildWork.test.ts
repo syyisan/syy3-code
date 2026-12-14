@@ -221,9 +221,12 @@ const detachedChildProfile = (input: {
     return profile;
   });
 
+const childrenAtWork = (input: Parameters<typeof readAntigravityChildrenAtWork>[0]) =>
+  readAntigravityChildrenAtWork(input).pipe(Effect.map((report) => report.atWork));
+
 /** The child's launch call ids still counted as at work. */
 const childAtWork = (profileDirectory: string) =>
-  readAntigravityChildrenAtWork({
+  childrenAtWork({
     profileDirectory,
     rootSessionId: ROOT,
     toolCallIds: ["call_child"],
@@ -727,7 +730,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       );
 
       expect(
-        yield* readAntigravityChildrenAtWork({
+        yield* childrenAtWork({
           profileDirectory: profile,
           rootSessionId: ROOT,
           toolCallIds: ["call_alive"],
@@ -774,7 +777,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           rootSessionId: ROOT,
           toolCallIds: ["call_alive", "call_killed"],
         }),
-      ).toEqual(["call_alive"]);
+      ).toEqual({ atWork: ["call_alive"], parked: [], ended: ["call_killed"] });
     }),
   );
 
@@ -819,7 +822,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       });
 
       expect(
-        yield* readAntigravityChildrenAtWork({
+        yield* childrenAtWork({
           profileDirectory: profile,
           rootSessionId: ROOT,
           toolCallIds: ["call_idle"],
@@ -878,7 +881,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
 
       const callId = `call_launch_${CHILD.slice(0, 4)}`;
       expect(
-        yield* readAntigravityChildrenAtWork({
+        yield* childrenAtWork({
           profileDirectory: profile,
           rootSessionId: ROOT,
           toolCallIds: [callId, `call_launch_${done.slice(0, 4)}`],
@@ -890,7 +893,13 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           rootSessionId: ROOT,
         }),
       ).toEqual([
-        { nativeTaskId: callId, childSessionId: CHILD, title: LAUNCH.role, prompt: LAUNCH.prompt },
+        {
+          nativeTaskId: callId,
+          childSessionId: CHILD,
+          title: LAUNCH.role,
+          prompt: LAUNCH.prompt,
+          parked: false,
+        },
       ]);
     }),
   );
@@ -982,7 +991,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
 
         // shard-1 is parked on mentions and retired is killed; only shard-2 keeps call_batch active.
         expect(
-          yield* readAntigravityChildrenAtWork({
+          yield* childrenAtWork({
             profileDirectory: profile,
             rootSessionId: ROOT,
             toolCallIds: ["call_batch", "call_retired"],
@@ -1029,7 +1038,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           }),
         );
         expect(
-          yield* readAntigravityChildrenAtWork({
+          yield* childrenAtWork({
             profileDirectory: profile,
             rootSessionId: ROOT,
             toolCallIds: ["call_batch", "call_retired", "call_classic"],
@@ -1061,7 +1070,14 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
             rootSessionId: ROOT,
             toolCallIds: ["call_batch", "call_retired", "call_classic"],
           }),
-        ).toEqual([]);
+        ).toMatchObject({ atWork: [], parked: ["call_batch"], ended: ["call_retired"] });
+        // One `swarm add` that launched both workers is one task, waiting because both are.
+        expect(
+          (yield* readAntigravityDetachedChildrenAtWork({
+            profileDirectory: profile,
+            rootSessionId: ROOT,
+          })).map((child) => [child.nativeTaskId, child.parked]),
+        ).toEqual([["call_batch", true]]);
 
         const batchChildren = yield* read(profile, "call_batch");
         expect(batchChildren.map((child) => [child.role, child.prompt])).toEqual([
@@ -1107,11 +1123,11 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
 
         // Roster-only working matches work even when subagents/ does not exist.
         expect(
-          yield* readAntigravityChildrenAtWork({
+          yield* childrenAtWork({
             profileDirectory: profile,
             rootSessionId: ROOT,
             toolCallIds: ["call_worker_1"],
-            childSessionIds: new Map([["call_worker_1", workingWorker]]),
+            childSessionIds: new Map([["call_worker_1", [workingWorker]]]),
           }),
         ).toEqual(["call_worker_1"]);
 
@@ -1139,11 +1155,11 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           }),
         );
         expect(
-          yield* readAntigravityChildrenAtWork({
+          yield* childrenAtWork({
             profileDirectory: profile,
             rootSessionId: ROOT,
             toolCallIds: ["call_worker_1", "call_classic"],
-            childSessionIds: new Map([["call_worker_1", workingWorker]]),
+            childSessionIds: new Map([["call_worker_1", [workingWorker]]]),
           }),
         ).toEqual(["call_worker_1", "call_classic"]);
 
@@ -1151,11 +1167,11 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         // without discarding already-confirmed working members from members.json.
         yield* writeFile([ROOT, ".system_generated", "messages", "corrupt.json"], "{not valid");
         expect(
-          yield* readAntigravityChildrenAtWork({
+          yield* childrenAtWork({
             profileDirectory: profile,
             rootSessionId: ROOT,
             toolCallIds: ["call_worker_1", "call_classic"],
-            childSessionIds: new Map([["call_worker_1", workingWorker]]),
+            childSessionIds: new Map([["call_worker_1", [workingWorker]]]),
           }),
         ).toEqual(["call_worker_1"]);
       }),

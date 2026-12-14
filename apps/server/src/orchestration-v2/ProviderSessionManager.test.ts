@@ -6171,7 +6171,79 @@ const openSessionWithBackgroundCommand = (fixtureName: string) =>
         },
       ],
     });
+    // Idle workers waiting to be woken, one in each session. Only their node names the owner.
+    const parkedSubagentIds = yield* Effect.forEach(providerThreads, (owner, index) =>
+      Effect.gen(function* () {
+        const nativeItemId = `parked-agent-${index}`;
+        const id = idAllocator.derive.nodeFromProviderItem({ driver: CODEX_DRIVER, nativeItemId });
+        const parentNodeId = idAllocator.derive.rootNode({ runId: nativeSubagentRunId });
+        const scope = { threadId, driver: CODEX_DRIVER, occurredAt: now };
+        yield* eventSink.write({
+          events: [
+            {
+              ...scope,
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "node.updated",
+              nodeId: id,
+              payload: {
+                id,
+                threadId,
+                runId: nativeSubagentRunId,
+                parentNodeId,
+                rootNodeId: parentNodeId,
+                kind: "subagent",
+                status: "completed",
+                countsForRun: false,
+                providerThreadId: owner.id,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+            {
+              ...scope,
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "subagent.updated",
+              payload: {
+                id,
+                threadId,
+                runId: nativeSubagentRunId,
+                parentNodeId,
+                origin: "provider_native",
+                createdBy: "agent",
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: { driver: CODEX_DRIVER, nativeId: nativeItemId, strength: "strong" },
+                prompt: "Wait for mentions",
+                title: "Parked worker",
+                model: null,
+                status: "idle",
+                parked: true,
+                result: "First.",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        return id;
+      }),
+    );
     yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+    const parkedSubagents = Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const { subagents } = yield* projectionStore.getThreadProjection(threadId);
+      return parkedSubagentIds.map((id) => {
+        const subagent = subagents.find((candidate) => candidate.id === id);
+        return [subagent?.status, subagent?.parked, subagent?.result];
+      });
+    });
     const nativeSubagentStatus = Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const projection = yield* projectionStore.getThreadProjection(threadId);
@@ -6213,6 +6285,7 @@ const openSessionWithBackgroundCommand = (fixtureName: string) =>
       toolCalls,
       toolCallStatus,
       nativeSubagentStatus,
+      parkedSubagents,
       cutOffNodeStatus,
     };
   });
@@ -6233,6 +6306,7 @@ it.effect.each(["detach", "stream failure", "provider stop", "early close"] as c
           seededToolCalls,
           writeToolCall,
           nativeSubagentStatus,
+          parkedSubagents,
           cutOffNodeStatus,
         } = yield* openSessionWithBackgroundCommand("provider-session-manager-detach-roster");
         const runtime = Option.getOrThrow(yield* manager.get(providerSessionId));
@@ -6321,6 +6395,11 @@ it.effect.each(["detach", "stream failure", "provider stop", "early close"] as c
         assert.equal(yield* cutOffNodeStatus, "interrupted");
         // regression: #36548 a native subagent the dead process ran stayed running after its run completed
         assert.notInclude(["pending", "running", "waiting"], yield* nativeSubagentStatus);
+        // Nothing can wake a worker of the dead process; the other session's still waits.
+        assert.deepStrictEqual(yield* parkedSubagents, [
+          ["idle", undefined, "First."],
+          ["idle", true, "First."],
+        ]);
       });
 
       yield* effect.pipe(

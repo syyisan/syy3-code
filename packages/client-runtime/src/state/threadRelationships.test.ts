@@ -208,6 +208,30 @@ describe("thread relationships", () => {
     );
   });
 
+  it.each([
+    [{ status: "idle", parked: true }, "waiting"],
+    [{ status: "idle" }, "idle"],
+    [{ status: "running" }, "running"],
+  ])("shows a subagent of %o as %s", (subagent, shown) => {
+    const parent = ThreadId.make("thread-parent");
+    const child = ThreadId.make("thread-child");
+    const graph = deriveThreadRelationshipGraph({
+      threads: [],
+      projection: {
+        thread: {
+          id: parent,
+          forkedFrom: null,
+          lineage: { rootThreadId: parent, parentThreadId: null, relationshipToParent: null },
+        },
+        subagents: [{ childThreadId: child, ...subagent }],
+        contextTransfers: [],
+      } as never,
+    });
+    expect(graph.edges).toEqual([
+      expect.objectContaining({ targetThreadId: child, status: shown }),
+    ]);
+  });
+
   it("treats a fork awaiting its first run as idle", () => {
     const parent = ThreadId.make("parent");
     const fork = ThreadId.make("fork");
