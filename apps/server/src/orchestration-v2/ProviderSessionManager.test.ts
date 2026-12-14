@@ -43,6 +43,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
@@ -59,6 +60,7 @@ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  codexViewedIdlePolicy,
   CodexProviderCapabilitiesV2,
   normalizeCodexThreadLoadModelSelection,
 } from "./Adapters/CodexAdapterV2.ts";
@@ -75,6 +77,7 @@ import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as ThreadViewers from "./ThreadViewers.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -619,6 +622,7 @@ function unimplemented(detail: string) {
 const makeProviderAdapter = Effect.fnUntraced(function* (
   state: Ref.Ref<TestProviderRuntimeState>,
   options: {
+    readonly viewedIdlePolicy?: () => ProviderAdapter.ViewedIdlePolicy;
     readonly failEventStream?: boolean;
     readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
     readonly driver?: ProviderDriverKind;
@@ -680,6 +684,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: ProviderInstanceId.make("codex"),
     driver: options.driver ?? CODEX_DRIVER,
+    ...(options.viewedIdlePolicy ? { viewedIdlePolicy: options.viewedIdlePolicy } : {}),
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
     threadTools: Effect.succeed({ mcpServers: true, skills: true }),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
@@ -840,6 +845,7 @@ function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
+  readonly viewedIdlePolicy?: () => ProviderAdapter.ViewedIdlePolicy;
   readonly failEventStream?: boolean;
   readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
   readonly capabilities?: OrchestrationV2ProviderCapabilities;
@@ -913,6 +919,7 @@ function layerTest(input: {
   const layerRegistry = Layer.unwrap(
     makeProviderAdapter(input.state, {
       failEventStream: input.failEventStream ?? false,
+      viewedIdlePolicy: input.viewedIdlePolicy ?? codexViewedIdlePolicy,
       ...(input.normalizeThreadLoadModelSelection === undefined
         ? {}
         : { normalizeThreadLoadModelSelection: input.normalizeThreadLoadModelSelection }),
@@ -1014,7 +1021,10 @@ function layerTest(input: {
         ),
       ),
     ),
-  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  ).pipe(
+    Layer.provideMerge(ThreadViewers.layer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
 }
 
 const fakeHttpServer = HttpServer.HttpServer.of({
@@ -3443,6 +3453,159 @@ it.effect.each([
         assert.isFalse(yield* manager.isLive(providerSessionId));
       }).pipe(Effect.provide(layerTest({ state, capabilities })));
     }),
+);
+
+interface ViewedRuntime {
+  readonly manager: ProviderSessionManager.ProviderSessionManagerV2["Service"];
+  readonly providerSessionId: ProviderSessionId;
+  readonly state: Ref.Ref<TestProviderRuntimeState>;
+  readonly threadIds: ReadonlyArray<ThreadId>;
+  /** Shows the thread until the returned effect runs. */
+  readonly view: (threadId: ThreadId) => Effect.Effect<Effect.Effect<void>>;
+}
+
+/** One shared Codex process whose threads each just finished a turn. */
+const withViewedRuntime = <E>(
+  options: Omit<Parameters<typeof layerTest>[0], "state"> & { readonly threads?: number },
+  body: (runtime: ViewedRuntime) => Effect.Effect<void, E>,
+) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const viewers = yield* ThreadViewers.ThreadViewers;
+      const now = yield* DateTime.now;
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      const threadIds: Array<ThreadId> = [];
+      for (let index = 1; index <= (options.threads ?? 1); index++) {
+        const threadId = ThreadId.make(`viewed-${index}`);
+        threadIds.push(threadId);
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const runtime = yield* Effect.scoped(
+          manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy }),
+        );
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: `native-${index}`,
+        });
+        yield* runtime.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+        yield* manager.holdForTurnStart(
+          { providerSessionId, providerThreadId: providerThread.id, runOrdinal: 1 },
+          Effect.void,
+        );
+      }
+      yield* body({
+        manager,
+        providerSessionId,
+        state,
+        threadIds,
+        view: Effect.fnUntraced(function* (threadId: ThreadId) {
+          const scope = yield* Scope.make();
+          yield* viewers.view(threadId).pipe(Effect.provideService(Scope.Scope, scope));
+          return Scope.close(scope, Exit.void);
+        }),
+      });
+    }).pipe(Effect.provide(layerTest({ ...options, state })));
+  });
+
+const isLiveUntil = Effect.fnUntraced(function* (
+  { manager, providerSessionId }: ViewedRuntime,
+  minutes: number,
+) {
+  yield* TestClock.adjust(minutes * 60_000 - 1_000);
+  assert.isTrue(yield* manager.isLive(providerSessionId));
+  yield* TestClock.adjust("1 second");
+  assert.isFalse(yield* manager.isLive(providerSessionId));
+});
+
+it.effect("keeps a viewed Codex process and thread for 8 minutes, however long it is viewed", () =>
+  withViewedRuntime({}, (runtime) =>
+    Effect.gen(function* () {
+      void (yield* runtime.view(runtime.threadIds[0]!));
+      yield* TestClock.adjust("7 minutes");
+      assert.deepEqual((yield* Ref.get(runtime.state)).unloadedNativeThreadIds, []);
+      yield* isLiveUntil(runtime, 1);
+      assert.equal((yield* Ref.get(runtime.state)).closeCount, 1);
+    }),
+  ),
+);
+
+it.effect("stops a Codex process at the usual time once nobody views it", () =>
+  withViewedRuntime({}, (runtime) =>
+    Effect.gen(function* () {
+      const leave = yield* runtime.view(runtime.threadIds[0]!);
+      yield* TestClock.adjust("3 minutes");
+      yield* leave;
+      yield* isLiveUntil(runtime, 1);
+    }),
+  ),
+);
+
+it.effect("does not keep a Codex process for a thread it has not loaded", () =>
+  withViewedRuntime({}, (runtime) =>
+    Effect.gen(function* () {
+      void (yield* runtime.view(ThreadId.make("another-thread")));
+      yield* isLiveUntil(runtime, 2);
+    }),
+  ),
+);
+
+it.effect("keeps only the viewed thread of a shared Codex process loaded", () =>
+  withViewedRuntime({ threads: 5 }, (runtime) =>
+    Effect.gen(function* () {
+      // Looking through the others does not collect them either.
+      for (const threadId of runtime.threadIds.slice(0, 4)) {
+        const leave = yield* runtime.view(threadId);
+        yield* TestClock.adjust("15 seconds");
+        yield* leave;
+      }
+      void (yield* runtime.view(runtime.threadIds[4]!));
+      yield* TestClock.adjust("1 minute");
+      assert.sameMembers(
+        [...(yield* Ref.get(runtime.state)).unloadedNativeThreadIds],
+        ["native-1", "native-2", "native-3", "native-4"],
+      );
+      yield* isLiveUntil(runtime, 6);
+    }),
+  ),
+);
+
+it.effect("a changed login stops a viewed Codex process without waiting", () =>
+  Effect.gen(function* () {
+    const loginChanged = yield* Deferred.make<void>();
+    yield* withViewedRuntime(
+      { viewedIdlePolicy: () => codexViewedIdlePolicy(Deferred.await(loginChanged)) },
+      (runtime) =>
+        Effect.gen(function* () {
+          void (yield* runtime.view(runtime.threadIds[0]!));
+          yield* TestClock.adjust("3 minutes");
+          assert.isTrue(yield* runtime.manager.isLive(runtime.providerSessionId));
+          yield* Deferred.succeed(loginChanged, undefined);
+          yield* TestClock.adjust("1 second");
+          assert.isFalse(yield* runtime.manager.isLive(runtime.providerSessionId));
+        }),
+    );
+  }),
+);
+
+it.effect("an update closes a Codex process that only a viewer keeps", () =>
+  withViewedRuntime({}, (runtime) =>
+    Effect.gen(function* () {
+      void (yield* runtime.view(runtime.threadIds[0]!));
+      yield* TestClock.adjust("3 minutes");
+      assert.equal(yield* runtime.manager.releaseIdleInstances([modelSelection.instanceId]), 0);
+      assert.equal((yield* Ref.get(runtime.state)).closeCount, 1);
+    }),
+  ),
 );
 
 const idleReleaseAroundRun = (start: "compactThread" | "resumeTurn") =>
