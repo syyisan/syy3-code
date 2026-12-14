@@ -405,7 +405,6 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           displayName: undefined,
           environment: [{ name: "OPENCODE_CONFIG_CONTENT", value: config, sensitive: false }],
           enabled: true,
-          usageAccess: Effect.succeed(false),
           config: OpenCodeDriver.defaultConfig(),
         }).pipe(
           Effect.provide(

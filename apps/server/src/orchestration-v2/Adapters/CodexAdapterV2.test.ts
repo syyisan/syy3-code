@@ -4237,7 +4237,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                     // Codex rejects an env override for a server the config no longer defines.
                     const orphan = Object.keys(loadedConfig).some((key) => {
                       const name = /^mcp_servers\.([^.]+)\.env\./.exec(key)?.[1];
-                      return name !== undefined && !(name in (config?.["mcp_servers"] ?? {}));
+                      return (
+                        name !== undefined && !Object.hasOwn(config?.["mcp_servers"] ?? {}, name)
+                      );
                     });
                     if (orphan) {
                       return yield* emit({
