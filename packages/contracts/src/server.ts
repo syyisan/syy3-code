@@ -406,6 +406,10 @@ export const isProviderAvailable = (snapshot: ServerProvider): boolean =>
 export const isProviderTextGenerationCapable = (snapshot: ServerProvider): boolean =>
   snapshot.supportsTextGeneration !== false;
 
+/** Legacy servers omit this field; keep existing behavior until the server reports it. */
+export const isProviderCheckoutInvestigationCapable = (snapshot: ServerProvider): boolean =>
+  snapshot.investigatesCheckout !== false;
+
 /** The client tells the server what it is, so the triage context can name it. */
 export const ServerPrepareTriageInput = Schema.Struct({
   client: AuthClientPresentationMetadata,
