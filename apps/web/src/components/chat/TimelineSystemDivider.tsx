@@ -8,6 +8,7 @@ import { WorkLogButton, WorkLogRow } from "./WorkLog";
 export function TimelineSystemDivider(props: {
   readonly label: string;
   readonly detail?: ReactNode | null;
+  readonly centerDetail?: boolean;
   readonly tone?: "neutral" | "danger";
   readonly icon?: LucideIcon;
   readonly showDetailSeparator?: boolean;
@@ -24,7 +25,8 @@ export function TimelineSystemDivider(props: {
   const label = (
     <span
       className={cn(
-        "flex min-w-0 flex-wrap items-baseline gap-x-1.5",
+        "flex min-w-0 flex-wrap gap-x-1.5",
+        props.centerDetail ? "items-center" : "items-baseline",
         props.tone === "danger" && "text-destructive",
       )}
     >
