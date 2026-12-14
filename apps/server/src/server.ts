@@ -1396,7 +1396,6 @@ const layerMakeServer = Layer.unwrap(
       layerHttpListening,
       layerDesktopReadySignal,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
-      layerTailscaleServe,
       layerCloudDesiredLinkReconcile,
       layerProjectSettingsOverrideSweep,
       layerBackgroundShellPathRefresh,
@@ -1410,6 +1409,8 @@ const layerMakeServer = Layer.unwrap(
           : Layer.merge(CloudLink.layerDisabled, ConnectReachability.layerDisabled),
       ),
       Layer.provideMerge(layerRuntimeServices),
+      // Serve and session recovery can shut down together while the HTTP listener still owns its port.
+      Layer.merge(layerTailscaleServe),
       Layer.provideMerge(
         McpSessionRegistry.layer.pipe(
           Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
