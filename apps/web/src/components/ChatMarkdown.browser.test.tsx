@@ -432,6 +432,32 @@ it("fades a streaming reply's blocks in once, not again when it remounts", async
   expect(parsedSources.filter((source) => source.includes("Finished block"))).toHaveLength(1);
 });
 
+it("keeps the selection and the code block's wrapping when a reply finishes", async () => {
+  setup();
+  const text = "Select these words.\n\n```text\nlong line\n```\n\nLast paragraph.";
+  const reply = (isStreaming: boolean) => (
+    <ChatMarkdown
+      cwd="/tmp/project"
+      text={text}
+      streamingId="finishing-reply"
+      isStreaming={isStreaming}
+    />
+  );
+  await using screen = await render(reply(true));
+  await screen.getByRole("button", { name: "Disable line wrap" }).click();
+  const wrapLines = screen.getByRole("button", { name: "Wrap lines" });
+  await expect.element(wrapLines).toBeVisible();
+  const paragraph = screen.getByText("Select these words.").element();
+  const selection = window.getSelection()!;
+  selection.selectAllChildren(paragraph);
+
+  await screen.rerender(reply(false));
+  expect(screen.getByText("Select these words.").element()).toBe(paragraph);
+  expect(selection.toString()).toBe("Select these words.");
+  await expect.element(wrapLines).toBeVisible();
+  selection.removeAllRanges();
+});
+
 it("keeps a relative workflow run link in the app instead of opening a new window", async () => {
   setup();
   await using screen = await render(
