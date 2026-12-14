@@ -497,6 +497,8 @@ it.layer(layerTest)("CodexDriver", (it) => {
           lockKey: "codex-native",
           env: { CODEX_HOME: sharedHome },
         });
+        expect(capabilities.installPath).toBe(binaryPath);
+        expect(capabilities.sessionsNeedInstallation).toBe(true);
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
   );
 

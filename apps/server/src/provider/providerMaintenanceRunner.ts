@@ -439,14 +439,20 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       return siblingInstances(
         instanceId,
         provider,
-        (sibling) => sibling.update?.lockKey === lockKey,
+        (sibling) =>
+          sibling.update?.lockKey === lockKey ||
+          (capabilities.installPath !== undefined &&
+            sibling.installPath === capabilities.installPath),
       );
     }
     const targetKey = installationTargetKey(provider, capabilities);
     return siblingInstances(
       instanceId,
       provider,
-      (sibling) => installationTargetKey(provider, sibling) === targetKey,
+      (sibling) =>
+        installationTargetKey(provider, sibling) === targetKey ||
+        (capabilities.installPath !== undefined &&
+          sibling.installPath === capabilities.installPath),
       { fresh: true },
     );
   };
@@ -764,6 +770,10 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                         // On Windows an idle session's process keeps the binary locked.
                         sessionsStillOpen =
                           yield* providerSessions.releaseIdleInstances(sharingInstances);
+                        if (sessionsStillOpen > 0 && fresh.sessionsNeedInstallation) {
+                          postDrainFailure = UPDATE_BUSY_MESSAGE;
+                          return MANAGED_UPDATE_SUCCEEDED;
+                        }
                         yield* providerRegistry.prepareUpdate(sharingInstances);
                         yield* setRunningMessage(`Running ${describeCommand(command)}`);
                         const commandResult = yield* runMaintenanceCommand(
