@@ -3289,6 +3289,44 @@ effectIt.effect.each([
     }),
 );
 
+effectIt.effect("sends delivered side chat context again when a provider switch hands over", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Follow up",
+      sideChat: { contextRun: "delivered", switchedProvider: true },
+    });
+    const projection = harness.projection();
+    const [note] = projection.contextHandoffs;
+    harness.setProjection({
+      ...projection,
+      contextHandoffs: [
+        ...projection.contextHandoffs,
+        {
+          ...note!,
+          id: ContextHandoffId.make("provider-switch"),
+          transferId: ContextTransferId.make("provider-switch"),
+          targetRunId: projection.runs.at(-1)!.id,
+          toProviderThreadId: ProviderThreadId.make("new-provider-thread"),
+          strategy: "full_thread_summary",
+          summaryText: "FULL_HISTORY",
+          delivery: undefined,
+        },
+      ],
+    });
+
+    yield* harness.start;
+
+    expect(harness.startTurn.mock.calls[0]?.[0].message.text).toMatch(
+      /FULL_HISTORY[\s\S]*SIDE_CHAT_CONTEXT[\s\S]*Follow up$/,
+    );
+    expect(harness.projection().contextHandoffs[0]).toMatchObject({
+      id: "side-chat-context",
+      toProviderThreadId: "new-provider-thread",
+      delivery: { status: "inline" },
+    });
+  }),
+);
+
 effectIt.effect.each([
   { scheduled: false, status: "superseded" },
   { scheduled: true, status: "ready" },
@@ -3569,9 +3607,10 @@ effectIt.effect.each(["before-start", "during-fork"] as const)(
       expect(harness.projection().providerThreads[0]?.handoffIds).toEqual([
         "side-chat-fork-context",
       ]);
+      // The side chat keeps the parent turns it was opened with, like any other fork.
       expect(
         harness.prepareProviderHandoff.mock.calls[0]?.[0].items.map((item) => item.id),
-      ).toEqual([items[0]!.id]);
+      ).toEqual(items.map((item) => item.id));
     }),
 );
 
