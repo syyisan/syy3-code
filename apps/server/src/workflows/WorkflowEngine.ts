@@ -1047,54 +1047,65 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }),
   );
 
+  /** `questionToken` names the one asking an answer is for. */
+  const signalWait = Effect.fn("WorkflowEngine.signalWait")(function* (
+    address: Parameters<Workflows["Service"]["signal"]>[0],
+    value: Parameters<Workflows["Service"]["signal"]>[1],
+    options: Parameters<Workflows["Service"]["signal"]>[2],
+    questionToken?: string,
+  ) {
+    // A sender's retry of a signal that already woke a wait is not a second signal.
+    if (yield* store.signalSeen(options.id)) return "delivered" as const;
+    const valueJson = WorkflowStore.jsonText(value);
+    const woke = { expired: false, value };
+    // One signal per wait: a wait another signal took first sends this one to the next.
+    while (true) {
+      const wait = yield* store.waitAt(address);
+      // An answer belongs to one asking. If it closed, never keep the answer for another.
+      if (questionToken !== undefined && wait?.token !== questionToken) {
+        return "delivered" as const;
+      }
+      if (wait === undefined) break;
+      const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
+      const checked = yield* checkOutput(schema, valueJson);
+      if (Result.isFailure(checked)) {
+        return yield* new WorkflowInputError({
+          problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
+        });
+      }
+      if (yield* store.waitSignalled(wait.run_id, wait.name, woke, options.id)) {
+        yield* wake(wait, woke);
+        return "delivered" as const;
+      }
+      // Refused for its id: the same signal, sent again at once, woke a wait.
+      if (yield* store.signalSeen(options.id)) return "delivered" as const;
+    }
+    const expiresAt = DateTime.formatIso(
+      DateTime.addDuration(
+        yield* DateTime.now,
+        Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL),
+      ),
+    );
+    if (yield* store.signalSeen(options.id)) return "delivered" as const;
+    yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt });
+    // The wait may have opened and looked for mail between the look above and this write.
+    while (true) {
+      const late = yield* store.waitAt(address);
+      if (late === undefined) return "buffered" as const;
+      const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
+      // Kept for a wait it fits; this one, the oldest on the channel, is not it.
+      if (Result.isFailure(yield* checkOutput(schema, valueJson))) return "buffered" as const;
+      const outcome = yield* store.mailDeliver(options.id, late.run_id, late.name, woke);
+      if (outcome === "delivered") {
+        yield* wake(late, woke);
+        return "delivered" as const;
+      }
+      // The kept copy went to a wait that opened, or was dropped as already delivered.
+      if (outcome === "gone") return "delivered" as const;
+    }
+  });
   const signal: Workflows["Service"]["signal"] = Effect.fn("Workflows.signal")(
-    function* (address, value, options) {
-      // A sender's retry of a signal that already woke a wait is not a second signal.
-      if (yield* store.signalSeen(options.id)) return "delivered" as const;
-      const valueJson = WorkflowStore.jsonText(value);
-      const woke = { expired: false, value };
-      // One signal per wait: a wait another signal took first sends this one to the next.
-      while (true) {
-        const wait = yield* store.waitAt(address);
-        if (wait === undefined) break;
-        const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
-        const checked = yield* checkOutput(schema, valueJson);
-        if (Result.isFailure(checked)) {
-          return yield* new WorkflowInputError({
-            problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
-          });
-        }
-        if (yield* store.waitSignalled(wait.run_id, wait.name, woke, options.id)) {
-          yield* wake(wait, woke);
-          return "delivered" as const;
-        }
-        // Refused for its id: the same signal, sent again at once, woke a wait.
-        if (yield* store.signalSeen(options.id)) return "delivered" as const;
-      }
-      const expiresAt = DateTime.formatIso(
-        DateTime.addDuration(
-          yield* DateTime.now,
-          Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL),
-        ),
-      );
-      if (yield* store.signalSeen(options.id)) return "delivered" as const;
-      yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt });
-      // The wait may have opened and looked for mail between the look above and this write.
-      while (true) {
-        const late = yield* store.waitAt(address);
-        if (late === undefined) return "buffered" as const;
-        const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
-        // Kept for a wait it fits; this one, the oldest on the channel, is not it.
-        if (Result.isFailure(yield* checkOutput(schema, valueJson))) return "buffered" as const;
-        const outcome = yield* store.mailDeliver(options.id, late.run_id, late.name, woke);
-        if (outcome === "delivered") {
-          yield* wake(late, woke);
-          return "delivered" as const;
-        }
-        // The kept copy went to a wait that opened, or was dropped as already delivered.
-        if (outcome === "gone") return "delivered" as const;
-      }
-    },
+    (address, value, options) => signalWait(address, value, options),
   );
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
     function* (runId, name, value) {
@@ -1102,7 +1113,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // Answered already, or never asked: kept, it would answer whatever asks there next.
       if (wait === undefined || wait.request_json === null) return;
       // Named by this asking of the question, so every answer to it is one signal.
-      yield* signal({ runId, wait: name }, value, { id: `answer:${wait.token}` });
+      yield* signalWait({ runId, wait: name }, value, { id: `answer:${wait.token}` }, wait.token);
     },
   );
   const signalAll = Effect.fn("WorkflowEngine.signalAll")(function* (

@@ -3386,3 +3386,54 @@ it.effect("a run cancelled while its start is in flight never executes a step", 
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect("an answer that arrives after its question timed out is not kept for a later one", () =>
+  Effect.gen(function* () {
+    const looked = yield* Deferred.make<WorkflowStore.WorkflowStore["Service"]>();
+    const release = yield* Deferred.make<void>();
+    // Let the answer find the open question, then time it out before the answer can claim it.
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.gen(function* () {
+        const real = yield* WorkflowStore.make;
+        return WorkflowStore.WorkflowStore.of({
+          ...real,
+          waitAt: Effect.fnUntraced(function* (address) {
+            const wait = yield* real.waitAt(address);
+            if (wait?.name === "wanted" && (yield* Deferred.succeed(looked, real))) {
+              yield* Deferred.await(release);
+            }
+            return wait;
+          }),
+        });
+      }),
+    );
+    const asking = workflow("asking", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.andThen(
+        ask("wanted", { title: "Wanted?", choices: ["Yes", "No"], timeout: "1 minute" }),
+        Effect.asVoid(ask("again", { title: "Still wanted?", choices: ["Yes", "No"] })),
+      ),
+    );
+    const { boot } = yield* harness(store);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("asking", {}, { idempotencyKey: "asking" });
+        yield* workflows.waitFor(runId, (run) => run.detail === "wanted");
+        const answer = yield* Effect.forkChild(
+          workflows.answer(runId, "wanted", { choice: "Yes" }),
+        );
+        const kept = yield* Deferred.await(looked);
+        yield* workflows.waitFor(runId, (run) => run.detail === "again");
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(answer);
+        assert.isUndefined(yield* kept.mailNext([{ runId, wait: "wanted" }]));
+        assert.deepStrictEqual(
+          (yield* workflows.questions).map((question) => question.name),
+          ["again"],
+        );
+      }),
+      [asking],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
