@@ -260,6 +260,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
           assert.equal(yield* fs.readLink(upstreamLauncher), installed);
           assert.isTrue(yield* fs.exists(otherHome));
           if (database) assert.equal(yield* fs.readFileString(databasePath), "sqlite");
+          else assert.isFalse(yield* fs.exists(path.dirname(databasePath)));
         }),
     );
   });
