@@ -18568,6 +18568,81 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  // regression: #56543 Claude's PowerShell tool is a shell command like Bash
+  it.effect.each(["Bash", "PowerShell"])("records a Claude %s call as a command", (toolName) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const toolUseId = `toolu_01${toolName}Command`;
+
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`attempt-claude-${toolName}-command`),
+          text: "List this folder.",
+          attachments: [],
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            model: "claude-sonnet-4-6",
+            id: `msg_${toolName}_command`,
+            type: "message",
+            role: "assistant",
+            content: [
+              { type: "tool_use", id: toolUseId, name: toolName, input: { command: "dir" } },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000796",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "user",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: toolUseId, content: "README.md" }],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000797",
+          session_id: WAKE_NATIVE_SESSION,
+          tool_use_result: { stdout: "README.md", stderr: "", interrupted: false },
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000798", result: "Listed." }),
+      );
+      yield* harness.awaitTerminal(1);
+
+      const event = harness.events.findLast(
+        (entry) =>
+          entry.type === "turn_item.updated" &&
+          entry.turnItem.nativeItemRef?.nativeId === toolUseId,
+      );
+      assert.equal(
+        event?.type === "turn_item.updated" ? event.turnItem.type : undefined,
+        "command_execution",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("answers an approval a held wake turn raises without waiting for the echo", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;
