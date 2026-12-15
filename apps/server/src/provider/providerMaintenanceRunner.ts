@@ -786,6 +786,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                         }
                         return commandResult;
                       }),
+                      ProviderInstallationGate.installingIdentity(fresh),
                       {
                         drainTimeout: UPDATE_DRAIN_TIMEOUT,
                         onTimeout: Effect.sync(() => {

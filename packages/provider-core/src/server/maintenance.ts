@@ -29,6 +29,8 @@ export interface ProviderMaintenanceCapabilities {
   readonly installPath?: string;
   /** Open sessions load helpers from the installation, so an update must not replace it under them. */
   readonly sessionsNeedInstallation?: boolean;
+  /** Names the installation the launched command runs, alike across T3 servers and versions. */
+  readonly commandPath?: string;
   /** Displayed for manual updates; never executed by syy3code. */
   readonly manualCommand?: string;
   /** Updates a runtime T3 Code installed itself, used when there is no `update` command. */

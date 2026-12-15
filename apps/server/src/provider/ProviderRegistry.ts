@@ -542,6 +542,21 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const instanceRegistry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
+    // The gate sits below the instance registry, so the registry tells it which installation an
+    // instance runs; only command installs replace files in place.
+    yield* installationGate.setInstallationResolver((instanceId) =>
+      instanceRegistry
+        .getInstance(instanceId)
+        .pipe(
+          Effect.flatMap((instance) =>
+            instance
+              ? instance.snapshot
+                  .resolveMaintenance()
+                  .pipe(Effect.map(ProviderInstallationGate.launchedInstallation))
+              : Effect.succeed(null),
+          ),
+        ),
+    );
     const instanceRegistryMutator =
       yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const manifestService = yield* ModelManifest.ModelManifest;
