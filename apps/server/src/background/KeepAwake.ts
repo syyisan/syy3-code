@@ -18,6 +18,7 @@ import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { holdWindowsSleepInhibitorNative } from "./windowsKeepAwake.ts";
 
 // Bridges gaps between back-to-back runs, so a long-idle machine does not sleep mid-queue.
 const RELEASE_GRACE = Duration.seconds(60);
@@ -205,7 +206,7 @@ export const layer = Layer.effectDiscard(
       }),
     );
 
-    const holdOnce = Effect.gen(function* () {
+    const holdSubprocess = Effect.gen(function* () {
       const child = yield* spawner.spawn(
         ChildProcess.make(command.command, command.args, {
           detached: false,
@@ -241,6 +242,13 @@ export const layer = Layer.effectDiscard(
         stderr: (yield* Fiber.join(stderr)).trim(),
       });
     }).pipe(Effect.scoped);
+    const holdOnce = Effect.gen(function* () {
+      if (platform === "win32") {
+        // Holds until interrupted on success; returns false when FFI is unavailable or rejected.
+        yield* holdWindowsSleepInhibitorNative();
+      }
+      return yield* holdSubprocess;
+    });
     const hold = holdOnce.pipe(
       retryWithBackoff("keep-awake sleep inhibitor stopped"),
       Effect.ignore,
