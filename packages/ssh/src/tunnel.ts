@@ -828,6 +828,9 @@ const REMOTE_ENSURE_T3_HOME_SCRIPT = `if [ -L "$HOME/${APP_HOME_DIR_NAME}" ] && 
 fi`;
 
 const REMOTE_LAUNCH_SCRIPT = `set -eu
+# sh -s executes complete commands as they arrive. Parse the entire launch before
+# taking the lock, then exit without waiting for SSH to deliver EOF.
+{
 @@T3_NODE_ENV_SCRIPT@@
 STATE_KEY="$1"
 LAUNCHER_ID="\${2:-}"
@@ -1343,6 +1346,8 @@ if [ "$REMOTE_HOST" = "::1" ]; then
   REMOTE_HOST_FIELD='"remoteHost":"::1",'
 fi
 printf '{"remotePort":%s,%s"serverKind":"%s"}\\n' "$REMOTE_PORT" "$REMOTE_HOST_FIELD" "\${REMOTE_MANAGED:-managed}"
+exit 0
+}
 `;
 
 const REMOTE_PAIRING_SCRIPT = `set -eu
