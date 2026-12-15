@@ -52,6 +52,7 @@ describe("inlineCodeFilePathCandidate", () => {
     ["make&&./run.sh", null],
     ["docs/R&D/notes.md", null],
     ["odd/C%23.md", null],
+    ["api/Pipfile", "api/Pipfile"],
     // regression: #30757 an agent's shortened path is not a file
     ["/tmp/claude-1000/...", null],
     ["/tmp/claude-1000/...:12", null],
@@ -103,6 +104,10 @@ describe("inlineCodeFilePathCandidate", () => {
 });
 
 describe("parseMarkdownFileLink", () => {
+  it("links a bare extensionless build file name", () => {
+    expect(parseMarkdownFileLink("Pipfile")).toEqual({ path: "Pipfile" });
+  });
+
   it.each([
     ["C:%5Crepo%5Cimage.png", "C:\\repo\\image.png"],
     ["</D:/Programme/t3code/ChatMarkdown.tsx:1>", "D:/Programme/t3code/ChatMarkdown.tsx"],
