@@ -97,6 +97,7 @@ describe("parseMarkdownFileLink", () => {
     ["+page.svelte", "+page.svelte"],
     ["[id].tsx", "[id].tsx"],
     ["/\\server\\share\\x.ts", "/\\server\\share\\x.ts"],
+    [".gitignore:3", ".gitignore"],
   ])("recognizes %s as a file", (href, path) => {
     expect(parseMarkdownFileLink(href)?.path).toBe(path);
   });
