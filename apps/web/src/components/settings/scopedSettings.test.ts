@@ -16,6 +16,7 @@ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import {
   applyPendingScopedWrites,
   createScopedSettingsWriter,
+  pendingScopedWritesAtom,
   listProjectOverrides,
   persistScopedSettingsPatch,
   planProjectOverridesClear,
