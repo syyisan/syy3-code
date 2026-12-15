@@ -190,6 +190,8 @@ describe("attachment preview classification", () => {
     ["main.dart", "application/vnd.dart", "text"],
     ["schema.dtd", "application/xml-dtd", "text"],
     ["t3code.desktop", "application/x-desktop", "text"],
+    ["config.nu", "application/x-nuscript", "text"],
+    ["schema.cue", "application/x-cue", "text"],
     ["App.tsx", "application/x-tiled-tsx", "text"],
     ["guide.mdx", "application/x-genesis-32x-rom", "markdown"],
     ["game.32x", "application/x-genesis-32x-rom", "unsupported"],
