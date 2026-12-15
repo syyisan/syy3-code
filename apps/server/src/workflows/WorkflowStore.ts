@@ -8,6 +8,7 @@ import {
   WorkflowStep,
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -1125,7 +1126,7 @@ export const make = Effect.gen(function* () {
           WHERE run_id = wanted.value AND thread_id IS NOT NULL
           ORDER BY started_at DESC, rowid DESC LIMIT 1
         )
-      `.pipe(Effect.orDie);
+      `.pipe(NodeSqliteClient.readOnly, Effect.orDie);
       return new Map(
         rows.map((row) => [
           row.run_id,

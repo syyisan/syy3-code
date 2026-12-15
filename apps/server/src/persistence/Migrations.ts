@@ -176,6 +176,7 @@ import Migration169 from "./Migrations/169_WebhookTaskDueIndex.ts";
 import Migration170 from "./Migrations/170_TaskFolderBaseBranch.ts";
 import Migration171 from "./Migrations/171_WorkflowStepThreadIndexes.ts";
 import Migration172 from "./Migrations/172_WorkflowRunResultPreviews.ts";
+import Migration173 from "./Migrations/173_WorkflowStepThreadIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -333,6 +334,7 @@ const migrationEntries = [
   [170, "TaskFolderBaseBranch", Migration170],
   [171, "WorkflowStepThreadIndexes", Migration171],
   [172, "WorkflowRunResultPreviews", Migration172],
+  [173, "WorkflowStepThreadIndex", Migration173],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

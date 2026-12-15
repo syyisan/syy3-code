@@ -150,6 +150,7 @@ export const migrationManifest = [
   [170, "TaskFolderBaseBranch"],
   [171, "WorkflowStepThreadIndexes"],
   [172, "WorkflowRunResultPreviews"],
+  [173, "WorkflowStepThreadIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -187,7 +188,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [144, "ScheduledTaskSendMode"],
   [145, "SubagentResultTransferIndex"],
   [146, "EffectOutboxPruneIndex"],
-  [147, "WorkflowStepThreadIndex"],
   // A home_widgets table nothing here reads, and a flag on the turn items that filled it.
   [148, "HomeWidgets"],
   [149, "HomeWidgetInlineWorkOutput"],
