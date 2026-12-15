@@ -29,6 +29,7 @@ import type {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
+import { mcpServersLeftOutNames } from "@t3tools/shared/mcpServersLeftOut";
 import {
   ChatAttachmentId,
   type ChatAttachment,
@@ -4095,7 +4096,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ) => Effect.Effect<boolean, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
     readonly mcp?: Pick<
       ClaudeAdapterV2.ClaudeAgentSdkQuerySession,
-      "mcpServerStatus" | "readMcpResource" | "callMcpTool"
+      "mcpServerStatus" | "readMcpResource" | "callMcpTool" | "unavailableMcpServers"
     > &
       Partial<Pick<ClaudeAdapterV2.ClaudeAgentSdkQuerySession, "listPermissionRules">>;
     readonly environment?: NodeJS.ProcessEnv;
@@ -4276,6 +4277,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                   Effect.sync(() => {
                     renameCalls.push(title);
                   }).pipe(Effect.andThen(() => options?.renameSession?.(title) ?? Effect.void)),
+                unavailableMcpServers: options?.mcp?.unavailableMcpServers ?? [],
                 hasListeningServer: options?.hasListeningServer ?? Effect.succeed(false),
                 backgroundTasks: options?.backgroundTasks ?? (() => Effect.succeed(false)),
                 mcpServerStatus: options?.mcp?.mcpServerStatus ?? Effect.succeed([]),
@@ -8181,6 +8183,54 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       assert.isTrue(Exit.isFailure(exit));
       assert.deepEqual(mcpRequests, []);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("names the MCP servers Claude was started without, once", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({
+        mcp: {
+          mcpServerStatus: Effect.succeed([]),
+          readMcpResource: () => Effect.die("unexpected MCP resource read"),
+          callMcpTool: () => Effect.die("unexpected MCP tool call"),
+          unavailableMcpServers: ["tracker", "offline"],
+        },
+      });
+      for (const ordinal of [1, 2]) {
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`mcp-left-out-${ordinal}`),
+            providerTurnOrdinal: ordinal,
+            nativeThreadHasTurns: ordinal > 1,
+            text: "Plan the sprint",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({ uuid: `mcp-left-out-result-${ordinal}`, result: "Planned" }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+      }
+      const notices = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+          ? [mcpServersLeftOutNames(event.turnItem.message)]
+          : [],
+      );
+      assert.deepEqual(notices, ["tracker, offline"]);
     }).pipe(
       Effect.scoped,
       Effect.provide(

@@ -41,6 +41,7 @@ import {
 } from "./claudeAutoMemoryRollback.ts";
 
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { mcpServersLeftOutMessage } from "@t3tools/shared/mcpServersLeftOut";
 import { pastedUrl } from "@t3tools/shared/oauthCallback";
 import {
   addClaudeLedgerUsage,
@@ -909,6 +910,8 @@ export interface ClaudeAgentSdkQuerySession {
    * Whether a server the thread's agent started, such as a dev server or a database, is listening.
    * Closing this process ends it. Scans the host's ports, so ask only before closing.
    */
+  /** User MCP servers left out after Claude never finished registering them. */
+  readonly unavailableMcpServers?: ReadonlyArray<string>;
   readonly hasListeningServer?: Effect.Effect<boolean>;
 }
 
@@ -2383,15 +2386,43 @@ export const layerQueryRunner: Layer.Layer<
       ) {
         // A fresh ID may already have a transcript, so a fresh session retries under a new ID;
         // the adapter adopts it from the init message, as it does after /clear.
+        const reopen = Effect.fnUntraced(function* (retry: ClaudeAgentSdkQueryOpenInput) {
+          const { resume, ...options } = retry.options;
+          if (resume !== undefined) return yield* openQuery(retry);
+          const sessionId = yield* random.uuidV4();
+          return yield* openQuery({ ...retry, options: { ...options, sessionId } });
+        });
+        const servers = input.options.mcpServers ?? {};
+        const userServers = Object.keys(servers).filter((name) => name !== CLAUDE_T3_MCP_SERVER);
+        // Claude answers no request while it retries one server's connect, so which server
+        // held registration twice is unknown; the last reopen keeps only T3's own server.
+        const withoutUserServers = reopen({
+          ...input,
+          options: {
+            ...input.options,
+            mcpServers: Object.fromEntries(
+              Object.entries(servers).filter(([name]) => name === CLAUDE_T3_MCP_SERVER),
+            ),
+          },
+        }).pipe(
+          Effect.map((session): ClaudeAgentSdkQuerySession => ({
+            ...session,
+            unavailableMcpServers: userServers,
+          })),
+        );
         return yield* openQuery(input).pipe(
           Effect.catchIf(
             (error) => isClaudeMcpRegistrationTimeoutError(error.cause),
-            Effect.fnUntraced(function* () {
-              const { resume, ...options } = input.options;
-              if (resume !== undefined) return yield* openQuery(input);
-              const sessionId = yield* random.uuidV4();
-              return yield* openQuery({ ...input, options: { ...options, sessionId } });
-            }),
+            () =>
+              reopen(input).pipe(
+                Effect.catchIf(
+                  (error) =>
+                    userServers.length > 0 &&
+                    isClaudeMcpRegistrationTimeoutError(error.cause) &&
+                    error.cause.phase === "setMcpServers",
+                  () => withoutUserServers,
+                ),
+              ),
           ),
         );
       }),
@@ -6037,6 +6068,8 @@ interface ClaudeLiveQueryContext {
   receivedInit: boolean;
   // Init listed a server still connecting or needing a sign-in; a result checks which it was.
   checkMcpSignIns: boolean;
+  /** Left out of this process and not yet reported in the thread. */
+  leftOutMcpServers: ReadonlyArray<string>;
   // From system/init; feature-detects control requests such as MCP Apps.
   capabilities: ReadonlySet<string>;
   claudeCodeVersion: string | undefined;
@@ -10211,6 +10244,46 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
         });
 
+        const announceLeftOutMcpServers = Effect.fn("ClaudeAdapterV2.announceLeftOutMcpServers")(
+          function* (liveQuery: ClaudeLiveQueryContext, context: ActiveClaudeTurnContext) {
+            const servers = liveQuery.leftOutMcpServers;
+            if (servers.length === 0) return;
+            liveQuery.leftOutMcpServers = [];
+            const nativeItemId = `mcp-left-out:${context.providerTurnId}`;
+            const now = yield* DateTime.now;
+            yield* emitProviderEvent({
+              type: "turn_item.updated",
+              driver: CLAUDE_PROVIDER,
+              turnItem: {
+                id: idAllocator.derive.turnItemFromProviderItem({
+                  driver: CLAUDE_PROVIDER,
+                  nativeItemId,
+                }),
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                nodeId: context.input.rootNodeId,
+                providerThreadId: context.input.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef: {
+                  driver: CLAUDE_PROVIDER,
+                  nativeId: nativeItemId,
+                  strength: "weak",
+                },
+                parentItemId: null,
+                ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+                type: "system_notice",
+                status: "completed",
+                title: "Claude started without your MCP servers",
+                message: mcpServersLeftOutMessage(servers),
+                level: "warning",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            });
+          },
+        );
+
         // App requests never start a CLI; they reuse the live process that ran the tool.
         const mcpAppQuery = Effect.fn("ClaudeAdapterV2.mcpAppQuery")(function* (
           providerThread: OrchestrationV2ProviderThread,
@@ -13978,6 +14051,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           if (message.type === "result") {
             if (context === (yield* Ref.get(activeTurn))) {
+              yield* announceLeftOutMcpServers(liveQuery, context);
               yield* announceMcpSignIns(liveQuery, context);
             }
             const contextUsage = context.streamUsage?.usage ?? context.compactionTokens;
@@ -15585,6 +15659,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             openedPermissionMode: queryOptions.permissionMode,
             receivedInit: false,
             checkMcpSignIns: false,
+            leftOutMcpServers: querySession.unavailableMcpServers ?? [],
             capabilities: new Set(),
             claudeCodeVersion: undefined,
             permissionMode: queryOptions.permissionMode,

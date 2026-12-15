@@ -1,4 +1,5 @@
 {
+  "d8e8a7f51ed0fb28": "O Claude foi iniciado sem estes servidores MCP porque um deles não terminou de se conectar: {servers}",
   "6f46be43ee7227b0": "Ao reverter os arquivos, o worktree desta thread foi recriado. Os arquivos que não puderam ser colocados de volta foram mantidos em {folder}. Copie para o worktree o que ainda precisar e depois exclua essa pasta.",
   "34d1a65bf2a3f005": "O Codex foi atualizado. Se uma ferramenta falhou, aguarde suas outras threads do Codex terminarem e envie outra mensagem.",
   "29987bd71cde67a7": "Este worktree foi criado sem {repositories}. {reason}",

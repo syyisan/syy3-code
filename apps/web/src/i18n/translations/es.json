@@ -1,4 +1,5 @@
 {
+  "d8e8a7f51ed0fb28": "Claude se inició sin estos servidores MCP porque uno de ellos no terminó de conectarse: {servers}",
   "6f46be43ee7227b0": "Al revertir los archivos se volvió a crear el worktree de este hilo. Los archivos que no se pudieron devolver se conservaron en {folder}. Copia al worktree lo que aún necesites y luego elimina esa carpeta.",
   "34d1a65bf2a3f005": "Codex se ha actualizado. Si falló una herramienta, espera a que terminen tus otros hilos de Codex y envía otro mensaje.",
   "29987bd71cde67a7": "Este worktree se creó sin {repositories}. {reason}",

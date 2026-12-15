@@ -740,6 +740,55 @@ it.effect.each([true, false])("only retries after confirmed process exit: %s", (
   }).pipe(Effect.provide(realQueryRunner)),
 );
 
+it.effect("drops the user's MCP servers when registration stalls on the retry too", () =>
+  Effect.gen(function* () {
+    const input = {
+      ...resumedMcpQueryInput,
+      options: {
+        ...resumedMcpQueryInput.options,
+        mcpServers: {
+          offline: { type: "http", url: "http://10.255.255.1:3900/mcp/" },
+          ...resumedMcpQueryInput.options.mcpServers,
+        },
+      },
+    } satisfies ClaudeAgentSdkQueryOpenInput;
+    const stalled = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const registrations: Array<Record<string, ClaudeSdk.McpServerConfig>> = [];
+    const querySpy = vi.spyOn(ClaudeSdk, "query").mockImplementation(() => {
+      const attempt = registrations.length;
+      return {
+        initializationResult: async () => ({}),
+        setMcpServers: (servers: Record<string, ClaudeSdk.McpServerConfig>) => {
+          registrations.push(servers);
+          if (attempt === 2) {
+            return Promise.resolve({ added: ["t3-code"], removed: [], errors: {} });
+          }
+          stalled[attempt]!.resolve();
+          return new Promise<ClaudeSdk.McpSetServersResult>(() => {});
+        },
+        close: () => {},
+        [Symbol.asyncDispose]: async () => {},
+      } as unknown as ClaudeSdk.Query;
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+    const runner = yield* ClaudeAgentSdkQueryRunner;
+    const opening = yield* runner.open(input).pipe(Effect.forkChild);
+    for (const attempt of stalled) {
+      yield* Effect.promise(() => attempt.promise);
+      yield* TestClock.adjust("90 seconds");
+    }
+    const session = yield* Fiber.join(opening);
+    yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+
+    assert.deepEqual(registrations, [
+      input.options.mcpServers,
+      input.options.mcpServers,
+      resumedMcpQueryInput.options.mcpServers,
+    ]);
+    assert.deepEqual(session.unavailableMcpServers, ["offline"]);
+  }).pipe(Effect.provide(realQueryRunner)),
+);
+
 it.effect("stops retrying MCP registration after two timeouts and reports the cause", () =>
   Effect.gen(function* () {
     const firstRegistration = Promise.withResolvers<void>();

@@ -26,6 +26,7 @@ import type { ThreadRuntimeSummary } from "@t3tools/client-runtime/state/shell";
 import { deriveMessagesTimelineRows } from "./components/chat/MessagesTimeline.logic";
 import * as DateTime from "effect/DateTime";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
+import { mcpServersLeftOutMessage } from "@t3tools/shared/mcpServersLeftOut";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -1012,14 +1013,17 @@ describe("V2 session presentation", () => {
     ).toBe(true);
   });
 
-  it("translates the notice a Codex update leaves", () => {
+  it.each([
+    ["a Codex update", CODEX_UPDATED_NOTICE],
+    ["Claude starting without MCP servers", mcpServersLeftOutMessage(["tracker"])],
+  ])("translates the notice for %s", (_case, message) => {
     const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
-    const threadId = ThreadId.make("thread-codex-updated");
+    const threadId = ThreadId.make("thread-notice");
     const item = {
-      id: TurnItemId.make("item-codex-updated"),
+      id: TurnItemId.make("item-notice"),
       threadId,
-      runId: RunId.make("run-codex-updated"),
-      nodeId: NodeId.make("node-codex-updated"),
+      runId: RunId.make("run-notice"),
+      nodeId: NodeId.make("node-notice"),
       providerThreadId: null,
       providerTurnId: null,
       nativeItemRef: null,
@@ -1027,8 +1031,8 @@ describe("V2 session presentation", () => {
       ordinal: 0,
       type: "system_notice" as const,
       status: "completed" as const,
-      title: "Codex was updated",
-      message: CODEX_UPDATED_NOTICE,
+      title: "Notice",
+      message,
       level: "warning" as const,
       startedAt: now,
       completedAt: now,

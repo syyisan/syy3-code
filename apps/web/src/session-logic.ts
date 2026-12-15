@@ -20,6 +20,7 @@ import {
 import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-log/tool-presentation";
 import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
+import { mcpServersLeftOutNames } from "@t3tools/shared/mcpServersLeftOut";
 import { worktreeSetAsideFolder } from "@t3tools/shared/worktreeSetAside";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -510,6 +511,7 @@ function projectedWorkEntry(
       };
     case "system_notice": {
       const setAsideFolder = worktreeSetAsideFolder(item.message);
+      const leftOutMcpServers = mcpServersLeftOutNames(item.message);
       return {
         ...common,
         label: item.windowsSandboxSetup
@@ -536,7 +538,14 @@ function projectedWorkEntry(
                       "Codex was updated. If a tool failed, wait for your other Codex threads to finish, then send another message.",
                     ),
                   )
-                : item.message,
+                : leftOutMcpServers
+                  ? resolve(
+                      msg(
+                        "Claude started without these MCP servers because one of them never finished connecting: {servers}",
+                        { servers: leftOutMcpServers },
+                      ),
+                    )
+                  : item.message,
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
     }
