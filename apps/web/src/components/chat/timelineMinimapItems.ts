@@ -11,7 +11,7 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import type { Nodes } from "hast";
 
-import { markdownTree } from "~/markdown/wordsHast";
+import { isMarkdownHardBreak, markdownTree } from "~/markdown/wordsHast";
 
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
@@ -174,7 +174,9 @@ function markdownNodeText(node: Nodes): string {
     if (
       opening?.type === "text" &&
       alert &&
-      (alert[0].endsWith("\n") || first?.children.length === 1)
+      (alert[0].endsWith("\n") ||
+        first?.children.length === 1 ||
+        isMarkdownHardBreak(first?.children[1]))
     ) {
       opening.value = opening.value.slice(alert[0].length);
     }
