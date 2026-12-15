@@ -253,16 +253,16 @@ it("projects carriage-return soft line breaks to a space outside code blocks", (
   expect(assistantSegments("```text\nFirst\rsecond\n```")).toEqual(["First\rsecond\n"]);
 });
 
-it("keeps inline drive paths as code on a host that cannot open them", () => {
+it("keeps inline and prose drive paths as written on a host that cannot open them", () => {
   const message = {
     role: "assistant",
-    text: "Open `C:\\work\\app.ts:42` and `src/app.ts`.",
+    text: "Open `C:\\work\\app.ts:42`, C:\\work\\.t3\\a.md and `src/app.ts`.",
     streaming: false,
   } as const;
   expect(searchableMessageSegments(message, "/work", [], undefined, false)).toEqual([
-    "Open C:\\work\\app.ts:42 and app.ts.",
+    "Open C:\\work\\app.ts:42, C:\\work\\.t3\\a.md and app.ts.",
   ]);
   expect(searchableMessageSegments(message, "/work", [], undefined, true)).toEqual([
-    "Open app.ts · C:/work · L42 and app.ts · work/src.",
+    "Open app.ts · C:/work · L42, a.md and app.ts · work/src.",
   ]);
 });

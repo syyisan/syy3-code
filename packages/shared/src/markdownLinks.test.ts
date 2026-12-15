@@ -5,6 +5,7 @@ import {
   extractInlineCodeSpans,
   extractMarkdownLinkHrefs,
   resolveMarkdownFileLinkTarget,
+  absoluteFilePathMatches,
 } from "./markdownLinks.ts";
 
 import {
@@ -343,5 +344,20 @@ describe("resolveMarkdownFileLinkTarget", () => {
     expect(resolveMarkdownFileLinkTarget("file:///c%3A/Users/x/shot.png")).toBe(
       "c:/Users/x/shot.png",
     );
+  });
+});
+
+describe("absoluteFilePathMatches", () => {
+  it.each([
+    ["see C:\\Users\\me\\clip.mp4 now", "C:\\Users\\me\\clip.mp4"],
+    ["see C:/Users/me/clip.mp4 now", "C:/Users/me/clip.mp4"],
+  ])("finds the Windows drive path in %s", (text, path) => {
+    expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual([path]);
+  });
+
+  it("skips drive paths on a host that cannot open them", () => {
+    expect(
+      absoluteFilePathMatches("see C:\\a\\b.md and /tmp/c.md", false).map((match) => match.path),
+    ).toEqual(["/tmp/c.md"]);
   });
 });

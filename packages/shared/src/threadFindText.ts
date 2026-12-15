@@ -71,6 +71,7 @@ interface TextTree {
   readonly properties?: ChatMarkdownImageProperties & {
     readonly href?: unknown;
     readonly dataInlineCode?: unknown;
+    readonly dataBareDrivePath?: unknown;
   };
   readonly children?: ReadonlyArray<TextTree>;
 }
@@ -170,9 +171,9 @@ function markdownThreadFindText(
         );
       }
       let resolved = candidate ? resolveMarkdownFileLink(candidate, cwd) : null;
-      // Chat shows inline `C:\x` as code on a host that cannot open drive paths.
+      // Chat shows inline and prose `C:\x` as written on a host that cannot open drive paths.
       if (
-        node.tagName === "code" &&
+        (node.tagName === "code" || node.properties?.dataBareDrivePath !== undefined) &&
         windowsDrivePaths === false &&
         resolved &&
         isWindowsDrivePath(resolved.position.path)

@@ -2,6 +2,7 @@ import type { mediaKindFromPath } from "./mediaPreview.ts";
 import {
   isNetworkPath,
   isWindowsAbsolutePath,
+  isWindowsDrivePath,
   stripSlashPrefixedWindowsDrive,
   workspaceRelativeFilePath,
 } from "./path.ts";
@@ -659,11 +660,21 @@ export function scriptPunctuationAfterAscii(text: string): number {
   return index > 0 && SCRIPT_PUNCTUATION.test(text.charAt(index)) ? index : -1;
 }
 
+const BARE_ABSOLUTE_PATH = /(^|[\s(["'])(\/[^\s<>"'`]+)/g;
+const BARE_ABSOLUTE_OR_DRIVE_PATH = /(^|[\s(["'])((?:\/|[A-Za-z]:[\\/])[^\s<>"'`]+)/g;
+
 // Bare prose paths need a filesystem root or a position, so `/api/users.json` stays a route,
 // and a file-shaped last segment.
-export function absoluteFilePathMatches(text: string): Array<{ index: number; path: string }> {
+/** Bare absolute file paths in prose. Drive paths (`C:\x`) count unless the host cannot open
+ * them (`windowsDrivePaths: false`). Callers pass Markdown source text, where `\.` is still a
+ * separator and not an escape. */
+export function absoluteFilePathMatches(
+  text: string,
+  windowsDrivePaths?: boolean,
+): Array<{ index: number; path: string }> {
   const paths: Array<{ index: number; path: string }> = [];
-  for (const match of text.matchAll(/(^|[\s(["'])(\/[^\s<>"'`]+)/g)) {
+  const pattern = windowsDrivePaths === false ? BARE_ABSOLUTE_PATH : BARE_ABSOLUTE_OR_DRIVE_PATH;
+  for (const match of text.matchAll(pattern)) {
     const cut = scriptPunctuationAfterAscii(match[2]!);
     const source = cut > 0 ? match[2]!.slice(0, cut) : match[2]!;
     let parentheses = 0;
@@ -685,13 +696,18 @@ export function absoluteFilePathMatches(text: string): Array<{ index: number; pa
     const path = source.slice(0, end);
     // Trimming `/tmp/a/....` to `/tmp/a/` would hide its elided segment.
     if (path.endsWith("/") && source.startsWith("...", end)) continue;
+    const drive = isWindowsDrivePath(path);
     if (
+      !drive &&
       !POSIX_FILE_ROOT_PREFIXES.some((prefix) => path.startsWith(prefix)) &&
       !POSITION_SUFFIX_PATTERN.test(path)
     )
       continue;
     // Prose ends a path at whitespace, so `/Users/me/Library/Application Support/...` must not link.
-    const basename = path.slice(path.lastIndexOf("/") + 1);
+    // A drive path separates with `\` as well as `/`.
+    const basename = path.slice(
+      Math.max(path.lastIndexOf("/"), drive ? path.lastIndexOf("\\") : -1) + 1,
+    );
     if (
       !POSITION_SUFFIX_PATTERN.test(path) &&
       !FILE_EXTENSION_PATTERN.test(basename) &&
