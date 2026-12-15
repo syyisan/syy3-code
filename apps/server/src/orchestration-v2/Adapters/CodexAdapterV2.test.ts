@@ -8413,7 +8413,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const retryDelayMs = Math.min(2_000 * 2 ** (retryAttempt - 1), 30_000);
         assert.deepEqual(milestone.turnItem.retry, {
           attempt: retryAttempt,
-          maxAttempts: isInterrupt(attempt - 1) ? 1 : 5,
+          maxAttempts: isInterrupt(attempt - 1) ? 2 : 5,
           retryDelayMs,
         });
         assert.isEmpty(harness.terminalEvents());
@@ -14682,16 +14682,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  it.effect("stops native children when capacity retry startup fails", () =>
+  it.effect("stops native children while a capacity retry prepares, without starting it", () =>
     Effect.gen(function* () {
       const retrying = yield* Deferred.make<void>();
       const starting = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
       const interrupts: unknown[] = [];
       let starts = 0;
       const harness = yield* makeCodexReplayHarness(
         makeCodexReplayTranscript({
-          scenario: "capacity-start-fails-stop-child",
+          scenario: "capacity-preparing-stop-child",
           entries: [
             ...lateChildPrefix().spawned,
             {
@@ -14711,33 +14710,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               type: "expect_outbound",
               frame: {
                 id: 4,
-                method: "turn/start",
-                params: {
-                  threadId: RESUME_NATIVE_THREAD,
-                  input: [],
-                  cwd: "/workspace",
-                  model: "gpt-5.4",
-                  approvalPolicy: "never",
-                  approvalsReviewer: "user",
-                  sandboxPolicy: { type: "dangerFullAccess" },
-                  summary: "auto",
-                  collaborationMode: { mode: "default", settings: { model: "gpt-5.4" } },
-                },
-              },
-            },
-            {
-              type: "emit_inbound",
-              frame: { id: 4, error: { code: -32603, message: "Start failed" } },
-            },
-            {
-              type: "expect_outbound",
-              frame: {
-                id: 5,
                 method: "turn/interrupt",
                 params: { threadId: RESUME_CHILD_THREAD, turnId: RESUME_CHILD_TURN_1 },
               },
             },
-            { type: "emit_inbound", frame: { id: 5, result: {} } },
+            { type: "emit_inbound", frame: { id: 4, result: {} } },
             {
               type: "emit_inbound",
               frame: {
@@ -14759,9 +14736,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         (method, params) =>
           Effect.gen(function* () {
             if (method === "turn/interrupt") interrupts.push(params);
-            if (method === "turn/start" && ++starts === 2) {
+            if (method === "turn/start") starts++;
+            if (method === "config/read" && starts === 1) {
               yield* Deferred.succeed(starting, undefined);
-              yield* Deferred.await(release);
+              return yield* Effect.never;
             }
           }),
       );
@@ -14770,7 +14748,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           threadId: harness.threadId,
           providerThread: harness.providerThread,
           now: yield* DateTime.now,
-          attemptId: RunAttemptId.make("capacity-start-fails-stop-child"),
+          attemptId: RunAttemptId.make("capacity-preparing-stop-child"),
           text: RESUME_PROMPT,
         }),
       );
@@ -14780,14 +14758,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       if (root?.type !== "provider_turn.updated") return;
       yield* TestClock.adjust("2 seconds");
       yield* Deferred.await(starting);
-      const stopping = yield* harness.runtime
-        .interruptTurn({
-          providerThread: harness.providerThread,
-          providerTurnId: root.providerTurn.id,
-        })
-        .pipe(Effect.forkChild({ startImmediately: true }));
-      yield* Deferred.succeed(release, undefined);
-      yield* Fiber.join(stopping);
+      yield* harness.runtime.interruptTurn({
+        providerThread: harness.providerThread,
+        providerTurnId: root.providerTurn.id,
+      });
+      assert.equal(starts, 1);
       assert.lengthOf(interrupts, 1);
       assert.equal(harness.subagentUpdates().at(-1)?.subagent.status, "interrupted");
     }).pipe(
