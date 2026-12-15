@@ -44,6 +44,18 @@ Approve or reject requests in the conversation to let the agent continue. Permis
 not prevent the agent from asking questions about the task. Subagent approval requests appear in
 the parent conversation with the subagent's name, so you can respond without switching threads.
 
+## Remembering approvals for syy3code's own tools
+
+When Codex asks to run one of syy3code's own tools, such as starting a delegate, choose **Always
+allow in this project** to stop being asked. It covers that tool, that Codex instance and every
+thread in the project, delegated threads included, on that environment. Subagents that Codex runs
+inside a thread still ask. You need permission to
+change the environment's settings; without it the choice is not shown.
+
+To take an approval back, open **Settings → Providers** and revoke it under **T3 Code tools**. The
+next call asks again, in threads that are already open too. **Reset all** clears the approvals
+shown.
+
 ## Provider differences
 
 Providers enforce permissions differently. Some read-only actions can proceed in **Supervised**.

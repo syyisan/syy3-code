@@ -127,6 +127,7 @@ import {
   useSettingsSearchTargetId,
 } from "./settingsLayout";
 import { McpServerSettings } from "./McpServerSettings";
+import { RememberedToolApprovals } from "./RememberedToolApprovals";
 import {
   buildProviderEnvironmentOptions,
   buildProviderInstanceOverridePatch,
@@ -343,6 +344,12 @@ export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
       />
       {target.showMcpSettings && target.environmentId !== undefined ? (
         <McpServerSettings key={target.environmentId} environmentId={target.environmentId} />
+      ) : null}
+      {target.environmentId !== undefined && target.instanceId === undefined ? (
+        <RememberedToolApprovals
+          environmentId={target.environmentId}
+          projectIds={target.projectIds ?? []}
+        />
       ) : null}
     </SettingsPageContainer>
   );
