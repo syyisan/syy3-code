@@ -68,6 +68,12 @@ token count: tap it to keep the full history for that message. The cache lasts a
 subscription and 5 minutes with an API key, Bedrock, or Vertex. See [commands and skills](./composer.md#commands-and-skills) for using
 composer commands.
 
+**Settings → Labs → Background compaction** lets syy3code prepare a summary on a copy
+of the conversation while Claude works, and switch to it between turns. Each summary
+[counts toward Claude usage](https://code.claude.com/docs/en/settings-reference#precomputecompactionenabled),
+even if you never use it. Set `"precomputeCompactionEnabled": false` in Claude's settings
+to skip background summaries and keep automatic and manual compaction.
+
 **Compact idle threads** in **Settings > Providers > Advanced** controls this for threads
 over 200,000 tokens. Each Claude provider's settings can override it:
 
