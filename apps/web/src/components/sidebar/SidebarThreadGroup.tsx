@@ -11,6 +11,7 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import { useState } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { observeResize } from "~/lib/observeResize";
 import {
   pickSnoozePreset,
   resolveSnoozePresets,
@@ -43,6 +44,7 @@ import {
   type ThreadGroupDestination,
 } from "../Sidebar.logic";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import {
   Menu,
@@ -234,7 +236,23 @@ export function SidebarThreadGroup(props: {
   const dot = collapsed ? resolveSidebarFolderDot(members) : null;
   const pullRequestCount = threadGroupPullRequestCount(members);
   const pullRequestLabel = `${pullRequestCount}${props.outline.partial ? "+" : ""}`;
+  const [cutOffName, setCutOffName] = useState<string | null>(null);
   // Rendered inside its first row's list item, so drags measure the heading with that row.
+  // The fork's shared tooltip has no disabled state, so only a cut-off name gets one.
+  const nameElement = (
+    <span
+      ref={(name) => {
+        if (name === null) return;
+        return observeResize(name, () =>
+          setCutOffName(name.scrollWidth > name.clientWidth ? group.name : null),
+        );
+      }}
+      className="min-w-0 flex-1 truncate"
+      dir={textDirection(group.name)}
+    >
+      {group.name}
+    </span>
+  );
   return (
     <div
       className={cn(
@@ -281,9 +299,11 @@ export function SidebarThreadGroup(props: {
           className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")}
         />
         {group.icon ? <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" /> : null}
-        <span className="min-w-0 flex-1 truncate" dir={textDirection(group.name)}>
-          {group.name}
-        </span>
+        {cutOffName === group.name && !menuOpen ? (
+          <SharedTooltipTrigger render={nameElement} label={group.name} align="start" />
+        ) : (
+          nameElement
+        )}
         {dot ? (
           <span
             className={cn(
