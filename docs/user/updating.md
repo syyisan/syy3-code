@@ -234,6 +234,15 @@ CLI until it ends. On Windows it can also stop the update from replacing the CLI
 update again once it finishes. If discovery fails, check the provider status and
 refresh it again.
 
+To install compatible updates without asking, turn on **Automatically update
+provider CLIs** in **Settings → Providers → Advanced**. It is off by default, set
+for each environment, and needs provider update checks. syy3code waits until a
+release has been the latest for a day, and installs it only while no agent is
+working or waiting for you in any syy3code server on that machine that also has
+this version. A failed update is retried once, a day later. If you connect
+OpenCode through its own local server, restart that server yourself to use the new
+version.
+
 ## Mobile updates
 
 To update an environment from your phone, open **Settings → Environments** and

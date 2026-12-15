@@ -10244,6 +10244,8 @@
   "909f245bc73b0f32": "Esta instância do provedor não está mais disponível neste dispositivo.",
   "daf14fa8c7bedb74": "Nenhum provedor configurado.",
   "2757a250104b4b7e": "Avançado",
+  "88ced1b0e9245cd5": "Instale CLIs de provedores mais recentes quando nenhum agente estiver trabalhando. Requer verificações de atualização de provedores; CLIs fixadas ou instaladas manualmente não são alteradas.",
+  "1a27069ef2a35358": "Atualizar CLIs de provedores automaticamente",
   "c90bd517f29d4a2c": "Este intervalo é configurado aqui, e a política compartilhada de atividade em segundo plano decide se as verificações do provedor podem rodar quando o timer dispara. Intervalos personalizados aparecem como Avançado nas configurações de Manutenção.",
   "08b2d74b51b081f6": "Atualiza o status, as versões e os modelos do provedor em segundo plano. Defina como 0 para desativar.",
   "627008c04bca33bc": "Redefinir o intervalo de verificação dos provedores para o padrão",

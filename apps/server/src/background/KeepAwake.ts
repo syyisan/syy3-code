@@ -162,22 +162,9 @@ class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExit
   }
 }
 
-// `until` is when the hold ends without an event. Runs and background work hold until they finish; a
-// watch with checks running resumes its thread with no run in between, so it holds too, but only so
-// long after it last moved. One waiting on a person must not hold: it can stay open for days. The
-// payload filters match partial indexes; json_each throws on a payload that is not JSON.
-export const hasActiveWork = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql<{ readonly active: number }>`
-    SELECT (
+// Background work `backgroundWorkHoldsCompletion` holds a thread for.
+const pendingBackgroundWork = (sql: SqlClient.SqlClient) => sql`
       EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_runs
-          INDEXED BY orchestration_v2_projection_runs_recovery_idx
-        -- SQLite needs the index's own WHERE term to pick a partial index; the narrower IN does not count.
-        WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-          AND status IN ('preparing', 'starting', 'running')
-      )
-      OR EXISTS (
         SELECT 1 FROM orchestration_v2_projection_provider_threads AS provider_thread
           INDEXED BY orchestration_v2_projection_provider_threads_pending_tasks_idx
         WHERE (CASE WHEN json_valid(provider_thread.payload_json)
@@ -198,6 +185,24 @@ export const hasActiveWork = Effect.gen(function* () {
               OR json_extract(task.value, '$.kind') IN ('subagent', 'background_task')
           )
       )
+`;
+
+// `until` is when the hold ends without an event. Runs and background work hold until they finish; a
+// watch with checks running resumes its thread with no run in between, so it holds too, but only so
+// long after it last moved. One waiting on a person must not hold: it can stay open for days. The
+// payload filters match partial indexes; json_each throws on a payload that is not JSON.
+export const hasActiveWork = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly active: number }>`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs
+          INDEXED BY orchestration_v2_projection_runs_recovery_idx
+        -- SQLite needs the index's own WHERE term to pick a partial index; the narrower IN does not count.
+        WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          AND status IN ('preparing', 'starting', 'running')
+      )
+      OR ${pendingBackgroundWork(sql)}
     ) AS active
   `.pipe(NodeSqliteClient.readOnly);
   if (rows[0]?.active === 1) return { active: true, until: null };
@@ -235,6 +240,24 @@ export const hasActiveWork = Effect.gen(function* () {
     : { active: false, until: null };
 });
 
+/**
+ * Whether a provider CLI may be in use: a run, including one waiting on a person, or background
+ * work. Unlike keep-awake, a pull request watch does not count.
+ */
+export const hasProviderWork = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly active: number }>`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs
+        WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+      )
+      OR ${pendingBackgroundWork(sql)}
+    ) AS active
+  `.pipe(NodeSqliteClient.readOnly);
+  return { active: rows[0]?.active === 1, until: null };
+});
+
 /** Whether work is active: `reads` as it arrives, and false once a read's `until` passes. */
 export const untilExpired = <E, R>(
   reads: Stream.Stream<Effect.Success<typeof hasActiveWork>, E, R>,
@@ -257,7 +280,7 @@ export const untilExpired = <E, R>(
 
 /** Whether this server has active work, read again on every event that can change it. */
 export const activeWork = Effect.fn("KeepAwake.activeWork")(function* (
-  check: typeof hasActiveWork,
+  check: typeof hasActiveWork | typeof hasProviderWork,
 ) {
   const events = yield* OrchestrationEventStore.OrchestrationEventStore;
   const sql = yield* SqlClient.SqlClient;
