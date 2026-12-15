@@ -33,6 +33,8 @@ type ShortcutInput = {
   disabled: boolean;
   terminalOpen: boolean;
   modelPickerOpen: boolean;
+  /** Escape closes the editor's open suggestion menu before it cancels dictation. */
+  menuOpen?: boolean;
   /** Resolve the chord as if the preview had focus; the keys arrive relayed from its guest. */
   previewFocus?: boolean;
   /** When set, the chord targets this editor only while it has focus. */
@@ -135,6 +137,7 @@ export function useDictationShortcut(input: ShortcutInput) {
       if (event.defaultPrevented || isCommandPaletteOpen()) return;
       if (
         event.key === "Escape" &&
+        !current.current.menuOpen &&
         (pressed.current !== null ||
           (speech.state.phase !== "idle" && speech.state.phase !== "error")) &&
         !inOtherShortcutTarget(id.current, event)

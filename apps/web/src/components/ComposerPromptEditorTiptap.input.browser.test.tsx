@@ -408,6 +408,49 @@ it.each([
   },
 );
 
+it("places the requested range when a transcript lands, and waits out a composition", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const controlled = (value: string) => (
+    <ComposerPromptEditor
+      editorRef={editorRef}
+      value={value}
+      cursor={value.length}
+      richTextEnabled
+      contextRecords={new Map()}
+      skills={[]}
+      disabled={false}
+      placeholder=""
+      onChange={() => {}}
+      onPaste={() => {}}
+      onCommandKeyDown={() => false}
+    />
+  );
+  await using screen = await render(controlled("hello world"));
+  const editor = editorIn(screen.container);
+  await act(async () => {
+    editor.commands.focus("end");
+    editorRef.current?.requestSelectionRange("hello new world", { start: 10, end: 15 });
+  });
+  await screen.rerender(controlled("hello new world"));
+  expect(editorRef.current?.readSelectionRange()).toEqual({ start: 10, end: 15 });
+
+  const { signal } = new AbortController();
+  expect(editorRef.current?.waitForComposition(signal)).toBeUndefined();
+  await act(async () => {
+    editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
+  });
+  const settled = vi.fn();
+  const waiting = editorRef.current?.waitForComposition(signal)?.then(settled);
+  expect(waiting).toBeDefined();
+  await Promise.resolve();
+  expect(settled).not.toHaveBeenCalled();
+  await act(async () => {
+    editor.view.dom.dispatchEvent(new CompositionEvent("compositionend"));
+    await waiting;
+  });
+  expect(settled).toHaveBeenCalledOnce();
+});
+
 it.each([false, true])(
   "composes an umlaut without wrapping the preedit text (rich text: %s)",
   async (richTextEnabled) => {

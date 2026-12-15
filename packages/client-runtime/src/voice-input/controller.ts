@@ -113,6 +113,8 @@ export type VoiceInputControllerDependencies = {
       ) => Promise<string> | null)
     | undefined;
   readonly onPostProcessingError?: (error: unknown) => void;
+  /** An editor with uncommitted input can defer the final draft read until that input settles. */
+  readonly waitForDraft?: (signal: AbortSignal) => Promise<void> | undefined;
   readonly readDraft: () => VoiceDraftSnapshot | null;
   readonly commitDraft: (
     text: string,
@@ -178,11 +180,13 @@ export function resolveTranscriptCommit(
   // ambiguous over repeated text, so insert after the selection under both extreme alignments.
   const unchanged = text === captured.text;
   // A select-all is usually left over from copying the draft, not a request to replace it.
-  const keepsDraft =
-    unchanged &&
-    text.length > 0 &&
-    captured.selection.start === 0 &&
-    captured.selection.end === text.length;
+  const coversDraft = ({ start, end }: VoiceDraftSnapshot["selection"]) =>
+    text.length > 0 && start === 0 && end === text.length;
+  const keepsDraft = unchanged && coversDraft(captured.selection);
+  const selection =
+    keepsDraft && coversDraft(current.selection)
+      ? { start: text.length, end: text.length }
+      : current.selection;
   const end = unchanged
     ? captured.selection.end
     : Math.max(
@@ -211,10 +215,18 @@ export function resolveTranscriptCommit(
   }
 
   const result = replaceTextRange(text, start, end, insertion);
+  // A selection's end is exclusive. Never expand it across the transcript, or the next paste
+  // can erase the spoken words. A range split by the insertion becomes a caret after it.
+  const after = (position: number) => result.cursor + Math.max(0, position - end);
   return {
     kind: "commit",
     text: result.text,
-    selection: { start: result.cursor, end: result.cursor },
+    selection:
+      selection.start >= start
+        ? { start: after(selection.start), end: after(selection.end) }
+        : selection.end <= start
+          ? selection
+          : { start: result.cursor, end: result.cursor },
   };
 }
 
@@ -673,6 +685,11 @@ export class VoiceInputController {
         if (!this.isCurrent(operationToken)) return;
       }
 
+      const pendingInput = transcript.trim() ? this.dependencies.waitForDraft?.(signal) : undefined;
+      if (pendingInput) {
+        await pendingInput;
+        if (!this.isCurrent(operationToken)) return;
+      }
       const result = resolveTranscriptCommit(
         capturedDraft,
         this.dependencies.readDraft(),

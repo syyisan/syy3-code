@@ -1,5 +1,5 @@
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
-import { createRef, type RefObject, useRef } from "react";
+import { createRef, type RefObject } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../test/render";
@@ -15,8 +15,10 @@ function Probe({
   speech,
   targetRef,
   subscribeKeys,
+  menuOpen = false,
 }: {
   speech: ShortcutInput["speech"];
+  menuOpen?: boolean;
   targetRef?: RefObject<HTMLElement | null>;
   subscribeKeys?: ShortcutInput["subscribeKeys"];
 }) {
@@ -26,6 +28,7 @@ function Probe({
     disabled: false,
     terminalOpen: false,
     modelPickerOpen: false,
+    menuOpen,
     ...(targetRef ? { targetRef } : {}),
     ...(subscribeKeys ? { subscribeKeys, ownsFocus: () => true } : {}),
   });
@@ -263,16 +266,27 @@ it.each([
   },
 );
 
+it("leaves Escape to the editor's open suggestion menu before cancelling dictation", async () => {
+  const speech = recording();
+  await using screen = await render(<Probe speech={speech} menuOpen />);
+  const first = escape();
+  document.body.dispatchEvent(first);
+  expect(first.defaultPrevented).toBe(false);
+  expect(speech.cancel).not.toHaveBeenCalled();
+  await screen.rerender(<Probe speech={speech} />);
+  document.body.dispatchEvent(escape());
+  expect(speech.cancel).toHaveBeenCalledOnce();
+});
+
 function SubmissionProbe({ onKeyDown }: { onKeyDown: (event: KeyboardEvent) => void }) {
-  const formRef = useRef<HTMLFormElement>(null);
-  useDictationSubmissionShortcut({ enabled: true, formRef, onKeyDown });
+  useDictationSubmissionShortcut({ enabled: true, onKeyDown });
   return (
     <>
       <div data-testid="timeline" tabIndex={0}>
         <button type="button">Copy</button>
         <input aria-label="Search" />
       </div>
-      <form ref={formRef} />
+      <div role="textbox" aria-label="Message" contentEditable suppressContentEditableWarning />
     </>
   );
 }
@@ -291,6 +305,8 @@ it("leaves dictation Enter to a focused button or field", async () => {
   (screen.getByRole("button", { name: "Copy" }).element() as HTMLElement).focus();
   await userEvent.keyboard("{Enter}");
   (screen.getByRole("textbox", { name: "Search" }).element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
+  (screen.getByRole("textbox", { name: "Message" }).element() as HTMLElement).focus();
   await userEvent.keyboard("{Enter}");
   expect(onKeyDown).not.toHaveBeenCalled();
 });
