@@ -92,19 +92,34 @@ export const readLiveHomeOwner = Effect.fn("DesktopHomeOwner.readLiveHomeOwner")
   );
 });
 
-export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
-  Option.match(owner, {
-    onNone: () =>
-      m(
+/**
+ * For a home whose owner is unknown. `baseDir` is the home itself (not its `userdata`), or null
+ * when the backend's home is not known here, as for a WSL distro without an absolute T3CODE_HOME.
+ */
+export const unknownHomeOwnerMessage = (baseDir: string | null): string =>
+  baseDir === null
+    ? m(
         msg(
           "Another {appName} server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `{cli} update`. If the older launcher cannot update, run `{cli} service uninstall` and optionally reinstall with `{cli} service install` from a current CLI. Pass `--base-dir` with the service's data directory to each command. Then reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
           { appName: APP_NAME, cli: APP_CLI_COMMAND },
         ),
-      ),
+      )
+    : m(
+        msg(
+          "Another {appName} server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `{cli} update`. If the older launcher cannot update, run `{cli} service uninstall` and optionally reinstall with `{cli} service install` from a current CLI. Pass `{flag}` to each command. Then reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+        ),
+        { appName: APP_NAME, cli: APP_CLI_COMMAND, flag: `--base-dir "${baseDir}"` },
+      );
+
+/** `baseDir` is the home itself, not its `userdata` state directory. */
+export const homeOwnedMessage = (owner: Option.Option<HomeOwner>, baseDir: string): string =>
+  Option.match(owner, {
+    onNone: () => unknownHomeOwnerMessage(baseDir),
     onSome: (owner) => {
       const variables = {
         appName: APP_NAME,
         cli: APP_CLI_COMMAND,
+        command: `${APP_CLI_COMMAND} service uninstall --base-dir "${baseDir}"`,
         pid: String(owner.pid),
         port: String(owner.port),
         version: owner.serverVersion ?? "",
@@ -113,13 +128,13 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
         return owner.serverVersion
           ? m(
               msg(
-                "The {appName} background service is using this data folder (PID {pid}, port {port}, version {version}). Stop it with `{cli} service uninstall`, passing `--base-dir` with this T3 home, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+                "The {appName} background service is using this data folder (PID {pid}, port {port}, version {version}). Stop it with `{command}` and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
               ),
               variables,
             )
           : m(
               msg(
-                "The {appName} background service is using this data folder (PID {pid}, port {port}). Stop it with `{cli} service uninstall`, passing `--base-dir` with this T3 home, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+                "The {appName} background service is using this data folder (PID {pid}, port {port}). Stop it with `{command}` and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
               ),
               variables,
             );
