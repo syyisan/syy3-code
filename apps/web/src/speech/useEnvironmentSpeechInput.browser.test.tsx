@@ -1314,6 +1314,30 @@ it.each([
   expect(mocks.microphoneRequests).toEqual(["env-a"]);
 });
 
+it("shows a quiet note for silence that clears itself", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [""];
+  const view = (ownerKey: string) => (
+    <>
+      <Probe ownerKey={ownerKey} persistent />
+      <GlobalVoiceInputIndicator />
+    </>
+  );
+  await using screen = await render(view("thread-a"));
+  await act(() => mocks.voice.start());
+  await screen.rerender(view("thread-b"));
+  using _timers = fakeTimers();
+  await act(async () => {
+    screen.getByRole("button", { name: "Finish voice input" }).element().click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const note = page.getByText("No speech heard", { exact: true });
+  expect(note.query()).not.toBeNull();
+  expect(page.getByRole("button", { name: "Record again" }).query()).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(2_500));
+  expect(note.query()).toBeNull();
+});
+
 it("reports a refused transcript and drops the send queued behind it", async () => {
   setup({ destination: "env-a" });
   const submit = vi.fn();
