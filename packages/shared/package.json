@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./directoryEntries": {
+      "types": "./src/directoryEntries.ts",
+      "import": "./src/directoryEntries.ts"
+    },
     "./databaseBackupNames": {
       "types": "./src/databaseBackupNames.ts",
       "import": "./src/databaseBackupNames.ts"
