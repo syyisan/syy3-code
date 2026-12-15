@@ -1298,6 +1298,56 @@ describe("composerDraftStore project draft thread mapping", () => {
     });
   });
 
+  it("restores a sent draft unpromoted when reloaded before its uploads finish", async () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setPrompt(draftId, "unsent message");
+    markPromotedDraftThreadByRef(scopeThreadRef(TEST_ENVIRONMENT_ID, threadId));
+    const upload = Promise.withResolvers<void>();
+    store.clearComposerContent(draftId, { keepSavedUntil: upload.promise });
+    const reload = () =>
+      useComposerDraftStore.persist.getOptions().merge!(
+        JSON.parse(
+          JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+        ),
+        useComposerDraftStore.getInitialState(),
+      );
+
+    const duringUpload = reload();
+    expect(duringUpload.draftThreadsByThreadKey[draftId]?.promotedTo).toBeNull();
+    expect(duringUpload.draftsByThreadKey[draftId]?.prompt).toBe("unsent message");
+
+    upload.resolve();
+    await upload.promise;
+    expect(reload().draftThreadsByThreadKey[draftId]?.promotedTo).toEqual(
+      scopeThreadRef(TEST_ENVIRONMENT_ID, threadId),
+    );
+  });
+
+  it("clears branch and worktree but keeps env mode when remapping a draft to another environment", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, {
+      threadId,
+      branch: "feature/local-only",
+      worktreePath: "/tmp/local-worktree",
+      envMode: "worktree",
+      startFromOrigin: true,
+    });
+
+    store.setLogicalProjectDraftThreadId(scopedProjectKey(projectRef), remoteProjectRef, draftId, {
+      threadId,
+    });
+
+    expect(useComposerDraftStore.getState().getDraftThread(draftId)).toMatchObject({
+      environmentId: OTHER_TEST_ENVIRONMENT_ID,
+      projectId,
+      branch: null,
+      worktreePath: null,
+      envMode: "worktree",
+      startFromOrigin: true,
+    });
+  });
+
   it("keeps a picked workspace marked as picked when a draft moves environment", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, { threadId, envMode: "local" });
