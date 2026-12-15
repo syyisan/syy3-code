@@ -320,6 +320,7 @@ function Probe(props: {
   readonly showWizard?: boolean;
   readonly ownerKey?: string;
   readonly persistent?: boolean;
+  readonly label?: string;
   readonly allowDraftEdits?: boolean;
   readonly disabled?: boolean;
   readonly startDisabled?: boolean;
@@ -330,6 +331,7 @@ function Probe(props: {
     projectName: props.projectName,
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
+    label: props.label,
     allowDraftEdits: props.allowDraftEdits,
     disabled: props.disabled,
     startDisabled: props.startDisabled,
@@ -608,6 +610,20 @@ it("starts nothing while the draft's environment is offline, and stops once it t
   await screen.rerender(<Probe disabled />);
   expect(mocks.voice.state.phase).toBe("idle");
   expect(mocks.transcribeCalls).toEqual([]);
+});
+
+it("shows a right-to-left thread name in its own direction while recording off screen", async () => {
+  setup({ destination: "env-a" });
+  const view = (ownerKey: string) => (
+    <>
+      <Probe ownerKey={ownerKey} persistent label="תיקון ב-T3 (חדש)" />
+      <GlobalVoiceInputIndicator />
+    </>
+  );
+  await using screen = await render(view("thread-a"));
+  await act(() => mocks.voice.start());
+  await screen.rerender(view("thread-b"));
+  await expect.element(page.getByText("תיקון ב-T3 (חדש)")).toHaveAttribute("dir", "rtl");
 });
 
 it("finishes an off-screen recording with the keyboard while Settings is open", async () => {
