@@ -9329,6 +9329,20 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
+  // regression: a detached command blocked on stdin must not hold a finished thread forever
+  it.effect("stops awaiting a detached command that never reports again", () =>
+    Effect.gen(function* () {
+      const agy = yield* openDetachedCommand();
+      yield* agy.threads;
+      yield* TestClock.adjust("3 hours");
+      const released = (yield* agy.threads).at(-1);
+      assert.isDefined(released, "the thread still awaits a command silent for 3 hours");
+      assert.deepEqual(released?.pendingBackgroundTasks, []);
+      assert.equal(released?.status, "idle");
+      assert.equal(agy.cancels(), 0, "the command keeps running");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   // Guard: do not detach a running command when the native log still records pending tool calls.
   it.effect("keeps an open prompt running when PLANNER_RESPONSE still has pending tool calls", () =>
     Effect.gen(function* () {
