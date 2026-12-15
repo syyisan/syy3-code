@@ -1839,6 +1839,7 @@ it.effect.each([
   { status: "failed", error: "Weekly usage limit reached", heldWarning: false },
   { status: "failed", error: "Weekly usage limit reached", heldWarning: true },
   { status: "interrupted", error: "The run was stopped.", heldWarning: false },
+  { status: "completed", error: null, heldWarning: false },
   { status: "cancelled", error: "The run was cancelled.", heldWarning: false },
   { status: "completed", error: null, heldWarning: true },
   // Promoted to steer the active run: its own run is cancelled, its message joins run:1.
@@ -1916,6 +1917,7 @@ it.effect.each([
         interactionMode: "default",
       });
       yield* service.runNow({ id: task.id });
+      assert.isTrue((yield* service.list()).tasks[0]?.lastRunInProgress);
       if (outcome.heldWarning) {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE scheduled_tasks SET last_run_status = 'failed',
@@ -1924,7 +1926,10 @@ it.effect.each([
       }
       const failed = yield* service.subscribeList().pipe(
         Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
-        Stream.filter((current) => current?.lastRunError === outcome.error),
+        Stream.filter(
+          (current) =>
+            current?.lastRunError === outcome.error && current.lastRunInProgress !== true,
+        ),
         Stream.runHead,
         Effect.forkChild,
       );

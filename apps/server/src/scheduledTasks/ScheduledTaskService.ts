@@ -310,6 +310,7 @@ interface ScheduledTaskRow {
   readonly last_run_at: string | null;
   readonly last_run_status: string;
   readonly last_run_error: string | null;
+  readonly pending_outcome_message_id: string | null;
   readonly run_count: number;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
@@ -576,6 +577,7 @@ const decodeRow = Effect.fnUntraced(
       lastRunAt: row.last_run_at,
       lastRunStatus: row.last_run_status,
       lastRunError: row.last_run_error,
+      ...(row.pending_outcome_message_id === null ? {} : { lastRunInProgress: true }),
       runCount: row.run_count,
       ...(webhook === undefined ? {} : { webhook }),
       // Upstream checks the gate for scheduled runs only. A row read without the column has none.
@@ -734,6 +736,7 @@ export const layer = Layer.effect(
         last_run_at,
         last_run_status,
         last_run_error,
+        pending_outcome_message_id,
         run_count,
         webhook_token,
         webhook_secret,
@@ -779,6 +782,7 @@ export const layer = Layer.effect(
         last_run_at,
         last_run_status,
         last_run_error,
+        pending_outcome_message_id,
         run_count,
         webhook_token,
         webhook_secret,
@@ -1422,7 +1426,8 @@ export const layer = Layer.effect(
         SET pending_outcome_thread_id = NULL, pending_outcome_message_id = NULL,
             pending_outcome_schedule_stamp = NULL, usage_limit_attempts = 0
         WHERE task_id = ${taskId} AND pending_outcome_message_id = ${messageId}
-      `;
+        RETURNING task_id
+      `.pipe(Effect.flatMap((rows) => (rows.length > 0 ? notifyChanged : Effect.void)));
       const shell = yield* threadManagement.getThreadShell(threadId);
       if (shell === null) return yield* finished;
       const thread = { projectId: shell.projectId, threadId };
@@ -1908,6 +1913,7 @@ export const layer = Layer.effect(
                 : current.nextRunAt,
             lastRunStatus,
             lastRunError,
+            lastRunInProgress: threadId !== null,
             runCount: scheduleSource.runCount + 1,
           };
           if (current === null) return { recorded: completed, written: false };
@@ -2602,6 +2608,7 @@ export const layer = Layer.effect(
         lastRunAt: existingTask?.lastRunAt ?? null,
         lastRunStatus: existingTask?.lastRunStatus ?? "never",
         lastRunError: existingTask?.lastRunError ?? null,
+        ...(existingTask?.lastRunInProgress === true ? { lastRunInProgress: true } : {}),
         runCount: existingTask?.runCount ?? 0,
       };
       yield* saveTask(
