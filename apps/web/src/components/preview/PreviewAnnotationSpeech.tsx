@@ -17,7 +17,7 @@ import { useComposerDraftStore } from "~/composerDraftStore";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useDictationShortcut, type DictationKeyHandlers } from "~/speech/useDictationShortcut";
 import { useEnvironmentSpeechInput } from "~/speech/useEnvironmentSpeechInput";
-import { useProject, useThreadShell } from "~/state/entities";
+import { useProject, useThreadWorkspace } from "~/state/entities";
 import { previewBridge } from "./previewBridge";
 
 /**
@@ -38,9 +38,9 @@ export function PreviewAnnotationSpeech({
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
-  const thread = useThreadShell(threadRef);
+  const workspace = useThreadWorkspace(threadRef);
   const draftThread = useComposerDraftStore((store) => store.getDraftThreadByRef(threadRef));
-  const projectId = thread?.projectId ?? draftThread?.projectId ?? null;
+  const projectId = workspace?.projectId ?? draftThread?.projectId ?? null;
   const project = useProject(
     projectId ? scopeProjectRef(threadRef.environmentId, projectId) : null,
   );
