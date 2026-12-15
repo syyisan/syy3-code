@@ -14066,5 +14066,11 @@
   "f505b62311ba6476": "Outros ambientes",
   "e2785467ac011d2a": "Desafixar {label}",
   "d31be69e1822fc92": "Fixar {label}",
-  "d8ce3f7287cadb41": "Localizar no arquivo"
+  "d8ce3f7287cadb41": "Localizar no arquivo",
+  "737f811fb42ce78d": "Entradas do {label}",
+  "30dbd0a74751e1f8": "dicionário",
+  "13602504d338b625": [
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+  ]
 }

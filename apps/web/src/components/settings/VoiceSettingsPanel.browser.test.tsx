@@ -1006,3 +1006,22 @@ it("lets cleanup instructions and the correction cue follow the direction of the
     await expect.element(screen.getByRole("textbox", { name })).toHaveAttribute("dir", "auto");
   }
 });
+
+it("names a cloud provider together with the environment it runs through", async () => {
+  __setClientSettingsForTests(getClientSettings());
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => chooseAudioDestination(null));
+  chooseAudioDestination({
+    kind: "cloud",
+    provider: "openai",
+    environmentId: EnvironmentId.make("missing"),
+  });
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  await expect
+    .element(screen.getByRole("combobox", { name: "Transcribe with" }))
+    .toHaveTextContent("OpenAI via unavailable environment");
+});

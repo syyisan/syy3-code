@@ -14078,5 +14078,11 @@
   "f505b62311ba6476": "Other environments",
   "e2785467ac011d2a": "Unpin {label}",
   "d31be69e1822fc92": "Pin {label}",
-  "d8ce3f7287cadb41": "Find in file"
+  "d8ce3f7287cadb41": "Find in file",
+  "737f811fb42ce78d": "{label} entries",
+  "30dbd0a74751e1f8": "dictionary",
+  "13602504d338b625": [
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    { "t": "span", "i": 2, "c": [" ", "via", " ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+  ]
 }
