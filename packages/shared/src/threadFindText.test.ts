@@ -256,13 +256,13 @@ it("projects carriage-return soft line breaks to a space outside code blocks", (
 it("keeps inline drive paths as code on a host that cannot open them", () => {
   const message = {
     role: "assistant",
-    text: "Open `C:\\work\\app.ts:42`.",
+    text: "Open `C:\\work\\app.ts:42` and `src/app.ts`.",
     streaming: false,
   } as const;
   expect(searchableMessageSegments(message, "/work", [], undefined, false)).toEqual([
-    "Open C:\\work\\app.ts:42.",
+    "Open C:\\work\\app.ts:42 and app.ts.",
   ]);
   expect(searchableMessageSegments(message, "/work", [], undefined, true)).toEqual([
-    "Open app.ts · L42.",
+    "Open app.ts · C:/work · L42 and app.ts · work/src.",
   ]);
 });
