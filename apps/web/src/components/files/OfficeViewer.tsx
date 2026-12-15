@@ -390,12 +390,12 @@ function ExtendedOfficeViewer(props: {
           {gt("Sheet {page} of {count}", { page: String(page + 1), count: String(count) })} ·{" "}
           {gt("{count, plural, one {{formatted} row} other {{formatted} rows}}", {
             count: sheet.rowCount,
-            formatted: sheet.rowCount.toLocaleString(),
+            formatted: sheet.rowCount.toLocaleString(locale),
           })}{" "}
           ·{" "}
           {gt("{count, plural, one {{formatted} column} other {{formatted} columns}}", {
             count: sheet.columns,
-            formatted: sheet.columns.toLocaleString(),
+            formatted: sheet.columns.toLocaleString(locale),
           })}
           {sizeDetails}
         </div>

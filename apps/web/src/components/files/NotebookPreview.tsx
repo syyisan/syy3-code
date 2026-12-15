@@ -119,7 +119,7 @@ export default function NotebookPreview(props: {
       >
         {gt("{count, plural, one {{formatted} cell} other {{formatted} cells}}", {
           count: props.notebook.cells.length,
-          formatted: props.notebook.cells.length.toLocaleString(),
+          formatted: props.notebook.cells.length.toLocaleString(locale),
         })}{" "}
         · {props.notebook.language}
         {props.sizeBytes !== undefined
