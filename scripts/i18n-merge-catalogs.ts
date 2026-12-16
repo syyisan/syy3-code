@@ -600,7 +600,7 @@ const diffCommand = Command.make(
   "diff",
   {
     from: Flag.String("from").pipe(
-      Flag.withDescription("Ref to compare from, such as `origin/syy3code`."),
+      Flag.withDescription("Ref to compare from, such as `origin/main`."),
     ),
     to: Flag.String("to").pipe(
       Flag.withDescription("Ref to compare to; `worktree` is the working tree."),

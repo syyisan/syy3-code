@@ -1,5 +1,7 @@
 # Trademark and Branding Policy
 
+This is a copy of the upstream T3 Code trademark policy; the syy3code cat icon is not a T3 asset (see [LICENSE](./LICENSE) and [README](./README.md)).
+
 The [MIT License](./LICENSE) in this repository applies **only to the source code**. It does not grant any rights to T3 Tools, Inc.'s trademarks, service marks, trade names, trade dress, or branding.
 
 ## Protected marks and brand assets

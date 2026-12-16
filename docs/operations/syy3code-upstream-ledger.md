@@ -35,6 +35,8 @@ bash scripts/find-upstream-picks.sh 28592454d7 origin/main
 
 第 2 引数を省くと `HEAD` を調べる。結果はタブ区切りで、手動移植の `ported from upstream` も検索する。最初に取り込んだマージのメッセージから PR 番号が分かる場合は表示する。複数コミットにまたがる移植の全体は、台帳の PR 番号から確認する。
 
+履歴をまとめる前の取り込みは、このリポジトリのコミットからは分からない（上の `git cherry` と `git log --grep` にも出ない）。[upstream-watch-baselines.json](../../.github/scripts/upstream-watch-baselines.json) の `imported` を見る。スクリプトは、履歴に記録がなく `imported` にある SHA を標準エラーに表示する。
+
 ## Upstream watch の基準
 
 [upstream-watch-baselines.json](../../.github/scripts/upstream-watch-baselines.json) に上流ごとの基準コミットと、その後に取り込んだ上流 SHA を記録する。基準には移行前の共通祖先を使い、その先で選択的に採用した変更は台帳、`git cherry-pick -x` の記録、著者日時と件名の照合で確認した。
