@@ -49,11 +49,11 @@ The key signs `latest.yml`, `nightly.yml`, and the [deprecation list](#deprecati
 an offline copy of it. Without it no installed app can be updated.
 
 The [R2 bridge](#bridging-installs-that-read-r2-temporary) also needs, until it is removed, the
-secrets `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` (an R2 API token with **Object Read & Write**
-on the bucket only) in the `release` environment, and the repository variables `R2_ACCOUNT_ID`
-(the S3 endpoint's first label) and `R2_BUCKET` (`syy3code-updates`). Leave the bucket, its custom
-domain `syy3updates.syyisan.com`, and its Cloudflare rules as they are until old installs have
-updated.
+secrets `R2_ACCOUNT_ID` (the S3 endpoint's first label), `R2_ACCESS_KEY_ID` and
+`R2_SECRET_ACCESS_KEY` (an R2 API token with **Object Read & Write** on the bucket only) in the
+`release` environment, and the repository variable `R2_BUCKET` (`syy3code-updates`). Leave the
+bucket, its custom domain `syy3updates.syyisan.com`, and its Cloudflare rules as they are until old
+installs have updated.
 
 ### Build runners
 
