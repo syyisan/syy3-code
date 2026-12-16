@@ -30,6 +30,8 @@ export function createBrowserPcmCapture(
   prepare: (
     options: VoiceTranscriptionOptions,
     canStream: () => boolean,
+    /** Settles once audio flows, or once it never will; `canStream` tells which. */
+    recording: Promise<void>,
   ) => Promise<PreparedBrowserTranscription>,
 ) {
   let stream: MediaStream | undefined;
@@ -41,6 +43,7 @@ export function createBrowserPcmCapture(
   let stopAcceptingAudio: (() => void) | undefined;
   let feed: ((pcm: Float32Array) => void) | undefined;
   let muteTimeout: ReturnType<typeof setTimeout> | undefined;
+  let recordingStarted: (() => void) | undefined;
   let stopped:
     | { readonly resolve: () => void; readonly reject: (error: Error) => void }
     | undefined;
@@ -61,6 +64,8 @@ export function createBrowserPcmCapture(
     stopAcceptingAudio?.();
     stopAcceptingAudio = undefined;
     feed = undefined;
+    recordingStarted?.();
+    recordingStarted = undefined;
     input.onLevel(0);
   };
 
@@ -166,6 +171,8 @@ export function createBrowserPcmCapture(
     record: () => {
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
       worklet?.port.postMessage("start");
+      recordingStarted?.();
+      recordingStarted = undefined;
     },
     stop: async () => {
       if (!worklet) return;
@@ -210,9 +217,12 @@ export function createBrowserPcmCapture(
           acceptingAudio = false;
         };
         const canStream = () => acceptingAudio && !options.signal.aborted;
+        const recording = Promise.withResolvers<void>();
+        recordingStarted = recording.resolve;
+        options.signal.addEventListener("abort", () => recording.resolve(), { once: true });
         let streaming: VoiceStreamingSession | undefined;
         let destination: PreparedBrowserTranscription | undefined;
-        const pending = prepare(options, canStream)
+        const pending = prepare(options, canStream, recording.promise)
           .then((prepared) => {
             options.signal.throwIfAborted();
             destination = prepared;
