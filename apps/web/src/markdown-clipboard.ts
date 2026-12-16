@@ -340,8 +340,15 @@ export function restorePastedMarkdownLinks(plain: string, html: string): string 
   return parts.join("") + plain.slice(resultEnd);
 }
 
+function encodeBareDestination(href: string): string {
+  return href.replace(/[ \p{Cc}]/gu, (char) => encodeURIComponent(char));
+}
+
 function markdownAnchor(label: string, href: string, inTableCell: boolean): string {
-  const destination = escapeTablePipes(href.replace(/[\\()]/g, "\\$&"), inTableCell);
+  const destination = escapeTablePipes(
+    encodeBareDestination(href).replace(/[\\()]/g, "\\$&"),
+    inTableCell,
+  );
   return `[${label}](${destination})`;
 }
 
