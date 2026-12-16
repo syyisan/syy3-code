@@ -99,6 +99,7 @@ import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts"
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
+import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
@@ -1542,6 +1543,9 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   }),
   Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
   Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({}),
+  Layer.mock(CheckpointStore.CheckpointStore)({
+    prepareProjectCheckpoint: () => Effect.void,
+  }),
   Layer.mock(NativeChildWorkQuery.NativeChildWorkQuery)({}),
   Layer.mock(CommandOutputHub.CommandOutputHub)({}),
   ThreadViewers.layer,
@@ -2290,9 +2294,13 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         };
       }),
     ).pipe(Layer.provide(layerUnusedConfigRpcServices));
+    const preparedCheckpoints = yield* Queue.unbounded<string>();
     const configRpcServices = Layer.mergeAll(
       layerUnusedConfigRpcServices,
       layerCopyingSettings,
+      Layer.mock(CheckpointStore.CheckpointStore)({
+        prepareProjectCheckpoint: (cwd) => Queue.offer(preparedCheckpoints, cwd),
+      }),
       Layer.mock(ExternalLauncher.ExternalLauncher)({
         resolveAvailableEditors: () => Effect.succeed([]),
         resolveFileManagerRevealKind: () => Effect.undefined,
@@ -2664,6 +2672,29 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     const readOnly = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (readOnly.type !== "snapshot") return yield* Effect.die("Missing read-only snapshot");
     assert.notProperty(readOnly.config, "unsupportedSettings");
+
+    // Opening the composer prepares its folder's checkpoint; a manual rescan, or a session that
+    // cannot start a turn, does not.
+    const operatingServer = yield* makeServer([
+      AuthOrchestrationReadScope,
+      AuthOrchestrationOperateScope,
+    ]);
+    for (const [rpc, id, fresh] of [
+      [readOnlyServer, "read-only", false],
+      [operatingServer, "rescan", true],
+      [operatingServer, "composer", false],
+    ] as const) {
+      yield* rpc.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId(`prepare-${id}`),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload: { instanceId, cwd: `/${id}`, workspaceSnapshotsOnDemand: true, fresh },
+        headers: Headers.empty,
+      });
+      yield* Queue.take(responses);
+    }
+    assert.equal(yield* Queue.take(preparedCheckpoints), "/composer");
+    assert.deepEqual(yield* Queue.clear(preparedCheckpoints), []);
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
