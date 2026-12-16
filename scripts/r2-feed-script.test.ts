@@ -168,7 +168,7 @@ describe("r2-feed.sh", () => {
         assert.strictEqual(missing.exitCode, 1);
         assert.include(
           missing.stdout,
-          "FAIL: Set the R2_ACCOUNT_ID and R2_BUCKET variables and the R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY secrets.",
+          "FAIL: Set the R2_BUCKET variable and the R2_ACCOUNT_ID, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY secrets.",
         );
       }),
     );
