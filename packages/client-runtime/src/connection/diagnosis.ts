@@ -13,7 +13,7 @@ import type {
 } from "./model.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
-import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 
 export type ConnectionHopResult = "ok" | "failed" | "unchecked";
 
@@ -175,9 +175,7 @@ function steps(
   failure: ConnectionAttemptError | null,
   resolve: MFunctionType,
 ): string[] {
-  const checkHost = resolve(
-    msg("On {host}, check Settings > Sharing & access or run `t3 connect status`.", { host }),
-  );
+  const checkHost = resolve(msg("On {host}, check Settings > Sharing & access.", { host }));
   switch (located.cause) {
     case "offline":
       return [
@@ -214,8 +212,8 @@ function steps(
               ),
             ),
         resolve(
-          msg("Or run `t3 auth connect-device approve {code}` on {host}.", {
-            code: code ?? "<code>",
+          msg("Or run `{command}` on {host}.", {
+            command: `${APP_CLI_COMMAND} auth connect-device approve ${code ?? "<code>"}`,
             host,
           }),
         ),
