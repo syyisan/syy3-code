@@ -1072,3 +1072,20 @@ it("keeps device-only voice preferences read-only while a project is selected", 
   ])
     expect(locator.element().closest("[inert]")).not.toBeNull();
 });
+
+it("returns to the word field after the Add button adds a word", async () => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  __setClientSettingsForTests({ ...previous, speechCustomWords: [] });
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  const words = screen.getByRole("textbox", { name: "Add a word or phrase to the dictionary" });
+  await userEvent.fill(words, "GitHub");
+  await userEvent.click(screen.getByRole("button", { name: "Add", exact: true }).first());
+  expect(getClientSettings().speechCustomWords).toEqual([{ term: "GitHub", aliases: [] }]);
+  await expect.element(words).toHaveFocus();
+});
