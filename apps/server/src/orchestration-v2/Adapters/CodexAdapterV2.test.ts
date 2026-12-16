@@ -2513,7 +2513,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect.each(["native", "ordinary"] as const)(
+  it.effect.each(["native", "ordinary", "restart"] as const)(
     "resumes Codex without a prompt only for an existing conversation (%s)",
     (mode) =>
       Effect.gen(function* () {
@@ -2572,7 +2572,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const { message, ...resumeInput } = input;
         if (mode === "native")
           yield* harness.runtime.resumeTurn!({ ...resumeInput, messageId: message.messageId });
-        else yield* harness.runtime.startTurn(input);
+        else if (mode === "restart") {
+          // The continuation after a server restart is a new turn, so its prompt goes out.
+          yield* harness.runtime.startTurn({
+            ...input,
+            restartContinuationOfRunId: RunId.make("run-before-restart"),
+          });
+        } else yield* harness.runtime.startTurn(input);
         yield* harness.firstTerminal;
         assert.equal(harness.terminalEvents()[0]?.status, "completed");
       }).pipe(
