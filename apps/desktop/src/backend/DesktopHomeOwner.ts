@@ -12,7 +12,7 @@ import { msg } from "gt-i18n";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { m } from "../i18n/messages.ts";
 import { BACKEND_QUIT_STOP_TIMEOUT } from "./DesktopBackendManager.ts";
-import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 
 // The fields of the server's `server-runtime.json` that identify the owner of a T3 home.
 const HomeOwnerRuntimeState = Schema.Struct({
@@ -97,13 +97,14 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
     onNone: () =>
       m(
         msg(
-          "Another {appName} server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `--base-dir` with the service's T3 home to each command. Then reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
-          { appName: APP_NAME },
+          "Another {appName} server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `{cli} update`. If the older launcher cannot update, run `{cli} service uninstall` and optionally reinstall with `{cli} service install` from a current CLI. Pass `--base-dir` with the service's data directory to each command. Then reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+          { appName: APP_NAME, cli: APP_CLI_COMMAND },
         ),
       ),
     onSome: (owner) => {
       const variables = {
         appName: APP_NAME,
+        cli: APP_CLI_COMMAND,
         pid: String(owner.pid),
         port: String(owner.port),
         version: owner.serverVersion ?? "",
@@ -112,13 +113,13 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
         return owner.serverVersion
           ? m(
               msg(
-                "The {appName} background service is using this data folder (PID {pid}, port {port}, version {version}). Stop it with `t3 service uninstall`, passing `--base-dir` with this T3 home, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+                "The {appName} background service is using this data folder (PID {pid}, port {port}, version {version}). Stop it with `{cli} service uninstall`, passing `--base-dir` with this T3 home, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
               ),
               variables,
             )
           : m(
               msg(
-                "The {appName} background service is using this data folder (PID {pid}, port {port}). Stop it with `t3 service uninstall`, passing `--base-dir` with this T3 home, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+                "The {appName} background service is using this data folder (PID {pid}, port {port}). Stop it with `{cli} service uninstall`, passing `--base-dir` with this T3 home, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
               ),
               variables,
             );
@@ -126,13 +127,13 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
       return owner.serverVersion
         ? m(
             msg(
-              "Another {appName} server (for example `t3 serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}, version {version}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+              "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}, version {version}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
             ),
             variables,
           )
         : m(
             msg(
-              "Another {appName} server (for example `t3 serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+              "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
             ),
             variables,
           );

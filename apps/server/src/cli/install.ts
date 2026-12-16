@@ -68,7 +68,7 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   // cmd.exe expands `%` and reads the shim in the OEM code page, so such a path would not run.
   if (windows && /[%\u0080-\uffff]/.test(executable)) {
     return yield* new CliInstallError({
-      reason: `A t3.cmd cannot run ${executable}, because the path has % or non-ASCII characters. Keep using npx t3.`,
+      reason: `${APP_CLI_COMMAND}.cmd cannot run ${executable}, because the path has % or non-ASCII characters. Keep using the current executable.`,
     });
   }
   // Absolute, so the PATH hint never adds a folder that changes with the working directory.
@@ -112,7 +112,7 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
     )
   ) {
     return yield* new CliInstallError({
-      reason: `Another t3 is already at ${link}. Remove it, then run this again.`,
+      reason: `Another ${APP_CLI_COMMAND} is already at ${link}. Remove it, then run this again.`,
     });
   }
 
@@ -205,34 +205,38 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
 const reportInstalled = Effect.fn("cli.install.report")(function* (
   installed: Effect.Success<ReturnType<typeof installCli>>,
 ) {
-  yield* Console.log(`Installed t3 ${packageJson.version} at ${installed.link}.`);
+  yield* Console.log(`Installed ${APP_CLI_COMMAND} ${packageJson.version} at ${installed.link}.`);
   if (installed.shadowedBy !== undefined) {
     const platform = yield* HostProcess.Platform;
     // Command Prompt and PowerShell share no quoted form, so Windows keeps the bare path.
     const launcher =
       platform === "win32" ? installed.link : hostShellWord(platform, installed.link);
     return yield* Console.log(
-      `Another t3 at ${installed.shadowedBy} runs first, so run ${launcher} to use this one.`,
+      `Another ${APP_CLI_COMMAND} at ${installed.shadowedBy} runs first, so run ${launcher} to use this one.`,
     );
   }
-  if (installed.onPath) return yield* Console.log("Run `t3` to get started.");
+  if (installed.onPath) return yield* Console.log(`Run \`${APP_CLI_COMMAND}\` to get started.`);
   if (installed.pathCommand === undefined) {
-    return yield* Console.log(`Add ${installed.binDir} to your PATH, then run \`t3\`.`);
+    return yield* Console.log(
+      `Add ${installed.binDir} to your PATH, then run \`${APP_CLI_COMMAND}\`.`,
+    );
   }
   if ((yield* HostProcess.Platform) === "win32") {
     yield* Console.log(
       `${installed.binDir} is not on your PATH yet. In this PowerShell window, run:`,
     );
     yield* Console.log(`  ${installed.pathCommand}`);
-    return yield* Console.log("Then run `t3`. For new windows, add the folder to your PATH.");
+    return yield* Console.log(
+      `Then run \`${APP_CLI_COMMAND}\`. For new windows, add the folder to your PATH.`,
+    );
   }
   yield* Console.log(`${installed.binDir} is not on your PATH yet. Add it with:`);
   yield* Console.log(`  ${installed.pathCommand}`);
-  yield* Console.log("Then open a new terminal and run `t3`.");
+  yield* Console.log(`Then open a new terminal and run \`${APP_CLI_COMMAND}\`.`);
 });
 
 export const installCommand = Command.make("install").pipe(
-  Command.withDescription("Install this version as the `t3` command."),
+  Command.withDescription(`Install this version as the \`${APP_CLI_COMMAND}\` command.`),
   Command.withHandler(() => installCli().pipe(Effect.flatMap(reportInstalled))),
 );
 
@@ -370,7 +374,7 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
   const answer = yield* input.confirm.pipe(Effect.timeoutOption(PROMPT_TIMEOUT));
   if (Option.isNone(answer)) {
     yield* saveDecline;
-    yield* Console.log(`\nNo answer, so t3 was not installed. ${installHint}\n`);
+    yield* Console.log(`\nNo answer, so ${APP_CLI_COMMAND} was not installed. ${installHint}\n`);
     return true;
   }
   if (answer.value === undefined) return false;
@@ -382,7 +386,10 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
   yield* installCli().pipe(
     Effect.flatMap(reportInstalled),
     Effect.catch((error) =>
-      Effect.andThen(saveDecline, Console.error(`Could not install t3: ${error.message}`)),
+      Effect.andThen(
+        saveDecline,
+        Console.error(`Could not install ${APP_CLI_COMMAND}: ${error.message}`),
+      ),
     ),
   );
   yield* Console.log("");
@@ -391,7 +398,7 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
 
 export const confirmCliInstall = Prompt.run(
   Prompt.Confirm({
-    message: "Install the t3 command? Then you can run `t3` directly.",
+    message: `Install the ${APP_CLI_COMMAND} command? Then you can run \`${APP_CLI_COMMAND}\` directly.`,
     initial: true,
   }),
 ).pipe(Effect.catchTags({ QuitError: () => Effect.void }));

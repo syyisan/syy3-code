@@ -442,7 +442,7 @@
   "67d9a6f1a53603e1": "Remote Connect에서 {host}의 터널에 연결할 수 없습니다",
   "b9dc2e96b434ba12": "{appName} on {host} did not accept this device",
   "b46a6170d9d6a876": "{appName} on {host} did not answer",
-  "726faf5272cac7a9": "On {host}, check Settings > Sharing & access.",
+  "726faf5272cac7a9": "{host}에서 설정 > 공유 및 액세스를 확인하세요.",
   "e8f083ea006aafd1": "Connect this device to the internet. {appName} reconnects on its own.",
   "b7fca72b0f196c94": "Wait a moment. {appName} retries on its own.",
   "47b0dc6ec9282ec8": "If it keeps waiting, reload or restart {appName} on this device.",
@@ -6477,7 +6477,7 @@
     "을(를) 실행하세요."
   ],
   "9d9b9624c7bd95df": "기타 폴더",
-  "1eb8f3d4695033fb": [
+  "18d41fdf2c764299": [
     {
       "i": 1,
       "k": "_gt_value_1",
@@ -6486,24 +6486,32 @@
     "에 추가했습니다.",
     " ",
     {
-      "c": "t3",
+      "c": {
+        "i": 3,
+        "k": "_gt_value_3",
+        "v": "v"
+      },
       "i": 2,
       "t": "code"
     },
     "을(를) 사용하려면 새 터미널을 여세요."
   ],
-  "ad72bb102aa39c31": [
+  "045036a066c0a3f7": [
     "어느 터미널에서나 ",
     {
-      "c": "t3",
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      },
       "i": 1,
       "t": "code"
     },
     "을(를) 사용합니다.",
     " ",
     {
-      "i": 2,
-      "k": "_gt_value_2",
+      "i": 3,
+      "k": "_gt_value_3",
       "v": "v"
     },
     "에 한 줄을 추가합니다."
@@ -10400,8 +10408,8 @@
   "5976ed2303b2f758": "Remote Connect가 켜져 있습니다. 연결 가능 여부는 아직 확인하지 않았습니다.",
   "b37f900012f12ed3": "Remote Connect가 동기화되지 않았습니다. 이 환경은 에이전트 활동 게시용으로만 연결되어 있어 다른 기기에서 연결할 수 없습니다. 복구하려면 Remote Connect를 켜세요.",
   "864a18cc358bba05": "Remote Connect를 통해 다른 기기에서 이 환경을 사용할 수 있게 합니다.",
-  "7a3c7dd5ff9e0da7": "This environment was removed from Remote Connect.",
-  "cae8242be121bac2": "Remote Connect is unavailable in this build.",
+  "7a3c7dd5ff9e0da7": "이 환경은 Remote Connect에서 제거되었습니다.",
+  "cae8242be121bac2": "이 빌드에서는 Remote Connect를 사용할 수 없습니다.",
   "0a3123a6ce981075": "모바일 알림과 실시간 활동으로 활동을 보내려면 로그인하세요.",
   "515c7373f77710f2": "Remote Connect 없이 모바일 알림과 실시간 활동으로 활동을 보냅니다.",
   "5f8ca828eca1ce1a": "모바일 클라이언트에 에이전트 활동 게시",
