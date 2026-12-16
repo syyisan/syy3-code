@@ -88,6 +88,7 @@ import {
   mcpAppToolResourceUri,
 } from "@t3tools/shared/mcpApp";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
@@ -4638,17 +4639,31 @@ function claudeFileChangeText(output: ClaudeNativeToolOutput): string {
       ? Option.getOrUndefined(decodeClaudeFileEditResult(output.value))
       : undefined;
   if (result === undefined) return claudeNativeToolOutputText(output);
+  const isCreation = result.type === "create";
   const patch =
-    result.structuredPatch.length === 0 && result.type === "create" && result.content !== undefined
+    result.structuredPatch.length === 0 && isCreation && result.content !== undefined
       ? structuredPatch("/dev/null", result.filePath, "", result.content)
       : {
-          oldFileName: result.filePath,
+          oldFileName: isCreation ? "/dev/null" : result.filePath,
           newFileName: result.filePath,
           oldHeader: undefined,
           newHeader: undefined,
           hunks: result.structuredPatch,
         };
-  return patch.hunks.length === 0 ? "" : formatPatch(patch, FILE_HEADERS_ONLY);
+  const header = isCreation
+    ? `diff --git ${quoteGitPatchPath(`a/${result.filePath}`)} ${quoteGitPatchPath(`b/${result.filePath}`)}\nnew file mode 100644\n`
+    : "";
+  return patch.hunks.length === 0
+    ? header
+    : header +
+        formatPatch(
+          {
+            ...patch,
+            oldFileName: quoteGitPatchPath(patch.oldFileName),
+            newFileName: quoteGitPatchPath(patch.newFileName),
+          },
+          FILE_HEADERS_ONLY,
+        );
 }
 
 function claudeCommandOutputText(output: ClaudeNativeToolOutput): string {
