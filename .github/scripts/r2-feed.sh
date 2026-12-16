@@ -27,7 +27,7 @@ r2() { MSYS2_ARG_CONV_EXCL='*' rclone --retries 3 "$@" < /dev/null; }
 
 r2_require_config() {
   [[ -n "$R2_BUCKET" && -n "$RCLONE_CONFIG_R2_ACCESS_KEY_ID" && -n "$RCLONE_CONFIG_R2_SECRET_ACCESS_KEY" ]] ||
-    fail "Set the R2_ACCOUNT_ID and R2_BUCKET variables and the R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY secrets."
+    fail "Set the R2_BUCKET variable and the R2_ACCOUNT_ID, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY secrets."
 }
 
 # r2_list <variable>: the bucket's file names, one per line. Not `$(r2_list)`, so `fail` ends the step.
