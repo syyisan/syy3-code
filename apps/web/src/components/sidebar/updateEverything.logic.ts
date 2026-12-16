@@ -25,6 +25,7 @@ import {
   resolveVersionMismatch,
   supportsDesktopAppUpdate,
 } from "~/versionSkew";
+import type { ProviderUpdateRunOutcome } from "../ProviderUpdateLaunchNotification.logic";
 import type { ServerUpdateOutcome, ServerUpdateTarget } from "../ServerUpdateAction";
 import { APP_BASE_NAME } from "~/branding";
 
@@ -523,6 +524,32 @@ export interface UpdateEverythingRun {
   readonly phase: "providers" | "servers" | "countdown" | "installing";
   readonly restartAt: number | null;
   readonly machines: ReadonlyArray<UpdateRunMachine>;
+}
+
+export function machineProviderFailure(
+  outcomes: readonly ProviderUpdateRunOutcome[],
+  resolve: MessageResolver = m,
+): string | null {
+  const failed = outcomes.find((outcome) => outcome.status === "failed");
+  if (failed) return failed.line;
+  return outcomes.some((outcome) => outcome.status === "interrupted")
+    ? resolve(msg("Provider update interrupted"))
+    : null;
+}
+
+export function finishMachineProviders(
+  machine: UpdateRunMachine,
+  failure: string | null,
+): UpdateRunMachine {
+  if (machine.server !== null) {
+    return { ...machine, updatesProviders: false, providerFailure: failure };
+  }
+  return {
+    ...machine,
+    updatesProviders: false,
+    result: failure === null ? "done" : "failed",
+    failure,
+  };
 }
 
 export function resolveUpdateRunMachineStatus(
