@@ -19,6 +19,7 @@ import {
   type ComposerThreadTarget,
   composerTargetKey,
   DraftId,
+  questionAttachmentDraftEnvironmentPrefix,
   useComposerDraftStore,
 } from "./composerDraftStore";
 import {
@@ -43,7 +44,7 @@ export function questionAttachmentDraftPrefix(
   environmentId: EnvironmentId,
   threadId: ThreadId,
 ): string {
-  return `${encodeURIComponent(JSON.stringify(environmentId))}:question-${encodeURIComponent(JSON.stringify(threadId))}-`;
+  return `${questionAttachmentDraftEnvironmentPrefix(environmentId)}${encodeURIComponent(JSON.stringify(threadId))}-`;
 }
 
 export function questionAttachmentDraftId(
