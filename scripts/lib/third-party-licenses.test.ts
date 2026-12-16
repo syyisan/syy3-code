@@ -497,4 +497,48 @@ describe("third-party license generation", () => {
       noticeText: "Tool license\n\n---\n\nVendor notice",
     });
   });
+
+  // The host installs only some Cursor platform packages, so a missing notice otherwise
+  // surfaces first in a build on another platform.
+  it("has a notice for every configured Cursor SDK platform package", async () => {
+    const fixture = await createFixture();
+    const configFile = NodePath.join(REPOSITORY_ROOT, "third-party-licenses.config.json");
+    const config = JSON.parse(await NodeFSP.readFile(configFile, "utf8")) as {
+      readonly packageOverrides: ReadonlyArray<{
+        readonly name?: string;
+        readonly version?: string;
+      }>;
+    };
+    const platformPackages = config.packageOverrides.flatMap(({ name, version }) =>
+      name?.startsWith("@cursor/sdk-") && version ? [{ name, version }] : [],
+    );
+    expect(platformPackages.map(({ name }) => name)).toContain("@cursor/sdk-linux-x64");
+
+    await writeJson(fixture.appManifest, {
+      name: "fixture-app",
+      dependencies: Object.fromEntries(
+        platformPackages.map(({ name, version }) => [name, version]),
+      ),
+    });
+    await Promise.all(
+      platformPackages.map(({ name, version }) =>
+        writeJson(NodePath.join(fixture.root, "node_modules", name, "package.json"), {
+          name,
+          version,
+          license: "SEE LICENSE IN LICENSE.md",
+        }),
+      ),
+    );
+
+    const manifest = await generateThirdPartyLicenseManifest({
+      configFile,
+      packageManifests: [{ bundle: "server", path: fixture.appManifest }],
+    });
+
+    for (const { name } of platformPackages) {
+      expect(manifest.entries.find((entry) => entry.name === name)?.noticeText).toContain(
+        "© Anysphere Inc. All rights reserved.",
+      );
+    }
+  });
 });
