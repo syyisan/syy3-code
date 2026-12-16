@@ -13985,5 +13985,7 @@
   "906ff163a619191c": "Use a pairing code instead",
   "1f215f3a4f65e4ac": "Voice input stopped",
   "35dcb68ee66168d6": "The recording was discarded because its text field was closed or became unavailable.",
-  "425fa37ab9e98ee0": "Find in terminal"
+  "425fa37ab9e98ee0": "Find in terminal",
+  "c82287d954f7e23f": "Hide Terminal ({shortcut})",
+  "ac53234a85fe92bc": "Hide Terminal"
 }
