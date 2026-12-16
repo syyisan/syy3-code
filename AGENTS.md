@@ -96,6 +96,15 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 - One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#one-problem).
 - When babysitting: call `watch_pull_request` and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; stop when bots are green on the latest commit.
 
+## Names and mentions
+
+These cover code, comments, docs, commit messages, PR and issue text, and test data.
+
+- Never write the owner's personal name, handle, or other name for them; say "the owner". Exceptions: the repository path where a URL or command needs it, the noreply commit author, the LICENSE copyright line, and shipped identifiers that cannot change (app ID, update mechanism).
+- Never mention anyone with `@username`.
+- Cause no backlinks or notifications upstream or in other projects: no linkable `owner/repo#N` or other-repository issue, PR, or commit URL. Put upstream PR numbers and SHAs in backticks, with no `#` or link (upstream PR `1234`). `#N` within this repository is fine.
+- This also applies to cherry-picked upstream messages: rewrite their mentions, other-repository references, and upstream `#N` so nothing links (a URL becomes upstream PR `1234`), and replace the owner's name or handle in plain text with "the owner". Leave everything else, including the `-x` line, as is.
+
 ## Documentation
 
 Most code changes do not need an internal documentation change. Agents can read the code.

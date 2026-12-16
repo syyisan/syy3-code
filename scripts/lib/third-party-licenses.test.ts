@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests exercise the Node filesystem build boundary.
 
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
@@ -20,6 +21,33 @@ const DEVICE_TOOL_VERSIONS = JSON.parse(
     "utf8",
   ),
 ) as { readonly "agent-device": string; readonly "expo-device-hub": string };
+
+const CURSOR_SDK_NOTICE_FILE = "scripts/licenses/cursor-sdk.LICENSE";
+
+// The SDK does not export its package.json, so walk up from its entry point.
+async function readInstalledCursorSdk(): Promise<{
+  readonly root: string;
+  readonly optionalDependencies: Readonly<Record<string, string>>;
+}> {
+  const requireFromServer = NodeModule.createRequire(
+    NodePath.join(REPOSITORY_ROOT, "apps/server/package.json"),
+  );
+  let root = NodePath.dirname(requireFromServer.resolve("@cursor/sdk"));
+  while (root !== NodePath.dirname(root)) {
+    const source = await NodeFSP.readFile(NodePath.join(root, "package.json"), "utf8").catch(
+      () => "{}",
+    );
+    const packageJson = JSON.parse(source) as {
+      readonly name?: string;
+      readonly optionalDependencies?: Readonly<Record<string, string>>;
+    };
+    if (packageJson.name === "@cursor/sdk") {
+      return { root, optionalDependencies: packageJson.optionalDependencies ?? {} };
+    }
+    root = NodePath.dirname(root);
+  }
+  throw new Error("Could not find the installed @cursor/sdk package.");
+}
 
 async function writeJson(path: string, value: unknown): Promise<void> {
   await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
@@ -496,5 +524,37 @@ describe("third-party license generation", () => {
       bundles: ["device-tools"],
       noticeText: "Tool license\n\n---\n\nVendor notice",
     });
+  });
+});
+
+// Compared against the installed SDK, so that an upgrade cannot leave the config behind.
+// Only some platform packages are installed on any one host.
+describe("Cursor SDK license config", () => {
+  it("copies the license shipped with the SDK", async () => {
+    const { root } = await readInstalledCursorSdk();
+
+    expect(
+      await NodeFSP.readFile(NodePath.join(REPOSITORY_ROOT, CURSOR_SDK_NOTICE_FILE), "utf8"),
+    ).toBe(await NodeFSP.readFile(NodePath.join(root, "LICENSE.md"), "utf8"));
+  });
+
+  it("gives every platform package of the SDK that notice", async () => {
+    const { optionalDependencies } = await readInstalledCursorSdk();
+    const config = JSON.parse(
+      await NodeFSP.readFile(
+        NodePath.join(REPOSITORY_ROOT, "third-party-licenses.config.json"),
+        "utf8",
+      ),
+    ) as { readonly packageOverrides: ReadonlyArray<unknown> };
+    const platformPackages = Object.entries(optionalDependencies).filter(([name]) =>
+      name.startsWith("@cursor/sdk-"),
+    );
+
+    expect(platformPackages.length).toBeGreaterThan(0);
+    for (const [name, version] of platformPackages) {
+      expect(config.packageOverrides).toContainEqual(
+        expect.objectContaining({ name, version, noticeFile: CURSOR_SDK_NOTICE_FILE }),
+      );
+    }
   });
 });
