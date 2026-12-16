@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it, assert } from "@effect/vitest";
 import {
@@ -600,7 +601,7 @@ describe("providerMaintenanceRunner", () => {
         // The registry reports no new version, so a command that exits 0 ends as "unchanged".
         assert.strictEqual(
           result.providers[0]?.updateState?.message,
-          "Update command completed, but M3 Code still detects an outdated provider version.",
+          `Update command completed, but ${APP_NAME} still detects an outdated provider version.`,
         );
       }).pipe(
         Effect.provide(

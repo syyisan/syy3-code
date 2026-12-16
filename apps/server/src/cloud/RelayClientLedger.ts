@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 const ProcessIdentity = Schema.Struct({
   pid: Schema.Int,
   startTime: Schema.String,
@@ -193,7 +194,7 @@ export const make = Effect.fn("RelayClientLedger.make")(function* (input: {
   const stopOrphan = Effect.fn("RelayClientLedger.stopOrphan")(function* (client: ProcessIdentity) {
     let state = yield* compare(client);
     if (state !== "same") return state === "gone";
-    yield* Effect.logInfo("Stopping a relay client left by a previous M3 Code server", {
+    yield* Effect.logInfo(`Stopping a relay client left by a previous ${APP_NAME} server`, {
       pid: client.pid,
     });
     for (const name of ["SIGTERM", "SIGKILL"] as const) {

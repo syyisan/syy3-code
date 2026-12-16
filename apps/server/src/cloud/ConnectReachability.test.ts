@@ -116,7 +116,7 @@ describe("classifyReachability", () => {
     // Desktop and `t3 serve` run the server without a background service.
     const result = classifyReachability(facts({ managedTunnelConfigured: false }), checkedAt);
     expect(result).toMatchObject({ cause: "not_linked" });
-    expect(result.status === "unreachable" && result.fix).not.toContain("t3 service");
+    expect(result.status === "unreachable" && result.fix).not.toContain("connect`");
   });
 });
 
@@ -465,9 +465,12 @@ describe("ConnectReachability.layerDisabled", () => {
     Effect.gen(function* () {
       const reachability = yield* ConnectReachability.ConnectReachability;
       expect(yield* reachability.latest).toEqual(Option.none());
-      expect(yield* reachability.check).toMatchObject({
+      const result = yield* reachability.check;
+      expect(result).toMatchObject({
         status: "unreachable",
         cause: "not_linked",
+        reason: "Remote Connect is unavailable in this build.",
+        fix: "Use a build that supports Remote Connect.",
       });
     }).pipe(Effect.provide(ConnectReachability.layerDisabled)),
   );

@@ -45,6 +45,7 @@ import { runStagedServicePreflight } from "./servicePreflight.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import { decodeServiceUnit, isExactServiceVersion } from "./serviceProtocol.ts";
 
+import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 export function resolveServerSelfUpdateCapability(input: {
   readonly desktopManaged: boolean;
   readonly launcherManaged: boolean;
@@ -191,14 +192,14 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         );
       }
       return yield* failWith(
-        "This server is managed by the M3 Code desktop app on its machine; update the desktop app to update it.",
+        `This server is managed by the ${APP_NAME} desktop app on its machine; update the desktop app to update it.`,
       );
     }
     // The target must accept the launcher that will run it, which can be older than this server.
     const launcherProtocol = launcher.protocol;
     if (capability === null || launcherProtocol === undefined) {
       return yield* failWith(
-        "Remote updates require the M3 Code background service. Run `t3 service install` on the server machine.",
+        `Remote updates require the ${APP_NAME} background service. Run \`${APP_CLI_COMMAND} service install\` on the server machine.`,
       );
     }
 
@@ -206,7 +207,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     if (unsafeCrossing !== null) return yield* failWith(unsafeCrossing);
     const targetVersion = input.targetVersion.trim();
     if (!isExactServiceVersion(targetVersion)) {
-      return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
+      return yield* failWith(`'${targetVersion}' is not an exact ${APP_CLI_COMMAND} version.`);
     }
     if (yield* Ref.getAndSet(inFlight, true)) {
       return yield* failWith("A server update is already in progress.");

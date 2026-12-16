@@ -25,6 +25,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 
+import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 // cloudflared finds the edge through the SRV record `_v2-origintunneld._tcp.argotunnel.com`,
 // which names these two hosts on port 7844. QUIC and HTTP/2 both use that port.
 const TUNNEL_EDGE_HOSTS = ["region1.v2.argotunnel.com", "region2.v2.argotunnel.com"];
@@ -84,21 +85,21 @@ export function classifyReachability(
     fix: string,
     hint: string | null = null,
   ): Unreachable => ({ status: "unreachable", checkedAt, cause, reason, hint, fix });
-  const restart = "Restart M3 Code. If it stays, run `t3 connect` again.";
+  const restart = `Restart ${APP_NAME}. If it stays, run \`${APP_CLI_COMMAND} connect\` again.`;
 
   if (!facts.managedTunnelConfigured) {
     // A running server reads the link `t3 connect` stores only at startup.
     return fail(
       "not_linked",
       "The server has not set up a Remote Connect tunnel.",
-      "Run `t3 connect`, then restart M3 Code so it applies the link.",
+      "Configure Remote Connect for this environment, then restart the server.",
     );
   }
   if (connector === null) {
     return fail(
       "connector_not_running",
       "The tunnel client (cloudflared) is not running.",
-      "Restart M3 Code. If it stays down, check the server log for relay client errors.",
+      `Restart ${APP_NAME}. If it stays down, check the server log for relay client errors.`,
     );
   }
   const status = endpoint?.kind === "status" ? endpoint.status : null;
@@ -131,7 +132,7 @@ export function classifyReachability(
     return fail(
       "origin_unreachable",
       "The tunnel is up, but it cannot reach the T3 server on this machine.",
-      "Restart M3 Code so the tunnel uses the port the server listens on.",
+      `Restart ${APP_NAME} so the tunnel uses the port the server listens on.`,
     );
   }
   if (endpoint === null || connector.readyConnections === 0) {
@@ -155,7 +156,7 @@ export function classifyReachability(
     return fail(
       "dns_failed",
       "The Remote Connect address no longer points to this machine's tunnel (Cloudflare error 1016). Remote Connect may have removed this environment.",
-      "Link this environment again. Turn Remote Connect off and on in Settings > Sharing & access, or run `t3 connect link` and then restart M3 Code.",
+      `Link this environment again. Turn Remote Connect off and on in Settings > Sharing & access, or run \`${APP_CLI_COMMAND} connect link\` and then restart ${APP_NAME}.`,
     );
   }
   if (status !== null) {
@@ -508,18 +509,14 @@ export const layerDisabled = Layer.succeed(
   ConnectReachability,
   ConnectReachability.of({
     check: DateTime.now.pipe(
-      Effect.map((now) =>
-        classifyReachability(
-          {
-            managedTunnelConfigured: false,
-            connector: null,
-            endpoint: null,
-            edgeReachable: null,
-            exitNode: null,
-          },
-          DateTime.formatIso(now),
-        ),
-      ),
+      Effect.map((now) => ({
+        status: "unreachable" as const,
+        cause: "not_linked" as const,
+        checkedAt: DateTime.formatIso(now),
+        reason: "Remote Connect is unavailable in this build.",
+        hint: null,
+        fix: "Use a build that supports Remote Connect.",
+      })),
     ),
     latest: Effect.succeedNone,
   }),

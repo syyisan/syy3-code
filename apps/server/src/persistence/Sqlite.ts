@@ -13,6 +13,7 @@ import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
+import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
 
 export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDatabaseError>()(
@@ -20,7 +21,7 @@ export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDataba
   { stateDir: Schema.String },
 ) {
   override get message(): string {
-    return `Another M3 Code process, usually a running server, owns ${this.stateDir}, and this CLI would change its database schema. Use the \`t3\` that matches the running server, or stop that server, then retry. The database was not changed.`;
+    return `Another ${APP_NAME} process, usually a running server, owns ${this.stateDir}, and this CLI would change its database schema. Use the \`${APP_CLI_COMMAND}\` that matches the running server, or stop that server, then retry. The database was not changed.`;
   }
 }
 
@@ -46,7 +47,7 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     reason: new SqlError.UnknownError({
       cause,
       operation: "open",
-      message: `The M3 Code database at ${dbPath} is damaged or is not a SQLite database, so M3 Code cannot start. To recover, quit M3 Code, then move that file and any -wal and -shm files next to it out of the folder, or replace them with a backup. M3 Code creates a new database on the next start.`,
+      message: `The ${APP_NAME} database at ${dbPath} is damaged or is not a SQLite database, so ${APP_NAME} cannot start. To recover, quit ${APP_NAME}, then move that file and any -wal and -shm files next to it out of the folder, or replace them with a backup. ${APP_NAME} creates a new database on the next start.`,
     }),
   });
 

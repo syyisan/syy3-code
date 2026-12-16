@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import { vi } from "vite-plus/test";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -4123,8 +4124,7 @@ it.layer(
             ...running,
             status: "unchanged",
             finishedAt: "2026-04-14T00:01:30.000Z",
-            message:
-              "Update command completed, but M3 Code still detects an outdated provider version.",
+            message: `Update command completed, but ${APP_NAME} still detects an outdated provider version.`,
           } as const;
           yield* registry.setProviderMaintenanceActionState({
             instanceId: claudeInstanceId,

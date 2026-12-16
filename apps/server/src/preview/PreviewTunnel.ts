@@ -19,6 +19,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 const PREVIEW_TUNNEL_ROUTE = "/api/preview/tunnel";
 /**
  * Marks a refusal about the port itself, so a client can tell "nothing listens there" from a proxy
@@ -35,7 +36,7 @@ export class PreviewTunnelPortRefusedError extends Schema.TaggedError<PreviewTun
   { port: Schema.Number },
 ) {
   override get message(): string {
-    return `Port ${this.port} is this M3 Code server's own port.`;
+    return `Port ${this.port} is this ${APP_NAME} server's own port.`;
   }
 }
 
@@ -44,7 +45,7 @@ export class PreviewTunnelDisabledError extends Schema.TaggedError<PreviewTunnel
   {},
 ) {
   override get message(): string {
-    return "The preview tunnel is turned off on this M3 Code server.";
+    return `The preview tunnel is turned off on this ${APP_NAME} server.`;
   }
 }
 

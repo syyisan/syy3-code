@@ -308,6 +308,7 @@ import * as InferenceServerRegistry from "./inference/InferenceServerRegistry.ts
 import * as InferenceRequests from "./persistence/InferenceRequests.ts";
 import { requestUrl } from "./requestUrl.ts";
 
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 
 const resolveDiscoveryForConfig = <A, E, R>(
@@ -3915,8 +3916,7 @@ export const layer = Layer.unwrap(
           return HttpServerResponse.jsonUnsafe(
             {
               code: E2EE_REQUIRED_CODE,
-              message:
-                "This host requires end-to-end encryption for remote connections. Update M3 Code on this device to a release with E2EE support.",
+              message: `This host requires end-to-end encryption for remote connections. Update ${APP_NAME} on this device to a release with E2EE support.`,
             },
             { status: 403 },
           );
