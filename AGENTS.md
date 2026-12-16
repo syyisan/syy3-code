@@ -103,6 +103,7 @@ These cover code, comments, docs, commit messages, PR and issue text, and test d
 - Never write the owner's personal name, handle, or other name for them; say "the owner". Exceptions: the repository path where a URL or command needs it, the noreply commit author, the LICENSE copyright line, and shipped identifiers that cannot change (app ID, update mechanism).
 - Never mention anyone with `@username`.
 - Cause no backlinks or notifications upstream or in other projects: no linkable `owner/repo#N` or other-repository issue, PR, or commit URL. Put upstream PR numbers and SHAs in backticks, with no `#` or link (upstream PR `1234`). `#N` within this repository is fine.
+- This also applies to cherry-picked upstream messages: rewrite their mentions, other-repository references, and upstream `#N` so nothing links, and leave the rest, including the `-x` line, as is.
 
 ## Documentation
 
