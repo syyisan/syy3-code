@@ -39,7 +39,7 @@ jobs:
       R2_BUCKET: ${{ vars.R2_BUCKET }}
       RCLONE_CONFIG_R2_TYPE: s3
       RCLONE_CONFIG_R2_PROVIDER: Cloudflare
-      RCLONE_CONFIG_R2_ENDPOINT: https://${{ vars.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      RCLONE_CONFIG_R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
       # The token reaches one bucket, so rclone's bucket check would be refused.
       RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
     steps:
