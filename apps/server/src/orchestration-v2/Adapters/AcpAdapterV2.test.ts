@@ -7597,6 +7597,8 @@ describe("AcpAdapterV2", () => {
       }
       yield* runtimeInput.onOutgoingResponse("offered-options-request");
       yield* Fiber.join(responseFiber);
+      // The reply reused the card's options instead of computing them again.
+      assert.equal(optionsComputed, 1);
 
       yield* runtime.interruptTurn({
         providerThread,
