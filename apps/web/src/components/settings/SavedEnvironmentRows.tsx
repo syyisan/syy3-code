@@ -1,4 +1,5 @@
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import { SessionPermissions } from "./SessionPermissions";
 import {
   ChevronRightIcon,
@@ -801,13 +802,15 @@ function ConfiguredCloudLinkRow({
         <SettingsRow
           title={setting("t3-connect").title}
           description={gt(
-            "This environment was removed from Remote Connect. Run `t3 connect link` on the host to link it again.",
+            "This environment was removed from Remote Connect. Run `{command}` on the host to link it again.",
+            { command: `${APP_CLI_COMMAND} connect link` },
           )}
         />
       ) : (
         <SettingsRow
           title={setting("t3-connect").title}
-          description={gt("Run `t3 connect link` on the host, then restart {appName} there.", {
+          description={gt("Run `{command}` on the host, then restart {appName} there.", {
+            command: `${APP_CLI_COMMAND} connect link`,
             appName: APP_BASE_NAME,
           })}
         />

@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import { useCloudAuth as useAuth } from "../../cloud/managedAuth";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -535,7 +536,7 @@ function GateScreen({
             <p className="text-sm text-muted-foreground">{turnOnHere.reason}</p>
           ) : (
             <div className="space-y-2 text-sm">
-              <CommandBlock command="t3 connect link" />
+              <CommandBlock command={`${APP_CLI_COMMAND} connect link`} />
               <p>
                 <T>
                   Restart <Var>{APP_BASE_NAME}</Var> on <Var>{name}</Var>.
