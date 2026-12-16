@@ -21,6 +21,7 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { APP_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
 import { updateSettingsFile } from "./theme.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveHostCliCommand } from "./invocation.ts";
 
 vi.mock("node:fs", { spy: true });
 
@@ -428,5 +429,18 @@ describe("t3 theme", () => {
       assert.equal(readSettings(baseDir).enableProviderUpdateChecks, false);
       assert.equal(Object.hasOwn(readSettings(baseDir), "defaultTheme"), false);
     }),
+  );
+
+  it.effect("names the clear command for the same home when no theme is given", () =>
+    Effect.gen(function* () {
+      const baseDir = makeBaseDir();
+
+      const failure = yield* runCli(["theme", "set", "  ", "--base-dir", baseDir]).pipe(
+        Effect.flip,
+      );
+
+      const { command } = yield* resolveHostCliCommand("theme clear", ["--base-dir", baseDir]);
+      assert.include(String(failure), `run \`${command}\` to remove the theme`);
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
