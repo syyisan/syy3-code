@@ -23,6 +23,7 @@ function setup(prompt: string) {
     canSteer: true,
     followUpBehavior: "queue",
     isSoftwareKeyboardOpen: false,
+    hasSoftwareKeyboard: false,
     isLiteralPendingAnswer: false,
     readPromptHistory: () => ({ entries: [], earlier: null }),
     canRecallPromptHistory: () => false,
