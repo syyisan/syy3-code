@@ -1,0 +1,67 @@
+name: 不具合
+description: 壊れている、期待どおり動かない、クラッシュする。
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        着手・保留時の担当者とラベルの扱いは docs/operations/syy3code-issues.md を参照。
+
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 症状
+      description: 何が起きているか。エラーメッセージはそのまま貼る。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      placeholder: |
+        1. ...を開く
+        2. ...する
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期待する動作
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: バージョン
+      description: インストーラーの版、またはコミット。
+      placeholder: v1.1.100-rc.3
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options:
+        - Windows
+        - Linux
+        - 両方
+        - 不明
+    validations:
+      required: true
+
+  - type: textarea
+    id: cause
+    attributes:
+      label: 原因・調査メモ
+      description: 分かっている原因、怪しい箇所（`path:line`）、関連ログ。秘密情報とホームディレクトリのパスは伏せる。
+      render: text
+
+  - type: textarea
+    id: workaround
+    attributes:
+      label: 回避策

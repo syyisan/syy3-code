@@ -1,0 +1,72 @@
+name: Upstream watch
+
+# Keeps one open issue listing the upstream commits syy3code does not have. It never merges,
+# pushes, or opens pull requests.
+on:
+  schedule:
+    # Mondays, 00:17 UTC.
+    - cron: "17 0 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report new upstream commits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout default branch history
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          # The comparison reads commit objects only.
+          fetch-depth: 0
+          filter: tree:0
+          sparse-checkout: |
+            /.github/scripts/upstream-watch.cjs
+            /.github/scripts/upstream-watch-baselines.json
+          sparse-checkout-cone-mode: false
+
+      - name: Fetch upstream history
+        run: |
+          set -euo pipefail
+          git remote add m3 https://github.com/MiaAI-Lab/m3code.git
+          git remote add t3 https://github.com/pingdotgg/t3code.git
+          # Fetch anonymously: this repository's token stays out of other repositories' requests.
+          for remote in m3 t3; do
+            git -c http.https://github.com/.extraheader= fetch --no-tags --filter=tree:0 \
+              "$remote" "+refs/heads/main:refs/remotes/$remote/main"
+          done
+
+      - name: Write the report
+        run: >-
+          node .github/scripts/upstream-watch.cjs
+          MiaAI-Lab/m3code=refs/remotes/m3/main
+          pingdotgg/t3code=refs/remotes/t3/main
+          > "$RUNNER_TEMP/report.md"
+
+      - name: Create or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: "Upstream watch: commits not yet in syy3code"
+          LABEL: upstream-watch
+        run: |
+          set -euo pipefail
+          gh label create "$LABEL" --force --color 0E8A16 --description "Weekly upstream commit report"
+          number=$(gh issue list --state open --label "$LABEL" --limit 100 --json number,title |
+            jq -r --arg title "$TITLE" '[.[] | select(.title == $title)][0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh issue edit "$number" --body-file "$RUNNER_TEMP/report.md"
+          else
+            gh issue create --title "$TITLE" --label "$LABEL" --body-file "$RUNNER_TEMP/report.md"
+          fi

@@ -1,0 +1,171 @@
+import {
+  APP_DEV_PROFILE_NAME,
+  APP_PROFILE_NAME,
+  UPSTREAM_PROFILE_NAMES,
+} from "@t3tools/shared/appIdentity";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
+
+export class DesktopUserDataInitializationError extends Schema.TaggedError<DesktopUserDataInitializationError>()(
+  "DesktopUserDataInitializationError",
+  {
+    operation: Schema.Literals(["inspect", "read", "create-directory", "write"]),
+    resourcePath: Schema.String,
+    category: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message() {
+    return `Could not initialize Electron user data during ${this.operation} at ${this.resourcePath} (${this.category}).`;
+  }
+
+  static fromFileSystem(
+    cause: PlatformError.PlatformError,
+    operation: DesktopUserDataInitializationError["operation"],
+    resourcePath: string,
+  ) {
+    return new DesktopUserDataInitializationError({
+      operation,
+      resourcePath,
+      category: cause.reason._tag,
+      cause,
+    });
+  }
+}
+
+export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPath")(
+  function* (input: {
+    readonly appDataDirectory: string;
+    readonly isDevelopment: boolean;
+    readonly platform: NodeJS.Platform;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const destinationPath = path.join(
+      input.appDataDirectory,
+      input.isDevelopment ? APP_DEV_PROFILE_NAME : APP_PROFILE_NAME,
+    );
+    const inspect = (resourcePath: string) =>
+      fs
+        .exists(resourcePath)
+        .pipe(
+          Effect.mapError((cause) =>
+            DesktopUserDataInitializationError.fromFileSystem(cause, "inspect", resourcePath),
+          ),
+        );
+    // Chromium databases require their own profile for each running version.
+    if (input.isDevelopment || input.platform !== "win32") return destinationPath;
+    const destinationState = path.join(destinationPath, "Local State");
+    if (yield* inspect(destinationState)) return destinationPath;
+
+    let newest: { readonly path: string; readonly mtime: number } | undefined;
+    for (const name of UPSTREAM_PROFILE_NAMES) {
+      const candidate = path.join(input.appDataDirectory, name, "Local State");
+      const info = yield* fs.stat(candidate).pipe(
+        Effect.tapError((cause) =>
+          cause.reason._tag === "NotFound"
+            ? Effect.void
+            : Effect.logWarning("could not inspect upstream Local State", {
+                candidate,
+                error: cause.message,
+              }),
+        ),
+        Effect.option,
+      );
+      if (Option.isNone(info) || info.value.type !== "File") continue;
+      const mtime = Option.match(info.value.mtime, {
+        onNone: () => 0,
+        onSome: (date) => date.getTime(),
+      });
+      if (newest === undefined || mtime > newest.mtime) {
+        newest = { path: candidate, mtime };
+      }
+    }
+    if (newest === undefined) return destinationPath;
+
+    const sourceState = newest.path;
+    // Windows safeStorage keys live here. Copy only these preferences, never locked databases.
+    yield* Effect.gen(function* () {
+      const state = yield* fs
+        .readFileString(sourceState)
+        .pipe(
+          Effect.mapError((cause) =>
+            DesktopUserDataInitializationError.fromFileSystem(cause, "read", sourceState),
+          ),
+        );
+      yield* fs
+        .makeDirectory(destinationPath, { recursive: true })
+        .pipe(
+          Effect.mapError((cause) =>
+            DesktopUserDataInitializationError.fromFileSystem(
+              cause,
+              "create-directory",
+              destinationPath,
+            ),
+          ),
+        );
+      yield* fs.writeFileString(destinationState, state, { flag: "wx" }).pipe(
+        Effect.catchIf(
+          (error) => error.reason._tag === "AlreadyExists",
+          () => Effect.void,
+        ),
+        Effect.mapError((cause) =>
+          DesktopUserDataInitializationError.fromFileSystem(cause, "write", destinationState),
+        ),
+      );
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("could not import upstream Local State; continuing without it", {
+          sourceState,
+          destinationState,
+          error: error.message,
+        }),
+      ),
+    );
+    return destinationPath;
+  },
+);
+
+const GPU_CACHE_DIRECTORIES = [
+  "GPUCache",
+  "GrShaderCache",
+  "ShaderCache",
+  "DawnGraphiteCache",
+  "DawnWebGPUCache",
+  "GPUPersistentCache",
+];
+
+// Keyed on Electron, not Chromium: Electron patches ship Chromium backports under the same Chrome version.
+export const clearStaleGpuCaches = Effect.fn("desktop.userData.clearStaleGpuCaches")(
+  function* (input: { readonly userDataPath: string; readonly electronVersion: string }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const markerPath = path.join(input.userDataPath, "gpu-cache-electron-version");
+    const cachedVersion = yield* fs.readFileString(markerPath).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.undefined,
+      ),
+    );
+    if (cachedVersion?.trim() === input.electronVersion) return;
+    for (const name of GPU_CACHE_DIRECTORIES) {
+      yield* fs.remove(path.join(input.userDataPath, name), { recursive: true, force: true });
+    }
+    yield* fs.makeDirectory(input.userDataPath, { recursive: true });
+    yield* fs.writeFileString(markerPath, input.electronVersion);
+  },
+  (effect, input) =>
+    effect.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("could not clear stale GPU caches", {
+          userDataPath: input.userDataPath,
+          electronVersion: input.electronVersion,
+          error: error.message,
+        }),
+      ),
+    ),
+);

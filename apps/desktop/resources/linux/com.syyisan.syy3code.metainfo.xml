@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.syyisan.syy3code</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>syy3code</name>
+  <summary>Desktop GUI for coding agents</summary>
+  <developer id="com.syyisan">
+    <name>syyisan</name>
+  </developer>
+  <description>
+    <p>
+      syy3code is an open-source desktop app for coding agents. It is an unofficial fork of
+      T3 Code and M3 Code and is not affiliated with their authors. Work with your existing
+      agent subscriptions, review code changes, and run commands in your projects.
+    </p>
+  </description>
+  <launchable type="desktop-id">syy3code.desktop</launchable>
+  <icon type="stock">syy3code</icon>
+  <provides>
+    <binary>syy3code</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <url type="homepage">https://github.com/syyisan/syy3-code</url>
+  <url type="bugtracker">https://github.com/syyisan/syy3-code/issues</url>
+  <url type="vcs-browser">https://github.com/syyisan/syy3-code</url>
+</component>

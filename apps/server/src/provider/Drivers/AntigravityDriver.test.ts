@@ -1,0 +1,1520 @@
+// @effect-diagnostics nodeBuiltinImport:off -- a junction fixture needs node:fs/promises symlink type.
+import * as NodeFSP from "node:fs/promises";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  ANTIGRAVITY_DEFAULT_MODEL,
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSessionId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+  type AntigravitySettings,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Scheduler from "effect/Scheduler";
+import * as Scope from "effect/Scope";
+import * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { HttpClient } from "effect/http";
+
+import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
+import * as ServerConfig from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as AntigravityInstallation from "../AntigravityInstallation.ts";
+import {
+  ANTIGRAVITY_AUTH_STDOUT_PREFIX,
+  resolveAntigravityInstanceDirectories,
+} from "../antigravityAuthSupport.ts";
+import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ModelManifest from "../ModelManifest.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
+import { resolveProviderCompatibility } from "../providerCompatibility.ts";
+import { writeProviderStatusCache } from "../providerStatusCache.ts";
+import { AntigravityDriver } from "./AntigravityDriver.ts";
+import * as ProviderHostLive from "../ProviderHostLive.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+
+const hostPlatform = HostProcess.Platform.defaultValue();
+const windowsHost = hostPlatform === "win32";
+const decodeRequest = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      method: Schema.optional(Schema.String),
+      params: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    }),
+  ),
+);
+const blockedCredentialKeys = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+]);
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'"'"'`)}'`;
+}
+
+const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
+  options: {
+    readonly config?: Partial<AntigravitySettings>;
+    readonly enabled?: boolean;
+    /** Extra instance variables, such as ones a parent T3 turn already exported. */
+    readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+    /** Provider status saved by an earlier server run. */
+    readonly statusCache?: (instanceId: ProviderInstanceId) => ServerProvider;
+    readonly pathRuntime?: boolean;
+  } = {},
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const config = yield* ServerConfig.ServerConfig;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const nodePath = yield* HostProcess.ExecutablePath;
+  const baseEnv = yield* HostProcess.Environment;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-driver-" });
+  const instanceId = ProviderInstanceId.make(path.basename(root));
+  const mockAgentPath = yield* path.fromFileUrl(
+    new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+  );
+  const requestLog = path.join(root, "requests.jsonl");
+  const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
+  const profileDirectory = directories.profile;
+  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}`;
+
+  const agentExecutables = new Set<string>();
+  const makeExecutable = Effect.fn("AntigravityDriverTest.makeExecutable")(function* (
+    name: string,
+    options: {
+      readonly loginRequired?: boolean;
+      /** `data` of the agent's "Internal error" response to `session/new`. */
+      readonly newSessionErrorData?: unknown;
+      readonly initialMode?: string;
+      readonly agentVersion?: string;
+    } = {},
+  ) {
+    const directory = path.join(root, name);
+    const executablePath = path.join(directory, "agy");
+    yield* fs.makeDirectory(directory, { recursive: true });
+    const authorizationUrl =
+      "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51234%2F&state=fixture-state";
+    yield* fs.writeFileString(
+      executablePath,
+      [
+        "#!/bin/sh",
+        ...(options.loginRequired
+          ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
+          : []),
+        ...(options.newSessionErrorData === undefined
+          ? []
+          : [
+              `export T3_ACP_NEW_SESSION_ERROR_DATA=${shellQuote(JSON.stringify(options.newSessionErrorData))}`,
+            ]),
+        ...(options.initialMode === undefined
+          ? []
+          : [`export T3_ACP_INITIAL_MODE=${shellQuote(options.initialMode)}`]),
+        `export T3_ACP_AGENT_VERSION=${shellQuote(options.agentVersion ?? "1.5.12")}`,
+        `exec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"`,
+        "",
+      ].join("\n"),
+    );
+    yield* fs.chmod(executablePath, 0o755);
+    agentExecutables.add(executablePath);
+    return {
+      executablePath,
+      source: "managed",
+      version: name,
+      managedVersionDirectory: directory,
+    } satisfies AntigravityInstallation.AntigravityExecutable;
+  });
+
+  const first = yield* makeExecutable("runtime 'one");
+  const second = yield* makeExecutable("runtime two");
+  const signedOut = yield* makeExecutable("runtime signed-out", { loginRequired: true });
+  const controls: {
+    selected: AntigravityInstallation.AntigravityExecutable;
+    failResolution: boolean;
+    beforeAcquire: Effect.Effect<void>;
+  } = {
+    selected: options.pathRuntime ? { ...first, source: "path", version: null } : first,
+    failResolution: false,
+    beforeAcquire: Effect.void,
+  };
+  const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
+  const releases: Array<string | null> = [];
+  const launches: Array<{
+    command: string;
+    args: ReadonlyArray<string>;
+    cwd: string | undefined;
+    extendEnv: boolean | undefined;
+    environment: Record<string, string | undefined>;
+    profileDirectory: string | undefined;
+    forceFileStorage: string | undefined;
+    credentialKeys: ReadonlyArray<string>;
+    geminiApiKey: string | undefined;
+    agent: boolean;
+    handle: ChildProcessSpawner.ChildProcessHandle;
+  }> = [];
+
+  const layerInstallation = Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+    managedDirectory: root,
+    compatibility: (version) =>
+      Effect.succeed(
+        resolveProviderCompatibility(
+          ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
+          ProviderDriverKind.make("antigravity"),
+          version,
+        ),
+      ),
+    resolve: () =>
+      Effect.gen(function* () {
+        if (controls.failResolution) {
+          return yield* new AntigravityInstallation.AntigravityInstallationError({
+            operation: "resolve",
+            detail: "Fixture resolution failed.",
+          });
+        }
+        return controls.selected;
+      }),
+    acquire: (binaryPath, environment) =>
+      Effect.gen(function* () {
+        acquisitions.push({ binaryPath, path: environment?.PATH });
+        yield* controls.beforeAcquire;
+        if (controls.failResolution) {
+          return yield* new AntigravityInstallation.AntigravityInstallationError({
+            operation: "resolve",
+            detail: "Fixture resolution failed.",
+          });
+        }
+        const selected = controls.selected;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            releases.push(selected.version);
+          }),
+        );
+        return selected;
+      }),
+  });
+  const observedSpawner = ChildProcessSpawner.make((command) =>
+    Effect.gen(function* () {
+      if (command._tag !== "StandardCommand")
+        return yield* Effect.die("Unexpected process pipeline.");
+      const handle = yield* spawner.spawn(command);
+      const environment = command.options.env ?? {};
+      const env = (name: string) => {
+        const value = environment[name];
+        return Redacted.isRedacted(value) ? Redacted.value(value) : value;
+      };
+      launches.push({
+        command: command.command,
+        args: command.args.map(String),
+        cwd: command.options.cwd,
+        extendEnv: command.options.extendEnv,
+        environment: Object.fromEntries(Object.keys(environment).map((name) => [name, env(name)])),
+        profileDirectory: env("GEMINI_HOME"),
+        forceFileStorage: env("AGY_ACP_FORCE_FILE_STORAGE"),
+        credentialKeys: Object.keys(environment).filter((key) =>
+          blockedCredentialKeys.has(key.toUpperCase()),
+        ),
+        geminiApiKey: env("GEMINI_API_KEY"),
+        agent: agentExecutables.has(command.command),
+        handle,
+      });
+      return handle;
+    }),
+  );
+  if (options.statusCache) {
+    yield* writeProviderStatusCache({
+      filePath: path.join(config.providerStatusCacheDir, `${instanceId}.json`),
+      provider: options.statusCache(instanceId),
+    });
+  }
+  const instance = yield* AntigravityDriver.create({
+    instanceId,
+    displayName: "Google test account",
+    enabled: options.enabled ?? true,
+    config: { ...AntigravityDriver.defaultConfig(), ...options.config },
+    environment: [
+      { name: "PATH", value: instancePath },
+      { name: "TEMP", value: path.join(root, "host-temp") },
+      { name: "TMP", value: path.join(root, "host-temp") },
+      { name: "T3_ACP_ANTIGRAVITY", value: "1" },
+      { name: "T3_ACP_REQUEST_LOG_PATH", value: requestLog },
+      { name: "GEMINI_API_KEY", value: "must-not-be-used" },
+      { name: "google_api_key", value: "must-not-be-used" },
+      { name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/must-not-be-used.json" },
+      { name: "GOOGLE_GENAI_USE_VERTEXAI", value: "true" },
+      { name: "GEMINI_HOME", value: "/must-not-be-used" },
+      { name: "BROWSER", value: "must-not-run" },
+      ...(options.environment ?? []),
+    ].map((variable) => ({ ...variable, sensitive: false })),
+  }).pipe(
+    Effect.provide(layerInstallation),
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
+  );
+  const refresh = instance.refreshModels;
+  if (!refresh) return yield* Effect.die("Antigravity does not expose model refresh.");
+  const readRequests = Effect.gen(function* () {
+    if (!(yield* fs.exists(requestLog))) return [];
+    const text = yield* fs.readFileString(requestLog);
+    return yield* Effect.forEach(text.split(/\r?\n/u).filter(Boolean), (line) =>
+      decodeRequest(line),
+    );
+  });
+  const assertClosed = Effect.gen(function* () {
+    for (const launch of launches) {
+      yield* launch.handle.exitCode.pipe(Effect.ignore);
+      expect(yield* launch.handle.isRunning).toBe(false);
+      if (launch.cwd) expect(yield* fs.exists(launch.cwd)).toBe(false);
+    }
+  });
+  return {
+    instance,
+    refresh,
+    makeExecutable,
+    fs,
+    path,
+    profileDirectory,
+    directories,
+    instancePath,
+    first,
+    second,
+    signedOut,
+    controls,
+    acquisitions,
+    releases,
+    launches,
+    readRequests,
+    assertClosed,
+  };
+});
+
+const layerDeps = ServerConfig.layerTest(process.cwd(), {
+  prefix: "t3-antigravity-driver-config-",
+}).pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("Unexpected quota request")),
+    ),
+  ),
+  Layer.provideMerge(ServerSettings.layerTest()),
+  Layer.provideMerge(
+    Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+      shouldRunScopeWork: () => Effect.succeed(false),
+    }),
+  ),
+  Layer.provideMerge(
+    Layer.succeed(
+      ProviderEventLoggers.ProviderEventLoggers,
+      ProviderEventLoggers.NoOpProviderEventLoggers,
+    ),
+  ),
+  Layer.provideMerge(ModelManifest.layerTest),
+  Layer.provideMerge(IdAllocator.layer),
+  Layer.provideMerge(McpProviderSessions.layer),
+);
+const layerTest = ProviderHostLive.layer.pipe(
+  Layer.provideMerge(ServerSecretStore.layer),
+  Layer.provideMerge(layerDeps),
+);
+
+it.layer(layerTest)("AntigravityDriver", (it) => {
+  it.effect("starts a PATH agy from the version and commands in the saved provider status", () =>
+    Effect.gen(function* () {
+      const saved = (instanceId: ProviderInstanceId, type = "oauth-personal") =>
+        ({
+          instanceId,
+          driver: ProviderDriverKind.make("antigravity"),
+          status: "ready",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated", type },
+          checkedAt: "2026-11-30T00:00:00.000Z",
+          version: "1.5.20",
+          models: [],
+          slashCommands: [{ name: "compact" }],
+          skills: [],
+        }) satisfies ServerProvider;
+
+      const h = yield* makeHarness({ statusCache: saved, pathRuntime: true });
+      expect(yield* h.instance.snapshot.refresh).toMatchObject({
+        installed: true,
+        version: "1.5.20",
+        slashCommands: [{ name: "compact" }],
+      });
+      expect(h.launches.filter((launch) => launch.agent)).toEqual([]);
+
+      const otherSignIn = yield* makeHarness({
+        statusCache: (instanceId) => saved(instanceId, "gemini-api-key"),
+        pathRuntime: true,
+      });
+      expect(yield* otherSignIn.instance.snapshot.refresh).toMatchObject({
+        version: null,
+        slashCommands: [],
+      });
+    }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "reports an incompatible managed runtime during a health check",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.refresh();
+        const installed = yield* h.makeExecutable("1.5.0", { agentVersion: "1.5.0" });
+        h.controls.selected = installed;
+        const rejected = yield* h.refresh().pipe(Effect.flip);
+        expect(rejected.detail).toContain("Update it in Antigravity setup");
+
+        expect(yield* h.instance.snapshot.refresh).toMatchObject({
+          status: "error",
+          version: "1.5.0",
+          message: rejected.detail,
+        });
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "refreshes the selected executable and limits form capabilities to chat",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.refresh();
+        const snapshot = yield* h.instance.snapshot.getSnapshot;
+        expect(snapshot.status).toBe("ready");
+        expect(snapshot.auth.status).toBe("authenticated");
+        expect(snapshot.models.map((model) => model.slug)).toEqual([
+          "gemini-test-low",
+          "gemini-test-high",
+        ]);
+        expect(snapshot.models[0]?.aliases).toContain(ANTIGRAVITY_DEFAULT_MODEL);
+        expect(snapshot.models.every((model) => model.isLegacy !== true)).toBe(true);
+        expect(snapshot.slashCommands.map((command) => command.name)).toEqual(["plan", "logout"]);
+        expect(snapshot.supportsTextGeneration).toBe(true);
+        h.controls.selected = h.second;
+        yield* h.refresh();
+
+        expect(h.acquisitions).toEqual([
+          { binaryPath: "", path: h.instancePath },
+          { binaryPath: "", path: h.instancePath },
+        ]);
+        const agentLaunches = h.launches.filter((launch) => launch.agent);
+        expect(agentLaunches.map((launch) => launch.command)).toEqual([
+          h.first.executablePath,
+          h.second.executablePath,
+        ]);
+        for (const launch of agentLaunches) {
+          expect(launch.args).toEqual([
+            "acp",
+            "--disable-telemetry",
+            "--gemini-dir",
+            h.profileDirectory,
+            "--app-data-dir",
+            "antigravity-acp",
+          ]);
+          expect(launch.profileDirectory).toBe(h.profileDirectory);
+          expect(launch.forceFileStorage).toBe("1");
+          expect(launch.extendEnv).toBe(false);
+        }
+        for (const launch of h.launches) expect(launch.credentialKeys).toEqual([]);
+        expect(h.releases).toEqual([h.first.version, h.second.version]);
+        const requests = yield* h.readRequests;
+        expect(requests.map((request) => request.method)).toEqual([
+          "initialize",
+          "auth/login",
+          "session/new",
+          "initialize",
+          "auth/login",
+          "session/new",
+        ]);
+        expect(
+          requests
+            .filter((request) => request.method === "auth/login")
+            .map((request) => request.params?.methodId),
+        ).toEqual(["oauth-personal", "oauth-personal"]);
+        expect(
+          requests
+            .filter((request) => request.method === "session/new")
+            .map((request) => request.params?.mcpServers),
+        ).toEqual([[], []]);
+        yield* h.assertClosed;
+        yield* h.instance.textGeneration
+          .generateThreadTitle({
+            cwd: h.profileDirectory,
+            message: "Name this thread",
+            modelSelection: { instanceId: h.instance.instanceId, model: "gemini-test-low" },
+          })
+          .pipe(Effect.ignore);
+        const workspace = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-chat-" });
+        const threadId = ThreadId.make("thread-antigravity-capabilities");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: workspace,
+        });
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        const session = yield* h.instance.orchestrationAdapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-capabilities"),
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+
+        const helper = {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+          session: { notices: {}, compaction: {} },
+        };
+        expect(
+          (yield* h.readRequests)
+            .filter((request) => request.method === "initialize")
+            .map((request) => request.params?.clientCapabilities),
+        ).toEqual([
+          // Two model refreshes, then thread title generation.
+          helper,
+          helper,
+          helper,
+          {
+            fs: { readTextFile: true, writeTextFile: false },
+            terminal: false,
+            session: { notices: {}, compaction: {} },
+            elicitation: { form: {} },
+          },
+        ]);
+
+        // The agy CLI rejects `yolo` and `auto_edit`; it stays in `default` and T3 answers its requests.
+        h.controls.selected = yield* h.makeExecutable("runtime cli", { initialMode: "auto_edit" });
+        for (const runtimeMode of ["full-access", "auto-accept-edits"] as const) {
+          const requestsBefore = (yield* h.readRequests).length;
+          const cliThreadId = ThreadId.make(`thread-antigravity-cli-${runtimeMode}`);
+          const cliPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode,
+            interactionMode: "default",
+            cwd: workspace,
+          });
+          const cliSession = yield* h.instance.orchestrationAdapter.openSession({
+            threadId: cliThreadId,
+            providerSessionId: ProviderSessionId.make(`provider-session-cli-${runtimeMode}`),
+            modelSelection,
+            runtimePolicy: cliPolicy,
+          });
+          yield* cliSession.ensureThread({
+            threadId: cliThreadId,
+            modelSelection,
+            runtimePolicy: cliPolicy,
+          });
+          expect(h.launches.at(-1)?.args).toEqual([
+            "acp",
+            "--disable-telemetry",
+            "--gemini-dir",
+            h.profileDirectory,
+            "--app-data-dir",
+            "antigravity-acp",
+          ]);
+          expect(
+            (yield* h.readRequests)
+              .slice(requestsBefore)
+              .filter(
+                (request) =>
+                  request.method === "session/set_config_option" &&
+                  request.params?.configId === "mode",
+              )
+              .map((request) => request.params?.value),
+          ).toEqual(["default"]);
+        }
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "gives a thread session its own T3 thread and MCP fallback environment",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          environment: [
+            { name: "T3CODE_THREAD_ID", value: "thread-antigravity-ambient" },
+            { name: "T3_ACP_MCP_ENDPOINT", value: "http://127.0.0.1:9/ambient" },
+            { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer ambient-token" },
+            { name: "T3_ACP_MCP_NODE", value: "/ambient/node" },
+            { name: "T3_ACP_MCP_ENTRYPOINT", value: "/ambient/entrypoint.mjs" },
+          ],
+        });
+        yield* h.refresh();
+        const endpoint = "http://127.0.0.1:43126/mcp";
+        const threadId = ThreadId.make("thread-antigravity-process-environment");
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-antigravity-process-environment"),
+          threadId,
+          providerSessionId: "mcp-session-antigravity-process-environment",
+          providerInstanceId: h.instance.instanceId,
+          endpoint,
+          authorizationHeader: "Bearer antigravity-thread-token",
+          browserToolsAvailable: false,
+        });
+        // Running from source, the fallback entrypoint is this process's script.
+        const entrypoint = h.path.resolve(process.argv[1]!);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const workspace = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-environment-" });
+            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: workspace,
+            });
+            const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+            const session = yield* h.instance.orchestrationAdapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make(
+                "provider-session-antigravity-process-environment",
+              ),
+              modelSelection,
+              runtimePolicy,
+            });
+            yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+          }),
+        );
+
+        // Gemini Enterprise can strip the native MCP servers, and the documented `acp-mcp-call`
+        // fallback reads these from the shell.
+        const agentLaunches = h.launches.filter(
+          (launch) => launch.command === h.first.executablePath,
+        );
+        expect(agentLaunches).toHaveLength(2);
+        expect(agentLaunches[1]?.environment).toMatchObject({
+          T3CODE_THREAD_ID: threadId,
+          T3_ACP_MCP_ENDPOINT: endpoint,
+          T3_ACP_MCP_AUTHORIZATION: "Bearer antigravity-thread-token",
+          T3_ACP_MCP_NODE: process.execPath,
+          T3_ACP_MCP_ENTRYPOINT: entrypoint,
+        });
+        // Model refresh and sign-in launches are not part of a thread.
+        expect(agentLaunches[0]?.environment).toMatchObject({
+          T3CODE_THREAD_ID: "thread-antigravity-ambient",
+          T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:9/ambient",
+          T3_ACP_MCP_AUTHORIZATION: "Bearer ambient-token",
+          T3_ACP_MCP_NODE: "/ambient/node",
+          T3_ACP_MCP_ENTRYPOINT: "/ambient/entrypoint.mjs",
+        });
+        yield* h.assertClosed;
+      }),
+  );
+
+  for (const [agentVersion, expected] of [
+    ["1.4.5", "does not work with this M3 Code release"],
+    // 1.5.0 offers Claude and GPT only to allowlisted editors such as Zed.
+    ["1.5.0", "only serves allowlisted editors, not T3 Code"],
+  ] as const) {
+    it.effect.skipIf(windowsHost)(
+      `refuses to open a session on a PATH executable at ${agentVersion}`,
+      () =>
+        Effect.gen(function* () {
+          const h = yield* makeHarness();
+          const old = yield* h.makeExecutable("runtime old", { agentVersion });
+          h.controls.selected = { ...old, source: "path", version: null };
+          const threadId = ThreadId.make("thread-antigravity-old-runtime");
+          const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+          const error = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const workspace = yield* h.fs.makeTempDirectoryScoped({
+                prefix: "t3-ag-old-runtime-",
+              });
+              const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+                cwd: workspace,
+              });
+              const session = yield* h.instance.orchestrationAdapter.openSession({
+                threadId,
+                providerSessionId: ProviderSessionId.make(
+                  "provider-session-antigravity-old-runtime",
+                ),
+                modelSelection,
+                runtimePolicy,
+              });
+              yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+            }),
+          ).pipe(Effect.flip);
+          const target = agentVersion === "1.4.5" ? ">=1.5.12 <2" : "1.5.1 or newer";
+          const message = `Antigravity ${agentVersion} ${expected}. Update the Antigravity executable at ${old.executablePath} to ${target}, then retry.`;
+          expect(knownProviderFailureMessage(error)).toBe(message);
+          expect((yield* h.refresh().pipe(Effect.flip)).detail).toBe(message);
+          const methods = (yield* h.readRequests).map((request) => request.method);
+          expect(methods).toContain("initialize");
+          expect(methods).not.toContain("session/new");
+          yield* h.assertClosed;
+        }),
+    );
+  }
+
+  it.effect.skipIf(windowsHost)(
+    "closes refresh processes and clears account metadata when Google sign-in is required",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.refresh();
+        h.controls.selected = h.signedOut;
+        const error = yield* h.refresh().pipe(Effect.flip);
+        expect(error.detail).toContain("Sign in to Antigravity");
+        const snapshot = yield* h.instance.snapshot.getSnapshot;
+        expect(snapshot.auth.status).toBe("unauthenticated");
+        expect(snapshot.models).toEqual([]);
+        expect(snapshot.slashCommands).toEqual([]);
+        expect(snapshot.supportsTextGeneration).toBe(false);
+        expect(h.acquisitions).toHaveLength(2);
+        expect(h.releases).toEqual([h.first.version, h.signedOut.version]);
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)("keeps the previous catalog when executable resolution fails", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      yield* h.refresh();
+      const before = yield* h.instance.snapshot.getSnapshot;
+      h.controls.failResolution = true;
+      const error = yield* h.refresh().pipe(Effect.flip);
+      expect(error.detail).toBe("Fixture resolution failed.");
+      const after = yield* h.instance.snapshot.getSnapshot;
+      expect(after.models).toEqual(before.models);
+      expect(after.auth).toEqual(before.auth);
+      expect(h.acquisitions).toHaveLength(2);
+      expect(h.releases).toEqual([h.first.version]);
+      yield* h.assertClosed;
+    }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "reports the missing SOCKS dependency when session creation fails and keeps the catalog",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.refresh();
+        const before = yield* h.instance.snapshot.getSnapshot;
+        h.controls.selected = yield* h.makeExecutable("runtime socks", {
+          newSessionErrorData: { details: "python-socks is required to use a SOCKS proxy" },
+        });
+        const error = yield* h.refresh().pipe(Effect.flip);
+        expect(error.detail).toBe(
+          "Could not refresh Antigravity models. The previous model list is unchanged. Antigravity reported: python-socks is required to use a SOCKS proxy",
+        );
+        const after = yield* h.instance.snapshot.getSnapshot;
+        expect(after.models).toEqual(before.models);
+        expect(after.auth).toEqual(before.auth);
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "never copies unrecognized agent error details into the refresh error",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.refresh();
+        const before = yield* h.instance.snapshot.getSnapshot;
+        const generic =
+          "Could not refresh Antigravity models. The previous model list is unchanged.";
+        const secret = "https://accounts.example.test/o/oauth2?code=sk-secret-123";
+        h.controls.selected = yield* h.makeExecutable("runtime socks with extra", {
+          newSessionErrorData: {
+            details: `Traceback (most recent call last):\n  proxy ${secret}\npython-socks is required to use a SOCKS proxy`,
+          },
+        });
+        const known = yield* h.refresh().pipe(Effect.flip);
+        expect(known.detail).toBe(
+          `${generic} Antigravity reported: python-socks is required to use a SOCKS proxy`,
+        );
+
+        for (const [name, data] of [
+          ["runtime unknown details", { details: `Token refresh failed for ${secret}` }],
+          ["runtime object details", { details: { stack: "secret frame", env: { HOME: "/" } } }],
+          ["runtime no details", ["python-socks is required to use a SOCKS proxy"]],
+        ] as const) {
+          h.controls.selected = yield* h.makeExecutable(name, { newSessionErrorData: data });
+          const error = yield* h.refresh().pipe(Effect.flip);
+          expect(error.detail).toBe(generic);
+        }
+        const after = yield* h.instance.snapshot.getSnapshot;
+        expect(after.models).toEqual(before.models);
+        expect(after.auth).toEqual(before.auth);
+        expect(JSON.stringify(after)).not.toContain("sk-secret-123");
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "removes runtime temp directories left by a previous server on create",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const instanceId = ProviderInstanceId.make("antigravity-orphan-sweep");
+        const directories = yield* resolveAntigravityInstanceDirectories(
+          config.stateDir,
+          instanceId,
+        );
+        const legacyRoot = path.join(directories.profile, "antigravity-acp", "tmp");
+        for (const root of [directories.runtimeTemp, legacyRoot]) {
+          const orphan = path.join(root, "run-orphan", "_MEI123", "google3");
+          yield* fs.makeDirectory(orphan, { recursive: true });
+          yield* fs.writeFileString(path.join(orphan, "payload.bin"), "stale");
+        }
+        yield* AntigravityDriver.create({
+          instanceId,
+          displayName: "Sweep",
+          enabled: false,
+          config: AntigravityDriver.defaultConfig(),
+          environment: [],
+        }).pipe(
+          Effect.provide(
+            Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+              managedDirectory: config.stateDir,
+              resolve: () => Effect.die("unused"),
+              acquire: () => Effect.die("unused"),
+            }),
+          ),
+        );
+        expect(yield* fs.exists(directories.runtimeTemp)).toBe(false);
+        expect(yield* fs.exists(legacyRoot)).toBe(false);
+      }),
+  );
+
+  it.effect("sweeps only stale Antigravity _MEI directories from host temp on Windows create", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const now = DateTime.makeUnsafe("2026-12-02T12:00:00.000Z");
+      yield* TestClock.setTime(DateTime.toEpochMillis(now));
+      const oldAt = DateTime.toDate(DateTime.subtract(now, { hours: 2 }));
+      const recentAt = DateTime.toDate(DateTime.subtract(now, { minutes: 1 }));
+      const hostTemp = yield* fs.makeTempDirectoryScoped({
+        prefix: "t3-antigravity-host-temp-",
+      });
+      const markerSegments = [
+        "google3",
+        "cloud",
+        "developer_experience",
+        "antigravity_extensions",
+        "acp_server",
+      ] as const;
+
+      const seedDir = (name: string, segments: ReadonlyArray<string>, mtime: Date) =>
+        Effect.gen(function* () {
+          const directory = path.join(hostTemp, name);
+          const nested = path.join(directory, ...segments);
+          yield* fs.makeDirectory(nested, { recursive: true });
+          yield* fs.writeFileString(path.join(nested, "payload.bin"), "payload");
+          yield* fs.utimes(directory, mtime, mtime);
+          return directory;
+        });
+
+      const staleAntigravity = yield* seedDir("_MEI1001", markerSegments, oldAt);
+      const recentAntigravity = yield* seedDir("_MEI1002", markerSegments, recentAt);
+      const otherPyInstaller = yield* seedDir("_MEI1003", ["other_app"], oldAt);
+      const unrelatedDir = yield* seedDir("not-mei", markerSegments, oldAt);
+      const inUseAntigravity = yield* seedDir("_MEI1004", markerSegments, oldAt);
+
+      const installationLayer = Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+        managedDirectory: config.stateDir,
+        resolve: () => Effect.die("unused"),
+        acquire: () => Effect.die("unused"),
+      });
+
+      // Non-Windows platforms must not touch host temp folders.
+      for (const platform of ["linux", "darwin"] as const) {
+        yield* AntigravityDriver.create({
+          instanceId: ProviderInstanceId.make(`antigravity-host-sweep-${platform}`),
+          displayName: "Sweep",
+          enabled: false,
+          config: AntigravityDriver.defaultConfig(),
+          environment: [
+            { name: "TEMP", value: hostTemp, sensitive: false },
+            { name: "TMP", value: hostTemp, sensitive: false },
+            { name: "TMPDIR", value: hostTemp, sensitive: false },
+          ],
+        }).pipe(
+          Effect.provide(installationLayer),
+          Effect.provideService(HostProcess.Platform, platform),
+        );
+        expect(yield* fs.exists(staleAntigravity)).toBe(true);
+      }
+
+      // The sweep deletes in a forked fiber; wait for it so scope cleanup does not race the removal.
+      // It works under the resolved root, which differs from the TEMP string when that is an 8.3 name.
+      const hostTempReal = yield* fs.realPath(hostTemp);
+      const inUseReal = path.join(hostTempReal, path.basename(inUseAntigravity));
+      const retiredRemoved = yield* Deferred.make<void>();
+      const guardedFs: FileSystem.FileSystem = {
+        ...fs,
+        remove: (target, options) =>
+          fs
+            .remove(target, options)
+            .pipe(
+              Effect.ensuring(
+                path.dirname(target) === hostTempReal
+                  ? Deferred.succeed(retiredRemoved, undefined)
+                  : Effect.void,
+              ),
+            ),
+        rename: (oldPath, newPath) =>
+          oldPath === inUseReal
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Busy",
+                  module: "FileSystem",
+                  method: "rename",
+                  pathOrDescriptor: oldPath,
+                  description: "EBUSY",
+                }),
+              )
+            : fs.rename(oldPath, newPath),
+      };
+
+      yield* AntigravityDriver.create({
+        instanceId: ProviderInstanceId.make("antigravity-host-sweep-win32"),
+        displayName: "Sweep",
+        enabled: false,
+        config: AntigravityDriver.defaultConfig(),
+        environment: [
+          { name: "TEMP", value: hostTemp, sensitive: false },
+          { name: "TMP", value: hostTemp, sensitive: false },
+        ],
+      }).pipe(
+        Effect.provide(installationLayer),
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(FileSystem.FileSystem, guardedFs),
+      );
+      yield* Deferred.await(retiredRemoved);
+
+      expect(yield* fs.exists(staleAntigravity)).toBe(false);
+      expect(
+        (yield* fs.readDirectory(hostTemp)).filter((entry) =>
+          entry.startsWith("t3-antigravity-mei-retired-"),
+        ),
+      ).toEqual([]);
+      expect(yield* fs.exists(recentAntigravity)).toBe(true);
+      expect(yield* fs.exists(otherPyInstaller)).toBe(true);
+      expect(yield* fs.exists(unrelatedDir)).toBe(true);
+      expect(yield* fs.exists(path.join(inUseAntigravity, ...markerSegments, "payload.bin"))).toBe(
+        true,
+      );
+    }),
+  );
+
+  it.effect(
+    "sweeps a host temp directory once per process across instances and TEMP/TMP aliases",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const now = DateTime.makeUnsafe("2026-12-02T12:00:00.000Z");
+        yield* TestClock.setTime(DateTime.toEpochMillis(now));
+        const oldAt = DateTime.toDate(DateTime.subtract(now, { hours: 2 }));
+        const outer = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-host-once-" });
+        const hostTemp = path.join(outer, "temp");
+        yield* fs.makeDirectory(hostTemp, { recursive: true });
+        // A junction stands in for the 8.3 short form of the same folder (needs no privilege).
+        const hostTempAlias = path.join(outer, "temp-alias");
+        yield* Effect.promise(() => NodeFSP.symlink(hostTemp, hostTempAlias, "junction"));
+
+        const seedStale = (name: string) =>
+          Effect.gen(function* () {
+            const directory = path.join(hostTemp, name);
+            const nested = path.join(
+              directory,
+              "google3",
+              "cloud",
+              "developer_experience",
+              "antigravity_extensions",
+            );
+            yield* fs.makeDirectory(nested, { recursive: true });
+            yield* fs.utimes(directory, oldAt, oldAt);
+            return directory;
+          });
+        const first = yield* seedStale("_MEI7001");
+        const hostTempReal = yield* fs.realPath(hostTemp);
+
+        const hostTempReads: Array<string> = [];
+        const retiredRemoved = yield* Deferred.make<void>();
+        const countingFs: FileSystem.FileSystem = {
+          ...fs,
+          remove: (target, options) =>
+            fs
+              .remove(target, options)
+              .pipe(
+                Effect.ensuring(
+                  path.dirname(target) === hostTempReal
+                    ? Deferred.succeed(retiredRemoved, undefined)
+                    : Effect.void,
+                ),
+              ),
+          readDirectory: (target, options) => {
+            if (target === hostTempReal) hostTempReads.push(target);
+            return fs.readDirectory(target, options);
+          },
+        };
+        const installationLayer = Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+          managedDirectory: config.stateDir,
+          resolve: () => Effect.die("unused"),
+          acquire: () => Effect.die("unused"),
+        });
+        const createInstance = (
+          name: string,
+          environment: ReadonlyArray<{ name: string; value: string; sensitive: boolean }>,
+        ) =>
+          AntigravityDriver.create({
+            instanceId: ProviderInstanceId.make(name),
+            displayName: "Sweep",
+            enabled: false,
+            config: AntigravityDriver.defaultConfig(),
+            environment,
+          }).pipe(
+            Effect.provide(installationLayer),
+            Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(FileSystem.FileSystem, countingFs),
+          );
+
+        yield* createInstance("antigravity-host-once-a", [
+          { name: "TEMP", value: hostTemp, sensitive: false },
+          { name: "TMP", value: hostTempAlias, sensitive: false },
+        ]);
+        yield* Deferred.await(retiredRemoved);
+        expect(yield* fs.exists(first)).toBe(false);
+        expect(hostTempReads).toHaveLength(1);
+
+        const second = yield* seedStale("_MEI7002");
+        yield* createInstance("antigravity-host-once-b", [
+          { name: "TEMP", value: hostTemp, sensitive: false },
+          { name: "TMP", value: hostTemp, sensitive: false },
+        ]);
+        expect(yield* fs.exists(second)).toBe(true);
+        expect(hostTempReads).toHaveLength(1);
+      }),
+  );
+
+  it.effect(
+    "lets the next instance reclaim a retired folder when the first closed mid-delete",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const now = DateTime.makeUnsafe("2026-12-02T12:00:00.000Z");
+        yield* TestClock.setTime(DateTime.toEpochMillis(now));
+        const oldAt = DateTime.toDate(DateTime.subtract(now, { hours: 2 }));
+        const hostTemp = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-antigravity-host-retry-",
+        });
+        const hostTempReal = yield* fs.realPath(hostTemp);
+        const stale = path.join(hostTemp, "_MEI8001");
+        yield* fs.makeDirectory(
+          path.join(stale, "google3", "cloud", "developer_experience", "antigravity_extensions"),
+          { recursive: true },
+        );
+        yield* fs.utimes(stale, oldAt, oldAt);
+        const retiredEntries = fs
+          .readDirectory(hostTemp)
+          .pipe(
+            Effect.map((entries) =>
+              entries.filter((entry) => entry.startsWith("t3-antigravity-mei-retired-")),
+            ),
+          );
+        const installationLayer = Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+          managedDirectory: config.stateDir,
+          resolve: () => Effect.die("unused"),
+          acquire: () => Effect.die("unused"),
+        });
+        const createInstance = (name: string, instanceFs: FileSystem.FileSystem) =>
+          AntigravityDriver.create({
+            instanceId: ProviderInstanceId.make(name),
+            displayName: "Sweep",
+            enabled: false,
+            config: AntigravityDriver.defaultConfig(),
+            environment: [
+              { name: "TEMP", value: hostTemp, sensitive: false },
+              { name: "TMP", value: hostTemp, sensitive: false },
+            ],
+          }).pipe(
+            Effect.provide(installationLayer),
+            Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(FileSystem.FileSystem, instanceFs),
+          );
+
+        // The first instance's delete never finishes, as if the instance closed while it ran.
+        const deleteStarted = yield* Deferred.make<void>();
+        const stuckFs: FileSystem.FileSystem = {
+          ...fs,
+          remove: (target, options) =>
+            path.dirname(target) === hostTempReal
+              ? Deferred.succeed(deleteStarted, undefined).pipe(Effect.andThen(Effect.never))
+              : fs.remove(target, options),
+        };
+        const firstScope = yield* Scope.make();
+        yield* createInstance("antigravity-host-retry-a", stuckFs).pipe(Scope.provide(firstScope));
+        yield* Deferred.await(deleteStarted);
+        yield* Scope.close(firstScope, Exit.void);
+        expect(yield* fs.exists(stale)).toBe(false);
+        expect(yield* retiredEntries).toHaveLength(1);
+
+        const secondScans: Array<string> = [];
+        const secondRemoved = yield* Deferred.make<void>();
+        const secondFs: FileSystem.FileSystem = {
+          ...fs,
+          readDirectory: (target, options) => {
+            if (target === hostTempReal) secondScans.push(target);
+            return fs.readDirectory(target, options);
+          },
+          remove: (target, options) =>
+            fs
+              .remove(target, options)
+              .pipe(
+                Effect.ensuring(
+                  path.dirname(target) === hostTempReal
+                    ? Deferred.succeed(secondRemoved, undefined)
+                    : Effect.void,
+                ),
+              ),
+        };
+        yield* createInstance("antigravity-host-retry-b", secondFs);
+        // The scan happens during create, so a skipped sweep fails here instead of hanging below.
+        expect(secondScans).toHaveLength(1);
+        yield* Deferred.await(secondRemoved);
+        expect(yield* retiredEntries).toEqual([]);
+        expect(yield* fs.readDirectory(hostTemp)).toEqual([]);
+      }),
+  );
+
+  const makeHostTempSweepHarness = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    const now = DateTime.makeUnsafe("2026-12-02T12:00:00.000Z");
+    yield* TestClock.setTime(DateTime.toEpochMillis(now));
+    const oldAt = DateTime.toDate(DateTime.subtract(now, { hours: 2 }));
+    const outer = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-host-guard-" });
+    const hostTemp = path.join(outer, "temp");
+    yield* fs.makeDirectory(hostTemp, { recursive: true });
+    const hostTempReal = yield* fs.realPath(hostTemp);
+    const installationLayer = Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+      managedDirectory: config.stateDir,
+      resolve: () => Effect.die("unused"),
+      acquire: () => Effect.die("unused"),
+    });
+    const seedStale = (name: string) =>
+      Effect.gen(function* () {
+        const directory = path.join(hostTemp, name);
+        yield* fs.makeDirectory(
+          path.join(
+            directory,
+            "google3",
+            "cloud",
+            "developer_experience",
+            "antigravity_extensions",
+          ),
+          { recursive: true },
+        );
+        yield* fs.utimes(directory, oldAt, oldAt);
+        return directory;
+      });
+    const createInstance = (
+      name: string,
+      instanceFs: FileSystem.FileSystem,
+      tempValue: string = hostTemp,
+    ) =>
+      AntigravityDriver.create({
+        instanceId: ProviderInstanceId.make(name),
+        displayName: "Sweep",
+        enabled: false,
+        config: AntigravityDriver.defaultConfig(),
+        environment: [
+          { name: "TEMP", value: tempValue, sensitive: false },
+          { name: "TMP", value: tempValue, sensitive: false },
+        ],
+      }).pipe(
+        Effect.provide(installationLayer),
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(FileSystem.FileSystem, instanceFs),
+      );
+    return { fs, path, outer, hostTemp, hostTempReal, seedStale, createInstance };
+  });
+
+  it.effect("releases the once-per-process key when interrupted before the scan", () =>
+    Effect.gen(function* () {
+      // Interrupts the create fiber after its Nth operation past the driver's own realPath call,
+      // so every point between taking the key and starting the scan gets exercised.
+      class InterruptingScheduler extends Scheduler.MixedScheduler {
+        armed = false;
+        scanStarted = false;
+        fired = false;
+        operations = 0;
+        target: Fiber.Fiber<unknown, unknown> | undefined = undefined;
+        interruptAt = 0;
+        override shouldYield(fiber: Fiber.Fiber<unknown, unknown>) {
+          if (this.armed && !this.scanStarted && !this.fired && fiber === this.target) {
+            this.operations += 1;
+            if (this.operations === this.interruptAt) {
+              this.fired = true;
+              fiber.interruptUnsafe();
+            }
+          }
+          return super.shouldYield(fiber);
+        }
+      }
+
+      let interruptedIterations = 0;
+      for (let interruptAt = 1; interruptAt < 2_000; interruptAt++) {
+        const h = yield* makeHostTempSweepHarness;
+        const scheduler = new InterruptingScheduler();
+        scheduler.interruptAt = interruptAt;
+        const scanStarted = yield* Deferred.make<void>();
+        let resolvedOnce = false;
+        // The first scan never finishes, so the key can only be free again if it was released.
+        const firstFs: FileSystem.FileSystem = {
+          ...h.fs,
+          realPath: (target) => {
+            if (!resolvedOnce && target === h.hostTemp) {
+              resolvedOnce = true;
+              scheduler.armed = true;
+            }
+            return h.fs.realPath(target);
+          },
+          readDirectory: (target, options) => {
+            if (target !== h.hostTempReal) return h.fs.readDirectory(target, options);
+            scheduler.scanStarted = true;
+            return Deferred.succeed(scanStarted, undefined).pipe(Effect.andThen(Effect.never));
+          },
+        };
+
+        const firstScope = yield* Scope.make();
+        const first = yield* h
+          .createInstance("antigravity-host-gap-a", firstFs)
+          .pipe(
+            Effect.provideService(Scheduler.Scheduler, scheduler),
+            Scope.provide(firstScope),
+            Effect.forkChild,
+          );
+        scheduler.target = first;
+        yield* Effect.raceFirst(Fiber.await(first), Deferred.await(scanStarted));
+        yield* Fiber.interrupt(first);
+        yield* Scope.close(firstScope, Exit.void);
+        if (scheduler.fired) interruptedIterations += 1;
+
+        const secondScans: Array<string> = [];
+        const secondFs: FileSystem.FileSystem = {
+          ...h.fs,
+          readDirectory: (target, options) => {
+            if (target === h.hostTempReal) secondScans.push(target);
+            return h.fs.readDirectory(target, options);
+          },
+        };
+        yield* h.createInstance("antigravity-host-gap-b", secondFs);
+        expect(secondScans, `interrupted after operation ${interruptAt}`).toHaveLength(1);
+        if (!scheduler.fired) break;
+      }
+      expect(interruptedIterations).toBeGreaterThan(0);
+    }),
+  );
+
+  const renameFailureScenario = (tag: "PermissionDenied" | "NotFound" | "Busy") =>
+    Effect.gen(function* () {
+      const h = yield* makeHostTempSweepHarness;
+      const failing = yield* h.seedStale("_MEI9101");
+      const deletable = yield* h.seedStale("_MEI9102");
+      const failingReal = h.path.join(h.hostTempReal, h.path.basename(failing));
+      const deletableRetiredRemoved = yield* Deferred.make<void>();
+      const firstFs: FileSystem.FileSystem = {
+        ...h.fs,
+        rename: (oldPath, newPath) =>
+          oldPath === failingReal
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: tag,
+                  module: "FileSystem",
+                  method: "rename",
+                  pathOrDescriptor: oldPath,
+                  description: tag,
+                }),
+              )
+            : h.fs.rename(oldPath, newPath),
+        remove: (target, options) =>
+          h.fs
+            .remove(target, options)
+            .pipe(
+              Effect.ensuring(
+                h.path.dirname(target) === h.hostTempReal
+                  ? Deferred.succeed(deletableRetiredRemoved, undefined)
+                  : Effect.void,
+              ),
+            ),
+      };
+      yield* h.createInstance("antigravity-host-rename-a", firstFs);
+      yield* Deferred.await(deletableRetiredRemoved);
+      expect(yield* h.fs.exists(deletable)).toBe(false);
+
+      const secondScans: Array<string> = [];
+      const secondRemoved = yield* Deferred.make<void>();
+      const secondFs: FileSystem.FileSystem = {
+        ...h.fs,
+        readDirectory: (target, options) => {
+          if (target === h.hostTempReal) secondScans.push(target);
+          return h.fs.readDirectory(target, options);
+        },
+        remove: (target, options) =>
+          h.fs
+            .remove(target, options)
+            .pipe(
+              Effect.ensuring(
+                h.path.dirname(target) === h.hostTempReal
+                  ? Deferred.succeed(secondRemoved, undefined)
+                  : Effect.void,
+              ),
+            ),
+      };
+      yield* h.createInstance("antigravity-host-rename-b", secondFs);
+      // A retried sweep deletes in a forked fiber; let it finish before the temp scope is cleaned.
+      if (secondScans.length > 0) yield* Deferred.await(secondRemoved);
+      return secondScans.length;
+    });
+
+  it.effect("lets the next instance retry when retiring a folder failed unexpectedly", () =>
+    Effect.gen(function* () {
+      expect(yield* renameFailureScenario("PermissionDenied")).toBe(1);
+    }),
+  );
+
+  it.effect("does not retry a sweep that only skipped an in-use folder", () =>
+    Effect.gen(function* () {
+      expect(yield* renameFailureScenario("Busy")).toBe(0);
+    }),
+  );
+
+  it.effect("does not retry a sweep that only skipped a folder that was already gone", () =>
+    Effect.gen(function* () {
+      expect(yield* renameFailureScenario("NotFound")).toBe(0);
+    }),
+  );
+
+  it.effect("resolves the host temp directory once and sweeps that resolved root", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHostTempSweepHarness;
+      const alias = h.path.join(h.outer, "temp-alias");
+      yield* Effect.promise(() => NodeFSP.symlink(h.hostTemp, alias, "junction"));
+      const stale = yield* h.seedStale("_MEI9201");
+      const calls: Array<string> = [];
+      const removed = yield* Deferred.make<void>();
+      const watchingFs: FileSystem.FileSystem = {
+        ...h.fs,
+        realPath: (target) => {
+          if (target.startsWith(h.outer)) calls.push(`realPath:${target}`);
+          return h.fs.realPath(target);
+        },
+        readDirectory: (target, options) => {
+          if (target.startsWith(h.outer)) calls.push(`readDirectory:${target}`);
+          return h.fs.readDirectory(target, options);
+        },
+        remove: (target, options) =>
+          h.fs
+            .remove(target, options)
+            .pipe(
+              Effect.ensuring(
+                h.path.dirname(target) === h.hostTempReal
+                  ? Deferred.succeed(removed, undefined)
+                  : Effect.void,
+              ),
+            ),
+      };
+
+      yield* h.createInstance("antigravity-host-resolve-once", watchingFs, alias);
+      yield* Deferred.await(removed);
+
+      expect(yield* h.fs.exists(stale)).toBe(false);
+      // The driver resolves the alias, then the helper scans that result without resolving again.
+      expect(calls.slice(0, 2)).toEqual([`realPath:${alias}`, `readDirectory:${h.hostTempReal}`]);
+    }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "keeps catalog default thinking levels when a chat session selects another level",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          environment: [
+            { name: "T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL", value: "1" },
+            { name: "T3_ACP_RESUME_THOUGHT_LEVEL", value: "xhigh" },
+          ],
+        });
+        yield* h.refresh();
+        const levelOf = (snapshot: ServerProvider, slug: string) => {
+          const option = snapshot.models
+            .find((model) => model.slug === slug)
+            ?.capabilities?.optionDescriptors?.find(
+              (descriptor) => descriptor.id === "thought_level",
+            );
+          return option?.type === "select" ? option.currentValue : undefined;
+        };
+
+        const refreshed = yield* h.instance.snapshot.getSnapshot;
+        expect(levelOf(refreshed, "gemini-test-low")).toBe("high");
+        expect(levelOf(refreshed, "gemini-test-high")).toBe("medium");
+
+        const threadId = ThreadId.make("thread-antigravity-thought-level");
+        const xhighSelection = {
+          instanceId: h.instance.instanceId,
+          model: "gemini-test-low",
+          options: [{ id: "thought_level", value: "xhigh" }],
+        };
+        const nativeSessionId = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const workspace = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-thought-" });
+            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: workspace,
+            });
+            const session = yield* h.instance.orchestrationAdapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make(
+                "provider-session-antigravity-thought-level",
+              ),
+              modelSelection: xhighSelection,
+              runtimePolicy,
+            });
+            const providerThread = yield* session.ensureThread({
+              threadId,
+              modelSelection: xhighSelection,
+              runtimePolicy,
+            });
+            const now = yield* DateTime.now;
+            yield* session.startTurn({
+              appThread: {
+                createdBy: "user",
+                creationSource: "web",
+                id: threadId,
+                projectId: ProjectId.make("project-antigravity-thought-level"),
+                title: "Antigravity thought level",
+                providerInstanceId: h.instance.instanceId,
+                modelSelection: xhighSelection,
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+                activeProviderThreadId: providerThread.id,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: threadId,
+                },
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: null,
+                deletedAt: null,
+              },
+              threadId,
+              runId: RunId.make("run-antigravity-thought-level"),
+              runOrdinal: 1,
+              providerTurnOrdinal: 1,
+              attemptId: RunAttemptId.make("attempt-antigravity-thought-level"),
+              rootNodeId: NodeId.make("node-antigravity-thought-level"),
+              providerThread,
+              message: {
+                createdBy: "user",
+                creationSource: "web",
+                messageId: MessageId.make("message-antigravity-thought-level"),
+                text: "Say ok.",
+                attachments: [],
+              },
+              modelSelection: xhighSelection,
+              runtimePolicy,
+            });
+            yield* session.events.pipe(
+              Stream.takeUntil((event) => event.type === "turn.terminal"),
+              Stream.runDrain,
+            );
+            const nativeId = providerThread.nativeThreadRef?.nativeId;
+            if (!nativeId) {
+              return yield* Effect.die("Expected Antigravity session to have a native thread id");
+            }
+            return nativeId;
+          }),
+        );
+
+        const afterLiveSession = yield* h.instance.snapshot.getSnapshot;
+        expect(levelOf(afterLiveSession, "gemini-test-low")).toBe("high");
+        expect(levelOf(afterLiveSession, "gemini-test-high")).toBe("medium");
+        expect(
+          afterLiveSession.models.find((model) => model.slug === "gemini-test-low")?.isDefault,
+        ).toBe(true);
+        expect(
+          (yield* h.readRequests)
+            .filter(
+              (request) =>
+                request.method === "session/set_config_option" &&
+                request.params?.configId === "thought_level",
+            )
+            .map((request) => request.params?.value),
+        ).toEqual(["xhigh"]);
+
+        // Resuming a session whose saved level is xhigh must also keep the catalog default.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const workspace = yield* h.fs.makeTempDirectoryScoped({
+              prefix: "t3-ag-thought-resume-",
+            });
+            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: workspace,
+            });
+            const resumed = yield* h.instance.orchestrationAdapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make(
+                "provider-session-antigravity-thought-level-resumed",
+              ),
+              modelSelection: xhighSelection,
+              runtimePolicy,
+              initialNativeThreadId: nativeSessionId,
+            });
+            yield* resumed.ensureThread({
+              threadId,
+              modelSelection: xhighSelection,
+              runtimePolicy,
+            });
+          }),
+        );
+        expect(levelOf(yield* h.instance.snapshot.getSnapshot, "gemini-test-low")).toBe("high");
+        yield* h.assertClosed;
+      }),
+  );
+});

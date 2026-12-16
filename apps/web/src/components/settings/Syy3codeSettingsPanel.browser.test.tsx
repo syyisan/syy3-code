@@ -1,0 +1,296 @@
+import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import { EnvironmentId, ProjectId, ServerConfig } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { AsyncResult } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import { render } from "../../../test/render";
+import "../../index.css";
+import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
+import type { EnvironmentPresentation } from "../../state/environments";
+import type { Project } from "../../types";
+
+const decodeServerConfig = Schema.decodeSync(ServerConfig);
+const makeConfig = (environmentId: EnvironmentId, label: string, settings: object = {}) =>
+  decodeServerConfig({
+    environment: {
+      environmentId,
+      label,
+      platform: { os: "linux", arch: "x64" },
+      serverVersion: "1.0.0",
+      orchestrationProtocolVersion: 2,
+      capabilities: {},
+    },
+    auth: {
+      policy: "loopback-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie"],
+      sessionCookieName: "t3_session",
+    },
+    cwd: `/workspace/${label}`,
+    keybindingsConfigPath: "/workspace/keybindings.json",
+    keybindings: [],
+    issues: [],
+    providers: [],
+    availableEditors: [],
+    settings,
+    // Inert compatibility key upstream clients require; this fork exports nothing.
+    observability: {
+      logsDirectoryPath: "/workspace/logs",
+      localTracingEnabled: false,
+      otlpTracesEnabled: false,
+      otlpMetricsEnabled: false,
+      otlpLogsEnabled: false,
+    },
+  });
+
+const deskId = EnvironmentId.make("desk");
+const labId = EnvironmentId.make("lab");
+const quietId = EnvironmentId.make("quiet");
+const awayId = EnvironmentId.make("away");
+const makeEnvironment = (
+  environmentId: EnvironmentId,
+  label: string,
+  options: { settings?: object; connected?: boolean } = {},
+): EnvironmentPresentation => ({
+  environmentId,
+  label,
+  displayUrl: `http://${label}:12345`,
+  relayManaged: false,
+  entry: {
+    target: new PrimaryConnectionTarget({
+      environmentId,
+      label,
+      httpBaseUrl: `http://${label}:12345`,
+      wsBaseUrl: `ws://${label}:12345/ws`,
+    }),
+    profile: Option.none(),
+    enabled: true,
+  },
+  connection: {
+    phase: options.connected === false ? "reconnecting" : "connected",
+    error: null,
+    traceId: null,
+  },
+  refusedRouteIds: [],
+  serverConfig:
+    options.connected === false ? null : makeConfig(environmentId, label, options.settings),
+});
+const environments = [
+  makeEnvironment(deskId, "Desk"),
+  makeEnvironment(labId, "Lab"),
+  makeEnvironment(quietId, "Quiet", { settings: { deleteOneTimeTasksAfterSuccess: false } }),
+  makeEnvironment(awayId, "Away", { connected: false }),
+];
+const projects: Project[] = [
+  {
+    id: ProjectId.make("shared-project"),
+    environmentId: deskId,
+    title: "Shared project",
+    workspaceRoot: "/workspace/shared",
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-11-14T00:00:00.000Z",
+    updatedAt: "2026-11-14T00:00:00.000Z",
+  },
+  {
+    id: ProjectId.make("quiet-project"),
+    environmentId: quietId,
+    title: "Quiet project",
+    workspaceRoot: "/workspace/quiet",
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-11-14T00:00:00.000Z",
+    updatedAt: "2026-11-14T00:00:00.000Z",
+  },
+];
+
+const saved = vi.hoisted(() => ({
+  requests: [] as Array<{ environmentId: string; patch: object }>,
+}));
+
+// Only the RPC edge is replaced, so the scope picker, rows and write planning are real.
+vi.mock(import("../../env"), async (original) => ({ ...(await original()), isElectron: true }));
+vi.mock(import("../../state/use-atom-command"), () => ({
+  useAtomCommand: (() => (request: { environmentId: string; input: { patch: object } }) => {
+    saved.requests.push({ environmentId: request.environmentId, patch: request.input.patch });
+    return Promise.resolve(
+      AsyncResult.success(
+        environments.find((candidate) => candidate.environmentId === request.environmentId)!
+          .serverConfig!.settings,
+      ),
+    );
+  }) as never,
+}));
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironments: () => ({
+    isReady: true,
+    networkStatus: "online" as const,
+    environments,
+    presentationById: new Map(),
+  }),
+  usePrimaryEnvironmentId: () => deskId,
+  usePrimaryEnvironment: () => environments[0]!,
+  readEnvironment: (environmentId: EnvironmentId) =>
+    environments.find((candidate) => candidate.environmentId === environmentId) ?? null,
+}));
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: () => true,
+  useEnvironmentsWithScope: () => new Set([deskId, labId, quietId]),
+  readEnvironmentScope: () => true,
+}));
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  useProjects: () => projects,
+  useServerConfigs: () =>
+    new Map(
+      environments.map((environment) => [environment.environmentId, environment.serverConfig!]),
+    ),
+}));
+
+import { SettingsScopeBoundary } from "./SettingsScopeBoundary";
+import { SettingsScopeProvider } from "./SettingsScopeContext";
+import { SETTINGS_DEVICE_ONLY_PATHS, SettingsScopeSentence } from "./SettingsScopeSentence";
+import { Syy3codeSettingsPanel } from "./Syy3codeSettingsPanel";
+
+const groups = buildSidebarProjectSnapshots({
+  projects,
+  settings: DEFAULT_CLIENT_SETTINGS,
+  primaryEnvironmentId: deskId,
+  resolveEnvironmentLabel: () => "Desk",
+});
+const group = groups.find((candidate) => candidate.displayName === "Shared project");
+const quietGroup = groups.find((candidate) => candidate.displayName === "Quiet project");
+const isInert = (element: Element) => element.closest("[inert]") !== null;
+
+const renderPanel = (search: { project?: string; machine?: string; checkout?: string }) => {
+  saved.requests.length = 0;
+  return render(
+    <SettingsScopeProvider search={search} onChange={() => {}}>
+      <SettingsScopeSentence />
+      <SettingsScopeBoundary pathname="/settings/syy3code">
+        <Syy3codeSettingsPanel />
+      </SettingsScopeBoundary>
+    </SettingsScopeProvider>,
+    { router: "/settings/syy3code" },
+  );
+};
+
+it("offers the scope picker on the syy3code tab", async () => {
+  // The harness does not carry the route, so the page registration is checked directly.
+  expect(SETTINGS_DEVICE_ONLY_PATHS.has("/settings/syy3code")).toBe(false);
+  await using screen = await renderPanel({});
+
+  await expect.element(screen.getByText("Applying settings for").first()).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: /Environment scope/ }).first())
+    .toBeVisible();
+});
+
+it("saves the one-time task setting on the selected environment only", async () => {
+  await using screen = await renderPanel({ machine: labId });
+
+  await userEvent.click(
+    screen.getByRole("switch", { name: "Delete one-time tasks after success" }),
+  );
+
+  await expect.poll(() => saved.requests.length).toBe(1);
+  expect(saved.requests[0]).toEqual({
+    environmentId: labId,
+    patch: { deleteOneTimeTasksAfterSuccess: false },
+  });
+});
+
+it("saves the one-time task setting on every environment under all environments", async () => {
+  await using screen = await renderPanel({});
+
+  await userEvent.click(
+    screen.getByRole("switch", { name: "Delete one-time tasks after success" }),
+  );
+
+  await expect.poll(() => saved.requests.length).toBe(3);
+  expect(saved.requests.map((request) => request.environmentId).toSorted()).toEqual([
+    deskId,
+    labId,
+    quietId,
+  ]);
+});
+
+it.each([
+  { scope: "a project", search: { project: group!.projectKey } },
+  {
+    scope: "a checkout",
+    search: { project: group!.projectKey, checkout: group!.memberProjects[0]!.physicalProjectKey },
+  },
+])("keeps the settings read-only for $scope", async ({ search }) => {
+  await using screen = await renderPanel(search);
+
+  expect(
+    isInert(screen.getByRole("switch", { name: "Delete one-time tasks after success" }).element()),
+  ).toBe(true);
+  expect(isInert(screen.getByRole("combobox", { name: "When closing the window" }).element())).toBe(
+    true,
+  );
+  expect(saved.requests).toEqual([]);
+});
+
+it.each([
+  { target: "a disconnected environment", search: { machine: awayId } },
+  { target: "a deleted project", search: { project: "deleted-project" } },
+])("keeps the window close behavior editable for $target", async ({ search }) => {
+  await using screen = await renderPanel(search);
+
+  await expect
+    .element(screen.getByRole("combobox", { name: "When closing the window" }))
+    .toBeVisible();
+  expect(isInert(screen.getByRole("combobox", { name: "When closing the window" }).element())).toBe(
+    false,
+  );
+  expect(
+    isInert(screen.getByRole("switch", { name: "Delete one-time tasks after success" }).element()),
+  ).toBe(true);
+});
+
+it("offers no reset for a setting the project scope cannot change", async () => {
+  await using screen = await renderPanel({ project: quietGroup!.projectKey });
+
+  await expect
+    .element(screen.getByRole("switch", { name: "Delete one-time tasks after success" }))
+    .toBeVisible();
+  await expect
+    .element(
+      screen.getByRole("button", { name: "Reset delete one-time tasks after success to default" }),
+    )
+    .not.toBeInTheDocument();
+});
+
+it("keeps the window close behavior editable under all projects", async () => {
+  await using screen = await renderPanel({});
+
+  expect(isInert(screen.getByRole("combobox", { name: "When closing the window" }).element())).toBe(
+    false,
+  );
+});
+
+it("shows a desktop notice instead of controls on web", async () => {
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <Syy3codeSettingsPanel desktop={false} />
+    </SettingsScopeProvider>,
+    { router: "/settings/syy3code" },
+  );
+
+  await expect
+    .element(screen.getByRole("combobox", { name: "When closing the window" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(screen.getByText("These settings are only available in the desktop app."))
+    .toBeVisible();
+});

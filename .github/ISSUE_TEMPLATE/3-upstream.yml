@@ -1,0 +1,43 @@
+name: 本家からの取り込み
+description: T3 Code（pingdotgg/t3code）や M3 Code（MiaAI-Lab/m3code）の変更を syy3code に持ってくる。
+labels:
+  - upstream
+body:
+  - type: markdown
+    attributes:
+      value: |
+        着手・保留時の担当者とラベルの扱いは docs/operations/syy3code-issues.md を参照。
+        取り込みの手順（`git cherry-pick -x`、マイグレーション番号の付け替え）は CONTRIBUTING.md の
+        「コミットと本家からの取り込み」を参照。
+        重複取り込みの確認手順は docs/operations/syy3code-upstream-ledger.md を参照。取り込み PR では docs/operations/upstream-ledger/<issue番号>.md を追加する。
+
+  - type: dropdown
+    id: source
+    attributes:
+      label: 出元
+      options:
+        - T3 Code（pingdotgg/t3code）
+        - M3 Code（MiaAI-Lab/m3code）
+    validations:
+      required: true
+
+  - type: textarea
+    id: refs
+    attributes:
+      label: 対象のコミット・PR
+      description: コミット SHA か PR の URL。複数可。
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: 取り込む理由
+    validations:
+      required: true
+
+  - type: textarea
+    id: risks
+    attributes:
+      label: 注意点
+      description: 衝突しそうな箇所、マイグレーションの有無、syy3code の独自変更（アカウント機能・外部通信の削除、アプリ名など）とぶつかる点。

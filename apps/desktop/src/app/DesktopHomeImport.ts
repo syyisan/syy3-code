@@ -1,0 +1,450 @@
+// @effect-diagnostics nodeBuiltinImport:off - Runs synchronously from main.ts, before Electron is ready and before anything creates the new data home.
+/**
+ * DesktopHomeImport - the first launch copies a T3 Code or M3 Code home into this app's own home.
+ * The source is only ever read. Everything is staged beside the destination and `userdata` is
+ * renamed into place last, so an interrupted import runs again from the start.
+ */
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+
+import { APP_HOME_DIR_NAME, UPSTREAM_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
+import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import * as Context from "effect/Context";
+import * as Schema from "effect/Schema";
+
+export interface HomeImportReport {
+  readonly source: string;
+  readonly destination: string;
+  /** The source's server was running, so the copy's unfinished and scheduled work is paused. */
+  readonly sourceWasRunning: boolean;
+  /** The source was linked to Remote Connect; the link is not copied. */
+  readonly leftConnectLink: boolean;
+  readonly skipped: ReadonlyArray<string>;
+}
+
+export type HomeImportOutcome =
+  | { readonly _tag: "NotNeeded" }
+  | ({ readonly _tag: "Imported" } & HomeImportReport);
+
+/** What this launch's import did, for startup to log and show. */
+export const DesktopHomeImport = Context.Reference<HomeImportOutcome>(
+  "@t3tools/desktop/app/DesktopHomeImport",
+  { defaultValue: () => ({ _tag: "NotNeeded" }) },
+);
+
+// Caches, logs, locks and worktrees stay with the app that made them.
+const STATE_FILES = [
+  "client-settings.json",
+  "desktop-settings.json",
+  "keybindings.json",
+  "local-engines.json",
+  "plugins-state.json",
+  "settings.json",
+];
+const STATE_DIRECTORIES = ["attachments", "mtls", "providers", "secrets", "themes"];
+const HOME_DIRECTORIES = ["plugins", "tools", "workflows"];
+// Tools run from these and can hold files open exclusively; the app can rebuild what is skipped.
+const LOCKABLE_DIRECTORIES = new Set(["providers", "plugins", "tools"]);
+// Their tokens are encrypted with Electron safeStorage. On Windows the key travels with the
+// profile's `Local State` (see DesktopUserData); elsewhere it belongs to the source app's keychain.
+const SAFE_STORAGE_FILES = ["connection-catalog.json", "saved-environments.json"];
+// Remote Connect's link: two apps holding one relay credential and tunnel would take over each other.
+const CONNECT_SECRET_PREFIX = "cloud-";
+const STAGING_PREFIX = ".home-import-";
+const LOCK_FILE = "home-import.lock.sqlite";
+// V1 homes only have state.sqlite, which the server imports on its first start.
+const DATABASES = ["statev2.sqlite", "state.sqlite"];
+
+const SettingsJson = fromLenientJson(Schema.Record(Schema.String, Schema.Unknown));
+const decodeSettings = Schema.decodeUnknownSync(SettingsJson);
+
+const errorCode = (error: unknown) =>
+  error instanceof Error && "code" in error ? error.code : undefined;
+const isMissing = (error: unknown) => errorCode(error) === "ENOENT";
+const isLocked = (error: unknown) =>
+  ["EBUSY", "EACCES", "EPERM"].includes(String(errorCode(error)));
+
+interface CopyOptions {
+  readonly include?: (name: string) => boolean;
+  /** Without it, a file another process holds fails the import. */
+  readonly onLocked?: ((path: string) => void) | undefined;
+}
+
+/** Copies regular files and folders. Links and SQLite -shm indexes are skipped. */
+function copyEntry(source: string, destination: string, options: CopyOptions = {}) {
+  try {
+    const info = NodeFS.lstatSync(source);
+    if (info.isFile()) {
+      // SQLite rebuilds -shm on open; a stale -shm next to a fresh -wal can corrupt the copy.
+      if (source.endsWith("-shm")) return;
+      NodeFS.copyFileSync(source, destination);
+    }
+    if (!info.isDirectory()) return;
+    NodeFS.mkdirSync(destination, { recursive: true, mode: info.mode });
+    for (const name of NodeFS.readdirSync(source)) {
+      if (options.include?.(name) === false) continue;
+      copyEntry(NodePath.join(source, name), NodePath.join(destination, name), options);
+    }
+  } catch (error) {
+    // A running source app can delete a file while it is being copied.
+    if (isMissing(error)) return;
+    if (!options.onLocked || !isLocked(error)) throw error;
+    options.onLocked(source);
+  }
+}
+
+const isSqliteBusy = (error: unknown): boolean =>
+  error instanceof Error &&
+  "errcode" in error &&
+  typeof error.errcode === "number" &&
+  (error.errcode & 0xff) === 5;
+
+const RENAME_PAUSE = new Int32Array(new SharedArrayBuffer(4));
+
+function renameWithRetry(from: string, to: string, attempts = 8) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      NodeFS.renameSync(from, to);
+      return;
+    } catch (error) {
+      if (attempt >= attempts || !isLocked(error)) throw error;
+      Atomics.wait(RENAME_PAUSE, 0, 0, attempt * 25);
+    }
+  }
+}
+
+/** A running server holds an exclusive transaction on `server-owner.sqlite`. */
+function isOwnedByLiveServer(stateDir: string): boolean {
+  const ownerPath = NodePath.join(stateDir, "server-owner.sqlite");
+  if (!NodeFS.existsSync(ownerPath)) return false;
+  try {
+    const database = new NodeSqlite.DatabaseSync(ownerPath, { readOnly: true });
+    try {
+      database.exec("PRAGMA busy_timeout = 0");
+      database.prepare("SELECT count(*) FROM sqlite_master").get();
+      return false;
+    } finally {
+      database.close();
+    }
+  } catch (error) {
+    return isSqliteBusy(error);
+  }
+}
+
+function removeDatabaseArtifacts(databasePath: string) {
+  for (const candidate of [databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
+    NodeFS.rmSync(candidate, { force: true });
+  }
+}
+
+function verifyQuickCheck(database: NodeSqlite.DatabaseSync, databasePath: string) {
+  const rows = database.prepare("PRAGMA quick_check").all() as ReadonlyArray<{
+    readonly quick_check?: unknown;
+  }>;
+  if (rows.length !== 1 || rows[0]?.quick_check !== "ok") {
+    throw new Error(`Staged SQLite database failed PRAGMA quick_check at ${databasePath}.`);
+  }
+}
+
+function copyLiveDatabase(source: string, destination: string) {
+  removeDatabaseArtifacts(destination);
+  const database = new NodeSqlite.DatabaseSync(source, { readOnly: true });
+  try {
+    database.exec("PRAGMA busy_timeout = 30000");
+    database.prepare("VACUUM INTO ?").run(destination);
+  } finally {
+    database.close();
+  }
+  const staged = new NodeSqlite.DatabaseSync(destination, { readOnly: true });
+  try {
+    verifyQuickCheck(staged, destination);
+  } finally {
+    staged.close();
+  }
+}
+
+const LIVE_NO_SHM_ERROR =
+  "Source server is actively writing without a WAL shared-memory index; retry after startup or shutdown.";
+
+function copyLiveOrThrow(source: string, destination: string, cause?: unknown): true {
+  if (NodeFS.existsSync(`${source}-shm`)) {
+    // A live server already holds -shm and writes concurrently; VACUUM INTO avoids torn pages.
+    copyLiveDatabase(source, destination);
+    return true;
+  }
+  removeDatabaseArtifacts(destination);
+  throw new Error(LIVE_NO_SHM_ERROR, cause === undefined ? undefined : { cause });
+}
+
+/** Copies or snapshots a SQLite database without opening an unindexed closed database. */
+function copyDatabase(source: string, destination: string, stateDir: string): boolean {
+  if (isOwnedByLiveServer(stateDir)) {
+    return copyLiveOrThrow(source, destination);
+  }
+
+  removeDatabaseArtifacts(destination);
+  let hasWal = false;
+  try {
+    NodeFS.copyFileSync(source, destination);
+    const wal = `${source}-wal`;
+    hasWal = NodeFS.existsSync(wal);
+    if (hasWal) {
+      // Never copy source -shm: SQLite rebuilds the index safely from db + -wal when opened.
+      NodeFS.copyFileSync(wal, `${destination}-wal`);
+    }
+  } catch (error) {
+    if ((isMissing(error) || isLocked(error)) && isOwnedByLiveServer(stateDir)) {
+      return copyLiveOrThrow(source, destination, error);
+    }
+    throw error;
+  }
+
+  if (isOwnedByLiveServer(stateDir)) {
+    return copyLiveOrThrow(source, destination);
+  }
+
+  const staged = new NodeSqlite.DatabaseSync(destination);
+  try {
+    if (hasWal) {
+      staged.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    }
+    verifyQuickCheck(staged, destination);
+  } finally {
+    staged.close();
+  }
+  return false;
+}
+
+/** Keeps the copy from repeating work the running source app is doing. */
+function pauseWork(databasePath: string, now: string) {
+  const database = new NodeSqlite.DatabaseSync(databasePath);
+  try {
+    const hasTable = (name: string) =>
+      database
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(name) !== undefined;
+    if (hasTable("orchestration_v2_effect_outbox")) {
+      const reason = "Cancelled on import: the source app was still running.";
+      database
+        .prepare(
+          `UPDATE OR IGNORE orchestration_v2_effect_outbox
+           SET status = 'cancelled', lease_owner = NULL, completed_at = ?, updated_at = ?,
+               last_error = ?
+           WHERE status IN ('pending', 'running')`,
+        )
+        .run(now, now, reason);
+      const remaining = database
+        .prepare(
+          "SELECT 1 FROM orchestration_v2_effect_outbox WHERE status IN ('pending', 'running') LIMIT 1",
+        )
+        .get();
+      if (remaining !== undefined) {
+        database
+          .prepare(
+            `UPDATE orchestration_v2_effect_outbox
+             SET status = 'failed', lease_owner = NULL, completed_at = ?, updated_at = ?,
+                 last_error = ?
+             WHERE status IN ('pending', 'running')`,
+          )
+          .run(now, now, reason);
+      }
+    }
+    if (hasTable("scheduled_tasks")) {
+      database.exec("UPDATE scheduled_tasks SET enabled = 0 WHERE enabled = 1");
+    }
+    if (hasTable("workflow_runs")) {
+      database.exec(
+        "UPDATE workflow_runs SET held = 1 WHERE ended_at IS NULL AND status = 'paused' AND held = 0",
+      );
+    }
+  } finally {
+    database.close();
+  }
+}
+
+/** Rewrites a copied settings document; one that does not parse is left for the app to report. */
+function updateSettings(
+  filePath: string,
+  update: (settings: Record<string, unknown>) => Record<string, unknown>,
+) {
+  let settings: Record<string, unknown> = {};
+  try {
+    settings = decodeSettings(NodeFS.readFileSync(filePath, "utf8"));
+  } catch (error) {
+    if (!isMissing(error)) return;
+  }
+  NodeFS.writeFileSync(filePath, `${JSON.stringify(update(settings), null, 2)}\n`);
+}
+
+const isRecordObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const withoutContinuation = (overrides: unknown) =>
+  !isRecordObject(overrides)
+    ? overrides
+    : Object.fromEntries(
+        Object.entries(overrides).map(([projectId, value]) => {
+          if (!isRecordObject(value)) return [projectId, value];
+          const { continueThreadsAfterServerUpdate: _, ...rest } = value;
+          return [projectId, rest];
+        }),
+      );
+
+function stageHome(input: {
+  readonly sourceHome: string;
+  readonly staging: string;
+  readonly platform: NodeJS.Platform;
+  readonly now: string;
+}): Pick<HomeImportReport, "sourceWasRunning" | "leftConnectLink" | "skipped"> {
+  const source = NodePath.join(input.sourceHome, "userdata");
+  const staged = NodePath.join(input.staging, "userdata");
+  let sourceWasRunning = isOwnedByLiveServer(source);
+  let leftConnectLink = false;
+  const skipped: Array<string> = [];
+  NodeFS.mkdirSync(staged, { recursive: true });
+
+  const safeStorageFiles = input.platform === "win32" ? SAFE_STORAGE_FILES : [];
+  if (input.platform !== "win32") {
+    for (const name of SAFE_STORAGE_FILES) {
+      if (!NodeFS.existsSync(NodePath.join(source, name))) continue;
+      skipped.push(`${name} (encrypted with the source app's keychain key)`);
+    }
+  }
+  const onLocked = (path: string) => skipped.push(`${path} (in use)`);
+  for (const name of [...STATE_FILES, ...safeStorageFiles, ...STATE_DIRECTORIES]) {
+    copyEntry(NodePath.join(source, name), NodePath.join(staged, name), {
+      include: (entry) => {
+        if (name !== "secrets" || !entry.startsWith(CONNECT_SECRET_PREFIX)) return true;
+        leftConnectLink = true;
+        return false;
+      },
+      onLocked: LOCKABLE_DIRECTORIES.has(name) ? onLocked : undefined,
+    });
+  }
+  if (leftConnectLink) skipped.push("Remote Connect link secrets");
+  for (const name of HOME_DIRECTORIES) {
+    copyEntry(NodePath.join(input.sourceHome, name), NodePath.join(input.staging, name), {
+      onLocked: LOCKABLE_DIRECTORIES.has(name) ? onLocked : undefined,
+    });
+  }
+
+  const databaseName = DATABASES.find((name) => NodeFS.existsSync(NodePath.join(source, name)));
+  if (databaseName !== undefined) {
+    const database = NodePath.join(staged, databaseName);
+    const dbUsedLive = copyDatabase(NodePath.join(source, databaseName), database, source);
+    sourceWasRunning ||= dbUsedLive;
+    if (sourceWasRunning) pauseWork(database, input.now);
+  }
+
+  // The source's worktree folders are its own: sharing them would let this app's cleanup delete
+  // worktrees the source still uses.
+  const serverSettings = NodePath.join(staged, "settings.json");
+  if (sourceWasRunning || NodeFS.existsSync(serverSettings)) {
+    updateSettings(serverSettings, (settings) => {
+      const { worktreesDirectory, previousWorktreesDirectories: _, ...rest } = settings;
+      if (worktreesDirectory) skipped.push("the custom worktrees folder setting");
+      if (!sourceWasRunning) return rest;
+      return {
+        ...rest,
+        autoResumeLimitedThreads: false,
+        continueThreadsAfterServerUpdate: false,
+        workflowsEnabled: false,
+        ...(rest.projectSettingsOverrides === undefined
+          ? {}
+          : { projectSettingsOverrides: withoutContinuation(rest.projectSettingsOverrides) }),
+      };
+    });
+  }
+  // Both apps cannot publish the same Tailscale HTTPS port.
+  const desktopSettings = NodePath.join(staged, "desktop-settings.json");
+  if (NodeFS.existsSync(desktopSettings)) {
+    updateSettings(desktopSettings, (settings) => ({ ...settings, tailscaleServeEnabled: false }));
+  }
+  return { sourceWasRunning, leftConnectLink, skipped };
+}
+
+/**
+ * Imports `sourceHome` into `destinationHome` unless the destination already has `userdata` or the
+ * source has none. Throws without creating `userdata` when the copy fails.
+ */
+export function importHome(input: {
+  readonly sourceHome: string;
+  readonly destinationHome: string;
+  readonly platform: NodeJS.Platform;
+  readonly now: string;
+}): HomeImportOutcome {
+  const destination = NodePath.join(input.destinationHome, "userdata");
+  const source = NodePath.join(input.sourceHome, "userdata");
+  const needed = () => !NodeFS.existsSync(destination) && NodeFS.existsSync(source);
+  if (!needed()) return { _tag: "NotNeeded" };
+
+  NodeFS.mkdirSync(input.destinationHome, { recursive: true });
+  const lock = new NodeSqlite.DatabaseSync(NodePath.join(input.destinationHome, LOCK_FILE));
+  try {
+    // A second launch waits here for the first one's import; a crash releases the lock.
+    lock.exec("PRAGMA busy_timeout = 600000");
+    lock.exec("BEGIN EXCLUSIVE");
+    if (!needed()) return { _tag: "NotNeeded" };
+    for (const name of NodeFS.readdirSync(input.destinationHome)) {
+      if (!name.startsWith(STAGING_PREFIX)) continue;
+      try {
+        NodeFS.rmSync(NodePath.join(input.destinationHome, name), {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 50,
+        });
+      } catch {
+        // Best-effort cleanup of interrupted staging directories.
+      }
+    }
+    const staging = NodeFS.mkdtempSync(NodePath.join(input.destinationHome, STAGING_PREFIX));
+    try {
+      const staged = stageHome({ ...input, staging });
+      for (const name of HOME_DIRECTORIES) {
+        const copy = NodePath.join(staging, name);
+        const target = NodePath.join(input.destinationHome, name);
+        if (NodeFS.existsSync(copy) && !NodeFS.existsSync(target)) renameWithRetry(copy, target);
+      }
+      // The commit point: until this rename, the next launch imports again.
+      renameWithRetry(NodePath.join(staging, "userdata"), destination);
+      return { _tag: "Imported", source, destination, ...staged };
+    } finally {
+      try {
+        NodeFS.rmSync(staging, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 50,
+        });
+      } catch {
+        // Ignore cleanup failures so real import results or errors are preserved.
+      }
+    }
+  } finally {
+    lock.close();
+  }
+}
+
+export const startupImportHomes = (homeDirectory: string) => ({
+  sourceHome: NodePath.join(homeDirectory, UPSTREAM_HOME_DIR_NAME),
+  destinationHome: NodePath.join(homeDirectory, APP_HOME_DIR_NAME),
+  destinationStateDir: NodePath.join(homeDirectory, APP_HOME_DIR_NAME, "userdata"),
+});
+
+/** Only an installed app using its default home imports; `T3CODE_HOME` and dev runs never do. */
+export function importHomeAtStartup(input: {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly homeDirectory: string;
+  readonly isPackaged: boolean;
+  readonly platform: NodeJS.Platform;
+  readonly now: string;
+}): HomeImportOutcome {
+  const configured = (name: string) => (input.env[name]?.trim() ?? "") !== "";
+  if (!input.isPackaged || configured("T3CODE_HOME") || configured("VITE_DEV_SERVER_URL")) {
+    return { _tag: "NotNeeded" };
+  }
+  const { sourceHome, destinationHome } = startupImportHomes(input.homeDirectory);
+  return importHome({ sourceHome, destinationHome, platform: input.platform, now: input.now });
+}

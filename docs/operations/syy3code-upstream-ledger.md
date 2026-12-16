@@ -1,0 +1,43 @@
+# 本家取り込み台帳
+
+T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り込んだ変更を [upstream-ledger/](upstream-ledger/) に記録する。取り込みとマイグレーションの基本ルールは [CONTRIBUTING.md](../../CONTRIBUTING.md#3-コミットと本家からの取り込み) を参照。
+
+## 台帳の書き方
+
+取り込み PR ごとに `docs/operations/upstream-ledger/<issue番号>.md` を 1 ファイル追加する。ファイル名には取り込み issue の番号、表には実際に取り込んだ PR の番号を使う。`misc.md` は取り込み issue を特定できなかった既存記録を収める。
+
+| 出元 | 元 SHA                  | 取り込んだ PR | 変えた箇所                     | 後続・メモ                     |
+| ---- | ----------------------- | ------------- | ------------------------------ | ------------------------------ |
+| T3   | `28592454d7` (`#49990`) | #438          | マイグレーション番号を付け替え | 大規模 DB での起動ハングを防ぐ |
+
+上流の SHA（先頭 10 桁でも可）と PR 番号をそれぞれバッククォートで囲む。自リポジトリの PR・issue 番号は `#438` のような文字列を本文にバッククォートなしで書く。競合で変えた点や除外した前提、後続の修正はメモに残す。「取り込み済み扱い」「未取り込み・要確認」「適用外」の記録は必要に応じて見出しを分ける。DB マイグレーション番号の対応は `Migrations.ts` と `upstreamMigrationHistory.ts` を正とする。
+
+ファイル一覧と上流 SHA の検索はリポジトリのルートで実行する。
+
+```sh
+git ls-files -- docs/operations/upstream-ledger/
+git grep -n 28592454d7 -- docs/operations/upstream-ledger/
+```
+
+## 取り込む前の確認
+
+取り込み先は `origin/main` を基準とする。ローカルで別のリモート名を使う場合は読み替える。先に `git fetch --no-tags <remote>` で上流を取得する。
+
+1. `git cherry origin/main <SHA> <SHA>^` が `-` なら等価パッチがある。範囲を確認する場合は `git log --cherry-mark --no-merges --left-right origin/main...<remote>/main` で `=` の付いたコミットを外す。
+2. 競合解決でパッチが変わった場合も、`git log origin/main --grep "cherry picked from commit <上流SHA>"` で `git cherry-pick -x` の記録を引ける。履歴に記録がない場合は台帳を上流 SHA の先頭 10 桁で検索し、取り込んだ PR を参照する。
+3. `git log <remote>/main -- <file>` で対象ファイルの前提コミット、`git log <SHA>..<remote>/main -- <file>` で後続の修正を確認する。fork 独自の同種実装があれば差分も確認する。
+
+上流 SHA から現在の fork 側 SHA と取り込み PR を一覧にする。
+
+```sh
+bash scripts/find-upstream-picks.sh 28592454d7 origin/main
+```
+
+第 2 引数を省くと `HEAD` を調べる。結果はタブ区切りで、手動移植の `ported from upstream` も検索する。最初に取り込んだマージのメッセージから PR 番号が分かる場合は表示する。複数コミットにまたがる移植の全体は、台帳の PR 番号から確認する。
+
+## Upstream watch の基準
+
+[upstream-watch-baselines.json](../../.github/scripts/upstream-watch-baselines.json) に上流ごとの基準コミットと、その後に取り込んだ上流 SHA を記録する。基準には移行前の共通祖先を使い、その先で選択的に採用した変更は台帳、`git cherry-pick -x` の記録、著者日時と件名の照合で確認した。
+
+履歴をまとめる前に、基準より後で新たに取り込んだ SHA を `imported` に追記する。週次レポートは基準以降を調べ、記録済みの SHA と現在のデフォルトブランチに取り込まれている変更を除く。
+台帳に残る移行前の PR 番号から当時の変更を確認するときは、旧リポジトリを参照する。

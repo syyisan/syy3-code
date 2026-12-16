@@ -1,0 +1,55 @@
+name: 機能追加・改善
+description: syy3code に機能を足す・挙動を変える。すぐやらない「今後やる」もこれで起票する。
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        着手・保留時の担当者とラベルの扱いは docs/operations/syy3code-issues.md を参照。
+        別の人（エージェント含む）がこの issue だけ読んで着手できるように書く。
+        T3 / M3 本家の変更を持ってくるだけなら「本家からの取り込み」テンプレートを使う。
+
+  - type: textarea
+    id: why
+    attributes:
+      label: 背景・目的
+      description: なぜ必要か。困っていること、きっかけ。
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: やること
+      description: 変えたい挙動。決まっている方針や、やらないこと（スコープ外）も書く。
+    validations:
+      required: true
+
+  - type: textarea
+    id: done
+    attributes:
+      label: 完了条件
+      description: 何ができたら閉じてよいか。確認方法も。
+      placeholder: |
+        - [ ] Windows のインストーラー版で ... できる
+        - [ ] テストを追加し、手元で通る
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: surfaces
+    attributes:
+      label: 影響する面
+      options:
+        - label: web
+        - label: desktop（Electron）
+        - label: mobile（公式 T3 アプリとの連携含む）
+        - label: server / provider
+        - label: ビルド・リリース・CI
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: 参考・メモ
+      description: 関連コード（`path:line`）、関連 issue、調べたこと、未決事項。

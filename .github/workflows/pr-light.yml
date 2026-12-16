@@ -1,0 +1,80 @@
+name: PR light checks
+
+# The checks every pull request gets without asking, on GitHub-hosted runners.
+# Keep it to about 5 minutes: typecheck, knip, builds and tests
+# belong in ci.yml. Forks run this too, so it must not need secrets or write access.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-light-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  light:
+    name: Format, lint and i18n
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # A pull request checks out GitHub's merge commit; depth 2 brings its first parent, the
+      # base branch, so the diff between them is the pull request's change.
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Detect documentation-only changes
+        id: changes
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- . ':(exclude,glob)**/*.md' ':(exclude,glob)docs/**' ':(exclude,glob).github/ISSUE_TEMPLATE/**'; then
+            echo 'Only documentation changed. No dependency install needed.'
+            echo 'docs-only=true' >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            [[ "$status" == 1 ]] || exit "$status"
+          fi
+
+      - name: Setup Vite+
+        if: steps.changes.outputs.docs-only != 'true'
+        id: deps
+        uses: ./.github/actions/setup-ci-deps
+        # A pull request's cache is readable only by its own reruns, so do not spend ~1 GB of
+        # the repository's cache quota on one.
+        with:
+          save-cache: "false"
+          save-pnpm-store: "false"
+
+      - name: Check i18n catalogs
+        if: steps.deps.outcome == 'success'
+        run: vp run i18n:check
+
+      # Same commands as ci.yml's check job. Changed files only: many files this fork inherited
+      # do not pass the current format and lint rules.
+      - name: Check formatting and lint of changed files
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          git diff -z --name-only --no-renames --diff-filter=d HEAD^1 HEAD > "$RUNNER_TEMP/changed-files"
+          files=()
+          code=()
+          while IFS= read -r -d '' file; do
+            # Skips what the sparse checkout leaves out.
+            [[ -f "$file" ]] || continue
+            files+=("$file")
+            if [[ "$file" =~ \.([cm]?[jt]sx?|astro)$ ]]; then code+=("$file"); fi
+          done < "$RUNNER_TEMP/changed-files"
+          failed=0
+          if (( ${#files[@]} )); then
+            vp fmt --check --no-error-on-unmatched-pattern "${files[@]}" || failed=1
+          fi
+          if (( ${#code[@]} )); then
+            vp lint --no-error-on-unmatched-pattern "${code[@]}" || failed=1
+          fi
+          exit "$failed"

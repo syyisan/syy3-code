@@ -1,0 +1,44 @@
+import { EnvironmentId, IssueTrackerKind, ProjectId } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+
+import "~/index.css";
+import { render } from "../../../test/render";
+import { IssueCommentComposer } from "./IssueCommentComposer";
+
+const { post } = vi.hoisted(() => ({ post: vi.fn() }));
+
+vi.mock(import("~/state/use-atom-command"), () => ({
+  useAtomCommand: (() => post) as never,
+}));
+vi.mock(import("~/speech/useTextFieldSpeech"), () => ({
+  TextFieldSpeechControls: () => <></>,
+  useTextFieldSpeech: (({ text }: { text: string }) => ({
+    submitAfterDictation: (submit: (text: string) => void) => submit(text),
+  })) as never,
+}));
+
+it("returns focus to the comment field after posting", async () => {
+  const { promise, resolve } = Promise.withResolvers<AsyncResult.AsyncResult<void>>();
+  post.mockReset().mockReturnValue(promise);
+  await using screen = await render(
+    <IssueCommentComposer
+      environmentId={EnvironmentId.make("test")}
+      reference={{
+        projectId: ProjectId.make("project"),
+        tracker: IssueTrackerKind.make("github"),
+        scope: "a/b",
+        key: "1",
+      }}
+      blocked={null}
+    />,
+  );
+
+  const field = screen.getByRole("textbox", { name: "Add a comment" });
+  await field.fill("A comment");
+  await screen.getByRole("button", { name: "Comment", exact: true }).click();
+  await expect.element(field).toBeDisabled();
+  resolve(AsyncResult.success(undefined));
+  await expect.element(field).toHaveValue("");
+  await expect.element(field).toHaveFocus();
+});

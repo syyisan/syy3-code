@@ -1,0 +1,42 @@
+import { APP_DEV_URL_SCHEME, APP_URL_SCHEME } from "./appIdentity.ts";
+import { isLoopbackHost } from "./preview.ts";
+
+// This build's desktop, plus T3 Code and M3 Code desktops using this server.
+const DESKTOP_PROTOCOLS = [
+  `${APP_URL_SCHEME}:`,
+  `${APP_DEV_URL_SCHEME}:`,
+  "t3code:",
+  "t3code-dev:",
+];
+
+export function providerAuthReturnUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    const desktop = DESKTOP_PROTOCOLS.includes(url.protocol) && url.host === "app";
+    const web =
+      ["http:", "https:"].includes(url.protocol) &&
+      (isLoopbackHost(url.hostname) || url.origin === "https://app.t3.codes");
+    if (
+      url.username ||
+      url.password ||
+      (!desktop && !web) ||
+      (url.pathname !== "/welcome" &&
+        url.pathname !== "/settings" &&
+        !url.pathname.startsWith("/settings/"))
+    )
+      return undefined;
+    for (const key of Array.from(url.searchParams.keys())) {
+      if (
+        url.pathname === "/welcome" ||
+        !["machine", "project", "checkout", "environmentId", "instanceId"].includes(key)
+      ) {
+        url.searchParams.delete(key);
+      }
+    }
+    if (url.pathname !== "/welcome" || !/^#agents:[\w-]+$/u.test(url.hash)) url.hash = "";
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}

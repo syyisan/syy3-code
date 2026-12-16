@@ -1,0 +1,29 @@
+name: 作業・調査
+description: 機能でも不具合でもない作業。CI の不安定さ、リリース手順、後片付け、調べもの。
+labels:
+  - task
+body:
+  - type: markdown
+    attributes:
+      value: |
+        着手・保留時の担当者とラベルの扱いは docs/operations/syy3code-issues.md を参照。
+
+  - type: textarea
+    id: what
+    attributes:
+      label: やること
+    validations:
+      required: true
+
+  - type: textarea
+    id: done
+    attributes:
+      label: 完了条件
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: 分かっていること・メモ
+      description: これまでの調査結果、関連ログ、関連 issue。

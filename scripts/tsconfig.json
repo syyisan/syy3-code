@@ -1,0 +1,15 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "types": ["node"],
+    "lib": ["ESNext", "esnext.disposable"]
+  },
+  "include": [
+    "**/*.ts",
+    "../packages/shared/src/appIdentity.ts",
+    "../packages/shared/src/deprecationList.ts",
+    "../packages/shared/src/semver.ts",
+    "../packages/shared/src/updateSignature.ts"
+  ]
+}

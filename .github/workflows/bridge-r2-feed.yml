@@ -1,0 +1,137 @@
+# 移行用の一時的なもの。移行後に削除。
+#
+# Installs from before the move to GitHub Releases (1.1.100-rc.11 and earlier) read the update
+# feed on Cloudflare R2. This copies the signed manifests that announce one version, and the signed
+# deprecation list, from the `update-feed` GitHub Release to R2, so those installs update to that
+# version. The manifests keep pointing at the version's GitHub Release for the installer, so R2
+# receives no installer. No signing key is needed: the files are copied as signed.
+# See docs/operations/syy3code-release.md.
+name: Bridge R2 update feed
+run-name: Bridge ${{ inputs.version }} to R2
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version the R2 feed should announce, without the leading v, for example 1.2.0-rc.1"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    name: Copy the signed feed to R2
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    # Waits for the Windows release's feed upload, which replaces the manifests this copies. A
+    # concurrent deprecation is not waited for: run the bridge again after it to copy the new list.
+    concurrency:
+      group: windows-release-feed
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      FEED_TAG: update-feed
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      RCLONE_CONFIG_R2_TYPE: s3
+      RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+      RCLONE_CONFIG_R2_ENDPOINT: https://${{ vars.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      # The token reaches one bucket, so rclone's bucket check would be refused.
+      RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /.github/scripts/r2-feed.sh
+            /package.json
+            /scripts/package.json
+            /scripts/syy3code-deprecate.ts
+            /scripts/syy3code-update-feed.ts
+            /packages/shared/package.json
+            /packages/shared/src/appIdentity.ts
+            /packages/shared/src/deprecationList.ts
+            /packages/shared/src/semver.ts
+            /packages/shared/src/updateSignature.ts
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Install rclone
+        run: |
+          set -euo pipefail
+          source .github/scripts/r2-feed.sh
+          r2_install_rclone
+
+      # Only the manifests that announce the version, checked as the apps check them.
+      - name: Download and check the signed files
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error title=Bridge failed::$1 Nothing was copied. See docs/operations/syy3code-release.md."
+            exit 1
+          }
+          version="${VERSION#v}"
+          installer="syy3code-$version-x64.exe"
+          installer_url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/$installer"
+          feed="$RUNNER_TEMP/feed"
+          bridge="$RUNNER_TEMP/bridge"
+          mkdir -p "$feed" "$bridge"
+          names=$(gh release view "$FEED_TAG" --json assets --jq '.assets[].name') ||
+            fail "There is no $FEED_TAG Release."
+          gh release download "v$version" --dir "$feed" --pattern "$installer" ||
+            fail "The GitHub Release v$version has no $installer."
+          for manifest in latest.yml nightly.yml; do
+            grep -Fxq "$manifest" <<< "$names" && grep -Fxq "$manifest.sig" <<< "$names" || continue
+            gh release download "$FEED_TAG" --dir "$feed" --pattern "$manifest" --pattern "$manifest.sig" ||
+              fail "Could not read $manifest."
+            announced=$(sed -n 's/^version:[[:space:]]*//p' "$feed/$manifest" | tr -d "\r'\"")
+            if [[ "$announced" != "$version" ]]; then
+              echo "::notice title=Manifest skipped::$manifest does not announce $version."
+              continue
+            fi
+            node scripts/syy3code-update-feed.ts check "$feed/$manifest" "$feed/$manifest.sig" \
+              "$feed/$installer" "$version" "$installer_url"
+            cp "$feed/$manifest" "$feed/$manifest.sig" "$bridge/"
+          done
+          compgen -G "$bridge/*.yml" > /dev/null || fail "No manifest in $FEED_TAG announces $version."
+          if grep -Fxq deprecations.json <<< "$names"; then
+            gh release download "$FEED_TAG" --dir "$bridge" \
+              --pattern deprecations.json --pattern deprecations.json.sig ||
+              fail "Could not read the deprecation list."
+            node scripts/syy3code-deprecate.ts check "$bridge/deprecations.json" "$bridge/deprecations.json.sig"
+          fi
+          ls -l "$bridge"
+
+      - name: Upload to R2
+        env:
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error title=Bridge failed::$1 Fix the cause, then use 'Re-run failed jobs'. See docs/operations/syy3code-release.md."
+            exit 1
+          }
+          source .github/scripts/r2-feed.sh
+          r2_require_config
+          bridge="$RUNNER_TEMP/bridge"
+          # Each signature goes first, then the file it signs.
+          for file in latest.yml nightly.yml deprecations.json; do
+            [[ -f "$bridge/$file" ]] || continue
+            for name in "$file.sig" "$file"; do
+              r2_put_uncached "$bridge/$name" "$name" || fail "rclone could not upload $name."
+            done
+            echo "- \`$file\` を R2 に置きました。" >> "$GITHUB_STEP_SUMMARY"
+          done

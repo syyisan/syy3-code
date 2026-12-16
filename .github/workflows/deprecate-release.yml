@@ -1,0 +1,262 @@
+name: Deprecate release
+run-name: ${{ inputs.action }} ${{ inputs.version }}
+
+# Marks a release as deprecated, or takes the mark back, on the signed list installed apps
+# read (the `update-feed` GitHub Release) and on its GitHub Release. Nothing is deleted.
+# See docs/operations/syy3code-release.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Final release or rc without the leading v, for example 1.1.101-rc.2"
+        required: true
+        type: string
+      action:
+        description: "deprecate, or undeprecate to take it back"
+        required: true
+        type: choice
+        default: deprecate
+        options:
+          - deprecate
+          - undeprecate
+      severity:
+        description: "critical: data loss, failure to start, security. Anything else: warning"
+        required: true
+        type: choice
+        default: warning
+        options:
+          - warning
+          - critical
+      reason:
+        description: "Required to deprecate. One line in Japanese, shown to users"
+        required: false
+        type: string
+      fixed_in:
+        description: "Newer release that fixes the problem, once there is one"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # In syyisan/syy3-code, APP_UPDATE_FEED_URL in packages/shared/src/appIdentity.ts.
+  FEED_URL: https://github.com/${{ github.repository }}/releases/download/update-feed/
+  FEED_TAG: update-feed
+  # All a job checks out: the script and what it imports. No dependencies are installed.
+  SCRIPT_FILES: |
+    /.github/scripts/update-feed.sh
+    /package.json
+    /scripts/package.json
+    /scripts/syy3code-deprecate.ts
+    /packages/shared/package.json
+    /packages/shared/src/appIdentity.ts
+    /packages/shared/src/deprecationList.ts
+    /packages/shared/src/semver.ts
+    /packages/shared/src/updateSignature.ts
+
+jobs:
+  list:
+    name: Deprecation list
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      # Creates the update-feed Release when it is missing and replaces the list there.
+      contents: write
+    # Each run edits the list the previous one published. The jobs that write or read the list share
+    # this group. `max` prevents a newer waiting job from cancelling an older one.
+    concurrency:
+      group: deprecate-release
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      version: ${{ steps.request.outputs.version }}
+    env:
+      # Inputs reach the shell only as variables, never as script text.
+      VERSION: ${{ inputs.version }}
+      ACTION: ${{ inputs.action }}
+      SEVERITY: ${{ inputs.severity }}
+      REASON: ${{ inputs.reason }}
+      FIXED_IN: ${{ inputs.fixed_in }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # No dependency install: nothing but these files runs beside the signing key.
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: ${{ env.SCRIPT_FILES }}
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Check the inputs
+        id: request
+        run: |
+          set -euo pipefail
+          output=$(node scripts/syy3code-deprecate.ts validate)
+          version="${output#version=}"
+          if ! gh release view "v$version" --json tagName > /dev/null; then
+            echo "::error title=Deprecation failed::There is no GitHub Release v$version."
+            exit 1
+          fi
+          echo "$output" >> "$GITHUB_OUTPUT"
+
+      - name: Download the current list
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error title=Deprecation failed::$1 Nothing was changed. See docs/operations/syy3code-release.md."
+            exit 1
+          }
+          source .github/scripts/update-feed.sh
+          current="$RUNNER_TEMP/current"
+          mkdir "$current"
+          feed_ensure_release
+          if ! feed_read_pair deprecations.json "$current"; then
+            echo "The feed has no deprecation list yet."
+          fi
+
+      # Verifies the current list's signature before editing it.
+      - name: Edit the list
+        run: |
+          set -euo pipefail
+          current=()
+          if [[ -f "$RUNNER_TEMP/current/deprecations.json" ]]; then
+            current=("$RUNNER_TEMP/current/deprecations.json" "$RUNNER_TEMP/current/deprecations.json.sig")
+          fi
+          mkdir "$RUNNER_TEMP/next"
+          node scripts/syy3code-deprecate.ts edit "$RUNNER_TEMP/next/deprecations.json" \
+            "$(TZ=Asia/Tokyo date +%F)" "${current[@]}"
+          cat "$RUNNER_TEMP/next/deprecations.json"
+
+      - name: Sign the list
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$UPDATE_SIGNING_KEY" ]]; then
+            echo "::error title=Deprecation failed::Set the UPDATE_SIGNING_KEY secret (docs/operations/syy3code-release.md)."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/update-signing-key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
+          unset UPDATE_SIGNING_KEY
+          openssl pkeyutl -sign -rawin -inkey "$key" -in "$RUNNER_TEMP/next/deprecations.json" -out "$RUNNER_TEMP/deprecations.json.sig.bin"
+          openssl base64 -A -in "$RUNNER_TEMP/deprecations.json.sig.bin" -out "$RUNNER_TEMP/next/deprecations.json.sig"
+
+      # With the verification the apps run.
+      - name: Check the signed list
+        run: node scripts/syy3code-deprecate.ts check "$RUNNER_TEMP/next/deprecations.json" "$RUNNER_TEMP/next/deprecations.json.sig"
+
+      # What the check job compares the public list against. Saved before publishing: failing after
+      # it would make "Re-run failed jobs" apply this request again, over any later run's list.
+      - name: Keep the signed list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deprecation-list
+          path: ${{ runner.temp }}/next/deprecations.json*
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+      - name: Upload to the update-feed Release
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error title=Deprecation failed::$1 Fix the cause, then use 'Re-run failed jobs'. See docs/operations/syy3code-release.md."
+            exit 1
+          }
+          source .github/scripts/update-feed.sh
+          feed_publish_pair deprecations.json "$RUNNER_TEMP/next" "$RUNNER_TEMP/current"
+
+  # Reads the list the way installed apps do: the public download URLs, redirects included.
+  check:
+    name: Public list check
+    needs: list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      VERSION: ${{ needs.list.outputs.version }}
+      ACTION: ${{ inputs.action }}
+    steps:
+      - name: Download the signed list
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deprecation-list
+          path: ${{ runner.temp }}/uploaded
+
+      # The uploaded files passed "Check the signed list", so equal bytes verify too.
+      - name: Check the public list
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error title=Deprecation check failed::$1 See docs/operations/syy3code-release.md."
+            exit 1
+          }
+          for name in deprecations.json deprecations.json.sig; do
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/public-$name" "$FEED_URL$name" ||
+              fail "Could not read $FEED_URL$name."
+            cmp "$RUNNER_TEMP/uploaded/$name" "$RUNNER_TEMP/public-$name" ||
+              fail "$FEED_URL$name is not the uploaded file."
+          done
+          echo "Verified the public list ($ACTION $VERSION)." >> "$GITHUB_STEP_SUMMARY"
+
+  # Separate job, so "Re-run failed jobs" retries only this. Reads the published list from the
+  # update-feed Release.
+  release:
+    name: GitHub Release mark
+    needs: list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: deprecate-release
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.list.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: ${{ env.SCRIPT_FILES }}
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Download the published list
+        run: |
+          set -euo pipefail
+          gh release download "$FEED_TAG" --dir "$RUNNER_TEMP" \
+            --pattern deprecations.json --pattern deprecations.json.sig
+
+      # Title prefix and a warning at the top of the notes; removed when the version is off the list.
+      - name: Mark the release
+        run: |
+          set -euo pipefail
+          gh release view "v$VERSION" --json name,body > "$RUNNER_TEMP/release.json"
+          title=$(node scripts/syy3code-deprecate.ts release "$VERSION" "$RUNNER_TEMP/deprecations.json" \
+            "$RUNNER_TEMP/deprecations.json.sig" "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/notes.md")
+          gh release edit "v$VERSION" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          echo "Release v$VERSION is now titled: $title" >> "$GITHUB_STEP_SUMMARY"
