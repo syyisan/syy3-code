@@ -2,6 +2,7 @@ import { RunId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  activeSortKeys,
   activeThreadSortKey,
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
@@ -340,6 +341,40 @@ describe("sortActiveThreadsByOrderKey", () => {
     const keys = new Map(assignments.map((assignment) => [assignment.id, assignment.orderKey]));
     const updated = threads.map((thread) => ({ ...thread, activeOrderKey: keys.get(thread.id) }));
     expect(sortActiveThreadsByOrderKey(updated).map((thread) => thread.id)).toEqual(orderedIds);
+  });
+
+  it("keeps moves inside a group when the group's first member settles", () => {
+    const group = { id: "g", name: "G" };
+    const at = (day: number) => `2026-06-0${day}T09:00:00.000Z`;
+    const a = { id: "a", createdAt: at(1), group };
+    const b = { id: "b", createdAt: at(2), group };
+    const c = { id: "c", createdAt: at(3), group };
+    const d = { id: "d", createdAt: at(4), group };
+    const listed = activeSortKeys([a, b, c, d]);
+    const movedB = {
+      ...b,
+      activeOrderKey: pinOrderKeyBetween(null, listed.get(a)!)!,
+    };
+    const movedD = {
+      ...d,
+      activeOrderKey: pinOrderKeyBetween(movedB.activeOrderKey, listed.get(a)!)!,
+    };
+    expect(sortActiveThreadsByOrderKey([a, movedB, c, movedD]).map((thread) => thread.id)).toEqual([
+      "b",
+      "d",
+      "a",
+      "c",
+    ]);
+
+    const settledA = { ...a, settledOverride: "settled" as const };
+    expect(
+      sortActiveThreadsByOrderKey([movedB, c, movedD], undefined, [
+        settledA,
+        movedB,
+        c,
+        movedD,
+      ]).map((thread) => thread.id),
+    ).toEqual(["b", "d", "c"]);
   });
 });
 
