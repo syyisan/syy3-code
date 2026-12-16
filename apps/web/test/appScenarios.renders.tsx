@@ -456,6 +456,9 @@ it("app-server-settings-updates", async () => {
   // The sidebar reads only which machines have a config, not what is in it.
   expect(counted.components.Sidebar).toBeUndefined();
   expect(counted.components.SidebarThreadRow).toBeUndefined();
+  // Links read the config when clicked, so finished replies hold still.
+  expect(counted.components.AssistantTimelineRow).toBeUndefined();
+  expect(counted.components.EventRouter).toBeUndefined();
   await report("app-server-settings-updates", [counted]);
 });
 

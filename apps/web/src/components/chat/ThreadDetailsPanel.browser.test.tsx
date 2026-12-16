@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
   ProjectId,
@@ -8,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
+import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -20,6 +22,7 @@ const state = vi.hoisted(() => ({
   pullRequests: [] as unknown[],
   issues: [] as unknown[],
   configLoaded: true,
+  configAtom: null as unknown,
   statusAtom: null as unknown,
 }));
 
@@ -65,6 +68,16 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
   useServerConfigEnvironmentIds: () =>
     new Set(state.configLoaded ? [EnvironmentId.make("environment")] : []),
 }));
+vi.mock(import("~/state/server"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() => state.configAtom) as never,
+    },
+  };
+});
 // Neither folder is a repository, which is what the server reports for both.
 vi.mock(import("~/state/vcs"), async (importOriginal) => {
   const actual = await importOriginal();
@@ -94,6 +107,7 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
 
 import { render } from "../../../test/render";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
@@ -103,6 +117,8 @@ const threadRef: ScopedThreadRef = {
   environmentId: EnvironmentId.make("environment"),
   threadId: ThreadId.make("thread"),
 };
+const configAtom = Atom.make<{ scratchWorkspaceRoot: string; settings: object } | null>(null);
+state.configAtom = configAtom;
 const container = { width: 1200, height: 800 };
 const placement = { x: 908, y: 0, right: 12, width: 280, height: 400 } as const;
 const linkedPullRequest: ThreadPullRequestLink = {
@@ -126,6 +142,10 @@ function setup(input: {
   workingTree?: { insertions: number; deletions: number };
 }) {
   state.configLoaded = input.configLoaded ?? true;
+  appAtomRegistry.set(
+    configAtom,
+    state.configLoaded ? { scratchWorkspaceRoot: SCRATCH_ROOT, settings: {} } : null,
+  );
   state.workspaceRoot = input.workspaceRoot;
   state.folder = input.folder;
   state.pullRequests = input.pullRequests ?? [];
@@ -170,7 +190,7 @@ const machines = (["This Mac", "Server"] as const).map((label, index) => ({
   machine: "server" as const,
 }));
 
-function Panel({
+function PanelContent({
   fixture,
   draftEnvMode,
   onMachines = false,
@@ -233,6 +253,14 @@ function Panel({
         taskList={null}
       />
     </ChatCanvasContext>
+  );
+}
+
+function Panel(props: ComponentProps<typeof PanelContent>) {
+  return (
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <PanelContent {...props} />
+    </RegistryContext.Provider>
   );
 }
 
