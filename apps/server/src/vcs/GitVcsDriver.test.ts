@@ -1561,17 +1561,22 @@ it.effect("a capture through a kept index skips the index rebuild and its scan",
       "write-tree",
       ...end,
     ]);
-    // HEAD lacks untracked.txt, so check-ignore runs; the last diff-tree checks .gitattributes.
-    assert.deepStrictEqual(commands, [
-      ...start,
-      "diff-tree",
-      "check-ignore",
-      "cat-file",
-      "add",
-      "write-tree",
-      "diff-tree",
-      ...end,
-    ]);
+    // HEAD lacks untracked.txt, so check-ignore runs.
+    const staged = [...start, "diff-tree", "check-ignore", "cat-file", "add"];
+    // Some Git versions rewrite the index on a no-op add, which costs a write-tree.
+    assert.deepInclude(
+      [
+        [...staged, ...end],
+        [...staged, "write-tree", ...end],
+      ],
+      commands,
+    );
+
+    commands = [];
+    yield* fs.writeFileString(path.join(cwd, "untracked.txt"), "edited\n");
+    yield* withHome(driver.checkpoints.captureCheckpoint({ cwd, checkpointRef }));
+    // The last diff-tree checks .gitattributes.
+    assert.deepStrictEqual(commands, [...staged, "write-tree", "diff-tree", ...end]);
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 

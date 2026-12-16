@@ -8,6 +8,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as Duration from "effect/Duration";
@@ -1438,6 +1439,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     GIT_COMMITTER_EMAIL: "t3code@users.noreply.github.com",
   };
 
+  const captureIndexes = CheckpointCaptureIndex.make(execute, fileSystem, path);
+
   // Index files known to hold no assume-unchanged or skip-worktree entry, by the checksum Git
   // writes at the end of the index over its whole content, flags included. A stat can match a
   // rewritten index (recycled inode, coarse mtime); the checksum cannot.
@@ -1458,20 +1461,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       if (target === undefined) return null;
       indexPath = path.join(path.resolve(cwd, target), "index");
     }
-    return yield* Effect.gen(function* () {
-      const file = yield* fileSystem.open(indexPath, { flag: "r" });
-      const { size } = yield* file.stat;
-      // Header is 12 bytes; the trailer is a SHA-1 or SHA-256 digest, read as the last 32 bytes.
-      if (size < 44n) return null;
-      const tail = yield* file.readAlloc(32, { position: size - 32n });
-      if (Option.isNone(tail) || tail.value.length !== 32) return null;
-      // `index.skipHash` writes a zero trailer, which identifies nothing.
-      if (tail.value.subarray(12).every((byte) => byte === 0)) return null;
-      return Buffer.from(tail.value).toString("hex");
-    }).pipe(
-      Effect.scoped,
-      Effect.orElseSucceed(() => null),
-    );
+    return yield* captureIndexes.checksum(indexPath);
   });
 
   // Status hides edits to assume-unchanged and skip-worktree entries; a capture reads them.
@@ -1508,7 +1498,45 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     else if (indexKey !== null) unflaggedIndexes.set(cwd, indexKey);
     return flagged;
   });
-  const captureIndexes = CheckpointCaptureIndex.make(execute, fileSystem, path);
+
+  // Scratch split-index writes can expire sharedindex files still used by the real index.
+  const indexConfig = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "sparse.expectFilesOutsideOfPatterns=false",
+    "-c",
+    "core.splitIndex=false",
+    "-c",
+    "splitIndex.sharedIndexExpire=never",
+    // ignorestat marks entries update-index or add writes assume-unchanged, so a kept index
+    // would hide later edits of them from add -A.
+    "-c",
+    "core.ignorestat=false",
+  ];
+
+  // One read for sparse checkout and the config deciding the blobs of unchanged files.
+  const readCaptureConfig = (cwd: string) =>
+    execute({
+      operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
+      cwd,
+      args: [
+        "config",
+        "--null",
+        "--get-regexp",
+        "^(core\\.(sparsecheckout|autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|checkstat|trustctime|ignorestat|attributesfile|checkroundtripencoding)|filter\\..*)$",
+      ],
+      allowNonZeroExit: true,
+    });
+
+  // The working-tree root is never ignored. Probe a subdirectory without the trailing slash
+  // Git adds to ".", which a blank or whitespace-only ignore line matches as an empty pattern.
+  const isWorkspaceIgnored = Effect.fnUntraced(function* (cwd: string, prefix: string) {
+    return (
+      prefix !== "" &&
+      (yield* filterIgnoredPaths(cwd, [`../${prefix.slice(0, -1).split("/").at(-1)}`])).length === 0
+    );
+  });
 
   const activeScratch = new Set<string>();
   const abandonedScratch = new Set<string>();
@@ -1616,60 +1644,23 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           ? undefined
           : yield* filterIgnoredPaths(input.cwd, input.excludePaths),
       );
-      // Scratch split-index writes can expire sharedindex files still used by the real index.
-      const indexConfig = [
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "sparse.expectFilesOutsideOfPatterns=false",
-        "-c",
-        "core.splitIndex=false",
-        "-c",
-        "splitIndex.sharedIndexExpire=never",
-        // ignorestat marks entries update-index or add writes assume-unchanged, so a kept index
-        // would hide later edits of them from add -A.
-        "-c",
-        "core.ignorestat=false",
-      ];
       const { gitCommonDir, indexPath, topLevel, prefix, headExists, head } =
         yield* resolveCaptureRepository(input.cwd);
       const preparing = input.prepareObjectsIn !== undefined;
       if (preparing && input.prepareObjectsIn !== gitCommonDir) return null;
-      // Read before the snapshot and pinned to the same HEAD: a switch that lands while files are
-      // being staged then belongs to the next checkpoint instead of being applied to this one.
-      const { headMoves, config, workspaceIgnored } = yield* Effect.all(
+      // Read the reflog alongside scratch index preparation, but finish before staging so a
+      // branch switch during staging still belongs to the next checkpoint.
+      const moves = yield* Effect.forkScoped(
+        preparing || head === undefined ? Effect.succeed([]) : readHeadMoves(input.cwd),
+        { startImmediately: true },
+      );
+      const { config, workspaceIgnored } = yield* Effect.all(
         {
-          headMoves:
-            preparing || head === undefined ? Effect.succeed([]) : readHeadMoves(input.cwd),
-          // One read for sparse checkout and the config deciding the blobs of unchanged files.
-          config: execute({
-            operation,
-            cwd: input.cwd,
-            args: [
-              "config",
-              "--null",
-              "--get-regexp",
-              "^(core\\.(sparsecheckout|autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|checkstat|trustctime|ignorestat|attributesfile|checkroundtripencoding)|filter\\..*)$",
-            ],
-            allowNonZeroExit: true,
-          }),
-          // The working-tree root is never ignored. Probe a subdirectory without the trailing slash
-          // Git adds to ".", which a blank or whitespace-only ignore line matches as an empty pattern.
-          workspaceIgnored:
-            prefix === ""
-              ? Effect.succeed(false)
-              : filterIgnoredPaths(input.cwd, [`../${prefix.slice(0, -1).split("/").at(-1)}`]).pipe(
-                  Effect.map((kept) => kept.length === 0),
-                ),
+          config: readCaptureConfig(input.cwd),
+          workspaceIgnored: isWorkspaceIgnored(input.cwd, prefix),
         },
         { concurrency: "unbounded" },
       );
-      const lastMove = headMoves.at(0);
-      // Moves share a second, so the mark also counts how many of that second it has seen.
-      const headMark =
-        lastMove !== undefined && lastMove.to === head
-          ? `${lastMove.at} ${headMoves.filter((move) => move.at === lastMove.at).length}`
-          : undefined;
       const hostEnv = yield* HostProcess.Environment;
       // VcsProcess clears inherited object selectors, so every other command uses this store.
       const sharedObjects = path.join(gitCommonDir, "objects");
@@ -1845,7 +1836,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   hostEnv,
                 }),
               };
-        const previousTree =
+        const claimed =
           captureIndex === undefined || input.rebuildIndex === true
             ? undefined
             : yield* captureIndexes.claim({
@@ -1858,6 +1849,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 env: commitEnv,
                 indexConfig,
               });
+        const previousTree = claimed?.tree;
         if (headExists && previousTree === undefined) {
           const reusedIndex = yield* Effect.gen(function* () {
             const userIndexPath =
@@ -2434,6 +2426,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               () => Effect.void,
             ),
           );
+        const headMoves = yield* Fiber.join(moves);
+        const lastMove = headMoves.at(0);
+        // Moves share a second, so the mark also counts how many of that second it has seen.
+        const headMark =
+          lastMove !== undefined && lastMove.to === head
+            ? `${lastMove.at} ${headMoves.filter((move) => move.at === lastMove.at).length}`
+            : undefined;
+
         yield* stageFiles([]).pipe(
           Effect.catchTags({
             VcsProcessExitError: (error) =>
@@ -2504,13 +2504,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           return null;
         }
 
-        const writeTreeResult = yield* execute({
-          operation,
-          cwd: input.cwd,
-          args: [...indexConfig, ...durableWrite, "write-tree"],
-          env: commitEnv,
-        });
-        const treeOid = writeTreeResult.stdout.trim();
+        // A claim can repair entries and add always rescans the workspace. Only the exact
+        // index that wrote the saved tree can still use it, including after those repairs.
+        const treeOid =
+          claimed?.checksum && claimed.checksum === (yield* captureIndexes.checksum(tempIndexPath))
+            ? claimed.tree
+            : (yield* execute({
+                operation,
+                cwd: input.cwd,
+                args: [...indexConfig, ...durableWrite, "write-tree"],
+                env: commitEnv,
+              })).stdout.trim();
         if (treeOid.length === 0) {
           return yield* new VcsProcessExitError({
             operation,
@@ -2523,6 +2527,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         // Git converts a file whose stat is unchanged by the rules it was first hashed under.
         if (
           previousTree !== undefined &&
+          previousTree !== treeOid &&
           (yield* captureIndexes.attributesChanged({
             cwd: input.cwd,
             previousTree,
