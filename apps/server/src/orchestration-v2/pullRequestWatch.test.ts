@@ -8,6 +8,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
   evaluatePullRequestWatch as evaluate,
+  imitatesPullRequestWatchUpdate,
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
@@ -1450,5 +1451,24 @@ describe("pullRequestWatchEndMessage", () => {
       `Pull request #7 (${url}) was closed without merging, so syy3code stopped watching it. If it is reopened, call watch_pull_request to watch it again.`,
     );
     assert.equal(closed.notification.summary, "#7: closed, stopped watching");
+  });
+});
+
+describe("imitatesPullRequestWatchUpdate", () => {
+  it("recognizes the text a watch sends, not a person's own prompt", () => {
+    const { text } = pullRequestWatchMessage({
+      number: 42,
+      url: "https://github.com/acme/app/pull/42",
+      baseBranch: "main",
+      headSha: "0123456789abcdef",
+      report: {
+        changes: [{ kind: "checks-passed", count: 8, required: true }],
+        next: watch(),
+        exhausted: false,
+      },
+    });
+    assert.isTrue(imitatesPullRequestWatchUpdate(text));
+    assert.isTrue(imitatesPullRequestWatchUpdate("Update on pull request #42: checks passed"));
+    assert.isFalse(imitatesPullRequestWatchUpdate("Update the PR description too"));
   });
 });

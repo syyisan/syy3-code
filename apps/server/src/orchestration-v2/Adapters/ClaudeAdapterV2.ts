@@ -1,4 +1,5 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { imitatesPullRequestWatchUpdate } from "../pullRequestWatch.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -12323,6 +12324,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               settled !== undefined &&
               !isClaudeProviderContinuationTurn(settled.input) &&
               text.length > 0 &&
+              !imitatesPullRequestWatchUpdate(text) &&
               (yield* Ref.get(activeTurn)) === null
             ) {
               yield* emitProviderEvent({
