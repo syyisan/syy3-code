@@ -4151,20 +4151,22 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  // regression: #40756 removing a stdio MCP server from a loaded chat must not break its next turn
-  it.effect("keeps a loaded thread usable after a stdio MCP server is removed", () =>
+  /** A Codex that keeps a loaded thread's config until it unloads, like the real one. */
+  const openCodexWithLoadedConfig = (options: {
+    readonly scenario: string;
+    readonly config: Record<string, unknown> | null;
+    readonly version?: string;
+    readonly backgroundCompaction?: Effect.Effect<boolean>;
+  }) =>
     Effect.gen(function* () {
-      const scenario = "removed-stdio-mcp";
+      const { scenario } = options;
       const nativeThreadId = `native-${scenario}`;
       const threadId = ThreadId.make(`thread-${scenario}`);
       const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
       const emit = (frame: unknown) =>
         Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
 
-      let configuredMcpServers: Record<string, unknown> = {
-        alpha: { command: "python3" },
-        beta: { command: "node" },
-      };
+      let config: Record<string, unknown> | null = options.config;
       let loaded = false;
       let loadedConfig: Record<string, unknown> = {};
       let turnSeq = 0;
@@ -4205,17 +4207,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                     return yield* emit({
                       id: frame.id,
                       result: {
-                        userAgent: "T3 Code/0.172.0",
+                        userAgent: `T3 Code/${options.version ?? "0.172.0"}`,
                         codexHome: "/tmp/codex-home",
                         platformFamily: "unix",
                         platformOs: "linux",
                       },
                     });
                   case "config/read":
-                    return yield* emit({
-                      id: frame.id,
-                      result: { config: { mcp_servers: configuredMcpServers }, origins: {} },
-                    });
+                    return yield* emit(
+                      config === null
+                        ? { id: frame.id, error: { code: -32001, message: "Server overloaded" } }
+                        : { id: frame.id, result: { config, origins: {} } },
+                    );
                   case "thread/start":
                     loadConfig(params);
                     return yield* emit({ id: frame.id, result: threadPayload });
@@ -4234,7 +4237,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                     // Codex rejects an env override for a server the config no longer defines.
                     const orphan = Object.keys(loadedConfig).some((key) => {
                       const name = /^mcp_servers\.([^.]+)\.env\./.exec(key)?.[1];
-                      return name !== undefined && !(name in configuredMcpServers);
+                      return name !== undefined && !(name in (config?.["mcp_servers"] ?? {}));
                     });
                     if (orphan) {
                       return yield* emit({
@@ -4287,6 +4290,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         providerSessionId: ProviderSessionId.make(`session-${scenario}`),
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        ...(options.backgroundCompaction === undefined
+          ? {}
+          : { backgroundCompaction: options.backgroundCompaction }),
       });
       const providerThread = yield* runtime.ensureThread({
         threadId,
@@ -4309,29 +4315,84 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             },
           });
         });
-
-      yield* turn("attempt-1");
-      configuredMcpServers = { alpha: { command: "python3" } };
-      yield* turn("attempt-2");
-
-      assert.equal(turnSeq, 2);
-      assert.equal(loadedConfig["mcp_servers.alpha.env.T3CODE_THREAD_ID"], threadId);
-      assert.equal(loadedConfig["mcp_servers.alpha.env.T3CODE_MCP_SERVER"], "1");
-      assert.equal(loadedConfig["model_reasoning_effort"], "high");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          layerAdapterServices,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+      return {
+        turn,
+        threadId,
+        turnCount: () => turnSeq,
+        loadedConfig: () => loadedConfig,
+        setConfig: (next: Record<string, unknown>) => {
+          config = next;
+        },
+      };
+    });
+  const layerLoadedConfig = Layer.mergeAll(
+    IdAllocator.layer,
+    layerAdapterServices,
+    NodeServices.layer,
+    NodeCrypto.layer,
   );
 
-  // regression: #36520 MCP servers can tell a delegate_task child from a user thread
+  // regression: #40756 removing a stdio MCP server from a loaded chat must not break its next turn
+  it.effect("keeps a loaded thread usable after a stdio MCP server is removed", () =>
+    Effect.gen(function* () {
+      const codex = yield* openCodexWithLoadedConfig({
+        scenario: "removed-stdio-mcp",
+        config: { mcp_servers: { alpha: { command: "python3" }, beta: { command: "node" } } },
+      });
+      yield* codex.turn("attempt-1");
+      codex.setConfig({ mcp_servers: { alpha: { command: "python3" } } });
+      yield* codex.turn("attempt-2");
+
+      assert.equal(codex.turnCount(), 2);
+      const loadedConfig = codex.loadedConfig();
+      assert.equal(loadedConfig["mcp_servers.alpha.env.T3CODE_THREAD_ID"], codex.threadId);
+      assert.equal(loadedConfig["mcp_servers.alpha.env.T3CODE_MCP_SERVER"], "1");
+      assert.equal(loadedConfig["model_reasoning_effort"], "high");
+    }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
+  );
+
+  it.effect("applies the background compaction switch to a loaded thread at its next turn", () =>
+    Effect.gen(function* () {
+      const enabled = yield* Ref.make(false);
+      const codex = yield* openCodexWithLoadedConfig({
+        scenario: "background-compaction-switch",
+        config: { mcp_servers: { alpha: { command: "python3" } } },
+        backgroundCompaction: Ref.get(enabled),
+      });
+      yield* codex.turn("attempt-1");
+      assert.notProperty(codex.loadedConfig(), "features.async_compaction");
+
+      yield* Ref.set(enabled, true);
+      yield* codex.turn("attempt-2");
+      assert.deepEqual(codex.loadedConfig()["features.async_compaction"], {
+        enabled: true,
+        model_async_compact_threshold_percent: 85,
+      });
+      assert.equal(codex.loadedConfig()["mcp_servers.alpha.env.T3CODE_THREAD_ID"], codex.threadId);
+
+      yield* Ref.set(enabled, false);
+      yield* codex.turn("attempt-3");
+      assert.notProperty(codex.loadedConfig(), "features.async_compaction");
+      assert.equal(codex.turnCount(), 3);
+    }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
+  );
+
+  it.effect.each([
+    { name: "an older Codex", version: "0.163.0-alpha.1", config: {} },
+    { name: "a custom compact limit", config: { model_auto_compact_token_limit: 200_000 } },
+    { name: "a config that could not be read", config: null },
+  ])("starts background compaction at Codex's own threshold with $name", ({ name, ...options }) =>
+    Effect.gen(function* () {
+      const codex = yield* openCodexWithLoadedConfig({
+        scenario: `background-compaction-plain-${name.replaceAll(" ", "-")}`,
+        backgroundCompaction: Effect.succeed(true),
+        ...options,
+      });
+      assert.equal(codex.loadedConfig()["features.async_compaction"], true);
+      assert.equal(codex.loadedConfig()["suppress_unstable_features_warning"], true);
+    }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
+  );
+
   it.effect("starts delegate_task children with the subagent thread source", () =>
     Effect.gen(function* () {
       const scenario = "delegated-thread-source";
