@@ -193,6 +193,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
   );
 }
 
+/** One field of the quiet shell; re-renders only when the selected value changes. */
 export function useQuietThreadShellSelector<A>(
   ref: ScopedThreadRef | null,
   select: (shell: EnvironmentThreadShell | null) => A,
