@@ -8884,7 +8884,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     _tag: "Pending" as const,
                     effectivePolicy,
                     effectivePolicyRequest,
-                    approvalKeyContext,
                     approvalKey,
                     approvalEpoch: threadApprovalEpoch,
                     pending: yield* beginApprovalRequest(
