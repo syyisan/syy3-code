@@ -579,6 +579,25 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       yield* linked(Effect.void);
       yield* linked(Effect.void);
       assert.equal(joins, 1);
+      // A subagent made while subagents still inherited groups keeps its parent's; its launch joins none.
+      const asOldSubagent: typeof threads = {
+        ...threads,
+        getThreadShell: (threadId) =>
+          threads.getThreadShell(threadId).pipe(
+            Effect.map(
+              (shell) =>
+                shell && {
+                  ...shell,
+                  lineage: { ...shell.lineage, relationshipToParent: "subagent" as const },
+                },
+            ),
+          ),
+      };
+      assert.isNotNull(yield* groupOf(parent));
+      yield* SpawnGroup.groupSpawnedThread(agent(true), asOldSubagent, parent, () =>
+        Effect.sync(() => void joins++),
+      );
+      assert.equal(joins, 1);
       // A machine that cannot group the new thread leaves an ungrouped parent ungrouped.
       yield* setGroup(parent, null);
       yield* SpawnGroup.groupSpawnedThread(
