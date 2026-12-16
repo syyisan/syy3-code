@@ -442,7 +442,7 @@
   "67d9a6f1a53603e1": "Remote Connect n’a pas pu joindre le tunnel de {host}",
   "b9dc2e96b434ba12": "{appName} on {host} did not accept this device",
   "b46a6170d9d6a876": "{appName} on {host} did not answer",
-  "726faf5272cac7a9": "On {host}, check Settings > Sharing & access.",
+  "726faf5272cac7a9": "Sur {host}, vérifiez Paramètres > Partage et accès.",
   "e8f083ea006aafd1": "Connect this device to the internet. {appName} reconnects on its own.",
   "b7fca72b0f196c94": "Wait a moment. {appName} retries on its own.",
   "47b0dc6ec9282ec8": "If it keeps waiting, reload or restart {appName} on this device.",
@@ -6498,7 +6498,7 @@
     "dans ce terminal."
   ],
   "9d9b9624c7bd95df": "Autres dossiers",
-  "1eb8f3d4695033fb": [
+  "18d41fdf2c764299": [
     "Ajouté à ",
     {
       "i": 1,
@@ -6508,24 +6508,32 @@
     ". Ouvrez un nouveau terminal pour utiliser",
     " ",
     {
-      "c": "t3",
+      "c": {
+        "i": 3,
+        "k": "_gt_value_3",
+        "v": "v"
+      },
       "i": 2,
       "t": "code"
     },
     "."
   ],
-  "ad72bb102aa39c31": [
+  "045036a066c0a3f7": [
     "Utilisez ",
     {
-      "c": "t3",
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      },
       "i": 1,
       "t": "code"
     },
     " depuis n’importe quel terminal. Ajoute une ligne à",
     " ",
     {
-      "i": 2,
-      "k": "_gt_value_2",
+      "i": 3,
+      "k": "_gt_value_3",
       "v": "v"
     },
     "."
@@ -10434,8 +10442,8 @@
   "5976ed2303b2f758": "Remote Connect est activé. L’accessibilité n’a pas encore été vérifiée.",
   "b37f900012f12ed3": "Remote Connect est désynchronisé. Cet environnement est associé uniquement pour publier l’activité des agents, les autres appareils ne peuvent donc pas se connecter. Activez Remote Connect pour le réparer.",
   "864a18cc358bba05": "Rendez cet environnement disponible pour vos autres appareils via Remote Connect.",
-  "7a3c7dd5ff9e0da7": "This environment was removed from Remote Connect.",
-  "cae8242be121bac2": "Remote Connect is unavailable in this build.",
+  "7a3c7dd5ff9e0da7": "Cet environnement a été retiré de Remote Connect.",
+  "cae8242be121bac2": "Remote Connect n’est pas disponible dans cette version.",
   "0a3123a6ce981075": "Connectez-vous pour envoyer l’activité vers les notifications mobiles et les Live Activities.",
   "515c7373f77710f2": "Envoie l’activité vers les notifications mobiles et les Live Activities sans Remote Connect.",
   "5f8ca828eca1ce1a": "Publier l’activité des agents sur les clients mobiles",

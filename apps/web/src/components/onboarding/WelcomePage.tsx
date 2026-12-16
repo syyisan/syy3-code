@@ -38,6 +38,7 @@ import {
   TerminalIcon,
 } from "lucide-react";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react";
+import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
@@ -1998,12 +1999,18 @@ function CliPathSetup() {
         {setup.added ? (
           <T>
             Added to <Var>{setup.file}</Var>. Open a new terminal to use{" "}
-            <code className="font-mono">t3</code>.
+            <code className="font-mono">
+              <Var>{APP_CLI_COMMAND}</Var>
+            </code>
+            .
           </T>
         ) : (
           <T>
-            Use <code className="font-mono">t3</code> from any terminal. Adds one line to{" "}
-            <Var>{setup.file}</Var>.
+            Use{" "}
+            <code className="font-mono">
+              <Var>{APP_CLI_COMMAND}</Var>
+            </code>{" "}
+            from any terminal. Adds one line to <Var>{setup.file}</Var>.
           </T>
         )}
       </p>

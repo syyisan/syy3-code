@@ -27,7 +27,7 @@ import { Argument, Command } from "effect/cli";
 
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
 import { baseDirFlag } from "./config.ts";
-import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 
 const CLI_RESPONSE_TIMEOUT_MS = 17_000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
@@ -38,7 +38,7 @@ export class DesktopAppSshUnsupportedError extends Schema.TaggedError<DesktopApp
   {},
 ) {
   override get message(): string {
-    return "`t3 app` only controls a desktop app on the same machine. It cannot run over SSH.";
+    return `\`${APP_CLI_COMMAND} app\` only controls a desktop app on the same machine. It cannot run over SSH.`;
   }
 }
 
@@ -47,7 +47,7 @@ export class DesktopAppPlatformUnsupportedError extends Schema.TaggedError<Deskt
   { platform: Schema.String },
 ) {
   override get message(): string {
-    return `\`t3 app\` is not supported on ${this.platform}.`;
+    return `\`${APP_CLI_COMMAND} app\` is not supported on ${this.platform}.`;
   }
 }
 
@@ -61,7 +61,7 @@ export class DesktopAppUnreachableError extends Schema.TaggedError<DesktopAppUnr
   },
 ) {
   override get message(): string {
-    return `Could not reach the ${APP_NAME} desktop app. Start or update the desktop app on this machine, then run \`t3 app\` again. A running ${APP_NAME} server is not enough.`;
+    return `Could not reach the ${APP_NAME} desktop app. Start or update the desktop app on this machine, then run \`${APP_CLI_COMMAND} app\` again. A running ${APP_NAME} server is not enough.`;
   }
 }
 

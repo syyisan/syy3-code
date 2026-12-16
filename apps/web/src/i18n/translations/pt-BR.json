@@ -442,7 +442,7 @@
   "67d9a6f1a53603e1": "O Remote Connect não conseguiu acessar o túnel de {host}",
   "b9dc2e96b434ba12": "{appName} on {host} did not accept this device",
   "b46a6170d9d6a876": "{appName} on {host} did not answer",
-  "726faf5272cac7a9": "On {host}, check Settings > Sharing & access.",
+  "726faf5272cac7a9": "Em {host}, verifique Configurações > Compartilhamento e acesso.",
   "e8f083ea006aafd1": "Connect this device to the internet. {appName} reconnects on its own.",
   "b7fca72b0f196c94": "Wait a moment. {appName} retries on its own.",
   "47b0dc6ec9282ec8": "If it keeps waiting, reload or restart {appName} on this device.",
@@ -6497,7 +6497,7 @@
     "neste terminal."
   ],
   "9d9b9624c7bd95df": "Outras pastas",
-  "1eb8f3d4695033fb": [
+  "18d41fdf2c764299": [
     "Adicionado a ",
     {
       "i": 1,
@@ -6507,24 +6507,32 @@
     ". Abra um novo terminal para usar",
     " ",
     {
-      "c": "t3",
+      "c": {
+        "i": 3,
+        "k": "_gt_value_3",
+        "v": "v"
+      },
       "i": 2,
       "t": "code"
     },
     "."
   ],
-  "ad72bb102aa39c31": [
+  "045036a066c0a3f7": [
     "Use ",
     {
-      "c": "t3",
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      },
       "i": 1,
       "t": "code"
     },
     " em qualquer terminal. Adiciona uma linha a",
     " ",
     {
-      "i": 2,
-      "k": "_gt_value_2",
+      "i": 3,
+      "k": "_gt_value_3",
       "v": "v"
     },
     "."
@@ -10434,8 +10442,8 @@
   "5976ed2303b2f758": "O Remote Connect está ativado. A acessibilidade ainda não foi verificada.",
   "b37f900012f12ed3": "O Remote Connect está dessincronizado. Este ambiente está vinculado só para publicar a atividade dos agentes, então outros dispositivos não podem se conectar. Ative o Remote Connect para corrigir.",
   "864a18cc358bba05": "Disponibiliza este ambiente para seus outros dispositivos pelo Remote Connect.",
-  "7a3c7dd5ff9e0da7": "This environment was removed from Remote Connect.",
-  "cae8242be121bac2": "Remote Connect is unavailable in this build.",
+  "7a3c7dd5ff9e0da7": "Este ambiente foi removido do Remote Connect.",
+  "cae8242be121bac2": "O Remote Connect não está disponível nesta versão.",
   "0a3123a6ce981075": "Entre para enviar a atividade às notificações móveis e às Live Activities.",
   "515c7373f77710f2": "Envia a atividade às notificações móveis e às Live Activities sem o Remote Connect.",
   "5f8ca828eca1ce1a": "Publicar a atividade dos agentes nos clientes móveis",
