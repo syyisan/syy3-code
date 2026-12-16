@@ -5,8 +5,8 @@
   <project_license>MIT</project_license>
   <name>syy3code</name>
   <summary>Desktop GUI for coding agents</summary>
-  <developer id="com.syyisan">
-    <name>syyisan</name>
+  <developer id="io.github.syyisan">
+    <name>syy3code</name>
   </developer>
   <description>
     <p>
