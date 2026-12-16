@@ -466,8 +466,12 @@ describe("ConnectReachability.layerDisabled", () => {
       const reachability = yield* ConnectReachability.ConnectReachability;
       expect(yield* reachability.latest).toEqual(Option.none());
       const result = yield* reachability.check;
-      expect(result).toMatchObject({ status: "unreachable", cause: "not_linked" });
-      expect(result.status === "unreachable" && result.fix).not.toContain("connect`");
+      expect(result).toMatchObject({
+        status: "unreachable",
+        cause: "not_linked",
+        reason: "Remote Connect is unavailable in this build.",
+        fix: "Use a build that supports Remote Connect.",
+      });
     }).pipe(Effect.provide(ConnectReachability.layerDisabled)),
   );
 });

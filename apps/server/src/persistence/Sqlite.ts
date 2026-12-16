@@ -13,7 +13,7 @@ import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
-import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
 
 export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDatabaseError>()(
@@ -21,7 +21,7 @@ export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDataba
   { stateDir: Schema.String },
 ) {
   override get message(): string {
-    return `Another ${APP_NAME} process, usually a running server, owns ${this.stateDir}, and this CLI would change its database schema. Use the \`t3\` that matches the running server, or stop that server, then retry. The database was not changed.`;
+    return `Another ${APP_NAME} process, usually a running server, owns ${this.stateDir}, and this CLI would change its database schema. Use the \`${APP_CLI_COMMAND}\` that matches the running server, or stop that server, then retry. The database was not changed.`;
   }
 }
 

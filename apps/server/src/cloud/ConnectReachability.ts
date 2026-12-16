@@ -509,18 +509,14 @@ export const layerDisabled = Layer.succeed(
   ConnectReachability,
   ConnectReachability.of({
     check: DateTime.now.pipe(
-      Effect.map((now) =>
-        classifyReachability(
-          {
-            managedTunnelConfigured: false,
-            connector: null,
-            endpoint: null,
-            edgeReachable: null,
-            exitNode: null,
-          },
-          DateTime.formatIso(now),
-        ),
-      ),
+      Effect.map((now) => ({
+        status: "unreachable" as const,
+        cause: "not_linked" as const,
+        checkedAt: DateTime.formatIso(now),
+        reason: "Remote Connect is unavailable in this build.",
+        hint: null,
+        fix: "Use a build that supports Remote Connect.",
+      })),
     ),
     latest: Effect.succeedNone,
   }),
