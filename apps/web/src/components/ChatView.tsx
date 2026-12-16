@@ -3278,7 +3278,7 @@ export default function ChatView(props: ChatViewProps) {
         queuedRunsControlRef.current?.editLatest(event.repeat) === true,
       "thread.stop": ({ event }) => {
         if (!canInterruptRunningThread) return false;
-        if (!event.repeat) void onInterruptStable();
+        if (!event.repeat && composerRef.current?.requestStop() !== true) void onInterruptStable();
       },
     },
     fallback: (command) => {

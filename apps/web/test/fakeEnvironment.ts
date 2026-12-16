@@ -73,6 +73,7 @@ const descriptor = {
     sideChats: true,
     freshContext: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
+    threadStop: true,
   },
 };
 const auth = {
