@@ -1,4 +1,16 @@
-import type { ToolLifecycleItemType } from "@t3tools/contracts";
+import type { OrchestrationV2Notification, ToolLifecycleItemType } from "@t3tools/contracts";
+
+// The single-command summary written by backgroundWorkNotification, including optional exit code.
+export function commandNotificationLabel(
+  notification: Pick<OrchestrationV2Notification, "source" | "summary">,
+) {
+  if (notification.source.kind !== "command") return undefined;
+  const match =
+    /^(Command "(.+))(" (?:finished|failed|was stopped|updated)(?: \(exit -?\d+\))?)$/u.exec(
+      notification.summary,
+    );
+  return match ? { label: match[1]!, command: match[2]!, suffix: match[3]! } : undefined;
+}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)

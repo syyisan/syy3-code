@@ -4699,6 +4699,78 @@ it.each([true, false])(
   },
 );
 
+it("keeps a command's completion notice in the active turn's tool group", () => {
+  const runId = RunId.make("live");
+  const at = (second: number) => `2026-01-01T00:00:0${second}Z`;
+  const command = (id: string, second: number) => ({
+    kind: "work" as const,
+    id,
+    createdAt: at(second),
+    entry: {
+      id,
+      runId,
+      createdAt: at(second),
+      label: "Ran command",
+      command: id,
+      tone: "tool" as const,
+      itemType: "command_execution" as const,
+      toolLifecycleStatus: "completed" as const,
+    },
+  });
+  const item = {
+    type: "notification",
+    source: { kind: "command" },
+    outcome: "completed",
+    summary: 'Command "build" finished',
+  };
+  const notice = {
+    kind: "work" as const,
+    id: "notice",
+    createdAt: at(3),
+    entry: {
+      id: "notice",
+      runId,
+      createdAt: at(3),
+      label: item.summary,
+      tone: "info" as const,
+      itemType: "notification" as const,
+      structuredPayload: item as never,
+      projectedItem: { item } as never,
+    },
+  };
+  const live = deriveMessagesTimelineRows({
+    timelineEntries: [
+      {
+        kind: "message",
+        id: "prompt",
+        createdAt: at(0),
+        message: {
+          id: MessageId.make("prompt"),
+          role: "user",
+          text: "Build it",
+          runId,
+          createdAt: at(0),
+          updatedAt: at(0),
+          streaming: false,
+        },
+      },
+      command("one", 1),
+      command("two", 2),
+      notice,
+      command("three", 4),
+    ],
+    latestRun: { runId, status: "running", startedAt: at(0), completedAt: null },
+    runningRunId: runId,
+    isWorking: true,
+    activeTurnStartedAt: at(0),
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  }).map((row) => row.id);
+
+  expect(live).not.toContain("notice");
+  expect(live.indexOf("working-indicator-row")).toBe(live.indexOf("prompt") + 1);
+});
+
 it.each([false, true])(
   "folds settled subagent wakes into the response that launched them, working=%s",
   (isWorking) => {
