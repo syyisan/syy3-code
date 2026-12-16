@@ -29,11 +29,15 @@ it("finds SHA-256 picks and complete baseline hashes", () => {
     const commit = git("rev-parse", "HEAD").trim();
     expect(run(sha)).toContain(commit);
     expect(run(sha.slice(0, 12))).toContain(commit);
-    const baselineResult = spawnSync(bash, [join(import.meta.dirname, "find-upstream-picks.sh"), baseline.slice(0, 12)], {
-      cwd: dir,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const baselineResult = spawnSync(
+      bash,
+      [join(import.meta.dirname, "find-upstream-picks.sh"), baseline.slice(0, 12)],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     expect(baselineResult.status).toBe(0);
     expect(baselineResult.stderr).toContain(baseline);
   } finally {
