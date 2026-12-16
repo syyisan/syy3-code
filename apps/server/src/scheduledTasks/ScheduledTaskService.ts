@@ -382,11 +382,17 @@ const localNow = DateTime.withCurrentZoneLocal(DateTime.nowInCurrentZone);
 function nextRunAt(
   task: Pick<ScheduledTask, "enabled" | "schedule">,
   from: DateTime.DateTime,
+  intervalDueAt?: string | null,
 ): string | null {
   if (!task.enabled) return null;
   // Decoded intervals can overflow DateTime; unrepresentable occurrences have no next run.
   try {
-    const next = nextScheduledRunAt(task.schedule, from);
+    // An interval keeps the cadence of the slot that was due.
+    const dueAt =
+      task.schedule.type === "interval" && intervalDueAt != null
+        ? Option.getOrUndefined(DateTime.make(intervalDueAt))
+        : undefined;
+    const next = nextScheduledRunAt(task.schedule, from, dueAt);
     return next !== null && Number.isFinite(DateTime.toEpochMillis(next)) ? iso(next) : null;
   } catch {
     return null;
@@ -402,14 +408,16 @@ function nextRunAt(
 function nextRunAfterRun(
   task: Pick<ScheduledTask, "enabled" | "schedule" | "lastRunAt">,
   now: DateTime.Zoned,
+  intervalDueAt?: string | null,
 ): string | null {
   const startedAt = task.lastRunAt === null ? Option.none() : DateTime.make(task.lastRunAt);
-  if (Option.isNone(startedAt)) return nextRunAt(task, now);
+  if (Option.isNone(startedAt)) return nextRunAt(task, now, intervalDueAt);
   return nextRunAt(
     task,
     task.schedule.type === "once"
       ? startedAt.value
       : DateTime.max(DateTime.setZone(startedAt.value, now.zone), now),
+    intervalDueAt,
   );
 }
 
@@ -1570,7 +1578,14 @@ export const layer = Layer.effect(
           replay === undefined
             ? active.threadId === null
             : dispatchThreadId === ThreadId.make(commandId);
-        const nextRunAtIso = nextRunAfterRun({ ...active, lastRunAt: startedAtIso }, startedAt);
+        const nextRunAtIso = nextRunAfterRun(
+          { ...active, lastRunAt: startedAtIso },
+          startedAt,
+          // A postponed run's time is a retry, not a slot of the interval.
+          trigger === "scheduled" && active.usageLimitDeferral === undefined
+            ? active.nextRunAt
+            : null,
+        );
 
         const consumedLimit =
           replay !== undefined
@@ -1709,7 +1724,11 @@ export const layer = Layer.effect(
             // after it has passed counts on from now, as this send stands in for the missed ones.
             nextRunAt:
               current === null || (replay !== undefined && !isAfter(current.nextRunAt, completedAt))
-                ? nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt)
+                ? nextRunAfterRun(
+                    { ...scheduleSource, lastRunAt: startedAtIso },
+                    completedAt,
+                    scheduleSource.nextRunAt,
+                  )
                 : current.nextRunAt,
             lastRunStatus,
             lastRunError,
@@ -1816,7 +1835,11 @@ export const layer = Layer.effect(
       reason = "missed",
       runError?: string,
     ) {
-      const next = nextRunAt(task, now);
+      const next = nextRunAt(
+        task,
+        now,
+        task.usageLimitDeferral === undefined ? task.nextRunAt : null,
+      );
       yield* Effect.logInfo("Skipping schedule task run", {
         taskId: task.id,
         reason,
