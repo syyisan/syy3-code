@@ -1,3 +1,5 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
+
 export type LoopbackAuthorizationStage = "dev" | "nightly" | "latest";
 
 declare const __T3CODE_BUILD_CHANNEL__: "nightly" | "latest" | undefined;
@@ -7,9 +9,9 @@ function resolveLoopbackAuthorizationStage(): LoopbackAuthorizationStage {
 }
 
 const stageBrands = {
-  dev: "M3 Code (Dev)",
-  nightly: "M3 Code (Nightly)",
-  latest: "M3 Code",
+  dev: `${APP_NAME} (Dev)`,
+  nightly: `${APP_NAME} (Nightly)`,
+  latest: APP_NAME,
 } as const satisfies Record<LoopbackAuthorizationStage, string>;
 
 export function renderLoopbackAuthorizationCompleteHtml(

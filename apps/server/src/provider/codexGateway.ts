@@ -12,6 +12,7 @@ import type * as Scope from "effect/Scope";
 
 import { CODEX_FALLBACK_BASE_INSTRUCTIONS } from "./codexFallbackInstructions.ts";
 
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 /** Codex reads the bearer from the variable `env_key` names, so it never reaches argv. */
 export const CODEX_GATEWAY_TOKEN_ENV = "T3_INFERENCE_TOKEN";
 
@@ -120,7 +121,7 @@ export function codexWithoutGatewayRefusal(
 ): string | undefined {
   if (resolution === undefined) return undefined;
   if (resolution.managed) {
-    return "M3 Code could not route this request through its gateway, and this Codex instance runs local models, so it does not use the cloud instead.";
+    return `${APP_NAME} could not route this request through its gateway, and this Codex instance runs local models, so it does not use the cloud instead.`;
   }
   return resolution.local
     ? `${resolution.reason} This Codex instance runs local models, so it waits instead of using the cloud.`
@@ -247,7 +248,7 @@ export function withCodexGatewayStatus<
   const { serverId, displayName, models } = resolution.server;
   return {
     ...draft,
-    message: `Experimental: M3 Code runs Codex on ${displayName} as t3-${serverId}.`,
+    message: `Experimental: ${APP_NAME} runs Codex on ${displayName} as t3-${serverId}.`,
     models: models.map((model, index) => ({
       slug: model.id,
       name: model.id,

@@ -27,6 +27,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import { BrowserControlInterrupted } from "./SessionControl.ts";
 
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 
 const MAX_EVALUATION_BYTES = 64_000;
@@ -565,8 +566,7 @@ export const captureViewport = async (
         reject(
           new ServerBrowserOperationError({
             tag: "PreviewAutomationExecutionError",
-            message:
-              "The browser is not producing screenshot frames. For a desktop tab, show or restore the M3 Code window and try again.",
+            message: `The browser is not producing screenshot frames. For a desktop tab, show or restore the ${APP_NAME} window and try again.`,
           }),
         ),
       SCREENSHOT_TIMEOUT_MS,
