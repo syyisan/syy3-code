@@ -8,6 +8,8 @@ import type { MFunctionType } from "gt-i18n/types";
 import {
   resolveViewedImageAsset,
   summarizeToolGroup,
+  workEntryCommandDescription,
+  workEntryFileLabel,
   resolveWorkEntryToolPresentation,
   toolItemForDisplay,
   type WorkLogPresentationEntry,
@@ -333,5 +335,48 @@ describe("summarizeToolGroup follow-on clauses", () => {
     expect(summarizeToolGroup(entries, resolve).summary).toBe(
       "1 Befehl ausgeführt and code 1-mal durchsucht",
     );
+  });
+});
+
+describe("provider-reported activity labels", () => {
+  const entry = (
+    payload: Record<string, unknown>,
+    toolLifecycleStatus: WorkLogPresentationEntry["toolLifecycleStatus"],
+  ): WorkLogPresentationEntry => ({
+    id: "entry",
+    createdAt: "2026-12-17T00:00:00.000Z",
+    label: "Tool",
+    tone: "tool",
+    ...(toolLifecycleStatus === undefined ? {} : { toolLifecycleStatus }),
+    structuredPayload: payload as unknown as OrchestrationV2TurnItem,
+  });
+
+  it("names a file the turn created apart from one it edited", () => {
+    const label = (
+      payload: Record<string, unknown>,
+      status: WorkLogPresentationEntry["toolLifecycleStatus"],
+    ) => workEntryFileLabel(entry({ type: "file_change", ...payload }, status), mFallback, "a.ts");
+    expect(label({ operation: "create" }, "completed")).toBe("Created a.ts");
+    expect(label({ operation: "edit" }, "inProgress")).toBe("Editing a.ts");
+    expect(label({ operation: "create" }, "failed")).toBe("Failed to create a.ts");
+    expect(label({ changes: [{ operation: "add", path: "a.ts" }] }, "completed")).toBe(
+      "Created a.ts",
+    );
+    expect(label({ operation: "delete" }, "completed")).toBeUndefined();
+    expect(label({}, "completed")).toBeUndefined();
+  });
+
+  it("shows the provider's description of a command with its status", () => {
+    const label = (
+      description: string | undefined,
+      status: WorkLogPresentationEntry["toolLifecycleStatus"],
+    ) =>
+      workEntryCommandDescription(
+        entry({ type: "command_execution", input: "pwd", description }, status),
+        mFallback,
+      );
+    expect(label("Show the folder", "completed")).toBe("Show the folder");
+    expect(label("Show the folder", "inProgress")).toBe("Running · Show the folder");
+    expect(label(undefined, "completed")).toBeUndefined();
   });
 });

@@ -30,6 +30,8 @@ import {
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
   toolGroupAction,
+  workEntryFileAction,
+  workEntryFileLabel,
   toolGroupSummaryKind,
   contextCompactionTokenCounts,
   workEntriesViewedImagePaths,
@@ -204,7 +206,7 @@ export function workEntryDisplayLabel(
   if (firstPath) {
     const path = formatWorkspaceRelativePath(firstPath, workspaceRoot);
     return entry.changedFiles!.length === 1
-      ? path
+      ? (workEntryFileLabel(entry, resolve, path) ?? path)
       : resolve(
           msg("{count, plural, one {{path} +{count} more} other {{path} +{count} more}}", {
             path,
@@ -2351,7 +2353,7 @@ export function deriveMessagesTimelineRows(
             groupedEntries: visibleGroupedEntries,
             isExpandedToolGroup: false,
             displayLabel:
-              toolGroupAction(singleEntry) === "edit"
+              toolGroupAction(singleEntry) === "edit" && !workEntryFileAction(singleEntry)
                 ? summarizeToolGroup(visibleGroupedEntries, resolve, input.locale).summary
                 : singleToolCallLabel(singleEntry, resolve),
           });
