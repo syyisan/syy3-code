@@ -466,6 +466,38 @@ export function resolveTimelineMinimapCurrentIndex(input: {
   return precedingIndex;
 }
 
+export function resolveTimelineTurnStep<Item extends { readonly rowIndex: number }>(input: {
+  readonly direction: "previous" | "next";
+  readonly currentIndex: number | null;
+  readonly atEnd: boolean;
+  readonly items: ReadonlyArray<Item>;
+  readonly rows: ReadonlyArray<{ readonly id: string }>;
+  readonly gapSeamsByRow: ReadonlyMap<string | null, ReadonlyArray<string>>;
+  readonly hasMoreHistory: boolean;
+}) {
+  const previous = input.direction === "previous";
+  const offset = previous ? -1 : 1;
+  const index = input.currentIndex;
+  const current = index === null ? undefined : input.items[index];
+  const target =
+    index === null || (!previous && input.atEnd) ? undefined : input.items[index + offset];
+  if (current && target) {
+    if (input.gapSeamsByRow.size > 0) {
+      for (
+        let rowIndex = current.rowIndex + (previous ? 0 : 1);
+        previous ? rowIndex > target.rowIndex : rowIndex <= target.rowIndex;
+        rowIndex += offset
+      ) {
+        const row = input.rows[rowIndex];
+        const seam = row && input.gapSeamsByRow.get(row.id)?.at(previous ? -1 : 0);
+        if (seam) return { kind: "gap", seam } as const;
+      }
+    }
+    return { kind: "turn", target } as const;
+  }
+  return previous && input.hasMoreHistory ? ({ kind: "earlier" } as const) : null;
+}
+
 function resolveTimelineSideGutter(viewportWidth: number, contentWidth: number): number {
   if (!Number.isFinite(viewportWidth) || viewportWidth <= 0 || !Number.isFinite(contentWidth)) {
     return 0;

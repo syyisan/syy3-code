@@ -35,6 +35,7 @@ import {
   isTimelineMinimapTurnVisible,
   resolveAssistantMessageCopyState,
   resolveTimelineMinimapHitStrip,
+  resolveTimelineTurnStep,
   type MessagesTimelineRow,
   workEntryDisplayLabel,
   workEntryReadOutput,
@@ -55,6 +56,57 @@ describe("resolveTimelineMinimapHitStrip", () => {
       expect(resolveTimelineMinimapHitStrip(viewport, content)).toEqual({ left, width });
     },
   );
+});
+
+describe("resolveTimelineTurnStep", () => {
+  const input = {
+    rows: ["first", "gap-row", "second", "third"].map((id) => ({ id })),
+    items: [{ rowIndex: 0 }, { rowIndex: 2 }, { rowIndex: 3 }],
+    gapSeamsByRow: new Map([["gap-row", ["skipped-page"]]]),
+    hasMoreHistory: true,
+    atEnd: false,
+  };
+
+  it("requests missing history before skipping a turn in either direction", () => {
+    expect(resolveTimelineTurnStep({ ...input, direction: "previous", currentIndex: 0 })).toEqual({
+      kind: "earlier",
+    });
+    expect(resolveTimelineTurnStep({ ...input, direction: "next", currentIndex: 0 })).toEqual({
+      kind: "gap",
+      seam: "skipped-page",
+    });
+    expect(resolveTimelineTurnStep({ ...input, direction: "previous", currentIndex: 1 })).toEqual({
+      kind: "gap",
+      seam: "skipped-page",
+    });
+    expect(
+      resolveTimelineTurnStep({
+        ...input,
+        gapSeamsByRow: new Map(),
+        items: [{ rowIndex: 0 }, { rowIndex: 1 }, { rowIndex: 2 }, { rowIndex: 3 }],
+        direction: "previous",
+        currentIndex: 2,
+      }),
+    ).toEqual({ kind: "turn", target: { rowIndex: 1 } });
+  });
+
+  it("moves between loaded turns and stops at the ends", () => {
+    expect(resolveTimelineTurnStep({ ...input, direction: "next", currentIndex: 1 })).toEqual({
+      kind: "turn",
+      target: { rowIndex: 3 },
+    });
+    expect(
+      resolveTimelineTurnStep({ ...input, direction: "next", currentIndex: 2, atEnd: true }),
+    ).toBeNull();
+    expect(
+      resolveTimelineTurnStep({
+        ...input,
+        direction: "previous",
+        currentIndex: 0,
+        hasMoreHistory: false,
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("resolveAssistantMessageCopyState", () => {

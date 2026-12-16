@@ -1,4 +1,6 @@
 import { useSideChatAction } from "./chat/sideChatAction";
+import { useTimelineTurnAction } from "./chat/timelineTurnAction";
+import { commandLabel } from "./settings/KeybindingsSettings.logic";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
@@ -65,7 +67,9 @@ import {
   BugIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
+  ChevronUpIcon,
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderGit2Icon,
@@ -761,6 +765,7 @@ function OpenCommandPaletteDialog(props: {
   const { projectByKey } = useProjectLookups();
 
   const openSideChat = useSideChatAction((state) => state.open);
+  const stepTimeline = useTimelineTurnAction((state) => state.step);
   const activeThreadKey = activeThread
     ? scopedThreadKey(scopeThreadRef(activeThread.environmentId, activeThread.id))
     : null;
@@ -1486,6 +1491,25 @@ function OpenCommandPaletteDialog(props: {
       shortcutCommand: "thread.sideChat",
       run: async () => openSideChat(),
     });
+  }
+
+  if (activeThreadKey !== null && stepTimeline) {
+    for (const [direction, command, Icon] of [
+      ["previous", "thread.previousTurn", ChevronUpIcon],
+      ["next", "thread.nextTurn", ChevronDownIcon],
+    ] as const) {
+      actionItems.push({
+        kind: "action",
+        value: command,
+        title: commandLabel(command, messages),
+        searchTerms: [direction, "turn", "prompt"],
+        icon: <Icon className={ITEM_ICON_CLASS} />,
+        shortcutCommand: command,
+        run: async () => {
+          stepTimeline(direction);
+        },
+      });
+    }
   }
 
   if (activeThreadKey !== null && supportsThreadFind) {

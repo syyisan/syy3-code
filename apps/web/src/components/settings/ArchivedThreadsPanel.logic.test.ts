@@ -1,6 +1,6 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { projectSearchPathTerm } from "@t3tools/shared/paletteSearch";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { filterArchivedThreadGroups } from "./ArchivedThreadsPanel.logic";
 
 it("filters grouped archived threads across environments while keeping their archive order", () => {
