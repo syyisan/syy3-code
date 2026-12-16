@@ -40,7 +40,9 @@ test("reports the missing upstream commits after the local history is squashed",
 
   assert.match(report, /1 commit\n/);
   assert.match(report, /Pending upstream change/);
-  assert.ok(report.includes(`/compare/${base}...${missing}`));
+  assert.ok(report.includes(`\`${base.slice(0, 10)}..${missing.slice(0, 10)}\``));
+  assert.ok(report.includes(`- \`${missing.slice(0, 10)}\``));
+  assert.doesNotMatch(report, /https:\/\/|\]\(/);
   assert.doesNotMatch(
     report,
     /Upstream baseline|Imported before migration|Imported after migration/,
