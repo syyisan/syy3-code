@@ -31,7 +31,11 @@ import { retainedModelWhileProviderLocked } from "./ProviderModelPicker.logic";
 import { ChatGptSharingControl } from "./ChatGptSharingControl";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ModelEsque, getDisplayModelName, getTriggerDisplayModelName } from "./providerIconUtils";
-import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
+import {
+  resolveProviderInstanceInitials,
+  shouldShowInstanceBadge,
+  type ProviderInstanceEntry,
+} from "../../providerInstances";
 import { ComposerControl, type ComposerControlSize } from "./ComposerControl";
 import { takeOpenTarget, useComposerMenuProps } from "./composerEventScope";
 import { shortcutLabelForCommand } from "../../keybindings";
@@ -244,6 +248,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       : null;
   // A managed model's name ends with its server's name; the chip says where instead.
   const repeatedPlace = linkedServer === null ? null : ` (${linkedServer.name})`;
+  const instanceBadgeText =
+    activeEntry !== null && showInstanceBadge
+      ? resolveProviderInstanceInitials(activeEntry, props.instanceEntries)
+      : undefined;
 
   const setIsMenuOpen = (open: boolean) => {
     props.onOpenChange?.(open);
@@ -489,6 +497,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                 acpRegistryAgentId={activeEntry.acpRegistryAgentId}
                 acpRegistryIconUrl={activeEntry.acpRegistryIconUrl}
                 showBadge={showInstanceBadge}
+                badgeText={instanceBadgeText}
                 className="h-4"
                 size="compact"
                 // The control's -mx-0.5 on SVGs would let the tab cover more of the logo.

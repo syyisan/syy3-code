@@ -98,6 +98,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   acpRegistryAgentId?: string | undefined;
   acpRegistryIconUrl?: string | undefined;
   showBadge?: boolean;
+  badgeText?: string | undefined;
   badgeContent?: "initials" | "none";
   /**
    * "overlap" sets the tab on the logo's corner and keeps the logo's slot; "corner" hangs it
@@ -173,7 +174,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
         }}
         aria-hidden
       >
-        {providerInstanceInitials(props.displayName)}
+        {props.badgeText ?? providerInstanceInitials(props.displayName)}
       </span>
     ) : null;
 
@@ -222,8 +223,13 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
       ) : Icon ? (
         <Icon className={cn("size-5 shrink-0", iconClassName)} aria-hidden />
       ) : (
-        <span className={cn("text-3xs font-semibold leading-none", iconClassName)}>
-          {providerInstanceInitials(props.displayName)}
+        <span
+          className={cn(
+            "inline-flex items-center justify-center text-3xs font-semibold leading-none",
+            iconClassName,
+          )}
+        >
+          {props.badgeText ?? providerInstanceInitials(props.displayName)}
         </span>
       )}
       {initialsTab}
