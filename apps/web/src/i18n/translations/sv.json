@@ -1,4 +1,5 @@
 {
+  "d4ece5c971d4b3e8": "Öppna i ny flik",
   "ccae41e656b3966e": "Förhandsvisning: sök på sidan eller i Markdown-filen",
   "dde180accbcfcc4c": "En ny konversation startades och stoppade detta bakgrundsarbete: {work}",
   "ec868c8538b5c31d": "Claude startade utan dessa MCP-servrar eftersom en av dem aldrig blev klar med anslutningen: {servers}. Om du vill använda dem igen åtgärdar du eller stänger av servern som inte kan ansluta. Låt sedan tråden vara inaktiv i några minuter utan bakgrundsarbete och skicka ett meddelande.",

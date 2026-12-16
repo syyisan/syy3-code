@@ -1,4 +1,5 @@
 {
+  "d4ece5c971d4b3e8": "Abrir en una pestaña nueva",
   "ccae41e656b3966e": "Vista previa: buscar en la página o en el archivo Markdown",
   "dde180accbcfcc4c": "Al iniciar una nueva conversación se detuvo este trabajo en segundo plano: {work}",
   "ec868c8538b5c31d": "Claude se inició sin estos servidores MCP porque uno de ellos no terminó de conectarse: {servers}. Para volver a usarlos, corrige o desactiva el servidor que no puede conectarse. Después, deja este hilo inactivo unos minutos, sin trabajo en segundo plano, y envía un mensaje.",
