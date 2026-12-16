@@ -121,6 +121,8 @@ const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
 let wordsInitAttempted = false;
+// A caption or column group left open closes at the next row, cell or table part, as in HTML.
+const CAPTION_AND_COLGROUP = new Set(["caption", "colgroup"]);
 
 function renderToHtml(markdown: string, options: RenderOptions): Uint8Array {
   // Compiled on the first render, not at startup. Browsers can disable WebAssembly (JIT off by
@@ -269,11 +271,12 @@ function tokenize(
           stack.length = index;
           break;
         }
-        if (TABLE_SCOPE.has(openTag)) break;
+        if (CAPTION_AND_COLGROUP.has(openTag)) stack.length = index;
+        if (TABLE_SCOPE.has(openTag) || CAPTION_AND_COLGROUP.has(openTag)) break;
       }
     }
-    // A new table section closes the open one with its row and cell, inside the same table.
-    if (!inSvg && TABLE_SECTIONS.has(tagName)) {
+    // A new section, caption or column group closes the open section, row and cell in its table.
+    if (!inSvg && (TABLE_SECTIONS.has(tagName) || CAPTION_AND_COLGROUP.has(tagName))) {
       for (let index = stack.length - 1; index > 0; index--) {
         const openTag = (stack[index] as Element).tagName;
         if (TABLE_SECTIONS.has(openTag)) stack.length = index;
