@@ -12,3 +12,4 @@ apps/server/schema/** linguist-generated
 # Schemas upstream releases create, written by scripts/syy3code-upstream-databases.sh. Their string
 # literals hold control characters and spaces at line ends, so every byte stays as written.
 apps/server/src/persistence/testkit/upstreamDatabases/** linguist-generated -text -whitespace
+packages/shared/src/htmlRender/assets.generated.ts linguist-generated
