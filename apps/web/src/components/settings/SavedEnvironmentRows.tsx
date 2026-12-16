@@ -1,5 +1,4 @@
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
-import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import { SessionPermissions } from "./SessionPermissions";
 import {
   ChevronRightIcon,
@@ -66,7 +65,7 @@ import { TunnelLimitAlert, TunnelUsageMeter, TunnelUsageMeterSkeleton } from "..
 import { environmentCatalog } from "~/connection/catalog";
 import { readEnvironmentScope } from "~/state/session";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
-import { APP_VERSION, APP_BASE_NAME } from "~/branding";
+import { APP_VERSION } from "~/branding";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useUpdateEnvironmentSettings } from "~/hooks/useSettings";
@@ -801,18 +800,12 @@ function ConfiguredCloudLinkRow({
       ) : linkRevoked ? (
         <SettingsRow
           title={setting("t3-connect").title}
-          description={gt(
-            "This environment was removed from Remote Connect. Run `{command}` on the host to link it again.",
-            { command: `${APP_CLI_COMMAND} connect link` },
-          )}
+          description={gt("This environment was removed from Remote Connect.")}
         />
       ) : (
         <SettingsRow
           title={setting("t3-connect").title}
-          description={gt("Run `{command}` on the host, then restart {appName} there.", {
-            command: `${APP_CLI_COMMAND} connect link`,
-            appName: APP_BASE_NAME,
-          })}
+          description={gt("Remote Connect is unavailable in this build.")}
         />
       )}
       {signedOut && showSwitch ? null : (

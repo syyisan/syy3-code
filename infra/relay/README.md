@@ -1,9 +1,9 @@
 # T3 Connect Relay
 
-> This is the upstream service, retained for reference. It is not deployed or included in syy3code.
+> This is the upstream service, retained for reference. It is not deployed by syy3code.
 
 > [!NOTE]
-> Sign in to T3 Connect from the app under Settings > Sharing & access.
+> Upstream only: sign in to T3 Connect from the app under Settings > Sharing & access.
 
 The relay is the hosted control plane for T3 Connect. It helps clients discover and connect to
 remote environments, manages the cloud-side records needed for those connections, and delivers
