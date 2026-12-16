@@ -13869,5 +13869,8 @@
   "1ff41c0f37644b86": "Ask in side chat",
   "015a485547489ae6": "No messages yet",
   "e521f1f15ac6c263": "Cancelled",
-  "3327191bffdb36d5": "Stopped before the agent confirmed reading this. It may not have been delivered."
+  "3327191bffdb36d5": "Stopped before the agent confirmed reading this. It may not have been delivered.",
+  "391827e2ecaa3170": "Couldn't insert skill instructions. Choose a complete, readable local skill file.",
+  "4c9831cf4c1c7b39": "Still inserting skill instructions into this message.",
+  "8f9a7ffd7b224c5c": "Send again once they appear in the draft."
 }
