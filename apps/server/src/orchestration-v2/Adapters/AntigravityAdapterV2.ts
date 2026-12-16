@@ -51,6 +51,7 @@ import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/An
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
+  antigravityChildToolSessionId,
   antigravitySwarmAddChildSessionId,
   antigravitySwarmAddModel,
   antigravityThreadApprovalKey,
@@ -63,6 +64,7 @@ import {
   enrichAntigravityPermissionRequest,
   extractAntigravityElicitationForm,
   extractAntigravityUserInputQuestion,
+  isAntigravityForwardedChildToolUpdate,
   makeAntigravityReadRepair,
   makeAntigravityToolCallFrameRegistry,
   makeAntigravityUpdateStepsPlans,
@@ -291,7 +293,13 @@ export function makeAntigravityAcpAdapterFlavor(
             handler(request, context).pipe(
               Effect.onExit((exit) => {
                 const served = reads.attempted(request.path, Exit.isSuccess(exit));
-                if (served === undefined || projectUpdate === undefined) return Effect.void;
+                if (
+                  served === undefined ||
+                  projectUpdate === undefined ||
+                  antigravityChildToolSessionId(served.toolCallId, served.sessionId) !== undefined
+                ) {
+                  return Effect.void;
+                }
                 return updates
                   .withPermit(
                     projectUpdate({
@@ -381,7 +389,11 @@ export function makeAntigravityAcpAdapterFlavor(
               ANTIGRAVITY_PROMPT_ACTIVITY.has(notification.update.sessionUpdate)
                 ? Deferred.succeed(startupActivity, undefined)
                 : Effect.void;
-            const update = plans(reads.repair(notification));
+            // Read repair still tracks child file reads so their fs/read_text_file RPCs stay paired.
+            const repaired = reads.repair(notification);
+            const update = isAntigravityForwardedChildToolUpdate(repaired)
+              ? undefined
+              : plans(repaired);
             return started.pipe(
               Effect.andThen(
                 update === undefined ? Effect.void : updates.withPermit(handler(update)),

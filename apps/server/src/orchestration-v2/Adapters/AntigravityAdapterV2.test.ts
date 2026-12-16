@@ -9210,3 +9210,59 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 });
+
+describe("AntigravityAdapterV2 forwarded child tool calls", () => {
+  it.effect("drops forwarded child tool updates without splitting the parent's reply", () =>
+    Effect.gen(function* () {
+      const childId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+      const childEdit = {
+        toolCallId: `${childId}:call_edit`,
+        kind: "edit",
+        title: "Edit src/child.ts",
+      } as const;
+      const reply = (text: string) =>
+        ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }) as const;
+      const { startTurn, throughTerminal } = yield* openSessionWithRunningCommand(
+        {},
+        undefined,
+        undefined,
+        {
+          initialToolCalls: [
+            reply("**every "),
+            { sessionUpdate: "tool_call", ...childEdit, status: "in_progress" },
+            { sessionUpdate: "tool_call_update", ...childEdit, status: "completed" },
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: `${childId}:call_steps`,
+              kind: "other",
+              title: "Run update_steps",
+              status: "in_progress",
+              rawInput: { steps: [{ title: "Child checklist item", status: "in_progress" }] },
+            },
+            reply("delegated worker**"),
+          ],
+          skipInitialReply: true,
+        },
+      );
+      yield* startTurn(1, false);
+      const events = yield* throughTerminal;
+      const replies = events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.type === "assistant_message" &&
+        event.turnItem.status === "completed"
+          ? [event.turnItem.text]
+          : [],
+      );
+      assert.deepEqual(replies, ["**every delegated worker**"]);
+      assert.isFalse(
+        events.some(
+          (event) =>
+            event.type === "plan.updated" ||
+            (event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId?.startsWith(`${childId}:`) === true),
+        ),
+        "a child's tools and checklist belong to its own thread",
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
