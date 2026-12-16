@@ -9,7 +9,6 @@ apps.
 - [First-time setup](#first-time-setup): repository settings, update feed, build runner.
 - [Every release](#every-release): milestone, CI, tag, verify, close.
 - [Deprecating a release](#deprecating-a-release): warn its users and stop updates to it.
-- [Bridging installs that read R2](#bridging-installs-that-read-r2-temporary): once, after the move.
 - [Troubleshooting and reference](#troubleshooting-and-reference).
 
 `syy` in the commands below is the git remote for `syyisan/syy3-code`. What may be pushed there is
@@ -48,18 +47,10 @@ the signing key there for the **Update feed upload** and **Deprecation list** jo
 The key signs `latest.yml`, `nightly.yml`, and the [deprecation list](#deprecating-a-release). Keep
 an offline copy of it. Without it no installed app can be updated.
 
-The [R2 bridge](#bridging-installs-that-read-r2-temporary) also needs, until it is removed, the
-secrets `R2_ACCOUNT_ID` (the S3 endpoint's first label), `R2_ACCESS_KEY_ID` and
-`R2_SECRET_ACCESS_KEY` (an R2 API token with **Object Read & Write** on the bucket only) in the
-`release` environment, and the repository variable `R2_BUCKET` (`syy3code-updates`). Leave the
-bucket, its custom domain `syy3updates.syyisan.com`, and its Cloudflare rules as they are until old
-installs have updated.
-
 ### Build runners
 
 The Windows installer job runs on `windows-latest`. Linux builds, publishing, and feed checks
-run on `ubuntu-24.04`. For the first release after moving repositories, use **Run workflow**
-and check that the Windows job finishes with enough free disk for the roughly 10–15 GB build.
+run on `ubuntu-24.04`. The Windows build needs roughly 10–15 GB of free disk space.
 
 ## Every release
 
@@ -77,7 +68,7 @@ Use `vX.Y.Z` tags where `X.Y` matches the M3 Code version `syy3code` is based on
 | `-rc.1`, `-test.1`, or any other `-`                  | Marked **Pre-release** on GitHub; use for test builds                                                 |
 | `-nightly.YYYYMMDD.N`, `-preview.YYYYMMDD.N`, `-pr.*` | Rejected: `scripts/build-desktop-artifact.ts` reserves them for nightly and PR-preview build channels |
 
-The examples below release `v1.1.100-rc.4`.
+The examples below release `v1.2.0-rc.2`.
 
 ### 1. Check the milestone
 
@@ -86,11 +77,11 @@ move its unfinished issues and unmerged pull requests to the next one (create th
 
 ```bash
 gh api "repos/syyisan/syy3-code/milestones" --jq '.[] | [.number, .title, .open_issues] | @tsv'
-gh issue list -R syyisan/syy3-code --milestone v1.1.100-rc.4
-gh api -X POST repos/syyisan/syy3-code/milestones -f title=v1.1.100-rc.5
-gh issue edit <ISSUE_NUMBER> -R syyisan/syy3-code --milestone v1.1.100-rc.5
-gh pr list -R syyisan/syy3-code --search "milestone:v1.1.100-rc.4"
-gh pr edit <PR_NUMBER> -R syyisan/syy3-code --milestone v1.1.100-rc.5
+gh issue list -R syyisan/syy3-code --milestone v1.2.0-rc.2
+gh api -X POST repos/syyisan/syy3-code/milestones -f title=v1.2.0-rc.3
+gh issue edit <ISSUE_NUMBER> -R syyisan/syy3-code --milestone v1.2.0-rc.3
+gh pr list -R syyisan/syy3-code --search "milestone:v1.2.0-rc.2"
+gh pr edit <PR_NUMBER> -R syyisan/syy3-code --milestone v1.2.0-rc.3
 ```
 
 ### 2. Run CI
@@ -118,12 +109,12 @@ that tag (never `git push --tags`: your local clone also holds upstream tags).
 
 ```bash
 git fetch --no-tags syy main
-git tag v1.1.100-rc.4 <HEAD_SHA>
-git push syy v1.1.100-rc.4
+git tag v1.2.0-rc.2 <HEAD_SHA>
+git push syy v1.2.0-rc.2
 ```
 
 **Without local tagging:** open **Actions → Windows release → Run workflow** on GitHub, keep branch
-`main`, enter `1.1.100-rc.4`, and click **Run workflow**. That builds the current `main`
+`main`, enter `1.2.0-rc.2`, and click **Run workflow**. That builds the current `main`
 commit and creates the tag when publishing the GitHub Release, so use it only while that commit is
 still the `headSha` of the successful CI run. If it cannot create the tag, see
 [Tag creation fails](#tag-creation-fails-403).
@@ -132,7 +123,7 @@ still the `headSha` of the successful CI run. If it cannot create the tag, see
 
 ```bash
 gh run watch -R syyisan/syy3-code
-gh release view v1.1.100-rc.4 -R syyisan/syy3-code
+gh release view v1.2.0-rc.2 -R syyisan/syy3-code
 ```
 
 - The GitHub Release lists the installer and its blockmap, and its **Pre-release** mark matches the
@@ -140,8 +131,8 @@ gh release view v1.1.100-rc.4 -R syyisan/syy3-code
 - For an rc, `nightly.yml` in the `update-feed` Release names the new version. For a final release,
   both `latest.yml` and `nightly.yml` name it, except where a manifest already points to a newer
   version. See [Verify the update feed](#verify-the-update-feed) for the signature check.
-- For the first rc published to the `update-feed` Release, install that build once. With the next
-  newer rc published, check that a Windows install on Nightly offers it and one on Stable does not.
+- Use a Windows install of an earlier release that reads this feed to verify that Nightly offers
+  the new rc and Stable continues to offer only final releases.
 
 ### 5. Close the milestone
 
@@ -159,9 +150,8 @@ Deprecate a final release or rc that has a serious problem. Installed Windows ap
 
 Publish a newer release to replace a deprecated one. Each manifest keeps its current version until
 a newer release for that track is published, so Nightly waits for the next rc or final release
-after an rc it points to is deprecated. Versions match exactly
-and apps read the list before each update check. Windows builds through `v1.1.100-rc.5` only read
-final-release deprecations. Builds with updates turned off or with a managed feed skip the list.
+after an rc it points to is deprecated. Versions match exactly, and apps read the list before each
+update check. Builds with updates turned off or with a managed feed skip the list.
 
 The **Deprecate release** workflow
 ([deprecate-release.yml](../../.github/workflows/deprecate-release.yml)) changes two things at
@@ -214,36 +204,7 @@ offer the version again at their next check: within the hour, after the machine 
 - On a test PC running that version, **Check for updates** shows the warning (or removes it).
 
 Re-running a release's **GitHub Release** job rewrites its title and notes. Run `deprecate` again
-afterwards. Until the [R2 bridge](#bridging-installs-that-read-r2-temporary) is removed, installs
-that still read R2 see a new list only after the bridge runs again.
-
-## Bridging installs that read R2 (temporary)
-
-Installs from before the move to GitHub Releases (`1.1.100-rc.11` and earlier) read
-`https://syy3updates.syyisan.com/` on Cloudflare R2. The **Bridge R2 update feed** workflow
-([bridge-r2-feed.yml](../../.github/workflows/bridge-r2-feed.yml)) copies the signed manifests
-that announce one version, and the signed deprecation list, from the `update-feed` Release to R2.
-The manifests keep naming the installer by its GitHub Release URL, so R2 receives only `.yml`,
-`.json` and `.sig` files, and no signing key is involved. It is removed after the move.
-
-1. Publish the first release from `syyisan/syy3-code` (for example `v1.2.0-rc.1`) and wait until its
-   run is green, including **Update feed check**.
-2. Run the bridge with that version:
-
-   ```bash
-   gh workflow run bridge-r2-feed.yml -R syyisan/syy3-code --ref main -f version=1.2.0-rc.1
-   gh run watch -R syyisan/syy3-code --exit-status
-   ```
-
-   It refuses a version no manifest in `update-feed` announces. An rc updates `nightly.yml` only;
-   a final release updates both manifests.
-
-3. Check the copied files with [Verify the update feed](#verify-the-update-feed), using
-   `base=https://syy3updates.syyisan.com`. The `path:` line names the GitHub Release URL.
-4. On a PC running `1.1.100-rc.11`, **Check for updates** offers the version; download it and
-   restart. The installer comes from GitHub.
-5. Installs that start later still find this version on R2 and then switch to GitHub. Run the
-   bridge again only to point R2 at a newer version or to carry a later deprecation there.
+afterwards.
 
 ## Troubleshooting and reference
 
@@ -254,7 +215,7 @@ succeeded on the released commit; nothing has been built or published. Run CI on
 `success`, then click **Re-run failed jobs** on the release run:
 
 ```bash
-gh workflow run ci.yml -R syyisan/syy3-code --ref v1.1.100-rc.4
+gh workflow run ci.yml -R syyisan/syy3-code --ref v1.2.0-rc.2
 ```
 
 If CI fails because of the code, fix it on `main` and release a new version.
@@ -348,8 +309,8 @@ Install steps and what syy3code shares with T3 Code / M3 Code are in the
   Stable gets newer final releases. Nightly gets newer final releases and rc builds. An rc starts
   on Nightly by default. Set the track under **Settings → About → Version**. If you switch from an
   rc to Stable, the app waits for a final release newer than the installed rc. Download an offered
-  update from the sidebar and restart to install it. To receive rc updates from `v1.1.100-rc.5` or
-  earlier, install the first Nightly-capable build by hand once.
+  update from the sidebar and restart to install it. To update from a version earlier than
+  `v1.2.0-rc.1`, run a newer Windows installer from GitHub Releases by hand.
   `T3CODE_DISABLE_AUTO_UPDATE` and a managed policy that turns updates off stop the checks. A
   managed policy's feed URL replaces the feed and is read without the signature check. Before each
   check of the signed feed, the app reads the [deprecation list](#deprecating-a-release).
