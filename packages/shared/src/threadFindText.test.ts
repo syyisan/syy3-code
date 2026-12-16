@@ -412,6 +412,14 @@ it("skips the hidden delimiter row of a one-column table without pipes", () => {
   ).toEqual(["Name", "Ada"]);
 });
 
+it("joins soft line breaks when an insight appears only inside a code block", () => {
+  const text = "```text\n`★ Insight ─────`\n```\n\nWrapped\nprose.";
+  expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual([
+    "`★ Insight ─────`\n",
+    "Wrapped prose.",
+  ]);
+});
+
 it("matches plain-text paragraph and line-break splitting across user and assistant messages", () => {
   expect(searchableMessageSegments({ role: "user", text: "", streaming: false })).toEqual([]);
   expect(
