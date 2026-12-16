@@ -17083,6 +17083,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               "runs",
               "attempts",
               "nodes",
+              "providerTurns",
               "runtimeRequests",
               "subagents",
               "providerSessions",
