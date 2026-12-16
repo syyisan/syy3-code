@@ -255,6 +255,23 @@ export function liveActivityToolStatus(status: string | undefined, presentTense:
   return "completed";
 }
 
+export function workEntryCommandDescription(
+  entry: WorkLogPresentationEntry,
+  resolve: MFunctionType,
+) {
+  const item = entry.structuredPayload;
+  if (item?.type !== "command_execution") return undefined;
+  const label = item.description?.trim();
+  if (!label) return undefined;
+  const status = entry.toolLifecycleStatus;
+  if (status === "declined") return resolve(msg("Declined · {label}", { label }));
+  if (status === "stopped") return resolve(msg("Stopped · {label}", { label }));
+  if (status === "inProgress") return resolve(msg("Running · {label}", { label }));
+  if (workEntryDisplayIndicatesToolFailure(entry))
+    return resolve(msg("Failed · {label}", { label }));
+  return label;
+}
+
 export function genericCommandStatusLabel(
   status: ReturnType<typeof liveActivityToolStatus>,
   resolve: MFunctionType = mFallback,
