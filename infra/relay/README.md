@@ -1,5 +1,7 @@
 # T3 Connect Relay
 
+> This is the upstream service, retained for reference. It is not deployed or included in syy3code.
+
 > [!NOTE]
 > Sign in to T3 Connect from the app under Settings > Sharing & access.
 
