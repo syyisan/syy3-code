@@ -39,6 +39,14 @@ issue、PR のタイトルと本文、レビューコメント、コミットメ
 - **本家からの取り込み:** T3 Code（`pingdotgg/t3code`）や M3 Code（`MiaAI-Lab/m3code`）のコミットは `git cherry-pick -x` で取り込み、元コミットの SHA を残す。取り込む前に等価パッチ・前提コミット・後続の修正を確認し、取り込んだ内容と競合で変えた点を、取り込み issue 番号で作った新しい台帳ファイルに記録する。形式と確認手順は[取り込み台帳の索引](docs/operations/syy3code-upstream-ledger.md)を参照。
 - **マイグレーション番号の付け替え:** DB マイグレーションを含む変更は、[Migrations](apps/server/src/persistence/Migrations) 内の最大番号の次に番号を付け替え、名前（ファイル名の番号以降）は本家と同じにする。本家 DB からの引き継ぎは [upstreamMigrationHistory.ts](apps/server/src/persistence/upstreamMigrationHistory.ts) が名前で対応付ける。
 
+### 名前とメンション
+
+コミットメッセージと PR・issue の本文のほか、コード、コメント、ドキュメント、テストデータにも適用する。
+
+- **オーナーの個人名・ハンドル名・名称を書かない:** 「オーナー」（英文では the owner）と書く。例外は、URL やコマンドに必要なリポジトリのパス、noreply のコミット作者、LICENSE の著作権表示、配布済みで変えられない識別子（アプリ ID、更新の仕組み）。
+- **誰もメンションしない:** `@ユーザー名` を書かない。
+- **上流や他のプロジェクトに逆リンクや通知を発生させない:** `owner/repo#N` や、他リポジトリの issue・PR・コミットの URL を、リンクになる形で書かない。上流の PR 番号や SHA はバッククォートで囲み、`#` もリンクも付けない（例: 上流 PR `1234`）。同じリポジトリ内の `#N`（issue 同士の参照など）は使ってよい。
+
 ## 4. PR（プルリクエスト）
 
 <a id="pr-flow"></a>
