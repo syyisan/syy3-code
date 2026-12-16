@@ -285,10 +285,14 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
   const connect = Effect.fn("TestConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriver.ConnectionDriverProgress) => Effect.Effect<void>,
+    connectOptions?: ConnectionDriver.ConnectionConnectOptions,
   ) {
     yield* reportProgress({ stage: "preparing" });
-    return yield* ConnectionDriver.connectOverRoutes(entry, checkRoute, (route) =>
-      connectRoute(route.target, reportProgress),
+    return yield* ConnectionDriver.connectOverRoutes(
+      entry,
+      checkRoute,
+      (route) => connectRoute(route.target, reportProgress),
+      connectOptions,
     );
   });
 
@@ -2741,6 +2745,62 @@ describe("EnvironmentSupervisor routes", () => {
         yield* TestClock.adjust("60 seconds");
       }
       expect(yield* Ref.get(lanPreflights)).toBe(10);
+    }),
+  );
+
+  it.effect("checks a LAN route that refuses sign-in less often until credentials change", () =>
+    Effect.gen(function* () {
+      const lanPreflights = yield* Ref.make(0);
+      const harness = yield* makeHarness({
+        checkRoute: (route) =>
+          Effect.succeed(route.target._tag === "BearerConnectionTarget" ? "silent" : "unchecked"),
+        preflight: (route) =>
+          route.target._tag === "BearerConnectionTarget"
+            ? Ref.update(lanPreflights, (count) => count + 1).pipe(Effect.as("refused" as const))
+            : Effect.succeed("unchecked"),
+        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+      yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 1,
+      );
+      for (let minute = 0; minute < 25; minute += 1) yield* TestClock.adjust("60 seconds");
+      const checks = yield* Ref.get(lanPreflights);
+      expect(checks).toBeLessThanOrEqual(5);
+
+      yield* harness.wake("credentials-changed");
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* Ref.get(lanPreflights)).toBeGreaterThan(checks);
+    }),
+  );
+
+  it.effect("yields a LAN route that keeps opening and dropping to the next route", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        checkRoute: () => Effect.succeed("answered"),
+        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+      const activeTag = SubscriptionRef.get(supervisor.prepared).pipe(
+        Effect.map((prepared) => Option.getOrUndefined(prepared)?.target._tag),
+      );
+      let drops = 0;
+      for (let second = 0; second < 600; second += 1) {
+        yield* TestClock.adjust("1 second");
+        const { phase } = yield* SubscriptionRef.get(supervisor.state);
+        if (phase === "connected" && (yield* activeTag) === "BearerConnectionTarget") {
+          drops += 1;
+          yield* harness.closeLatestSession();
+        }
+      }
+      expect(drops).toBeLessThanOrEqual(4);
+      expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({ phase: "connected" });
+      expect(yield* activeTag).toBe("RelayConnectionTarget");
     }),
   );
 

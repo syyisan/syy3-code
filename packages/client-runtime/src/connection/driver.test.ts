@@ -6,6 +6,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import { TestClock } from "effect/testing";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
@@ -22,6 +23,7 @@ import {
   type PreparedConnection,
 } from "./model.ts";
 import * as ConnectionResolver from "./resolver.ts";
+import { connectionRouteId } from "./routes.ts";
 
 const sshTarget = (connectionId: string) =>
   new SshConnectionTarget({
@@ -182,6 +184,106 @@ describe("ConnectionDriver", () => {
     );
   });
 
+  describe("several routes", () => {
+    const environment = { environmentId: EnvironmentId.make("environment-1"), label: "Host" };
+    const route = (connectionId: string, address: string) => ({
+      target: new BearerConnectionTarget({ ...environment, connectionId }),
+      profile: Option.some(
+        new BearerConnectionProfile({
+          ...environment,
+          connectionId,
+          httpBaseUrl: `http://${address}:3773`,
+          wsBaseUrl: `ws://${address}:3773`,
+        }),
+      ),
+    });
+    const work = route("work", "10.0.0.60");
+    const home = route("home", "192.168.1.60");
+    const tailnet = route("tailnet", "100.101.102.60");
+    const unreachable = new ConnectionTransientError({
+      reason: "transport",
+      detail: "Timed out.",
+    });
+    const connect = (
+      routes: readonly [typeof work, ...Array<typeof work>],
+      answers: Record<string, number | undefined>,
+      options?: ConnectionDriver.ConnectionConnectOptions,
+    ) =>
+      Effect.gen(function* () {
+        const dialed: Array<string> = [];
+        const [first, ...alternateRoutes] = routes;
+        const connecting = yield* ConnectionDriver.connectOverRoutes(
+          { ...first, enabled: true, alternateRoutes },
+          (candidate) => {
+            const answersAt = answers[connectionRouteId(candidate.target)];
+            return answersAt === undefined
+              ? Effect.sleep(2_500).pipe(Effect.as("silent" as const))
+              : Effect.sleep(answersAt).pipe(Effect.as("answered" as const));
+          },
+          (candidate) => {
+            const id = connectionRouteId(candidate.target);
+            dialed.push(id);
+            if (answers[id] === undefined) return Effect.fail(unreachable);
+            return Clock.currentTimeMillis.pipe(
+              Effect.map((connectedAtMs) => ({
+                prepared: { target: candidate.target } as PreparedConnection,
+                session: { connectedAtMs } as unknown as RpcSession.RpcSession,
+              })),
+            );
+          },
+          options,
+        ).pipe(Effect.scoped, Effect.result, Effect.forkChild);
+        yield* TestClock.adjust(10_000);
+        const result = yield* Fiber.join(connecting);
+        return { dialed, result };
+      });
+
+    it.effect("a silent LAN does not hold back another LAN that answered", () =>
+      Effect.gen(function* () {
+        const { dialed, result } = yield* connect([work, home], { home: 20 });
+        expect(dialed).toEqual(["home"]);
+        expect(Result.getOrThrow(result).session).toEqual({ connectedAtMs: 20 });
+      }),
+    );
+
+    it.effect("a switch target is dialed before a faster route of the same kind", () =>
+      Effect.gen(function* () {
+        const { dialed } = yield* connect(
+          [work, home],
+          { work: 50, home: 20 },
+          { prioritizedRouteId: "work" },
+        );
+        expect(dialed).toEqual(["work"]);
+      }),
+    );
+
+    it.effect("a cooled-down route is dialed only after the others fail", () =>
+      Effect.gen(function* () {
+        const cooledDownRouteIds = new Set(["home"]);
+        const reachable = yield* connect(
+          [home, tailnet],
+          { home: 5, tailnet: 20 },
+          { cooledDownRouteIds },
+        );
+        expect(reachable.dialed).toEqual(["tailnet"]);
+        const fallback = yield* connect([home, tailnet], { home: 5 }, { cooledDownRouteIds });
+        expect(fallback.dialed).toEqual(["tailnet", "home"]);
+        expect(Result.getOrThrow(fallback.result).attemptedRouteIds).toEqual(["tailnet", "home"]);
+      }),
+    );
+
+    it.effect("each retry starts at the next silent route", () =>
+      Effect.gen(function* () {
+        const firstDialed = yield* Effect.forEach([0, 1, 2, 3], (silentRouteOffset) =>
+          connect([work, home, tailnet], {}, { silentRouteOffset }).pipe(
+            Effect.map(({ dialed }) => dialed),
+          ),
+        );
+        expect(firstDialed).toEqual([["work"], ["home"], ["tailnet"], ["work"]]);
+      }),
+    );
+  });
+
   describe("publish-only relay", () => {
     const environment = { environmentId: EnvironmentId.make("environment-1"), label: "Host" };
     const relay = {
@@ -267,29 +369,35 @@ describe("ConnectionDriver", () => {
       }),
     );
 
-    it.effect("still tries a later silent direct route after the first one fails", () =>
+    it.effect("the next retry reaches a later silent direct route after the first one fails", () =>
       Effect.gen(function* () {
         const usable = new BearerConnectionTarget({ ...environment, connectionId: "usable" });
         const connection = {
           prepared: { target: usable } as PreparedConnection,
           session: {} as RpcSession.RpcSession,
         };
-        const lease = yield* ConnectionDriver.connectOverRoutes(
-          {
-            target: unreachable.target,
-            profile: Option.none(),
-            enabled: true,
-            alternateRoutes: [{ target: usable, profile: Option.none() }, relay],
-          },
-          (route) =>
-            Effect.succeed<ConnectionDriver.RouteCheck>(
-              route.target === relay.target ? "unchecked" : "silent",
-            ),
-          (route) =>
-            route.target === usable
-              ? Effect.succeed(connection)
-              : Effect.fail(route.target === relay.target ? relay.failure : unreachable.failure),
-        ).pipe(Effect.scoped);
+        const attempt = (silentRouteOffset: number) =>
+          ConnectionDriver.connectOverRoutes(
+            {
+              target: unreachable.target,
+              profile: Option.none(),
+              enabled: true,
+              alternateRoutes: [{ target: usable, profile: Option.none() }, relay],
+            },
+            (route) =>
+              Effect.succeed<ConnectionDriver.RouteCheck>(
+                route.target === relay.target ? "unchecked" : "silent",
+              ),
+            (route) =>
+              route.target === usable
+                ? Effect.succeed(connection)
+                : Effect.fail(route.target === relay.target ? relay.failure : unreachable.failure),
+            { silentRouteOffset },
+          ).pipe(Effect.scoped);
+
+        // The failure is one that retries, so the retry comes instead of a longer attempt.
+        expect(yield* Effect.flip(attempt(0))).toBe(unreachable.failure);
+        const lease = yield* attempt(1);
 
         expect(lease.prepared).toBe(connection.prepared);
       }),
