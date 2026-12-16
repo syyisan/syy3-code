@@ -37,6 +37,7 @@ import {
   type TurnTokenUsage,
 } from "@t3tools/contracts";
 import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
+import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -1611,9 +1612,13 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
     }
     if (typeof diff.path !== "string" || typeof diff.newText !== "string") return [];
     const oldText = typeof diff.oldText === "string" ? diff.oldText : undefined;
+    const newFileHeader =
+      oldText === undefined
+        ? `diff --git ${quoteGitPatchPath(`a/${diff.path}`)} ${quoteGitPatchPath(`b/${diff.path}`)}\nnew file mode 100644\n`
+        : undefined;
     const structured = structuredPatch(
       oldText === undefined ? "/dev/null" : diff.path,
-      diff.path,
+      oldText === undefined ? quoteGitPatchPath(diff.path) : diff.path,
       oldText ?? "",
       diff.newText,
       undefined,
@@ -1623,9 +1628,10 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
         maxEditLength: oldText && diff.newText ? ACP_V1_DIFF_MAX_EDITS : Number.POSITIVE_INFINITY,
       },
     );
-    return structured === undefined || structured.hunks.length === 0
-      ? []
-      : [{ text: formatPatch(structured, FILE_HEADERS_ONLY), path: diff.path }];
+    if (structured === undefined) return [];
+    const text = structured.hunks.length === 0 ? "" : formatPatch(structured, FILE_HEADERS_ONLY);
+    if (newFileHeader !== undefined) return [{ text: newFileHeader + text }];
+    return text === "" ? [] : [{ text, path: diff.path }];
   });
   // Diff parsers split at Git headers once one exists, so every section then needs its own.
   const hasGitHeader = patches.some(({ text }) => /^diff --git /m.test(text));
