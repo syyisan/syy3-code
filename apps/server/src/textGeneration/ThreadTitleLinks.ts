@@ -13,7 +13,7 @@ export const resolveThreadTitleLinks = Effect.fn("resolveThreadTitleLinks")(func
 }) {
   const providers = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const links = new Map<string, NonNullable<ReturnType<typeof providers.resolveLink>>>();
-  for (const match of input.message.matchAll(/https:\/\/[^\s<>"')\]`]+/g)) {
+  for (const match of input.message.matchAll(/https:\/\/[^\s<>|"')\]`]+/g)) {
     const end = scriptPunctuationAfterAscii(match[0]);
     // `new URL` reads a full-width dot in the host as a dot and `\` as `/`, so only cut after the host.
     const hostEnd = match[0].slice("https://".length).search(/[/\\?#]/);
