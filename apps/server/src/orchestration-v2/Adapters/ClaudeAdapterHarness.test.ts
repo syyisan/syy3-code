@@ -453,6 +453,24 @@ describe("ClaudeAdapterV2 with a scripted Claude", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("sends a leading path as literal text without disabling slash commands", () =>
+    Effect.gen(function* () {
+      // The default test model sends an "Ultrathink:" prefix, which hides the leading slash.
+      const h = yield* makeClaudeHarness({
+        modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, options: [] },
+      });
+      const turn = yield* h.startTurn("Find the trace files.");
+      const path = "/private/var/tmp/traces";
+      yield* h.steerTurn(turn, path);
+      yield* h.steerTurn(turn, `/review ${path}`);
+      const [, steer, command] = h.claude.offers();
+      assert.equal(steer?.message.content, path);
+      assert.equal(steer?.priority, "next");
+      assert.isTrue(steer?.client_composed);
+      assert.isUndefined(command?.client_composed);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("opens no run for what a stopped agent still sent", () =>
     Effect.gen(function* () {
       const agent = { taskId: "task-stopped-agent", toolUseId: "toolu_stopped_agent" };
