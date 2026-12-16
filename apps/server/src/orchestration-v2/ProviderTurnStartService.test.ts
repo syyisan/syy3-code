@@ -1762,6 +1762,14 @@ function makeLocalCommandHarness(input: {
           getRuntimeRecoveryProjection,
           getRun,
           getTurnStartHistory,
+          getNodeErrorItems: (id, runId, nodeId) =>
+            getTurnStartHistory(id, [runId]).pipe(
+              Effect.map((items) =>
+                items.flatMap((item) =>
+                  item.type === "error" && item.nodeId === nodeId ? [item] : [],
+                ),
+              ),
+            ),
           getHandoffItems: (id) =>
             getThreadRecords(id, ["turnItems"]).pipe(Effect.map((records) => records.turnItems)),
           sumTurnStartHistory: (id, cost) =>
@@ -1771,6 +1779,7 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           open,
+          holdForTurnStart: (_input, effect) => effect,
           get: () =>
             Effect.succeed(
               input.previousTurn?.liveSession === false
