@@ -34,7 +34,7 @@ const IMAGE_MIME_TYPE_BY_EXTENSION = new Map([
 
 /**
  * Some sources (drags from other apps, files piped through a shell) hand over a
- * `File` with an empty or generic MIME type.
+ * `File` with an empty, generic, or legacy MIME type.
  */
 function inferImageMimeTypeFromName(name: string): string | null {
   const dotIndex = name.lastIndexOf(".");
@@ -44,16 +44,16 @@ function inferImageMimeTypeFromName(name: string): string | null {
   return IMAGE_MIME_TYPE_BY_EXTENSION.get(name.slice(dotIndex + 1).toLowerCase()) ?? null;
 }
 
-function inferImageMimeTypeForUnknownFile(file: Pick<File, "name" | "type">): string | null {
-  const mimeType = file.type.toLowerCase();
-  if (mimeType !== "" && mimeType !== "application/octet-stream") {
+function composerImageMimeTypeOverride(file: Pick<File, "name" | "type">): string | null {
+  const mimeType = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (mimeType !== "" && mimeType !== "application/octet-stream" && mimeType !== "image/jpg") {
     return null;
   }
   return inferImageMimeTypeFromName(file.name);
 }
 
 export function normalizeComposerImageFileMimeType(file: File): File {
-  const inferredMimeType = inferImageMimeTypeForUnknownFile(file);
+  const inferredMimeType = composerImageMimeTypeOverride(file);
   if (!inferredMimeType) {
     return file;
   }
@@ -174,7 +174,7 @@ export function classifyComposerAttachmentFile(
   if (isHeicImageFile(file)) {
     return "image";
   }
-  if (inferImageMimeTypeForUnknownFile(file)) {
+  if (composerImageMimeTypeOverride(file)) {
     return "image";
   }
   if (!file.type.toLowerCase().startsWith("image/")) {

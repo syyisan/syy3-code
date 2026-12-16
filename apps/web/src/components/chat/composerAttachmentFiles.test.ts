@@ -124,6 +124,12 @@ describe("composer attachment files", () => {
     ).toBe(false);
   });
 
+  it("sends a JPEG labelled image/jpg as image/jpeg", () => {
+    const file = new File(["jpeg"], "photo.jpg", { type: "image/jpg" });
+    expect(classifyComposerAttachmentFile(file)).toBe("image");
+    expect(normalizeComposerImageFileMimeType(file).type).toBe("image/jpeg");
+  });
+
   it("attaches a pasted PDF when its filename is the only text", () => {
     const file = new File(["%PDF-1.4"], "report.pdf", { type: "application/pdf" });
     const input = { files: [file], plainText: file.name };
