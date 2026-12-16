@@ -279,9 +279,12 @@ describe("Pi MCP tool exposure", () => {
       activatesOnRegistration: true,
     });
     const event = { systemPrompt: "" };
-    await bridge.handlers.get("session_start")!(event, discoveryContext);
-    assert.notInclude(bridge.getActiveTools(), "mcp__t3_code__delegate_task");
     const gatewayContext = { model: { api: "openai-completions" }, ui: { notify: assert.fail } };
+    await bridge.handlers.get("session_start")!(event, gatewayContext);
+    await bridge.handlers.get("model_select")!(event, discoveryContext);
+    await bridge.handlers.get("before_agent_start")!(event, discoveryContext);
+    assert.notInclude(bridge.declaredTools(), "mcp__t3-code__preview_snapshot");
+    assert.notInclude(bridge.getActiveTools(), "mcp__t3_code__delegate_task");
     const alias = "mcp__t3_code__preview_snapshot";
     assert.include(bridge.getActiveTools(), alias);
     await bridge.handlers.get("model_select")!(event, gatewayContext);
@@ -319,6 +322,7 @@ describe("Pi MCP tool exposure", () => {
     });
     const gatewayContext = { model: { api: "openai-completions" }, ui: { notify: assert.fail } };
     await bridge.handlers.get("session_start")!({ systemPrompt: "" }, gatewayContext);
+    await bridge.handlers.get("before_agent_start")!({ systemPrompt: "" }, gatewayContext);
     const prefixed = expected.map((name) => `mcp__t3-code__${name}`);
     assert.deepEqual(
       bridge.tools
