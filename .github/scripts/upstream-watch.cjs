@@ -47,19 +47,18 @@ function section(argument) {
     })
     .filter(({ sha, key }) => !recorded.has(sha) && !picked.has(sha) && !ours.has(key));
 
-  const url = `https://github.com/${repository}`;
   const lines = [
     `## ${code(repository)}: ${missing.length} commit${missing.length === 1 ? "" : "s"}`,
     "",
   ];
   if (missing.length === 0) return [...lines, "Nothing new."].join("\n");
   for (const { sha, date, subject } of missing.slice(0, LIMIT)) {
-    lines.push(`- [${sha.slice(0, 10)}](${url}/commit/${sha}) ${date} ${code(subject)}`);
+    lines.push(`- ${code(sha.slice(0, 10))} ${date} ${code(subject)}`);
   }
   const older = missing.length - LIMIT;
   lines.push(
     "",
-    `${older > 0 ? `${older} older commits are not listed. ` : ""}[All changes since the recorded baseline](${url}/compare/${base}...${tip})`,
+    `${older > 0 ? `${older} older commits are not listed. ` : ""}Range since the recorded baseline: ${code(`${base.slice(0, 10)}..${tip.slice(0, 10)}`)}`,
   );
   return lines.join("\n");
 }
