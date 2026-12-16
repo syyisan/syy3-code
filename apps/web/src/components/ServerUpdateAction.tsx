@@ -1,5 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
+import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import {
   AuthEnvironmentMaintainScope,
   type AuthSessionState,
@@ -329,13 +330,14 @@ export function ServerUpdateAction({
         type: "success",
         title: updatesInstall ? gt("Update command copied") : gt("Relaunch command copied"),
         description: updatesInstall
-          ? gt("Run `{command}` on {serverLabel}, then restart t3 with your usual options.", {
+          ? gt("Run `{command}` on {serverLabel}, then restart {cli} with your usual options.", {
               command,
+              cli: APP_CLI_COMMAND,
               serverLabel,
             })
           : gt(
-              "Stop t3 on {serverLabel}, then relaunch with `{command}` using the same subcommand and options. This does not update an installed t3 command.",
-              { command, serverLabel },
+              "Stop {cli} on {serverLabel}, then relaunch with `{command}` using the same subcommand and options. This does not update an installed {cli} command.",
+              { command, serverLabel, cli: APP_CLI_COMMAND },
             ),
       });
     },

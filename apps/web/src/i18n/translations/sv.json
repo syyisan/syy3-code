@@ -442,13 +442,13 @@
   "67d9a6f1a53603e1": "Remote Connect kunde inte nå tunneln för {host}",
   "b9dc2e96b434ba12": "{appName} on {host} did not accept this device",
   "b46a6170d9d6a876": "{appName} on {host} did not answer",
-  "5d11910833c27d35": "Öppna Inställningar > Delning och åtkomst på {host} eller kör `t3 connect status`.",
+  "726faf5272cac7a9": "Öppna Inställningar > Delning och åtkomst på {host}.",
   "e8f083ea006aafd1": "Connect this device to the internet. {appName} reconnects on its own.",
   "b7fca72b0f196c94": "Wait a moment. {appName} retries on its own.",
   "47b0dc6ec9282ec8": "If it keeps waiting, reload or restart {appName} on this device.",
   "570aaeb32dc600a7": "Öppna Inställningar > Delning och åtkomst på en enhet som redan är ansluten till {host} och godkänn enheten som visar {code}.",
   "08a2d57d02f30799": "Öppna Inställningar > Delning och åtkomst på en enhet som redan är ansluten till {host} och godkänn den här enheten.",
-  "9cc57bb41f513f35": "Eller kör `t3 auth connect-device approve {code}` på {host}.",
+  "fc9e8466b54214df": "Eller kör `{command}` på {host}.",
   "05b473ce574047d6": "Update {appName} on {host}.",
   "3c35e0980e06bfa6": "Aktivera automatiskt datum och tid på den här enheten och på {host} och försök sedan igen.",
   "0b1d94a35bde8e79": "Kontrollera att den här enheten är inloggad på samma Remote Connect-konto som värden.",
@@ -2735,8 +2735,8 @@
   "b25472ef70df9b5d": "Uppdatera alla",
   "febf4ec3cdcdf372": "Uppdateringskommandot kopierades",
   "bee440d0da53841c": "Omstartskommandot kopierades",
-  "9e17a8beb64d6130": "Kör `{command}` på {serverLabel} och starta sedan om t3 med dina vanliga alternativ.",
-  "218253b96de09d5d": "Stoppa t3 på {serverLabel} och starta sedan om med `{command}` med samma underkommando och alternativ. Det här uppdaterar inte ett installerat t3-kommando.",
+  "4996ffecbfc58a0d": "Kör `{command}` på {serverLabel} och starta sedan om {cli} med dina vanliga alternativ.",
+  "d4fafd34c2e1b9bf": "Stoppa {cli} på {serverLabel} och starta sedan om med `{command}` med samma underkommando och alternativ. Det här uppdaterar inte ett installerat {cli}-kommando.",
   "3cb4fcae1546e2eb": "Kunde inte kopiera uppdateringskommandot",
   "a297db42a40ecfc6": "Update the {appName} desktop app that runs the {serverLabel}? It will close and relaunch on that machine.",
   "a1581c125ff5ba06": "Kopiera uppdateringskommando",
@@ -6296,21 +6296,6 @@
   "fb4516dffeebe159": "Klar",
   "18f9324a15826ae0": "Kontrollerar Remote Connect…",
   "7cff0fa5983059fa": "Ditt Remote Connect-konto har slut på tunnlar.",
-  "5a302c2d18f5e917": [
-    "Restart ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " on ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    "."
-  ],
   "82b53d699f86a160": "Vilken app?",
   "9df5ffc1581d2291": "Något annat…",
   "075d29f5f2849178": "Appar som kräver ett eget klient-ID kan inte ansluta.",
@@ -6514,7 +6499,7 @@
     "i den här terminalen."
   ],
   "9d9b9624c7bd95df": "Andra mappar",
-  "1eb8f3d4695033fb": [
+  "18d41fdf2c764299": [
     "Tillagd i ",
     {
       "i": 1,
@@ -6524,24 +6509,32 @@
     ". Öppna en ny terminal för att använda",
     " ",
     {
-      "c": "t3",
+      "c": {
+        "i": 3,
+        "k": "_gt_value_3",
+        "v": "v"
+      },
       "i": 2,
       "t": "code"
     },
     "."
   ],
-  "ad72bb102aa39c31": [
+  "045036a066c0a3f7": [
     "Använd ",
     {
-      "c": "t3",
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      },
       "i": 1,
       "t": "code"
     },
     " från valfri terminal. Lägger till en rad i",
     " ",
     {
-      "i": 2,
-      "k": "_gt_value_2",
+      "i": 3,
+      "k": "_gt_value_3",
       "v": "v"
     },
     "."
@@ -9353,7 +9346,7 @@
   "ca4e4015b89ed9a8": "Kunde inte länka {target} tillbaka till {source}",
   "64ac3d1579ca9f5b": "Länka {source} till {target}",
   "5f2e20c62a4fece3": "{via} är länkad till {target} med full åtkomst och hämtar därför parkopplingskoden. Ingen kod att klistra in.",
-  "fb71127e5746a6bc": "Från Delning och åtkomst där, eller t3 pair",
+  "e5465a50f3302d3f": "Från Delning och åtkomst där, eller {command}",
   "1e3fee7084791773": "Länka även {target} tillbaka till {source}",
   "ea34a190b0bd804c": "Agenter på {target} kan då också arbeta på {source}.",
   "974f8c65e8b5f492": "Glöm {label}? Agenter här slutar arbeta där, och deras session på {label} avslutas också om den svarar.",
@@ -10458,8 +10451,8 @@
   "5976ed2303b2f758": "Remote Connect är på. Nåbarheten har inte kontrollerats än.",
   "b37f900012f12ed3": "Remote Connect är inte synkroniserat. Miljön är bara länkad för att publicera agentaktivitet, så andra enheter kan inte ansluta. Slå på Remote Connect för att reparera det.",
   "864a18cc358bba05": "Gör den här miljön tillgänglig för dina andra enheter via Remote Connect.",
-  "6ac2eeb919481ce9": "Miljön togs bort från Remote Connect. Kör `t3 connect link` på värden för att länka den igen.",
-  "bef24aeb5eb0e50e": "Run `t3 connect link` on the host, then restart {appName} there.",
+  "7a3c7dd5ff9e0da7": "Miljön togs bort från Remote Connect.",
+  "cae8242be121bac2": "Remote Connect är inte tillgängligt i den här versionen.",
   "0a3123a6ce981075": "Logga in för att skicka aktivitet till mobilaviseringar och liveaktiviteter.",
   "515c7373f77710f2": "Skicka aktivitet till mobilaviseringar och liveaktiviteter utan Remote Connect.",
   "5f8ca828eca1ce1a": "Publicera agentaktivitet till mobilklienter",

@@ -442,13 +442,13 @@
   "67d9a6f1a53603e1": "Remote Connect 无法访问 {host} 的隧道",
   "b9dc2e96b434ba12": "{appName} on {host} did not accept this device",
   "b46a6170d9d6a876": "{appName} on {host} did not answer",
-  "5d11910833c27d35": "请在 {host} 上查看“设置 > 共享与访问”，或运行 `t3 connect status`。",
+  "726faf5272cac7a9": "请在 {host} 上查看“设置 > 共享与访问”。",
   "e8f083ea006aafd1": "Connect this device to the internet. {appName} reconnects on its own.",
   "b7fca72b0f196c94": "Wait a moment. {appName} retries on its own.",
   "47b0dc6ec9282ec8": "If it keeps waiting, reload or restart {appName} on this device.",
   "570aaeb32dc600a7": "在已连接到 {host} 的设备上，打开“设置 > 共享与访问”，批准显示 {code} 的设备。",
   "08a2d57d02f30799": "在已连接到 {host} 的设备上，打开“设置 > 共享与访问”，批准此设备。",
-  "9cc57bb41f513f35": "或在 {host} 上运行 `t3 auth connect-device approve {code}`。",
+  "fc9e8466b54214df": "或在 {host} 上运行 `{command}`。",
   "05b473ce574047d6": "Update {appName} on {host}.",
   "3c35e0980e06bfa6": "请在此设备和 {host} 上开启自动日期与时间，然后重试。",
   "0b1d94a35bde8e79": "请确认此设备与主机登录了同一个 Remote Connect 账户。",
@@ -2739,8 +2739,8 @@
   "b25472ef70df9b5d": "全部更新",
   "febf4ec3cdcdf372": "已复制更新命令",
   "bee440d0da53841c": "已复制重启命令",
-  "9e17a8beb64d6130": "在 {serverLabel} 上运行 `{command}`，然后使用你常用的选项重启 t3。",
-  "218253b96de09d5d": "在 {serverLabel} 上停止 t3，然后使用相同的子命令和选项通过 `{command}` 重新启动。这不会更新已安装的 t3 命令。",
+  "4996ffecbfc58a0d": "在 {serverLabel} 上运行 `{command}`，然后使用你常用的选项重启 {cli}。",
+  "d4fafd34c2e1b9bf": "在 {serverLabel} 上停止 {cli}，然后使用相同的子命令和选项通过 `{command}` 重新启动。这不会更新已安装的 {cli} 命令。",
   "3cb4fcae1546e2eb": "无法复制更新命令",
   "a297db42a40ecfc6": "Update the {appName} desktop app that runs the {serverLabel}? It will close and relaunch on that machine.",
   "a1581c125ff5ba06": "复制更新命令",
@@ -6301,21 +6301,6 @@
   "fb4516dffeebe159": "完成",
   "18f9324a15826ae0": "正在检查 Remote Connect…",
   "7cff0fa5983059fa": "你的 Remote Connect 账号已没有可用隧道。",
-  "5a302c2d18f5e917": [
-    "Restart ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " on ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    "."
-  ],
   "82b53d699f86a160": "哪个应用？",
   "9df5ffc1581d2291": "其他应用…",
   "075d29f5f2849178": "需要自有客户端 ID 的应用无法连接。",
@@ -6519,7 +6504,7 @@
     "。"
   ],
   "9d9b9624c7bd95df": "其他文件夹",
-  "1eb8f3d4695033fb": [
+  "18d41fdf2c764299": [
     "已添加到 ",
     {
       "i": 1,
@@ -6529,24 +6514,32 @@
     "。打开新终端即可使用",
     " ",
     {
-      "c": "t3",
+      "c": {
+        "i": 3,
+        "k": "_gt_value_3",
+        "v": "v"
+      },
       "i": 2,
       "t": "code"
     },
     "。"
   ],
-  "ad72bb102aa39c31": [
+  "045036a066c0a3f7": [
     "在任意终端中使用 ",
     {
-      "c": "t3",
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      },
       "i": 1,
       "t": "code"
     },
     "。会向",
     " ",
     {
-      "i": 2,
-      "k": "_gt_value_2",
+      "i": 3,
+      "k": "_gt_value_3",
       "v": "v"
     },
     " 添加一行。"
@@ -9362,7 +9355,7 @@
   "ca4e4015b89ed9a8": "无法将 {target} 反向关联到 {source}",
   "64ac3d1579ca9f5b": "将 {source} 关联到 {target}",
   "5f2e20c62a4fece3": "{via} 以完全访问权限链接到 {target}，因此由它获取配对码。无需粘贴配对码。",
-  "fb71127e5746a6bc": "从远端“共享与访问”页面或 t3 pair 获取",
+  "e5465a50f3302d3f": "从远端“共享与访问”页面或 {command} 获取",
   "1e3fee7084791773": "同时将 {target} 反向关联到 {source}",
   "ea34a190b0bd804c": "之后 {target} 上的智能体也能在 {source} 上工作。",
   "974f8c65e8b5f492": "忘记 {label}？此处的代理将不再在那里工作；如果 {label} 有响应，它们在那里的会话也会结束。",
@@ -10466,8 +10459,8 @@
   "5976ed2303b2f758": "Remote Connect 已开启，尚未检查能否访问。",
   "b37f900012f12ed3": "Remote Connect 状态不同步。此环境的关联仅用于发布智能体活动，其他设备无法连接。请开启 Remote Connect 修复。",
   "864a18cc358bba05": "让你的其他设备通过 Remote Connect 访问此环境。",
-  "6ac2eeb919481ce9": "此环境已从 Remote Connect 移除。请在主机上运行 `t3 connect link` 重新关联。",
-  "bef24aeb5eb0e50e": "Run `t3 connect link` on the host, then restart {appName} there.",
+  "7a3c7dd5ff9e0da7": "此环境已从 Remote Connect 移除。",
+  "cae8242be121bac2": "此版本中无法使用 Remote Connect。",
   "0a3123a6ce981075": "登录后即可向手机通知和实时活动发送活动信息。",
   "515c7373f77710f2": "无需 Remote Connect，即可将活动发送到手机通知和实时活动。",
   "5f8ca828eca1ce1a": "向移动客户端发布智能体活动",

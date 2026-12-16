@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import {
   linkBackBlockLabel,
   linkBatchFailureLabel,
@@ -608,7 +609,9 @@ export function LinkEnvironmentDialog({
                   onChange={(event) => setPairingCode(event.target.value)}
                   placeholder={
                     machine === null
-                      ? gt("From Sharing & access there, or t3 pair")
+                      ? gt("From Sharing & access there, or {command}", {
+                          command: `${APP_CLI_COMMAND} pair`,
+                        })
                       : gt("Paste the code")
                   }
                   disabled={busy}

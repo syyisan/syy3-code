@@ -535,12 +535,7 @@ function GateScreen({
             <p className="text-sm text-muted-foreground">{turnOnHere.reason}</p>
           ) : (
             <div className="space-y-2 text-sm">
-              <CommandBlock command="t3 connect link" />
-              <p>
-                <T>
-                  Restart <Var>{APP_BASE_NAME}</Var> on <Var>{name}</Var>.
-                </T>
-              </p>
+              <p>{gt("Remote Connect is unavailable in this build.")}</p>
               {checkAgain}
             </div>
           )}
