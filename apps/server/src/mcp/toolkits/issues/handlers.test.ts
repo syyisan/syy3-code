@@ -420,6 +420,16 @@ describe("issue toolkit handlers", () => {
     }),
   );
 
+  it.effect("links by a lowercase key under the tracker's canonical key", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const result = yield* harness.call("link_issue", { key: " eng-7 " });
+      expect(result.key).toBe("ENG-7");
+      expect((yield* Ref.get(harness.links))[0]?.ref.key).toBe("ENG-7");
+      expect(yield* harness.call("unlink_issue", { key: "eng-7" })).toMatchObject({ key: "ENG-7" });
+    }),
+  );
+
   it.effect("reads but refuses to link an issue another project only lends its tracker for", () =>
     Effect.gen(function* () {
       const lent = { ...detail, projectId: ProjectId.make("other"), writable: false };
