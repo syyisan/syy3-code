@@ -1663,6 +1663,94 @@ it.effect.each([
   );
 });
 
+it.effect("replays an attachment send after the client loses the reply", () => {
+  const stored = ChatImageAttachment.make({
+    type: "image",
+    id: "owned-image",
+    name: "original.png",
+    mimeType: "image/png",
+    sizeBytes: 12,
+  });
+  const accepted = new Map<CommandId, { messageId: MessageId; runId: RunId }>();
+  const sent: Array<CommandId> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const send = (args: Record<string, unknown>, invocation = scope) =>
+      server
+        .callTool({
+          name: "t3_thread_send_attachments",
+          arguments: {
+            threadId: sendTargetId,
+            message: "See the file.",
+            attachments: [stored],
+            ...args,
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const keyed = { clientRequestId: "lost-reply" };
+    const [original, concurrent] = yield* Effect.all([send(keyed), send(keyed)], {
+      concurrency: 2,
+    });
+    expect(original.isError).toBe(false);
+    expect(concurrent.structuredContent).toEqual(original.structuredContent);
+    expect((yield* send(keyed)).structuredContent).toEqual(original.structuredContent);
+    expect(sent).toHaveLength(1);
+
+    expect(declaredFailure(yield* send({ ...keyed, message: "Different" }))).toMatchObject({
+      code: "invalid_request",
+    });
+    expect(sent).toHaveLength(1);
+
+    expect((yield* send({ clientRequestId: "next" })).isError).toBe(false);
+    expect((yield* send({})).isError).toBe(false);
+    expect((yield* send({})).isError).toBe(false);
+    expect(new Set(sent).size).toBe(4);
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerAttachmentToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+            getProjectThreadRecords: (_input, _fields, filter) =>
+              Effect.succeed({
+                ...McpToolAccessTestkit.idleThreadProjection(
+                  McpToolAccessTestkit.liveThreadShell(sendTargetId),
+                ),
+                messages:
+                  filter?.messageIds === undefined
+                    ? [{ attachments: [stored] }]
+                    : [...accepted.values()].filter(({ messageId }) =>
+                        filter.messageIds!.includes(messageId),
+                      ),
+                runs: (filter?.runIds ?? []).map((id) => ({ id, status: "running" })),
+              } as never),
+            hasReceipt: (commandId) => Effect.sync(() => accepted.has(commandId)),
+            sendToThread: ({ commandId, messageId, attachments }) =>
+              Effect.sync(() => {
+                sent.push(commandId);
+                const runId = RunId.make(`run-${sent.length}`);
+                accepted.set(commandId, { messageId, runId });
+                return { run: { id: runId, status: "running" }, message: { attachments } } as never;
+              }),
+          }),
+        ),
+        Layer.provide(AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer))),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-attachment-" })),
+        Layer.provide(
+          DocumentText.layer.pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      ),
+    ),
+  );
+});
+
 it.effect(
   "t3_thread_list settled:false with an empty statuses list lists the unsettled threads",
   () => {
