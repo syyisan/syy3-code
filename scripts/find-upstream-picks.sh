@@ -13,6 +13,11 @@ picks=$(git log "$ref" --format=%H --regexp-ignore-case --extended-regexp \
 
 printf 'fork_sha\tpr\n'
 if [[ -z $picks ]]; then
+  # 履歴をまとめる前の取り込みには fork 側のコミットがないので、記録だけを標準エラーに知らせる。
+  git show "$ref:.github/scripts/upstream-watch-baselines.json" 2>/dev/null |
+    grep -iE "^[[:space:]]*\"$upstream_sha[0-9a-f]*\",?$" |
+    grep -oiE '[0-9a-f]{40}' |
+    sed 's/^/移行前に取り込み済み（upstream-watch-baselines.json の imported）: /' >&2 || true
   exit 0
 fi
 

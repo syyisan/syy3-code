@@ -5699,7 +5699,7 @@ describe("Antigravity approval details and thread-scoped memory", () => {
               rawInput: {
                 ServerName: "github",
                 ToolName: "create_issue",
-                Arguments: { repo: "syyisan/syy3code", title: "Fix #398" },
+                Arguments: { repo: "syyisan/syy3-code", title: "Fix #398" },
               },
             },
             "perm-mcp",
