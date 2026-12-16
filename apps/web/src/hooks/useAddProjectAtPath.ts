@@ -21,7 +21,7 @@ import { msg } from "gt-react";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { m } from "../i18n/messages";
 import { newProjectId } from "../lib/utils";
-import { useProjects, useVisibleThreadShells } from "../state/entities";
+import { readVisibleThreadShells, useProjects } from "../state/entities";
 import { useEnvironments } from "../state/environments";
 import { projectEnvironment } from "../state/projects";
 import { readEnvironmentScope } from "../state/session";
@@ -93,7 +93,6 @@ export function useAddProjectAtPath() {
   const navigate = useNavigate();
   const { environments } = useEnvironments();
   const projects = useProjects();
-  const threads = useVisibleThreadShells();
   const sortOrder = useClientSettings((settings) => settings.sidebarThreadSortOrder);
   const handleNewThread = useNewThreadHandler();
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
@@ -136,7 +135,9 @@ export function useAddProjectAtPath() {
         }).then((result) => reportProjectFailure(m(msg("Failed to unarchive project")), result));
       }
       const latestThread = getLatestThreadForProject(
-        threads.filter((thread) => thread.environmentId === existing.environmentId),
+        readVisibleThreadShells().filter(
+          (thread) => thread.environmentId === existing.environmentId,
+        ),
         existing.id,
         sortOrder,
       );
