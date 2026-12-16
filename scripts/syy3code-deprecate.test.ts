@@ -187,27 +187,27 @@ describe("markRelease", () => {
     { name: "no notes", notes: "" },
   ])("marks a release once and restores $name", ({ notes }) => {
     const original = { title: "syy3code 1.1.101", notes };
-    const marked = markRelease(original, release, "syyisan/syy3code");
+    const marked = markRelease(original, release, "syyisan/syy3-code");
 
     expect(marked.title).toBe("[非推奨] syy3code 1.1.101");
     expect(marked.notes.startsWith("<!-- syy3code-deprecated -->\n> [!CAUTION]\n")).toBe(true);
     expect(marked.notes).toContain(`> 理由: ${REASON}`);
     expect(marked.notes).toContain(
-      "> 修正版: [1.1.102](https://github.com/syyisan/syy3code/releases/tag/v1.1.102)",
+      "> 修正版: [1.1.102](https://github.com/syyisan/syy3-code/releases/tag/v1.1.102)",
     );
-    expect(markRelease(marked, release, "syyisan/syy3code")).toEqual(marked);
-    expect(markRelease(marked, null, "syyisan/syy3code")).toEqual(original);
-    expect(markRelease(original, null, "syyisan/syy3code")).toEqual(original);
+    expect(markRelease(marked, release, "syyisan/syy3-code")).toEqual(marked);
+    expect(markRelease(marked, null, "syyisan/syy3-code")).toEqual(original);
+    expect(markRelease(original, null, "syyisan/syy3-code")).toEqual(original);
   });
 
   it("removes a mark whose line endings GitHub changed", () => {
     const marked = markRelease(
       { title: "syy3code 1.1.101", notes: "本文\n" },
       release,
-      "syyisan/syy3code",
+      "syyisan/syy3-code",
     );
     const edited = { title: marked.title, notes: marked.notes.replaceAll("\n", "\r\n") };
 
-    expect(markRelease(edited, null, "syyisan/syy3code").notes).toBe("本文\r\n");
+    expect(markRelease(edited, null, "syyisan/syy3-code").notes).toBe("本文\r\n");
   });
 });
