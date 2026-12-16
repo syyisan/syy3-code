@@ -21,7 +21,7 @@ Personal Windows / Linux fork of [M3 Code](https://github.com/MiaAI-Lab/m3code) 
 
 1. [GitHub Releases](https://github.com/syyisan/syy3-code/releases) から Windows x64 インストーラ（`.exe`）を取得して実行します。
 2. 未署名ビルドのため、初回実行時に Windows SmartScreen の警告が出た場合は **詳細情報 → 実行**（**More info → Run anyway**）を選んでください。
-3. 自動更新（Windows）: Stable では新しい正式版が、Nightly では新しい正式版と rc がサイドバーに表示されます。rc の初期設定は Nightly です。更新トラックは **設定 → 情報 → バージョン** で選べます。ダウンロードしてから再起動すると適用されます。更新情報は GitHub Releases（`https://github.com/syyisan/syy3-code/releases/download/update-feed/`）から取得し、Ed25519 署名を検証します。インストーラはその版の Release から取得します。`T3CODE_DISABLE_AUTO_UPDATE=1` または管理ポリシーで無効にできます。v1.1.100-rc.5 以前から rc の自動更新を受け取るには、対応版のインストーラを一度手動で実行してください。
+3. 自動更新（Windows）: Stable では新しい正式版が、Nightly では新しい正式版と rc がサイドバーに表示されます。rc の初期設定は Nightly です。更新トラックは **設定 → 情報 → バージョン** で選べます。ダウンロードしてから再起動すると適用されます。更新情報は GitHub Releases（`https://github.com/syyisan/syy3-code/releases/download/update-feed/`）から取得し、Ed25519 署名を検証します。インストーラはその版の Release から取得します。`T3CODE_DISABLE_AUTO_UPDATE=1` または管理ポリシーで無効にできます。v1.2.0-rc.1 より前の版をお使いの場合は、GitHub Releases から新しい版のインストーラを取得し、手動で実行してください。
 
 ## リモート接続とモバイルアプリ
 

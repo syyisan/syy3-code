@@ -8,8 +8,9 @@ you or your tools explicitly initiate:
   configure (Anthropic, OpenAI, local servers, and so on), under their own privacy policies.
 - **Explicit update / release lookups**: if you explicitly trigger a provider CLI update check or
   open the update-track dialog, syy3code queries your configured npm registry.
-- **Desktop app updates**: the packaged Windows app reads `latest.yml` and its signature
-  `latest.yml.sig` from `https://github.com/syyisan/syy3-code/releases/download/update-feed/`
+- **Desktop app updates**: the packaged Windows app reads the manifest for your update track
+  (`latest.yml` for Stable or `nightly.yml` for Nightly) and its `.sig` file from
+  `https://github.com/syyisan/syy3-code/releases/download/update-feed/`
   (GitHub redirects the download to its file storage) shortly after launch, every hour,
   shortly after your computer wakes, and when you check for updates. A failed automatic check is
   retried once. Before each of those checks it also reads the list of withdrawn
