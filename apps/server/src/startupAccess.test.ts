@@ -6,6 +6,7 @@ import type * as NodeOS from "node:os";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
@@ -16,6 +17,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerConfig from "./config.ts";
+import { resolveBaseDir } from "./os-jank.ts";
 import {
   acceptsPrivateNetworkConnection,
   closeNonPrivateNetworkConnections,
@@ -247,7 +249,10 @@ describe("closeNonPrivateNetworkConnections", () => {
 });
 
 describe("headlessServeOutput", () => {
-  const output = (serviceManaged: boolean) =>
+  const output = (
+    serviceManaged: boolean,
+    configOverrides: Partial<ServerConfig.ServerConfig["Service"]> = {},
+  ) =>
     Effect.gen(function* () {
       let issued = 0;
       const text = yield* headlessServeOutput({ serviceManaged }).pipe(
@@ -267,7 +272,17 @@ describe("headlessServeOutput", () => {
             Layer.mock(HttpServer.HttpServer)({
               address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
             }),
-            ServerConfig.layerTest(process.cwd(), { prefix: "t3code-startup-access-test-" }).pipe(
+            NodeServices.layer,
+            Layer.effect(
+              ServerConfig.ServerConfig,
+              Effect.map(ServerConfig.ServerConfig, (config) => ({
+                ...config,
+                ...configOverrides,
+              })),
+            ).pipe(
+              Layer.provide(
+                ServerConfig.layerTest(process.cwd(), { prefix: "t3code-startup-access-test-" }),
+              ),
               Layer.provide(NodeServices.layer),
             ),
           ),
@@ -287,7 +302,9 @@ describe("headlessServeOutput", () => {
 
   it.effect("prints the address and the pair command for the background service", () =>
     Effect.gen(function* () {
-      const { text, issued } = yield* output(true);
+      const { text, issued } = yield* output(true, {
+        baseDir: yield* resolveBaseDir(undefined),
+      });
       expect(issued).toBe(0);
       expect(text).not.toContain("oken");
       expect(text).toBe(
@@ -298,6 +315,21 @@ describe("headlessServeOutput", () => {
           "",
         ].join("\n"),
       );
-    }),
+    }).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.provideService(HostProcess.HomeDirectory, "/home/tester"),
+    ),
+  );
+
+  it.effect("names the service's home in the pair command when it is not the default", () =>
+    Effect.gen(function* () {
+      const { text } = yield* output(true, { baseDir: "/srv/t3 home" });
+      expect(text).toContain(
+        `Run \`${APP_CLI_COMMAND} pair --base-dir '/srv/t3 home'\` on this machine`,
+      );
+    }).pipe(
+      Effect.provideService(HostProcess.HomeDirectory, "/home/tester"),
+      Effect.provideService(HostProcess.Platform, "linux"),
+    ),
   );
 });
