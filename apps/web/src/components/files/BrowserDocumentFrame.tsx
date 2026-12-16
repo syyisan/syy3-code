@@ -16,6 +16,7 @@ import {
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  htmlRenderHeightFollower,
   htmlRenderResult,
   readHtmlRenderContentHeight,
   readHtmlRenderImageRequest,
@@ -379,6 +380,7 @@ export function HtmlRenderDocument(props: {
     if (progress.current.hasHeight && progress.current.hasLoaded) props.onComplete?.();
   };
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
+  const [followHeight] = useState(htmlRenderHeightFollower);
   const postTheme = () => {
     frameRef.current?.contentWindow?.postMessage(htmlRenderThemeMessage(theme), "*");
   };
@@ -477,7 +479,7 @@ export function HtmlRenderDocument(props: {
     const height = readHtmlRenderContentHeight(event.data);
     if (height !== undefined) {
       report("hasHeight");
-      props.onContentHeight?.(height);
+      props.onContentHeight?.(followHeight(height, event.timeStamp));
       return;
     }
     const view = frame.ownerDocument.defaultView ?? window;
