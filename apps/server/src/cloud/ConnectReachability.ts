@@ -92,7 +92,7 @@ export function classifyReachability(
     return fail(
       "not_linked",
       "The server has not set up a Remote Connect tunnel.",
-      `Run \`${APP_CLI_COMMAND} connect\`, then restart ${APP_NAME} so it applies the link.`,
+      "Configure Remote Connect for this environment, then restart the server.",
     );
   }
   if (connector === null) {

@@ -802,7 +802,7 @@ const make = Effect.gen(function* () {
       if (!linkLimitsHold(peer)) {
         return yield* new PeerLinkError({
           reason: "incompatible",
-          message: `${link.label} runs a ${APP_NAME} version that cannot keep a linked agent's limits. Update it, then link again.`,
+          message: `${link.label} runs a M3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
         });
       }
       return {
