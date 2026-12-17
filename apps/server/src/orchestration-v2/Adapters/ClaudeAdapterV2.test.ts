@@ -3318,7 +3318,7 @@ describe("ClaudeAdapterV2 native fork", () => {
 
       assert.equal(openedQueries[0]?.options.resume, forkedSessionId);
       assert.equal(openedQueries[0]?.options.sessionId, undefined);
-      assert.equal(openedQueries[0]?.options.cwd, NodePath.resolve("/workspace"));
+      assert.equal(openedQueries[0]?.options.cwd, "/workspace");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -9365,9 +9365,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     const makeInstall = Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-program-" });
-      const link = NodePath.join(root, "claude");
+      // Windows resolves only a file with an executable extension.
+      const extension = HostProcess.Platform.defaultValue() === "win32" ? ".exe" : "";
+      const link = NodePath.join(root, `claude${extension}`);
       const install = (version: string) => {
-        const file = NodePath.join(root, version);
+        const file = NodePath.join(root, `${version}${extension}`);
         NodeFS.writeFileSync(file, "#!/bin/sh\n", { mode: 0o755 });
         NodeFS.rmSync(link, { force: true });
         NodeFS.symlinkSync(file, link);

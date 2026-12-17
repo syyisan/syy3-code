@@ -403,6 +403,10 @@
       "types": "./src/testing/longTempDir.ts",
       "import": "./src/testing/longTempDir.ts"
     },
+    "./testing/windowsSh": {
+      "types": "./src/testing/windowsSh.ts",
+      "import": "./src/testing/windowsSh.ts"
+    },
     "./testing/symlinks": {
       "types": "./src/testing/symlinks.ts",
       "import": "./src/testing/symlinks.ts"

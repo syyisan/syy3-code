@@ -1,9 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The layout scripts are written while the test builds its t3.json.
-import * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -32,6 +27,7 @@ import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import {
   approveLayoutCommands,
+  inSh,
   layerTaskFoldersWithGit,
   revokeCreateCommand,
   taskFoldersTestProjectId as projectId,
@@ -111,25 +107,6 @@ const withState = <A, E>(
 ) => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   return test(state).pipe(Effect.provide(layerFor(state, policy)), Effect.scoped);
-};
-
-// The commands below are sh scripts. Windows runs a layout command in cmd.exe, so there each one is
-// handed to the sh that Git for Windows ships.
-const gitShell =
-  HostProcess.Platform.defaultValue() === "win32"
-    ? `${NodeChildProcess.execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim()}/../../../bin/sh.exe`
-    : undefined;
-// One file per script: a command is approved by its exact text.
-const shellFiles = new Map<string, string>();
-const inSh = (script: string) => {
-  if (gitShell === undefined) return script;
-  let file = shellFiles.get(script);
-  if (file === undefined) {
-    file = `${NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/t3-layout-`)}/layout.sh`;
-    NodeFS.writeFileSync(file, script);
-    shellFiles.set(script, file);
-  }
-  return `"${gitShell}" "${file}"`;
 };
 
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>

@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Layout scripts are written while a test builds its t3.json.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import { windowsSh } from "@t3tools/shared/testing/windowsSh";
 import {
   type ManagedPolicyDocument,
   type OrchestrationV2ThreadShell,
@@ -185,3 +189,18 @@ export const revokeCreateCommand = Effect.flatMap(
   LayoutCommandApprovalWrites.LayoutCommandApprovalWrites,
   (writes) => writes.set({ projectId: taskFoldersTestProjectId, kind: "create", command: null }),
 );
+
+// Layout commands in tests are sh scripts. Windows runs a layout command in cmd.exe, so there each
+// one is handed to the sh that Git for Windows ships.
+// One file per script: a command is approved by its exact text.
+const shellFiles = new Map<string, string>();
+export const inSh = (script: string) => {
+  if (windowsSh === undefined) return script;
+  let file = shellFiles.get(script);
+  if (file === undefined) {
+    file = `${NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/t3-layout-`)}/layout.sh`;
+    NodeFS.writeFileSync(file, script);
+    shellFiles.set(script, file);
+  }
+  return `"${windowsSh}" "${file}"`;
+};

@@ -879,6 +879,8 @@ it.effect.each([
     yield* fileSystem.writeFileString(path.join(binDir, "explorer.EXE"), "");
     const spawned: ChildProcess.StandardCommand[] = [];
     const verbatim: Array<readonly [string, ReadonlyArray<string>]> = [];
+    // The PowerShell rows need a Windows root without powershell.exe, also on a Windows host.
+    const systemRoot = native ? "C:\\Windows" : "C:\\t3-no-windows";
     const exit = yield* Effect.gen(function* () {
       const launcher = yield* ExternalLauncher.ExternalLauncher;
       return yield* launcher
@@ -895,7 +897,7 @@ it.effect.each([
       Effect.provide(
         layerTest({
           platform: "win32",
-          env: { PATH: binDir, PATHEXT: ".COM;.EXE;.BAT;.CMD", SYSTEMROOT: "C:\\Windows" },
+          env: { PATH: binDir, PATHEXT: ".COM;.EXE;.BAT;.CMD", SYSTEMROOT: systemRoot },
           existingPaths: ["C:/Users/t3/my project/a,b.ts"],
           onSpawn: (command) => spawned.push(command),
           spawnResult: (command) => (command.command.endsWith("reg.exe") ? registry : undefined),
@@ -905,7 +907,7 @@ it.effect.each([
 
     assert.deepEqual(
       spawned.map((command) => command.command),
-      ["C:\\Windows\\System32\\reg.exe"],
+      [`${systemRoot}\\System32\\reg.exe`],
     );
     if (native) {
       assert.isTrue(Exit.isSuccess(exit));
@@ -914,14 +916,14 @@ it.effect.each([
       ]);
     } else {
       assert.deepEqual(verbatim, []);
-      // The PowerShell launch is reached; this host has no powershell.exe to run it.
+      // The PowerShell launch is reached; that root has no powershell.exe to run it.
       assert.isTrue(Exit.isFailure(exit));
       if (Exit.isFailure(exit)) {
         const error = Cause.squash(exit.cause);
         assert.instanceOf(error, ExternalLauncher.ExternalLauncherCommandNotFoundError);
         assert.equal(
           (error as ExternalLauncher.ExternalLauncherCommandNotFoundError).command,
-          "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+          `${systemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
         );
       }
     }
@@ -1388,56 +1390,59 @@ it.effect.skipIf(windowsHost)(
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect.each([
+for (const { editor, installPath } of [
   { editor: "webstorm", installPath: "Applications/WebStorm 2026.2.app/Contents/MacOS/webstorm" },
   { editor: "idea", installPath: "Applications/IntelliJ IDEA 2026.1.4.app/Contents/MacOS/idea" },
-] as const)(
-  "discovers and launches $editor from a versioned macOS bundle",
-  ({ editor, installPath }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-editor-versioned-" });
-      const executable = path.join(home, installPath);
-      yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
-      yield* fs.writeFileString(executable, "#!/bin/sh\n");
-      yield* fs.chmod(executable, 0o755);
+] as const) {
+  // macOS discovery checks POSIX execute bits, which a Windows host cannot set.
+  it.effect.skipIf(windowsHost)(
+    `discovers and launches ${editor} from a versioned macOS bundle`,
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-editor-versioned-" });
+        const executable = path.join(home, installPath);
+        yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
+        yield* fs.writeFileString(executable, "#!/bin/sh\n");
+        yield* fs.chmod(executable, 0o755);
 
-      let spawned: ChildProcess.StandardCommand | undefined;
-      yield* Effect.gen(function* () {
-        const launcher = yield* ExternalLauncher.ExternalLauncher;
-        assert.include(yield* launcher.resolveAvailableEditors(), editor);
-        yield* launcher.launchEditor({
-          editor,
-          cwd: "/workspace with spaces/file.ts:12:4",
-          projectRoot: "/workspace with spaces",
-        });
-      }).pipe(
-        Effect.provide(
-          layerTest({
-            platform: "darwin",
-            env: { HOME: home, PATH: path.join(home, "empty") },
-            onSpawn: (command) => {
-              spawned = command;
-            },
-          }),
-        ),
-      );
+        let spawned: ChildProcess.StandardCommand | undefined;
+        yield* Effect.gen(function* () {
+          const launcher = yield* ExternalLauncher.ExternalLauncher;
+          assert.include(yield* launcher.resolveAvailableEditors(), editor);
+          yield* launcher.launchEditor({
+            editor,
+            cwd: "/workspace with spaces/file.ts:12:4",
+            projectRoot: "/workspace with spaces",
+          });
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              platform: "darwin",
+              env: { HOME: home, PATH: path.join(home, "empty") },
+              onSpawn: (command) => {
+                spawned = command;
+              },
+            }),
+          ),
+        );
 
-      assert.ok(spawned);
-      assert.equal(spawned.command, executable);
-      assert.deepEqual(spawned.args, [
-        "/workspace with spaces",
-        "--line",
-        "12",
-        "--column",
-        "3",
-        "/workspace with spaces/file.ts",
-      ]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+        assert.ok(spawned);
+        assert.equal(spawned.command, executable);
+        assert.deepEqual(spawned.args, [
+          "/workspace with spaces",
+          "--line",
+          "12",
+          "--column",
+          "3",
+          "/workspace with spaces/file.ts",
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+}
 
-it.effect("matches macOS bundles on the name boundary only", () =>
+it.effect.skipIf(windowsHost)("matches macOS bundles on the name boundary only", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1472,7 +1477,7 @@ it.effect("matches macOS bundles on the name boundary only", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("keeps the macOS VS Code Insiders bundle out of stable VS Code", () =>
+it.effect.skipIf(windowsHost)("keeps the macOS VS Code Insiders bundle out of stable VS Code", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1512,7 +1517,7 @@ it.effect("keeps the macOS VS Code Insiders bundle out of stable VS Code", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect.each([
+for (const { platform, scripts, suffix, ...row } of [
   {
     platform: "darwin",
     scripts: "Library/Application Support/JetBrains/Toolbox/scripts",
@@ -1526,47 +1531,50 @@ it.effect.each([
     suffix: ".cmd",
     install: "Programs/IntelliJ IDEA/bin/idea64.exe",
   },
-] as const)(
-  "discovers a numbered JetBrains Toolbox script on $platform",
-  ({ platform, scripts, suffix, ...row }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-toolbox-numbered-" });
-      const dir = path.join(home, scripts);
-      yield* fs.makeDirectory(dir, { recursive: true });
-      for (const name of ["idea10", "idea2"]) {
-        yield* fs.writeFileString(path.join(dir, `${name}${suffix}`), "#!/bin/sh\n");
-        yield* fs.chmod(path.join(dir, `${name}${suffix}`), 0o755);
-      }
-      const install = "install" in row ? path.join(home, row.install) : undefined;
-      if (install) {
-        yield* fs.makeDirectory(path.dirname(install), { recursive: true });
-        yield* fs.writeFileString(install, "");
-      }
+] as const) {
+  // The darwin and linux rows check POSIX execute bits, which a Windows host cannot set.
+  it.effect.skipIf(windowsHost && platform !== "win32")(
+    `discovers a numbered JetBrains Toolbox script on ${platform}`,
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-toolbox-numbered-" });
+        const dir = path.join(home, scripts);
+        yield* fs.makeDirectory(dir, { recursive: true });
+        for (const name of ["idea10", "idea2"]) {
+          yield* fs.writeFileString(path.join(dir, `${name}${suffix}`), "#!/bin/sh\n");
+          yield* fs.chmod(path.join(dir, `${name}${suffix}`), 0o755);
+        }
+        const install = "install" in row ? path.join(home, row.install) : undefined;
+        if (install) {
+          yield* fs.makeDirectory(path.dirname(install), { recursive: true });
+          yield* fs.writeFileString(install, "");
+        }
 
-      const editor = EDITORS.find((editor) => editor.id === "idea")!;
-      const resolved = yield* resolveEditorCommand(editor, {
-        HOME: home,
-        LOCALAPPDATA: home,
-        PATH: path.join(home, "empty"),
-        PATHEXT: ".COM;.EXE;.BAT;.CMD",
-      }).pipe(
-        Effect.provideService(HostProcess.Platform, platform),
-        // Keep IDEs installed on the host out of system locations such as /Applications.
-        Effect.provideService(FileSystem.FileSystem, {
-          ...fs,
-          stat: (file) =>
-            fs.stat(file.startsWith(`${home}${path.sep}`) ? file : path.join(home, "missing")),
-        }),
-      );
+        const editor = EDITORS.find((editor) => editor.id === "idea")!;
+        const resolved = yield* resolveEditorCommand(editor, {
+          HOME: home,
+          LOCALAPPDATA: home,
+          PATH: path.join(home, "empty"),
+          PATHEXT: ".COM;.EXE;.BAT;.CMD",
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, platform),
+          // Keep IDEs installed on the host out of system locations such as /Applications.
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            stat: (file) =>
+              fs.stat(file.startsWith(`${home}${path.sep}`) ? file : path.join(home, "missing")),
+          }),
+        );
 
-      assert.deepEqual(
-        resolved,
-        Option.some({ command: install ?? path.join(dir, `idea2${suffix}`), baseArgs: [] }),
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+        assert.deepEqual(
+          resolved,
+          Option.some({ command: install ?? path.join(dir, `idea2${suffix}`), baseArgs: [] }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+}
 
 for (const { platform, installPath, onPath } of [
   { platform: "darwin", installPath: ".local/bin/agy", onPath: true },

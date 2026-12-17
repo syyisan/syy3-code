@@ -1,9 +1,15 @@
+// @effect-diagnostics nodeBuiltinImport:off -- the Windows spawner peeks at fake scripts.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import * as ModelManifest from "./ModelManifest.ts";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { windowsSh } from "@t3tools/shared/testing/windowsSh";
 import * as Digest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -30,6 +36,37 @@ const asset = {
   url: "https://github.com/openai/codex/releases/download/test/package.tar.gz",
   archiveBytes: archive.length,
 };
+// The darwin cases also run on Windows: a POSIX PATH splits at ":", so it cannot hold a drive
+// letter, NTFS has no execute bits, and Windows cannot start a sh script by itself.
+const onDrive = (file: string) =>
+  windowsSh ? file.replace(/^[A-Za-z]:/u, "").replaceAll("\\", "/") : file;
+const isScript = (file: string) => {
+  try {
+    return NodeFS.readFileSync(file).subarray(0, 2).toString() === "#!";
+  } catch {
+    return false;
+  }
+};
+const hostSpawner = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+  windowsSh === undefined
+    ? spawner
+    : ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand") return spawner.spawn(command);
+        // A bare "tar" could be Git's, which reads a drive letter as a remote host.
+        if (command.command === "tar") {
+          const tar = `${process.env.SystemRoot}\\System32\\tar.exe`;
+          return spawner.spawn(ChildProcess.make(tar, command.args, command.options));
+        }
+        if (!isScript(command.command)) return spawner.spawn(command);
+        return spawner.spawn(
+          ChildProcess.make(
+            windowsSh,
+            // sh would read a drive-less path as one inside its own root.
+            [NodePath.resolve(command.command).replaceAll("\\", "/"), ...command.args],
+            command.options,
+          ),
+        );
+      });
 const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   input: {
     options?: Partial<CodexInstallation.CodexInstallationOptions>;
@@ -47,10 +84,22 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
+  // A drive-less PATH entry resolves on the working directory's drive, so stay on that drive.
+  const otherDrive =
+    windowsSh !== undefined &&
+    NodePath.parse(NodeOS.tmpdir()).root !== NodePath.parse(process.cwd()).root;
   const baseDir =
-    input.baseDir ?? (yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-install-test-" }));
-  const localDirectory = `${baseDir}/local`;
-  const localBinaryPath = `${localDirectory}/codex${input.platform === "win32" ? ".exe" : ""}`;
+    input.baseDir ??
+    (yield* fs.makeTempDirectoryScoped({
+      prefix: "t3-codex-install-test-",
+      ...(otherDrive ? { directory: process.cwd() } : {}),
+    }));
+  const localDirectory =
+    input.platform === "win32" ? `${baseDir}/local` : `${onDrive(baseDir)}/local`;
+  const localBinaryPath = NodePath.join(
+    localDirectory,
+    `codex${input.platform === "win32" ? ".exe" : ""}`,
+  );
   const probeLog = `${baseDir}/local-probes.txt`;
   // A restarted harness on the same baseDir keeps the existing binary, and with it its fingerprint.
   if (input.local && !(yield* fs.exists(localBinaryPath))) {
@@ -68,6 +117,12 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   const failedRenames = yield* Queue.unbounded<void>();
   const lockingFs: FileSystem.FileSystem = {
     ...fs,
+    ...(windowsSh === undefined
+      ? {}
+      : {
+          stat: (file: string) =>
+            fs.stat(file).pipe(Effect.map((info) => ({ ...info, mode: info.mode | 0o111 }))),
+        }),
     // Suspended so each retry of the same effect is a fresh attempt, like the real rename.
     rename: (from, to) =>
       Effect.suspend(() =>
@@ -109,7 +164,7 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
       ...input.environment,
     }),
     Effect.provideService(FileSystem.FileSystem, lockingFs),
-    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, hostSpawner(spawner)),
     Effect.provideService(
       HttpClient.HttpClient,
       HttpClient.make((request) =>
@@ -178,31 +233,28 @@ it.effect.each(["0.156.0", "0.156.1", "0.156.2", "0.157.0"])(
       expect((yield* h.installation.state).source).toBe("local");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
-// The fake Codex is a shell script.
-it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-  "probes an installed Codex without the server's AppImage runtime",
-  () =>
-    Effect.gen(function* () {
-      const nodeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const probeEnvs: Array<ChildProcess.CommandOptions["env"]> = [];
-      const spawner = ChildProcessSpawner.make((command) => {
-        if (command._tag === "StandardCommand") probeEnvs.push(command.options.env);
-        return nodeSpawner.spawn(command);
-      });
-      const appDir = "/tmp/.mount_T3-CodXXXX";
-      const h = yield* makeHarness({
-        local: { version: "0.156.1" },
-        spawner,
-        environment: { APPIMAGE: "/home/ada/T3-Code.AppImage", APPDIR: appDir },
-      });
-      expect((yield* h.installation.resolve()).source).toBe("local");
-      expect(probeEnvs).toHaveLength(2);
-      // The spawn extends process.env, so only an explicit undefined keeps these out of the child.
-      for (const env of probeEnvs) {
-        expect(env).toHaveProperty("APPIMAGE", undefined);
-        expect(env).toHaveProperty("APPDIR", undefined);
-      }
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+it.effect("probes an installed Codex without the server's AppImage runtime", () =>
+  Effect.gen(function* () {
+    const nodeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const probeEnvs: Array<ChildProcess.CommandOptions["env"]> = [];
+    const spawner = ChildProcessSpawner.make((command) => {
+      if (command._tag === "StandardCommand") probeEnvs.push(command.options.env);
+      return nodeSpawner.spawn(command);
+    });
+    const appDir = "/tmp/.mount_T3-CodXXXX";
+    const h = yield* makeHarness({
+      local: { version: "0.156.1" },
+      spawner,
+      environment: { APPIMAGE: "/home/ada/T3-Code.AppImage", APPDIR: appDir },
+    });
+    expect((yield* h.installation.resolve()).source).toBe("local");
+    expect(probeEnvs).toHaveLength(2);
+    // The spawn extends process.env, so only an explicit undefined keeps these out of the child.
+    for (const env of probeEnvs) {
+      expect(env).toHaveProperty("APPIMAGE", undefined);
+      expect(env).toHaveProperty("APPDIR", undefined);
+    }
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 it.effect.each([
   { version: "0.128.9" },
@@ -353,21 +405,25 @@ it.effect("uses bundled Codex compatibility when the remote manifest omits its p
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect.each([
+for (const { kind, name } of [
   { kind: "script", name: "volta-shim" },
   { kind: "native", name: "volta-shim" },
   { kind: "native", name: "mise" },
   { kind: "native", name: "aqua-proxy" },
-])("preserves the invoked name of $kind $name launcher symlinks", ({ kind, name }) =>
-  Effect.gen(function* () {
-    const h = yield* makeHarness({ local: { version: "0.156.1" } });
-    const launcher = `${h.baseDir}/${name}`;
-    if (kind === "native") {
-      const payload = `${h.baseDir}/codex.js`;
-      yield* h.fs.rename(h.localBinaryPath, payload);
-      yield* compileNative(
-        launcher,
-        `#include <string.h>
+] as const) {
+  // The native launchers are POSIX C programs, and Windows runners have no cc.
+  it.effect.skipIf(windowsSh !== undefined && kind === "native")(
+    `preserves the invoked name of ${kind} ${name} launcher symlinks`,
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ local: { version: "0.156.1" } });
+        const launcher = `${h.baseDir}/${name}`;
+        if (kind === "native") {
+          const payload = `${h.baseDir}/codex.js`;
+          yield* h.fs.rename(h.localBinaryPath, payload);
+          yield* compileNative(
+            launcher,
+            `#include <string.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
   const char *name = strrchr(argv[0], '/');
@@ -376,22 +432,23 @@ int main(int argc, char **argv) {
   return 1;
 }
 `,
-      );
-    } else {
-      yield* h.fs.writeFileString(
-        launcher,
-        '#!/bin/sh\ncase "$0" in */codex) ;; *) exit 1;; esac\ncase "$1" in --version) printf "codex-cli 0.156.1\\n";; app-server) exit 0;; esac\n',
-        { mode: 0o755 },
-      );
-      yield* h.fs.remove(h.localBinaryPath);
-    }
-    yield* h.fs.symlink(launcher, h.localBinaryPath);
-    expect(yield* h.installation.start).toMatchObject({ source: "local", phase: "succeeded" });
-    expect((yield* h.installation.resolve()).executablePath).toBe(h.localBinaryPath);
-    expect(h.downloads()).toBe(0);
-    expect(yield* h.fs.exists(`${h.baseDir}/caches/codex-local-probe.json`)).toBe(false);
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
+          );
+        } else {
+          yield* h.fs.writeFileString(
+            launcher,
+            '#!/bin/sh\ncase "$0" in */codex) ;; *) exit 1;; esac\ncase "$1" in --version) printf "codex-cli 0.156.1\\n";; app-server) exit 0;; esac\n',
+            { mode: 0o755 },
+          );
+          yield* h.fs.remove(h.localBinaryPath);
+        }
+        yield* h.fs.symlink(launcher, h.localBinaryPath);
+        expect(yield* h.installation.start).toMatchObject({ source: "local", phase: "succeeded" });
+        expect((yield* h.installation.resolve()).executablePath).toBe(h.localBinaryPath);
+        expect(h.downloads()).toBe(0);
+        expect(yield* h.fs.exists(`${h.baseDir}/caches/codex-local-probe.json`)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+}
 
 it.effect(
   "installs the complete verified package in tools/codex/version and survives a restart",
@@ -401,7 +458,9 @@ it.effect(
       yield* installation.start;
       expect((yield* terminalState(installation)).phase).toBe("succeeded");
       const executable = yield* installation.resolve();
-      expect(executable.executablePath).toBe(`${baseDir}/tools/codex/0.156.1/bin/codex`);
+      expect(executable.executablePath).toBe(
+        NodePath.join(baseDir, "tools/codex/0.156.1/bin/codex"),
+      );
       expect(
         yield* fs.readFileString(`${executable.managedVersionDirectory}/bin/codex-code-mode-host`),
       ).toBe("host");
