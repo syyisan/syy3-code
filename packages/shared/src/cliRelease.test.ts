@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   cliArchiveTarCommand,
   cliReleaseChannelOf,
+  cliUpdateChannelOf,
   crossesReleaseTrack,
   desktopUpdateChannelOf,
   newestCliReleaseVersion,
@@ -10,10 +11,29 @@ import {
 } from "./cliRelease.ts";
 
 describe("cliRelease", () => {
-  it("puts release candidates on the desktop Nightly track and the CLI Stable track", () => {
+  it("puts release candidates on the desktop Nightly track without counting an rc to final update as a track crossing", () => {
     expect(desktopUpdateChannelOf("1.1.100-rc.5")).toBe("nightly");
     expect(cliReleaseChannelOf("1.1.100-rc.5")).toBe("stable");
     expect(crossesReleaseTrack("1.1.100-rc.5", "1.1.100")).toBe(false);
+  });
+
+  it("offers prereleases on the CLI Nightly channel only", () => {
+    const releases = [
+      { tag_name: "v1.3.0-beta.1" },
+      { tag_name: "v1.3.0-alpha.1" },
+      { tag_name: "v1.2.0-rc.2" },
+      { tag_name: "v1.2.0-nightly.20260912.7" },
+      { tag_name: "v1.1.0" },
+    ];
+    expect(newestCliReleaseVersion(releases, "stable")).toBe("1.1.0");
+    expect(newestCliReleaseVersion(releases, "nightly")).toBe("1.2.0-rc.2");
+    expect(newestCliReleaseVersion([{ tag_name: "v1.2.0-rc.2" }], "stable")).toBeUndefined();
+  });
+
+  it("follows Nightly by default on a release candidate build", () => {
+    expect(cliUpdateChannelOf("1.2.0-rc.2")).toBe("nightly");
+    expect(cliUpdateChannelOf("1.2.0")).toBe("stable");
+    expect(cliUpdateChannelOf("1.2.0-preview.20260912.1")).toBe("preview");
   });
 
   it("parses sha256sum output including binary-mode markers", () => {

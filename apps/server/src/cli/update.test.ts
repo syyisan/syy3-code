@@ -121,6 +121,11 @@ it.effect("reads the newest version from the update feed file a mirror publishes
       "Could not read latest.yml from Example Corp's update mirror.",
     );
     assert.include(yield* resolve("preview", "win32", "x64", ""), "has no preview builds");
+    assert.include(
+      yield* resolve("stable", "win32", "x64", "version: 1.5.0-rc.1\n"),
+      "Could not read latest.yml from Example Corp's update mirror.",
+    );
+    assert.equal(yield* resolve("nightly", "win32", "x64", "version: 1.5.0-rc.1\n"), "1.5.0-rc.1");
   }),
 );
 
@@ -173,7 +178,11 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
         { mode: "auto", allowNightly: false },
         { channel: "stable", requestedVersion: "1.2.0-nightly.20261028.1" },
       );
-      for (const error of [byChannel, byVersion]) {
+      const byReleaseCandidate = yield* runWithPolicy(
+        { mode: "auto", allowNightly: false },
+        { channel: "stable", requestedVersion: "1.2.0-rc.1" },
+      );
+      for (const error of [byChannel, byVersion, byReleaseCandidate]) {
         assert.equal(
           error.message,
           "Example Corp manages updates for this app. Only stable releases can be installed.",
@@ -740,6 +749,53 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HostProcess.Environment, { PATH: "" }),
     ),
+  );
+});
+
+it.layer(NodeServices.layer)("t3 update to a preview build", (it) => {
+  it.effect("tells a release candidate to switch back to Nightly", () =>
+    Effect.gen(function* () {
+      yield* withoutTerminals;
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const { version } = packageJson;
+          packageJson.version = "1.2.0-rc.1";
+          return version;
+        }),
+        (version) =>
+          Effect.sync(() => {
+            packageJson.version = version;
+          }),
+      );
+      const output = yield* runUpdate({
+        baseDir: "/unused",
+        logsDir: "/unused",
+        databasePath: "/unused",
+        serverRuntimeStatePath: "/unused",
+        channel: undefined,
+        requestedVersion: "1.3.0-preview.20261028.1",
+        allowDowngrade: false,
+        assumeYes: true,
+      }).pipe(
+        Effect.flip,
+        Effect.andThen(TestConsole.logLines),
+        Effect.map((lines) => lines.join("\n")),
+        Effect.provide(
+          Layer.mergeAll(
+            ManagedPolicy.layerTest(),
+            // The refusal comes before the service or a process is touched.
+            Layer.mock(BootService.BootService, {}),
+            Layer.mock(ProcessRunner.ProcessRunner, {}),
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make(() => Effect.die("unexpected release lookup")),
+            ),
+            Layer.fresh(TestConsole.layer),
+          ),
+        ),
+      );
+      assert.include(output, "update --channel nightly --allow-downgrade");
+    }),
   );
 });
 
