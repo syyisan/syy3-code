@@ -228,7 +228,9 @@ export function PullRequestDetailGhost({
               title={
                 <PullRequestDetailTitleRow>
                   {seed ? (
-                    <h1 className="truncate text-base font-semibold leading-snug">{seed.title}</h1>
+                    <h1 className="line-clamp-2 min-w-0 wrap-anywhere text-base font-semibold leading-snug">
+                      {seed.title}
+                    </h1>
                   ) : (
                     <GhostBar className="h-5 w-4/5 max-w-md" />
                   )}
