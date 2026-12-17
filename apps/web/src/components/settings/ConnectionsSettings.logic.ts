@@ -469,6 +469,8 @@ export function resolveCurrentOriginPairingUrl(
   if ((url.protocol !== "http:" && url.protocol !== "https:") || isLoopbackHostname(url.hostname)) {
     return null;
   }
+  // Every `.localhost` name resolves to loopback (RFC 6761), so it names the scanning device.
+  if (/(?:^|\.)localhost\.?$/u.test(url.hostname)) return null;
   const withToken = setPairingTokenOnUrl(url, credential);
   return serverIdentityKey
     ? setPairingServerKeyOnUrl(withToken, serverIdentityKey).toString()
