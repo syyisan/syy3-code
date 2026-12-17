@@ -3,6 +3,7 @@ import { sourceControlInstallHintText } from "@t3tools/client-runtime/contract-l
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
+import { useDiffTotalFormat } from "./chat/DiffStatLabel";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -1022,6 +1023,7 @@ function CheckoutGitActionsControl({
   workspaceMutationId = null,
 }: GitActionsControlProps) {
   const gt = useGT();
+  const formatDiffTotal = useDiffTotalFormat();
   const messages = useMessages();
   const progressLabelId = useId();
   const gitCwd = target?.cwd ?? null;
@@ -1796,7 +1798,7 @@ function CheckoutGitActionsControl({
                         : "text-muted-foreground"
                     }
                   >
-                    +{formatDiffCount(changesTotals.insertions)}
+                    +{formatDiffTotal(changesTotals.insertions)}
                   </span>
                   <span
                     aria-hidden="true"
@@ -1806,7 +1808,7 @@ function CheckoutGitActionsControl({
                         : "text-muted-foreground"
                     }
                   >
-                    -{formatDiffCount(changesTotals.deletions)}
+                    -{formatDiffTotal(changesTotals.deletions)}
                   </span>
                 </span>
               ) : gitStatusError ? null : (
