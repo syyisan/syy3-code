@@ -179,6 +179,7 @@ import Migration172 from "./Migrations/172_WorkflowRunResultPreviews.ts";
 import Migration173 from "./Migrations/173_WorkflowStepThreadIndex.ts";
 import Migration174 from "./Migrations/174_WorkflowRunsByWorkflowIndex.ts";
 import Migration175 from "./Migrations/175_WorkflowExpiryIndexes.ts";
+import Migration176 from "./Migrations/176_WorkflowRunningStepIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -339,6 +340,7 @@ const migrationEntries = [
   [173, "WorkflowStepThreadIndex", Migration173],
   [174, "WorkflowRunsByWorkflowIndex", Migration174],
   [175, "WorkflowExpiryIndexes", Migration175],
+  [176, "WorkflowRunningStepIndex", Migration176],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
