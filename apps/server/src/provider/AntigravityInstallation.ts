@@ -3,7 +3,7 @@ import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStr
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ModelManifest from "./ModelManifest.ts";
 import { cliArchiveTarCommand } from "@t3tools/shared/cliRelease";
-import { compareSemverVersions } from "@t3tools/shared/semver";
+import { compareSemverVersions, satisfiesSemverRange } from "@t3tools/shared/semver";
 import {
   ProviderDriverKind,
   TrimmedNonEmptyString,
@@ -757,6 +757,19 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     },
   );
 
+  // A PATH CLI that trails the recommendation or the managed install must not silently replace
+  // that install, which is the one setup can update.
+  const prefersManagedRuntime = Effect.fn("AntigravityInstallation.prefersManagedRuntime")(
+    function* (pathVersion: string, managedVersion: string) {
+      const recommended = (yield* compatibility(pathVersion))?.recommendedRange;
+      const release = (version: string) => /\d+\.\d+\.\d+/u.exec(version)?.[0] ?? version;
+      return (
+        (recommended != null && !satisfiesSemverRange(release(pathVersion), recommended)) ||
+        compareSemverVersions(release(pathVersion), release(managedVersion)) < 0
+      );
+    },
+  );
+
   const isInsideManagedDirectory = Effect.fn("AntigravityInstallation.isInsideManagedDirectory")(
     function* (realExecutablePath: string) {
       const realManaged = yield* fs.realPath(managedDirectory).pipe(Effect.option);
@@ -939,7 +952,16 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         return yield* resolveOverride(override, processEnvironment);
       }
       const fromPath = yield* resolvePath(processEnvironment);
-      if (fromPath?._tag === "compatible") return fromPath.executable;
+      if (fromPath?._tag === "compatible") {
+        // A withdrawn or damaged managed install must not block a working CLI.
+        const managed = yield* resolveManaged().pipe(Effect.orElseSucceed(() => null));
+        const { version } = fromPath.executable;
+        return managed?.version &&
+          version &&
+          (yield* prefersManagedRuntime(version, managed.version))
+          ? managed
+          : fromPath.executable;
+      }
       const managed = yield* resolveManaged();
       if (managed !== null) return managed;
       if (fromPath !== null) return fromPath.executable;

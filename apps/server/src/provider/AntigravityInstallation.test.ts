@@ -676,6 +676,67 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
       }),
   );
 
+  it.effect("keeps the managed runtime over a PATH agy that is older or not recommended", () =>
+    Effect.gen(function* () {
+      const { installation, baseDir, fs, path } = yield* makeHarness();
+      const binDirectory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-version-test-" });
+      const onWindows = hostPlatform === "win32";
+      yield* fs.writeFileString(
+        path.join(binDirectory, onWindows ? "agy.cmd" : "agy"),
+        onWindows
+          ? '@echo off\r\nif "%~1"=="--version" echo %FAKE_AGY_VERSION%\r\nexit /b 0\r\n'
+          : '#!/bin/sh\nif [ "$1" = --version ]; then printf \'%s\\n\' "$FAKE_AGY_VERSION"; fi\n',
+        { mode: 0o755 },
+      );
+      const hostEnvironment = HostProcess.Environment.defaultValue();
+      const resolveWithPathAgy = (version: string) =>
+        installation.resolve(undefined, {
+          ...(onWindows
+            ? {
+                SystemRoot: hostEnvironment.SystemRoot,
+                ComSpec: hostEnvironment.ComSpec,
+                PATHEXT: ".CMD",
+              }
+            : {}),
+          PATH: binDirectory,
+          FAKE_AGY_VERSION: version,
+        });
+      const installManaged = (releaseId: string, version: string) =>
+        writeRelease(path.join(baseDir, "tools", "antigravity-acp", `${hostPlatform}-x64`), {
+          releaseId: releaseId.repeat(64),
+          version,
+          name: executableName,
+        });
+
+      expect(yield* resolveWithPathAgy("1.5.5")).toMatchObject({ source: "path" });
+
+      yield* installManaged("1", "1.5.26");
+      for (const older of ["1.5.5", "1.5.18"]) {
+        expect(yield* resolveWithPathAgy(older)).toMatchObject({
+          source: "managed",
+          version: "1.5.26",
+        });
+      }
+      for (const current of ["1.5.26", "1.5.27"]) {
+        expect(yield* resolveWithPathAgy(current)).toMatchObject({
+          source: "path",
+          version: current,
+        });
+      }
+
+      // Below the recommended 1.5.12, even an older managed runtime wins: it can be updated here.
+      yield* installManaged("2", "1.5.3");
+      expect(yield* resolveWithPathAgy("1.5.5")).toMatchObject({
+        source: "managed",
+        version: "1.5.3",
+      });
+
+      // A withdrawn managed install must not block a working PATH CLI.
+      yield* installManaged("3", "1.5.0");
+      expect(yield* resolveWithPathAgy("1.5.5")).toMatchObject({ source: "path" });
+    }),
+  );
+
   it.effect("reports missing Node before downloading the standalone provider runtime", () =>
     Effect.gen(function* () {
       const { installation, requests, validations } = yield* makeHarness();

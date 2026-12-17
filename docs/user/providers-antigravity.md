@@ -52,6 +52,10 @@ syy3code picks the first of these:
    `antigravity` also counts when it reports a CLI version).
 3. The managed runtime that syy3code installed.
 
+When a managed runtime is installed, it wins over a `PATH` runtime that is older
+than it or outside the recommended version range, so an old `agy` left on
+`PATH` does not replace it.
+
 Switching between them keeps your profile and sign-in.
 
 ## Runtime installation
