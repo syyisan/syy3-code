@@ -3157,6 +3157,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           });
           assert.deepInclude((commands[0] as { workspaceStrategy?: object }).workspaceStrategy, {
             repositories: nested,
+            discoveredOptional: true,
           });
         }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
       }).pipe(
