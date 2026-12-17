@@ -684,7 +684,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
           assert.isTrue(query.includes("message_id IN") || query.includes("COUNT(*)"), query);
         }
         if (/SELECT payload_json\s+FROM orchestration_v2_projection_runs\b/.test(query)) {
-          assert.include(query, "run_id IN");
+          assert.match(query, /\brun_id (?:IN\b|=\s*\?)/);
         }
       }
       const accepted = yield* orchestrator.getThreadProjection(threadId);
@@ -6398,73 +6398,91 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
     }),
   );
 
-  it.effect("settles a cancelled child whose held wakes wait behind it", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const eventSink = yield* EventSink.EventSinkV2;
-      const now = yield* DateTime.now;
-      const threadId = ThreadId.make("thread:held-wake-parent");
-      const projectId = ProjectId.make("project:held-wake-parent");
-      const runId = RunId.make("run:held-wake-parent");
-      const rootNodeId = NodeId.make("node:held-wake-parent-root");
-      yield* seedParentWithTerminalTask({
-        threadId,
-        projectId,
-        runId,
-        rootNodeId,
-        taskId: NodeId.make("node:held-wake-parent-settled"),
-        deliveryState: "delivered",
-        now,
-      });
-      const child = yield* seedRestartCancelledChild({
-        parentThreadId: threadId,
-        projectId,
-        parentRunId: runId,
-        rootNodeId,
-        name: "held-wake-child",
-        completionWake: "always",
-        continuationPending: false,
-        now,
-      });
-      const held = runEvent({
-        threadId: child.childThreadId,
-        runId: RunId.make("run:held-wake-child:2"),
-        ordinal: 2,
-        status: "queued",
-        now,
-      });
-      yield* eventSink.write({
-        commandId: CommandId.make("command:held-wake-child:held"),
-        events: [
-          {
-            ...held,
-            payload: { ...held.payload, startedAt: null, completedAt: null, queueHeld: true },
-          },
-        ],
-      });
+  it.effect.each(["a live queue hold", "startup recovery"] as const)(
+    "settles a cancelled child whose agent queue is held on %s",
+    (source) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const key = source === "a live queue hold" ? "live-held-wake" : "held-wake";
+        const threadId = ThreadId.make(`thread:${key}-parent`);
+        const projectId = ProjectId.make(`project:${key}-parent`);
+        const runId = RunId.make(`run:${key}-parent`);
+        const rootNodeId = NodeId.make(`node:${key}-parent-root`);
+        yield* seedParentWithTerminalTask({
+          threadId,
+          projectId,
+          runId,
+          rootNodeId,
+          taskId: NodeId.make(`node:${key}-parent-settled`),
+          deliveryState: "delivered",
+          now,
+        });
+        const child = yield* seedRestartCancelledChild({
+          parentThreadId: threadId,
+          projectId,
+          parentRunId: runId,
+          rootNodeId,
+          name: `${key}-child`,
+          completionWake: "always",
+          continuationPending: false,
+          now,
+        });
+        const held = runEvent({
+          threadId: child.childThreadId,
+          runId: RunId.make(`run:${key}-child:2`),
+          ordinal: 2,
+          status: "queued",
+          now,
+        });
+        const afterSequence = yield* eventSink.latestSequence();
+        yield* eventSink.write({
+          commandId: CommandId.make(`command:${key}-child:held`),
+          events: [
+            {
+              ...held,
+              payload: { ...held.payload, startedAt: null, completedAt: null, queueHeld: true },
+            },
+          ],
+        });
 
-      yield* orchestrator.recoverDelegatedTasks;
+        if (source === "startup recovery") {
+          yield* orchestrator.recoverDelegatedTasks;
+        } else {
+          yield* eventSink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === child.taskId &&
+                event.payload.status === "cancelled",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+        }
 
-      const recovered = yield* orchestrator.getThreadProjection(threadId);
-      const task = recovered.subagents.find((row) => row.id === child.taskId);
-      assert.equal(task?.status, "cancelled");
-      assert.isNotNull(task?.result ?? null);
-      assert.isTrue(
-        recovered.contextTransfers.some(
-          (transfer) =>
-            transfer.type === "subagent_result" && transfer.sourceThreadId === child.childThreadId,
-        ),
-      );
-      assert.isFalse(yield* orchestrator.delegatedTaskResultPending(child.childThreadId));
-      const childProjection = yield* orchestrator.getThreadProjection(child.childThreadId);
-      assert.deepEqual(
-        childProjection.runs.map((run) => [run.status, run.queueHeld ?? false]),
-        [
-          ["cancelled", false],
-          ["queued", true],
-        ],
-      );
-    }),
+        const recovered = yield* orchestrator.getThreadProjection(threadId);
+        const task = recovered.subagents.find((row) => row.id === child.taskId);
+        assert.equal(task?.status, "cancelled");
+        assert.isNotNull(task?.result ?? null);
+        assert.isTrue(
+          recovered.contextTransfers.some(
+            (transfer) =>
+              transfer.type === "subagent_result" &&
+              transfer.sourceThreadId === child.childThreadId,
+          ),
+        );
+        assert.isFalse(yield* orchestrator.delegatedTaskResultPending(child.childThreadId));
+        const childProjection = yield* orchestrator.getThreadProjection(child.childThreadId);
+        assert.deepEqual(
+          childProjection.runs.map((run) => [run.status, run.queueHeld ?? false]),
+          [
+            ["cancelled", false],
+            ["queued", true],
+          ],
+        );
+      }),
   );
 
   it.effect("holding a follow-up during runtime recovery makes its parent task idle", () =>
