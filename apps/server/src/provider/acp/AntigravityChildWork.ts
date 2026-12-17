@@ -1365,6 +1365,37 @@ async function readParentInbox(profileRoot: string, rootSessionId: string) {
 
 type ParentInbox = Awaited<ReturnType<typeof readParentInbox>>;
 
+const MAX_DESCENDANT_DEPTH = 4;
+
+/**
+ * A reported child may only have sent an interim update while subagents it launched (recorded under
+ * its own `subagents/`) still work; agy kills that whole tree when the root runtime recycles.
+ */
+async function hasDescendantAtWork(
+  profileRoot: string,
+  parentId: string,
+  depth = 0,
+): Promise<boolean> {
+  if (depth >= MAX_DESCENDANT_DEPTH) return false;
+  const childIds = await listDetachedChildIds(profileRoot, parentId);
+  if (childIds === undefined || childIds.length === 0) return false;
+  let parent: ParentInbox | undefined;
+  for (const childId of childIds) {
+    const record = await readDetachedSubagent(profileRoot, parentId, childId);
+    if (record === undefined || record.state === "SUBAGENT_STATE_KILLED") continue;
+    parent ??= await readParentInbox(profileRoot, parentId).catch(() => undefined);
+    if (parent === undefined) return false;
+    const childInbox = await readInbox(profileRoot, childId).catch(() => undefined);
+    if (childInbox === undefined) continue;
+    const working =
+      !parent.reported.has(childId) || (await hasDescendantAtWork(profileRoot, childId, depth + 1));
+    if (working && !(await stoppedByNotice(profileRoot, childId, childInbox, parent.stoppedAt))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function swarmRoleLabel(descriptorRole: string | undefined): string | undefined {
   const trimmed = descriptorRole?.trim() ?? "";
   const match = /^Swarm Worker \((.+)\)$/.exec(trimmed);
@@ -1397,6 +1428,7 @@ interface DiskSwarmMember {
   readonly killed: boolean;
   readonly parked: boolean;
   readonly stopped: boolean;
+  readonly working: boolean;
 }
 
 async function readDiskSwarmMembersByConversationId(
@@ -1424,7 +1456,8 @@ async function readDiskSwarmMembersByConversationId(
       member.killed === true || member.desired_state === "KILLED" || member.phase === "KILLED";
     const stopped = member.desired_state === "STOPPED" || member.phase === "STOPPED";
     const parked = member.wake_mode === "mentions" || member.wake_mode === "anything";
-    byConversation.set(convId, { name, role, killed, parked, stopped });
+    const working = member.wake_mode === "working";
+    byConversation.set(convId, { name, role, killed, parked, stopped, working });
   }
   return byConversation;
 }
@@ -1660,6 +1693,21 @@ async function stoppedByNotice(
   );
 }
 
+// A restart can leave a canceled worker marked working. Board messages alone cannot
+// disprove that roster entry, so require a stop notice and check for a later wake.
+async function stoppedSwarmWorker(
+  profileRoot: string,
+  childId: string,
+  getParent: () => Promise<ParentInbox | null>,
+) {
+  const step = await readLastTranscriptLine(profileRoot, childId).catch(() => undefined);
+  if (step?.type !== "PLANNER_RESPONSE" || step.status !== "CANCELED") return false;
+  const stoppedAt = (await getParent())?.stoppedAt;
+  if (stoppedAt === undefined) return false;
+  const messages = await readInbox(profileRoot, childId).catch(() => undefined);
+  return messages !== undefined && stoppedByNotice(profileRoot, childId, messages, stoppedAt);
+}
+
 /**
  * The model named on the latest `PLANNER_RESPONSE` since the last user prompt in the session's
  * `transcript.jsonl` tail. agy reports the model it ran only there, not over ACP.
@@ -1809,9 +1857,18 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
         // `manage_subagents` kill only marks the record; a killed child never reports.
         const subagent = await readDetachedSubagent(profileRoot, input.rootSessionId, childId);
         if (subagent?.state === "SUBAGENT_STATE_KILLED") continue;
+        if (swarmMember?.working && (await stoppedSwarmWorker(profileRoot, childId, getParent))) {
+          continue;
+        }
         if (swarmMember === undefined) {
           const parentInbox = await getParent();
-          if (parentInbox === null || parentInbox.reported.has(childId)) continue;
+          if (parentInbox === null) continue;
+          if (
+            parentInbox.reported.has(childId) &&
+            !(await hasDescendantAtWork(profileRoot, childId).catch(() => false))
+          ) {
+            continue;
+          }
           if (parentInbox.stoppedAt !== undefined) {
             const inbox = await readInbox(profileRoot, childId).catch(() => undefined);
             if (
