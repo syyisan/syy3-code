@@ -769,6 +769,15 @@ const make = Effect.gen(function* () {
     loaded = streamModel;
     const vadPath = yield* silenceModelPath(streamModel, options, streamModel.supportsStreaming);
     let translateToEnglish = false;
+    // Native streaming decoders ignore vocabulary, so a stream with dictionary terms decodes
+    // the finished recording once more the way a batch transcription would. Hints alone
+    // (sent with nearly every recording) are not worth a second decode.
+    const finalPass = () =>
+      streamModel.supportsStreaming && streamModel.supportsVocabulary && customWords.length > 0;
+    const finalVadPath = finalPass()
+      ? yield* silenceModelPath(streamModel, options, false)
+      : undefined;
+    let nativeOptions: Parameters<LoadedModel["begin"]>[0] = { timestamps: "none" };
     const beginStream = async () => {
       translateToEnglish =
         options.speechTranslateToEnglish &&
@@ -780,20 +789,17 @@ const make = Effect.gen(function* () {
           ? recognitionWords
           : undefined;
       const hint = nativeSpeechLanguage(streamModel.languages, language);
-      await streamModel.begin(
-        {
-          timestamps: "none",
-          ...(hint ? { language: hint } : {}),
-          ...(translateToEnglish ? { task: "translate", targetLanguage: "en" } : {}),
-          ...(vocabulary ? { vocabulary } : {}),
-        },
-        options.speechSilenceFiltering,
-        vadPath,
-      );
+      nativeOptions = {
+        timestamps: "none",
+        ...(hint ? { language: hint } : {}),
+        ...(translateToEnglish ? { task: "translate", targetLanguage: "en" } : {}),
+        ...(vocabulary ? { vocabulary } : {}),
+      };
+      await streamModel.begin(nativeOptions, options.speechSilenceFiltering, vadPath);
       correct = makeSpeechTextCorrector(vocabulary ? [] : customWords, dictionary);
       started = true;
     };
-    // Audio already fed is kept so a CPU restart can replay it; the limit caps it at one recording.
+    // Audio already fed is kept for the final pass or a CPU restart; the limit caps it at one recording.
     const received: Float32Array[] = [];
     let retriedOnCpu = false;
     const recoverOnCpu = async (cause: unknown) => {
@@ -882,6 +888,27 @@ const make = Effect.gen(function* () {
         } catch (cause) {
           started = false;
           throw cause;
+        }
+        if (text && finalPass()) {
+          const recording = new Float32Array(
+            received.reduce((sum, chunk) => sum + chunk.length, 0),
+          );
+          let offset = 0;
+          for (const chunk of received.splice(0, received.length)) {
+            recording.set(chunk, offset);
+            offset += chunk.length;
+          }
+          const inference = streamModel;
+          text = await inference
+            .transcribe(recording, nativeOptions, options.speechSilenceFiltering, finalVadPath)
+            .then(
+              (result) => result.text || text,
+              () => {
+                // The streamed text stands; a model that failed a run is not reused.
+                dropModel(inference);
+                return text;
+              },
+            );
         }
         finished = true;
         return finalizeTranscript(
