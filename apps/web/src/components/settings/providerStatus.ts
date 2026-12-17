@@ -7,6 +7,7 @@ import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import { APP_BASE_NAME } from "~/branding";
+import { welcomeAgentState } from "../../onboarding/welcomePage.logic";
 
 export const PROVIDER_STATUS_STYLES = {
   disabled: {
@@ -79,6 +80,12 @@ export function getProviderSummary(
             appName: APP_BASE_NAME,
           }),
         ),
+    };
+  }
+  if (welcomeAgentState(provider, null) === "checking") {
+    return {
+      headline: resolve(msg("Checking provider status")),
+      detail: provider.message ?? null,
     };
   }
   if (!provider.installed) {
