@@ -1425,6 +1425,23 @@ describe("ChatMarkdown Windows file links", () => {
       expect(fileHrefs(container)).toEqual([]);
     }
   });
+
+  it("links backslash and bare file names with a line as file chips", async () => {
+    setup();
+    for (const parseRawHtml of [true, false]) {
+      await using screen = await renderWindows(
+        String.raw`[a.ts](src\a.ts:3) and [b.ts](b.ts:7)`,
+        parseRawHtml,
+      );
+      const { container } = screen;
+      await vi.waitFor(() =>
+        expect(fileHrefs(container)).toEqual([
+          String.raw`C:/Users/shawn/project\src\a.ts:3`,
+          String.raw`C:/Users/shawn/project\b.ts:7`,
+        ]),
+      );
+    }
+  });
 });
 
 describe("ChatMarkdown host media", () => {
