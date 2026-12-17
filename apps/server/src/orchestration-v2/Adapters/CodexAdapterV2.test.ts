@@ -13114,6 +13114,82 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  it.effect("keeps the shared Windows job alive for a finished sub-agent's shell worker", () =>
+    Effect.gen(function* () {
+      const workers = yield* Ref.make<ReadonlyArray<string>>([]);
+      const completed = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-windows-subagent-worker",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId: RESUME_NATIVE_THREAD,
+              nativeTurnId: RESUME_NATIVE_TURN,
+              prompt: RESUME_PROMPT,
+            }),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "item/completed",
+                params: {
+                  item: {
+                    type: "collabAgentToolCall",
+                    id: "call-codex-worker-spawn",
+                    tool: "spawnAgent",
+                    status: "completed",
+                    senderThreadId: RESUME_NATIVE_THREAD,
+                    receiverThreadIds: [RESUME_CHILD_THREAD],
+                    agentsStates: {
+                      [RESUME_CHILD_THREAD]: { status: "completed", message: "finished" },
+                    },
+                  },
+                  threadId: RESUME_NATIVE_THREAD,
+                  turnId: RESUME_NATIVE_TURN,
+                  completedAtMs: 1782622441000,
+                },
+              },
+            },
+          ],
+        }),
+        (event) =>
+          event.type === "subagent.updated" && event.subagent.status === "completed"
+            ? Deferred.succeed(completed, undefined)
+            : Effect.void,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        Ref.get(workers),
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-worker-subagent"),
+          text: RESUME_PROMPT,
+        }),
+      );
+      yield* Deferred.await(completed);
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      yield* Ref.set(workers, [RESUME_CHILD_THREAD]);
+      assert.isTrue(yield* harness.hasPendingBackgroundWork);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect.each(["activity", "spawn", "activity then spawn"] as const)(
     "creates a child from %s without the parent's effort",
     (source) =>

@@ -4994,6 +4994,106 @@ it.layer(
     }),
   );
 
+  // A viewer that has seen some output, then stalls; `query` is emitted and lost with the overflow.
+  const stalledViewer = Effect.fnUntraced(function* () {
+    const { manager, ptyAdapter } = yield* createManager();
+    const input = openInput();
+    yield* manager.open(input);
+    const waitFor = Effect.fnUntraced(function* (
+      matches: (event: TerminalEvent) => boolean,
+      trigger: () => void,
+    ) {
+      const seen = yield* Deferred.make<void>();
+      const stop = yield* manager.subscribe((event) =>
+        matches(event) ? Deferred.succeed(seen, undefined).pipe(Effect.asVoid) : Effect.void,
+      );
+      trigger();
+      yield* Deferred.await(seen).pipe(Effect.ensuring(Effect.sync(stop)));
+    });
+    const emitAndWait = (process: FakePtyProcess, data: string) =>
+      waitFor(
+        (event) => event.type === "output" && event.data === data,
+        () => process.emitData(data),
+      );
+    const viewer = yield* Stream.toPull(
+      manager.attachOutputStream({ ...input, maxHistoryBytes: 1024 }, "web"),
+    );
+    const events: TerminalAttachStreamEvent[] = [];
+    const pullUntil = Effect.fnUntraced(function* (
+      done: (event: TerminalAttachStreamEvent) => boolean,
+    ) {
+      while (!events.some(done)) events.push(...(yield* viewer));
+    });
+    const process = ptyAdapter.processes[0]!;
+    yield* pullUntil((event) => event.type === "snapshot");
+    for (const data of ["one\n", "two\n", "three\n"]) {
+      yield* emitAndWait(process, data);
+      yield* pullUntil((event) => event.type === "output" && event.data === data);
+    }
+    events.length = 0;
+    const query = "\u001b]11;?\u001b\\";
+    const overflow = Effect.fnUntraced(function* () {
+      const flood = "x".repeat(1024 * 1024);
+      for (let chunk = 0; chunk < 9; chunk += 1) yield* emitAndWait(process, `${chunk}${flood}`);
+    });
+    const isQuery = (event: TerminalAttachStreamEvent) =>
+      event.type === "output" && event.data === query;
+    return {
+      manager,
+      ptyAdapter,
+      input,
+      process,
+      query,
+      events,
+      isQuery,
+      waitFor,
+      emitAndWait,
+      overflow,
+      pullUntil,
+    };
+  });
+
+  it.effect.each(["clear", "restart", "exit"] as const)(
+    "does not resend a query from before the %s",
+    (reset) =>
+      Effect.gen(function* () {
+        const stalled = yield* stalledViewer();
+        const { manager, ptyAdapter, input, process } = stalled;
+        yield* stalled.emitAndWait(process, stalled.query);
+        yield* stalled.overflow();
+
+        if (reset === "clear") yield* manager.clear(input);
+        if (reset === "restart") yield* manager.open(openInput({ env: { RESTARTED: "1" } }));
+        if (reset === "exit") {
+          yield* stalled.waitFor(
+            (event) => event.type === "exited",
+            () => process.emitExit({ exitCode: 0, signal: 0 }),
+          );
+        }
+
+        // A resent query shares the recovery snapshot's batch.
+        yield* stalled.pullUntil((event) => event.type === "snapshot");
+        expect(stalled.events.some(stalled.isQuery)).toBe(false);
+        expect(ptyAdapter.processes).toHaveLength(reset === "restart" ? 2 : 1);
+      }),
+  );
+
+  it.effect("resends a new session's query to a viewer that missed the close", () =>
+    Effect.gen(function* () {
+      const stalled = yield* stalledViewer();
+      const { manager, ptyAdapter, input } = stalled;
+      yield* stalled.overflow();
+      yield* manager.close(input);
+      yield* manager.open(input);
+      yield* stalled.emitAndWait(ptyAdapter.processes[1]!, stalled.query);
+      // Its position in the closed session must not retire the new session's query.
+      yield* manager.write({ ...input, data: "ls\r" }, "web");
+
+      yield* stalled.pullUntil(stalled.isQuery);
+      expect(stalled.events.map((event) => event.type)).toEqual(["snapshot", "output"]);
+    }),
+  );
+
   it.effect("does not resend queries a viewer missed while detached", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager();

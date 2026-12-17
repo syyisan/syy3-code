@@ -41,10 +41,11 @@ export function agentDeviceQuickStart(
   device: DeviceSummary,
   targetArgs = agentDeviceTargetArgs(device),
   command = "agent-device",
-  host?:
+  host:
     | { readonly kind: "eas" }
-    | { readonly kind: "simlock"; readonly installDirectory?: string },
-  platform: NodeJS.Platform = "linux",
+    | { readonly kind: "simlock"; readonly installDirectory?: string }
+    | undefined,
+  platform: NodeJS.Platform,
 ): string {
   const executable = commandWord(command, platform);
   const target = targetArgs.map(shellWord).join(" ");

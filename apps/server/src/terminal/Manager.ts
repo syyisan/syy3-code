@@ -2389,6 +2389,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   const terminalViewers = new Map<string, Map<string, TerminalViewer>>();
   let anonymousViewerCount = 0;
+  // A new session numbers its events above every removed one, so where a viewer left off in an
+  // earlier session never covers a later session's queries, even if it missed `closed`.
+  let retiredEventSequence = 0;
 
   const retainViewer = (sessionKey: string, viewerId: string, grid: TerminalGrid | null) => {
     let viewers = terminalViewers.get(sessionKey);
@@ -2966,6 +2969,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         const toEvict = inactiveSessions.length - maxRetainedInactiveSessions;
         for (const { threadId, terminalId } of inactiveSessions.slice(0, toEvict)) {
           const key = toSessionKey(threadId, terminalId);
+          retiredEventSequence = Math.max(
+            retiredEventSequence,
+            sessions.get(key)?.eventSequence ?? 0,
+          );
           sessions.delete(key);
           closedSessionKeys.add(key);
           enqueueMetadataChange({ type: "removed", threadId, terminalId });
@@ -3455,6 +3462,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       if (current === undefined) {
         return [false, state] as const;
       }
+      // `closed` takes the number after the session's last.
+      retiredEventSequence = Math.max(retiredEventSequence, current.eventSequence + 1);
       const sessions = new Map(state.sessions);
       sessions.delete(key);
       enqueueMetadataChange({ type: "removed", threadId, terminalId });
@@ -3756,7 +3765,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         exitCode: null,
         exitSignal: null,
         updatedAt: yield* nowIso,
-        eventSequence: 0,
+        eventSequence: retiredEventSequence,
         inputCount: 0,
         cols,
         rows,
