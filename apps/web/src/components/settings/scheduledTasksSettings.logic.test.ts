@@ -8,6 +8,7 @@ import {
   type ScheduledTask,
   ThreadId,
 } from "@t3tools/contracts";
+import { cannotInheritWebhookSettings } from "@t3tools/client-runtime/scheduled-task-webhook";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type {
@@ -349,6 +350,22 @@ describe("webhook scheduled tasks", () => {
     expect(
       scheduleFromDraft({ ...draft, replayKey: "", coalesceKey: "", coalesceWindowSeconds: "" }),
     ).toStrictEqual({ type: "webhook", signature, maxDeliveryAgeMinutes: null, dedupe: {} });
+  });
+
+  it("sends untouched filters and dedupe whole when the server has none to keep", () => {
+    const dedupe = { replayKey: "{{body.id}}" };
+    const filters = [{ path: "body.action", op: "exists" }] as const;
+    const draft = taskToDraft({
+      ...webhookTask,
+      schedule: { type: "webhook", signature, dedupe, filters },
+    });
+    const inherited = scheduleFromDraft(draft, cannotInheritWebhookSettings("webhook", "webhook"));
+    expect(inherited).not.toHaveProperty("filters");
+    expect(inherited).not.toHaveProperty("dedupe");
+    // Another client switched the task to an interval while the form was open.
+    expect(
+      scheduleFromDraft(draft, cannotInheritWebhookSettings("webhook", "interval")),
+    ).toMatchObject({ dedupe, filters });
   });
 
   it("sends filters only when the form changed them", () => {
