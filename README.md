@@ -11,9 +11,9 @@ Personal Windows / Linux fork of [M3 Code](https://github.com/MiaAI-Lab/m3code) 
 - **対応 OS:** Windows（WSL ランタイム同梱）および Linux のみ（macOS は対象外）。
 - **外部通信の最小化:** M3 Code と同様にテレメトリ類を除去しており、さらに T3 Connect（アカウント連携・クラウド中継）や不要な自動通信も無効化しています（[docs/user/network-calls.md](./docs/user/network-calls.md)）。M3 Code 側の主な変更履歴は [MIA_CHANGELOG.md](./MIA_CHANGELOG.md) を参照してください。
 
-## T3 Code / M3 Code との主な違い
+## T3 Code・M3 Code との主な違い
 
-サイドチャットのモデル指定と通常スレッドへの昇格、利用枠の確認と予約タスクの再試行、リモート接続の案内、Windows の負荷警告などを追加・拡張しています。T3 Connect は使いません。詳しくは [T3 Code・M3 Code との違い](./docs/user/syy3code-differences.md) を参照してください。
+サイドチャットのモデル指定と通常スレッドへの昇格、利用枠の確認と予約タスクの再試行、リモートのエディタで開くときの SSH 案内、Windows の負荷警告などを追加・拡張しています。T3 Connect は使いません。詳しくは [T3 Code・M3 Code との違い](./docs/user/syy3code-differences.md) を参照してください。
 
 ## T3 Code / M3 Code との共存と内部識別子
 
