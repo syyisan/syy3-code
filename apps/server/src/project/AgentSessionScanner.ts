@@ -599,7 +599,7 @@ function deriveTitle(source: AgentSessionSource, text: string): string | undefin
           ? piRequestText(text)
           : text
   ).replace(WAKE_ENVELOPE, "$1");
-  const line = request.trim().split("\n")[0] ?? "";
+  const line = request.trim().split("\n", 1)[0] ?? "";
   return line.slice(0, splitsSurrogatePair(line, 100) ? 99 : 100).trim() || undefined;
 }
 
