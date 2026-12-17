@@ -40,7 +40,7 @@ describe("cachedTestTasks", () => {
   it("keeps shell metacharacters in filenames out of the command", () => {
     const tasks = tasksFor({ run: "r", files: ["src/a'$(touch injected).test.ts"], groupSize: 1 });
     const task = Object.entries(tasks).find(([key]) => key !== "test-cache")![1];
-    expect(task.command).toBe("vp test run 'src/a'\"'\"'$(touch injected).test.ts'");
+    expect(task.command).toBe(`vp test run 'src${NodePath.sep}a'"'"'$(touch injected).test.ts'`);
   });
 
   it("rejects paths outside the checkout, empty groups, and unsafe run ids", () => {
@@ -58,7 +58,9 @@ describe("cachedTestTasks", () => {
   it("accepts spec files discovered by Vitest", () => {
     const tasks = tasksFor({ run: "r", files: ["src/example.spec.ts"], groupSize: 1 });
     expect(
-      Object.values(tasks).some((task) => task.command === "vp test run 'src/example.spec.ts'"),
+      Object.values(tasks).some(
+        (task) => task.command === `vp test run '${NodePath.join("src", "example.spec.ts")}'`,
+      ),
     ).toBe(true);
   });
 
