@@ -39,12 +39,16 @@ export function providerSkillSearchText(value: string | undefined): string {
   return value?.toLowerCase().normalize("NFC") ?? "";
 }
 
+function skillNameKey({ name }: { readonly name: string }) {
+  return providerSkillSearchText(name.trim());
+}
+
 export function dedupeProviderSkillsByName(
   skills: ReadonlyArray<ServerProviderSkill>,
 ): ServerProviderSkill[] {
   const seenNames = new Set<string>();
   return skills.filter((skill) => {
-    const normalizedName = skill.name.trim().toLowerCase();
+    const normalizedName = skillNameKey(skill);
     if (seenNames.has(normalizedName)) {
       return false;
     }
@@ -83,10 +87,8 @@ export function getProviderSlashCommandsForSlashMenu(
   driver?: ServerProvider["driver"],
 ): ReadonlyArray<ServerProviderSlashCommand> {
   if (getProviderClient(driver)?.nativeCommandsShadowSkills) return slashCommands;
-  const skillNames = new Set(
-    skills.filter(isProviderSkillUserInvocable).map((skill) => skill.name.trim().toLowerCase()),
-  );
-  return slashCommands.filter((command) => !skillNames.has(command.name.trim().toLowerCase()));
+  const skillNames = new Set(skills.filter(isProviderSkillUserInvocable).map(skillNameKey));
+  return slashCommands.filter((command) => !skillNames.has(skillNameKey(command)));
 }
 
 export function dedupeSlashMenuItems<
@@ -99,10 +101,10 @@ export function dedupeSlashMenuItems<
   const commands = new Set<string>();
   for (const item of items) {
     if (item.type === "provider-slash-command" && typeof item.command === "object") {
-      commands.add(item.command.name.trim().toLowerCase());
+      commands.add(skillNameKey(item.command));
     }
   }
-  return items.filter((item) => !item.skill || !commands.has(item.skill.name.trim().toLowerCase()));
+  return items.filter((item) => !item.skill || !commands.has(skillNameKey(item.skill)));
 }
 
 export function resolveProviderSkillSourceKind(
