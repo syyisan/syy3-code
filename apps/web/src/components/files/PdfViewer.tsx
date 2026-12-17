@@ -626,6 +626,12 @@ export default function PdfViewer(props: {
       clearTimeout(timer);
     };
   }, [pdf, query]);
+  const moveMatch = (direction: -1 | 1) => {
+    if (!matches.length) return;
+    const next = (match + direction + matches.length) % matches.length;
+    setMatch(next);
+    showPage(matches[next]!);
+  };
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 border-b border-border/60 px-2 py-1 text-xs">
@@ -696,8 +702,14 @@ export default function PdfViewer(props: {
               setFindError(null);
             }}
             onKeyDown={(event) => {
-              if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229)
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.stopPropagation();
+                moveMatch(event.shiftKey ? -1 : 1);
                 return;
+              }
+              if (event.key !== "Escape") return;
               if (!query && !event.repeat) return;
               event.stopPropagation();
               setQuery("");
@@ -714,11 +726,7 @@ export default function PdfViewer(props: {
             <FileSurfaceAction
               label={gt("Next matching page")}
               disabled={!matches.length}
-              onPress={() => {
-                const next = (match + 1) % matches.length;
-                setMatch(next);
-                showPage(matches[next]!);
-              }}
+              onPress={() => moveMatch(1)}
             >
               <ChevronDownIcon className="size-3.5" />
             </FileSurfaceAction>
