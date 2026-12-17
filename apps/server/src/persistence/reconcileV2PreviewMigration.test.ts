@@ -113,6 +113,7 @@ describe("V2 preview upgrade", () => {
         [152, "ScheduledRunPromptIndex"],
         [153, "RunRestartContinuationIndex"],
         [154, "StripStoredToolOutputImageBytes"],
+        [155, "ActiveThreadGroupIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -269,6 +270,7 @@ describe("V2 preview upgrade", () => {
         [152, "ScheduledRunPromptIndex"],
         [153, "RunRestartContinuationIndex"],
         [154, "StripStoredToolOutputImageBytes"],
+        [155, "ActiveThreadGroupIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

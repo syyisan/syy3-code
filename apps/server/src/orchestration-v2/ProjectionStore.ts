@@ -9165,7 +9165,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }${threadIds === undefined ? sql`` : sql` AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}${
               groupId === undefined
                 ? sql``
-                : sql` AND json_extract(t.payload_json, '$.group.id') = ${groupId}`
+                : // Matches migration 155's orchestration_v2_projection_threads_active_group_idx.
+                  sql` AND CASE WHEN json_valid(t.payload_json)
+                    THEN json_extract(t.payload_json, '$.group.id') END = ${groupId}`
             }
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;
