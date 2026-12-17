@@ -5685,6 +5685,12 @@ describe("AcpAdapterV2", () => {
         ),
         { input: "cat probe.txt", output: "after\n" },
       );
+      assert.deepInclude(
+        items.flatMap((item) =>
+          item.type === "command_execution" ? [{ input: item.input, output: item.output }] : [],
+        ),
+        { input: "npm test", output: "compiled 3 files\nerror TS2304: Cannot find name 'x'\n" },
+      );
       assert.isTrue(
         items.some((item) => item.title === "Action required" && item.status === "waiting"),
       );
