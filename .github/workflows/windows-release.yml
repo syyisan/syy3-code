@@ -1,8 +1,9 @@
-name: Windows release
+name: Desktop release
 
-# Builds the unsigned Windows x64 installer, publishes it as a GitHub Release, and publishes the
-# signed manifests of final releases and release candidates to the update feed installed apps read
-# (the `update-feed` GitHub Release). See docs/operations/syy3code-release.md.
+# Builds the unsigned Windows x64 installer and Linux x64 AppImage, publishes both as one GitHub
+# Release, and publishes the signed manifests of final releases and release candidates to the update
+# feed installed apps read (the `update-feed` GitHub Release). See
+# docs/operations/syy3code-release.md.
 #
 # The JS bundle and the Linux CLI archive the installer embeds as its WSL runtime build on Linux.
 on:
@@ -24,7 +25,7 @@ defaults:
     shell: bash
 
 concurrency:
-  group: windows-release-${{ inputs.version && (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) || github.ref_name }}
+  group: desktop-release-${{ inputs.version && (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -330,9 +331,141 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  linux:
+    name: Linux x64 AppImage
+    needs: [meta, bundle]
+    # The glibc floor of the AppImage follows this runner (scripts/linux-glibc.ts).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      # Before the install: node-pty builds from source, the browser secret helper links libsecret,
+      # ImageMagick sizes the icons, and Electron's libraries and Xvfb run the launch check.
+      - name: Install Linux desktop build libraries
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libsecret-1-dev \
+            libgtk-3-0t64 libnss3 libasound2t64 libgbm1 xvfb
+          command -v magick || command -v convert || sudo apt-get install -y imagemagick
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+          save-pnpm-store: "false"
+
+      # The bundle job saved this one.
+      - name: Cache resource monitor
+        id: resource_monitor_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor
+          key: resource-monitor-x86_64-unknown-linux-gnu-${{ runner.environment }}-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/src/**') }}
+
+      # Always: the screen capture helpers build from Rust sources too.
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Align package versions to release version
+        run: node scripts/update-release-package-versions.ts "$VERSION"
+
+      - name: Download JS bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: js-bundle
+          path: apps
+
+      - name: Build resource monitor
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-unknown-linux-gnu
+
+      - name: Build AppImage
+        env:
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+        run: >-
+          vp run dist:desktop:artifact
+          --platform linux
+          --target AppImage
+          --arch x64
+          --build-version "$VERSION"
+          --skip-build
+          --verbose
+
+      # Extracted rather than mounted: the runner needs no FUSE.
+      - name: Launch check
+        run: |
+          set -euo pipefail
+          appimage="$GITHUB_WORKSPACE/release/syy3code-x86_64.AppImage"
+          (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract > /dev/null)
+          app="$RUNNER_TEMP/squashfs-root"
+          # Without app-update.yml the app never checks for updates.
+          for name in resources/app-update.yml LICENSE; do
+            if [[ ! -f "$app/$name" ]]; then
+              echo "::error::The AppImage has no $name."
+              exit 1
+            fi
+          done
+          xvfb-run -a node scripts/smoke-desktop-app.ts --executable "$app/syy3code" \
+            --artifacts-dir "$RUNNER_TEMP/desktop-launch-check"
+
+      - name: Upload launch check output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-launch-check
+          path: ${{ runner.temp }}/desktop-launch-check
+          if-no-files-found: ignore
+          retention-days: 3
+
+      # The blockmap is embedded in the AppImage, so there is no .blockmap file. Its size is in the
+      # last 4 bytes, which is what differential updates read.
+      - name: Collect release files
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          appimages=(release/*.AppImage)
+          manifests=(release/*-linux.yml)
+          if [[ ${#appimages[@]} -ne 1 || ${#manifests[@]} -ne 1 ]]; then
+            echo "::error::Expected one AppImage and one Linux update manifest in release/."
+            ls -l release
+            exit 1
+          fi
+          expected=$(sed -n 's/^ *blockMapSize: //p' "${manifests[0]}")
+          embedded=$(tail -c 4 "${appimages[0]}" | od -An -tu4 --endian=big | tr -d ' ')
+          if [[ -z "$expected" || "$embedded" != "$expected" ]]; then
+            echo "::error::The AppImage does not embed the blockmap ${manifests[0]} describes."
+            exit 1
+          fi
+          mkdir release-publish
+          cp "${appimages[0]}" "${manifests[0]}" release-publish/
+          ls -l release-publish
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-appimage
+          path: release-publish/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  # Needs both builds: a version is never released or announced for one platform only.
   publish:
     name: GitHub Release
-    needs: [meta, bundle, windows]
+    needs: [meta, bundle, windows, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -361,6 +494,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-installer
+          path: release-assets
+
+      - name: Download AppImage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-appimage
           path: release-assets
 
       - name: Download LGPL and GPL source tarballs
@@ -432,11 +571,10 @@ jobs:
       contents: write
     # Two releases must not interleave their manifest checks and uploads.
     concurrency:
-      group: windows-release-feed
+      group: desktop-release-feed
       cancel-in-progress: false
     outputs:
-      latest: ${{ steps.upload.outputs.latest }}
-      nightly: ${{ steps.upload.outputs.nightly }}
+      manifests: ${{ steps.upload.outputs.manifests }}
     env:
       VERSION: ${{ needs.meta.outputs.version }}
       RELEASE_CANDIDATE: ${{ needs.meta.outputs.release_candidate }}
@@ -473,22 +611,25 @@ jobs:
       - name: Download release files
         run: |
           set -euo pipefail
-          installer="syy3code-$VERSION-x64.exe"
           feed="$RUNNER_TEMP/feed"
-          manifest=latest.yml
-          if [[ "$RELEASE_CANDIDATE" == true ]]; then manifest=rc.yml; fi
-          gh release download "v$VERSION" --dir "$feed" --pattern "$manifest" --pattern "$installer"
-          for name in "$manifest" "$installer"; do
-            if [[ ! -f "$feed/$name" ]]; then
-              echo "::error title=Update feed upload failed::The GitHub Release v$VERSION has no $name."
-              exit 1
+          channel=latest
+          if [[ "$RELEASE_CANDIDATE" == true ]]; then channel=rc; fi
+          for suffix in "" -linux; do
+            manifest="$channel$suffix.yml"
+            installer=$(node scripts/syy3code-update-feed.ts installer "$manifest" "$VERSION")
+            gh release download "v$VERSION" --dir "$feed" --pattern "$manifest" --pattern "$installer"
+            for name in "$manifest" "$installer"; do
+              if [[ ! -f "$feed/$name" ]]; then
+                echo "::error title=Update feed upload failed::The GitHub Release v$VERSION has no $name."
+                exit 1
+              fi
+            done
+            if [[ "$RELEASE_CANDIDATE" == true ]]; then
+              mv "$feed/$manifest" "$feed/nightly$suffix.yml"
+            else
+              cp "$feed/$manifest" "$feed/nightly$suffix.yml"
             fi
           done
-          if [[ "$RELEASE_CANDIDATE" == true ]]; then
-            mv "$feed/rc.yml" "$feed/nightly.yml"
-          else
-            cp "$feed/latest.yml" "$feed/nightly.yml"
-          fi
           for manifest in "$feed/"*.yml; do
             node scripts/syy3code-update-feed.ts point "$manifest" "$VERSION" \
               "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/"
@@ -517,8 +658,8 @@ jobs:
         run: |
           set -euo pipefail
           feed="$RUNNER_TEMP/feed"
-          installer="syy3code-$VERSION-x64.exe"
           for manifest in "$feed/"*.yml; do
+            installer=$(node scripts/syy3code-update-feed.ts installer "$manifest" "$VERSION")
             node scripts/syy3code-update-feed.ts check "$manifest" "$manifest.sig" \
               "$feed/$installer" "$VERSION" \
               "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$installer"
@@ -538,10 +679,10 @@ jobs:
           feed_ensure_release
           feed_list names
 
-          # A newer rc in nightly.yml must not stop a final release updating latest.yml. The
+          # A newer rc in a nightly manifest must not stop a final release updating the latest one. The
           # published signature is kept too, for feed_publish_pair to put back after a failure.
           manifests=()
-          for manifest in latest.yml nightly.yml; do
+          for manifest in latest.yml nightly.yml latest-linux.yml nightly-linux.yml; do
             [[ -f "$feed/$manifest" ]] || continue
             if grep -Fxq "$manifest" <<< "$names"; then
               gh release download "$FEED_TAG" --dir "$current" --pattern "$manifest" --clobber ||
@@ -561,15 +702,15 @@ jobs:
 
           for manifest in "${manifests[@]}"; do
             feed_publish_pair "$manifest" "$feed" "$current"
-            echo "${manifest%.yml}=true" >> "$GITHUB_OUTPUT"
           done
           if [[ ${#manifests[@]} -gt 0 ]]; then
+            echo "manifests=${manifests[*]}" >> "$GITHUB_OUTPUT"
             echo "Published $VERSION to the update feed (${manifests[*]})." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       # What the next job compares the public feed against.
       - name: Keep the signed manifests
-        if: steps.upload.outputs.latest == 'true' || steps.upload.outputs.nightly == 'true'
+        if: steps.upload.outputs.manifests != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: update-feed-manifests
@@ -583,7 +724,7 @@ jobs:
   feed_check:
     name: Update feed check
     needs: [meta, feed]
-    if: needs.feed.outputs.latest == 'true' || needs.feed.outputs.nightly == 'true'
+    if: needs.feed.outputs.manifests != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
@@ -591,9 +732,7 @@ jobs:
       VERSION: ${{ needs.meta.outputs.version }}
       # In syyisan/syy3-code, APP_UPDATE_FEED_URL in packages/shared/src/appIdentity.ts.
       FEED_URL: https://github.com/${{ github.repository }}/releases/download/update-feed/
-      RELEASE_URL: https://github.com/${{ github.repository }}/releases/download/v${{ needs.meta.outputs.version }}/
-      PUBLISHED_LATEST: ${{ needs.feed.outputs.latest }}
-      PUBLISHED_NIGHTLY: ${{ needs.feed.outputs.nightly }}
+      PUBLISHED: ${{ needs.feed.outputs.manifests }}
     steps:
       - name: Download the signed manifests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -613,18 +752,25 @@ jobs:
             shift 2
             curl -fsSL --retry 5 "$@" -o "$body" "$url" || fail "Could not read $url."
           }
-          for manifest in latest.yml nightly.yml; do
-            if [[ "$manifest" == latest.yml && "$PUBLISHED_LATEST" != true ]] ||
-               [[ "$manifest" == nightly.yml && "$PUBLISHED_NIGHTLY" != true ]]; then continue; fi
+          for manifest in $PUBLISHED; do
             for name in "$manifest" "$manifest.sig"; do
               get "$FEED_URL$name" "$RUNNER_TEMP/public-$name"
               cmp "$RUNNER_TEMP/uploaded/$name" "$RUNNER_TEMP/public-$name" ||
                 fail "$FEED_URL$name is not the uploaded file."
             done
+            # The first bytes only: the manifest names the installer by URL.
+            uploaded="$RUNNER_TEMP/uploaded/$manifest"
+            url=$(sed -n 's/^path: //p' "$uploaded" | tr -d '\r')
+            get "$url" "$RUNNER_TEMP/installer-head" --range 0-299
+            if [[ "$manifest" == *-linux.yml ]]; then
+              # The AppImage embeds its blockmap, which updates read by range from the end.
+              size=$(sed -n 's/^ *size: //p' "$uploaded" | tr -d '\r')
+              expected=$(sed -n 's/^ *blockMapSize: //p' "$uploaded" | tr -d '\r')
+              get "$url" "$RUNNER_TEMP/installer-tail" --range "$((size - 4))-$((size - 1))"
+              embedded=$(od -An -tu4 --endian=big "$RUNNER_TEMP/installer-tail" | tr -d ' ')
+              [[ "$embedded" == "$expected" ]] || fail "$url does not end with its blockmap."
+            else
+              get "$url.blockmap" "$RUNNER_TEMP/installer-blockmap" --range 0-299
+            fi
           done
-          # The first bytes only: the manifest names these by URL.
-          installer="syy3code-$VERSION-x64.exe"
-          for name in "$installer" "$installer.blockmap"; do
-            get "$RELEASE_URL$name" "$RUNNER_TEMP/public-$name" --range 0-299
-          done
-          echo "Verified the public update feed for $VERSION." >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified the public update feed for $VERSION ($PUBLISHED)." >> "$GITHUB_STEP_SUMMARY"

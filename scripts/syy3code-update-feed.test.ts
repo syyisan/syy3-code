@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   announcesNewerVersion,
   findManifestProblem,
+  installerName,
   pointManifestAt,
 } from "./syy3code-update-feed.ts";
 
@@ -22,25 +23,39 @@ releaseDate: '2026-12-01T00:00:00.000Z'
 const RELEASE = "https://github.com/owner/repo/releases/download/v1.1.100/";
 const INSTALLER_URL = `${RELEASE}syy3code-1.1.100-x64.exe`;
 
+const point = (version: string, text = manifest(version), releaseUrl = RELEASE) =>
+  pointManifestAt(text, `syy3code-${version}-x64.exe`, releaseUrl);
+
+describe("installerName", () => {
+  it.each([
+    { file: "latest.yml", name: "syy3code-1.1.100-x64.exe" },
+    { file: "nightly.yml", name: "syy3code-1.1.100-x64.exe" },
+    { file: "rc.yml", name: "syy3code-1.1.100-x64.exe" },
+    { file: "latest-linux.yml", name: "syy3code-x86_64.AppImage" },
+    { file: "nightly-linux.yml", name: "syy3code-x86_64.AppImage" },
+    { file: "rc-linux.yml", name: "syy3code-x86_64.AppImage" },
+  ])("$file names $name", ({ file, name }) => {
+    expect(installerName(file, "1.1.100")).toBe(name);
+  });
+});
+
 describe("pointManifestAt", () => {
   it("points every installer reference at the version's GitHub Release", () => {
-    expect(pointManifestAt(manifest("1.1.100"), "1.1.100", RELEASE)).toBe(
+    expect(point("1.1.100")).toBe(
       manifest("1.1.100").replaceAll(" syy3code-1.1.100-x64.exe", ` ${INSTALLER_URL}`),
     );
     const crlf = manifest("1.1.100").replaceAll("\n", "\r\n");
-    expect(pointManifestAt(crlf, "1.1.100", RELEASE)).toBe(
+    expect(point("1.1.100", crlf)).toBe(
       crlf.replaceAll(" syy3code-1.1.100-x64.exe", ` ${INSTALLER_URL}`),
     );
   });
 
   it("keeps the tag when the release folder lacks its final slash", () => {
-    expect(pointManifestAt(manifest("1.1.100"), "1.1.100", RELEASE.slice(0, -1))).toBe(
-      pointManifestAt(manifest("1.1.100"), "1.1.100", RELEASE),
-    );
+    expect(point("1.1.100", manifest("1.1.100"), RELEASE.slice(0, -1))).toBe(point("1.1.100"));
   });
 
   it("refuses a manifest that names another installer", () => {
-    expect(() => pointManifestAt(manifest("1.1.99"), "1.1.100", RELEASE)).toThrow(
+    expect(() => point("1.1.100", manifest("1.1.99"))).toThrow(
       "does not name syy3code-1.1.100-x64.exe",
     );
   });
@@ -48,7 +63,7 @@ describe("pointManifestAt", () => {
 
 describe("findManifestProblem", () => {
   const { privateKey, publicKey } = NodeCrypto.generateKeyPairSync("ed25519");
-  const pointed = (version: string) => pointManifestAt(manifest(version), version, RELEASE);
+  const pointed = (version: string) => point(version);
   const signed = (text: string) => ({
     manifest: text,
     signature: NodeCrypto.sign(null, Buffer.from(text), privateKey).toString("base64"),
@@ -93,6 +108,43 @@ describe("findManifestProblem", () => {
     },
   ])("refuses $name", ({ input, reason }) => {
     expect(findManifestProblem(input)).toContain(reason);
+  });
+});
+
+describe("the Linux manifest", () => {
+  // electron-builder also records the size of the blockmap embedded in the AppImage.
+  const linux = `version: 1.1.100
+files:
+  - url: syy3code-x86_64.AppImage
+    sha512: bmVzdGVk
+    size: 7
+    blockMapSize: 3
+path: syy3code-x86_64.AppImage
+sha512: aW5zdGFsbGVy
+releaseDate: '2026-12-01T00:00:00.000Z'
+`;
+  const appImageUrl = `${RELEASE}syy3code-x86_64.AppImage`;
+
+  it("points at the AppImage in the version's Release and passes the check", () => {
+    const pointed = pointManifestAt(linux, "syy3code-x86_64.AppImage", RELEASE);
+    expect(pointed).toBe(linux.replaceAll(" syy3code-x86_64.AppImage", ` ${appImageUrl}`));
+    const { privateKey, publicKey } = NodeCrypto.generateKeyPairSync("ed25519");
+    expect(
+      findManifestProblem({
+        manifest: pointed,
+        signature: NodeCrypto.sign(null, Buffer.from(pointed), privateKey).toString("base64"),
+        installerSha512: "aW5zdGFsbGVy",
+        installerUrl: appImageUrl,
+        version: "1.1.100",
+        publicKeys: [publicKey.export({ type: "spki", format: "pem" }).toString()],
+      }),
+    ).toBeNull();
+  });
+
+  it("refuses a manifest that names the Windows installer", () => {
+    expect(() => pointManifestAt(manifest("1.1.100"), "syy3code-x86_64.AppImage", RELEASE)).toThrow(
+      "does not name syy3code-x86_64.AppImage",
+    );
   });
 });
 
