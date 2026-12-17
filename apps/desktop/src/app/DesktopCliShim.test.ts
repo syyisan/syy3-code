@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Runs the rendered launcher in a real shell.
 import * as NodeChildProcess from "node:child_process";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -110,6 +111,9 @@ const lines = (stream: NodeJS.ReadableStream) => {
   };
   return { seen, until };
 };
+// These run the POSIX sh shim, which Windows replaces with the cmd launcher.
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+
 describe("renderCliShim", () => {
   // Ctrl-C, an SSH hangup, or a supervisor signals the process group. systemd's default KillMode
   // also signals the mounter, and KillMode=mixed signals only the launcher.
@@ -158,7 +162,7 @@ describe("renderCliShim", () => {
     },
   );
 
-  it("extracts the AppImage where it cannot be mounted", () => {
+  it.skipIf(windowsHost)("extracts the AppImage where it cannot be mounted", () => {
     const { shim } = fakeAppImage(false);
     const result = run(shim, ["--version"], { APPIMAGE_EXTRACT_AND_RUN: "1" });
     expect(result.status).toBe(3);
@@ -168,7 +172,7 @@ describe("renderCliShim", () => {
   });
 
   // The server skips its compile cache only under APPIMAGE; each mount path is new.
-  it("tells the CLI it runs from the mounted AppImage", () => {
+  it.skipIf(windowsHost)("tells the CLI it runs from the mounted AppImage", () => {
     const { appImage, shim } = fakeAppImage();
     const result = run(shim, ["--version"]);
     expect(result.status).toBe(3);
@@ -227,7 +231,7 @@ describe("renderCliShim", () => {
     }
   });
 
-  it("keeps the install's T3 home under sudo, unless one is set", () => {
+  it.skipIf(windowsHost)("keeps the install's T3 home under sudo, unless one is set", () => {
     const root = tempRoot();
     writeExecutable(NodePath.join(root, "app"), REPORTER);
     const shim = writeShim(root, {
@@ -241,7 +245,7 @@ describe("renderCliShim", () => {
     expect(relative.stdout).toContain(`cli=${shim}`);
   });
 
-  it("runs an installed app's server directly", () => {
+  it.skipIf(windowsHost)("runs an installed app's server directly", () => {
     const root = tempRoot();
     const executable = NodePath.join(root, "opt", "M3 Code", "t3code");
     writeExecutable(executable, REPORTER);
