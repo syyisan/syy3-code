@@ -489,7 +489,7 @@ describe("PullRequestsPage search", () => {
             remoteUrl: "https://github.com/acme/web.git",
           },
           displayName: "acme/web",
-          provider: "github",
+          provider: SourceControlProviderKind.make("github"),
           owner: "acme",
           name: "web",
         },
