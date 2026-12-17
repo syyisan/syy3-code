@@ -130,7 +130,7 @@ of \`main\` for that work, never the tag-pinned diagnosis clone.
 - Show the user the complete final issue text and get an explicit yes before
   posting. Never post without it.
 - Note at the end of the issue which model and agent produced it.
-- If \`gh\` is authenticated to github.com, save the approved title and body to files,
+- If \`gh\` is authenticated to github.com and you have push access to the repo, save the approved title and body to files,
   with no trailing newline in the title, and run:
 
       gh api --hostname github.com -X POST repos/${CLI_RELEASE_REPOSITORY}/issues -F title=@<title-file> -F body=@<body-file> -f 'labels[]=bug'
@@ -139,7 +139,7 @@ of \`main\` for that work, never the tag-pinned diagnosis clone.
   issue to repair a label. If you cannot tell whether the issue was created,
   check the user's recent issues before you retry.
 
-- If \`gh\` is not authenticated, or the request was rejected and created
+- If you lack push access, \`gh\` is not authenticated, or the request was rejected and created
   nothing, build a prefilled
   https://github.com/${CLI_RELEASE_REPOSITORY}/issues/new?template=2-bug.yml URL.
   The form applies the bug label whoever submits it. Use URL-encoded query
