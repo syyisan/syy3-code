@@ -426,6 +426,16 @@ function serializeNode(node: Node, inTableCell = false): string {
       const content = escapeTablePipes(element.textContent ?? "", inTableCell);
       return isBlockCodeElement(element, content) ? content : wrapInlineCode(content);
     }
+    case "SUP": {
+      const content = serializeChildren(element, inTableCell, following);
+      // User messages show raw HTML literally. Keep 10<sup>9</sup> distinct from 109
+      // without changing linked footnotes or other markup.
+      if (element.children.length || !/^[+−-]?\d+$/.test(content)) return content;
+      return content
+        .replace("+", "⁺")
+        .replace(/[−-]/, "⁻")
+        .replace(/\d/g, (digit) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[Number(digit)]!);
+    }
     case "STRONG":
     case "B":
       return wrapInlineMarker(serializeChildren(element, inTableCell), "**");
