@@ -310,6 +310,10 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         (yield* selfUpdate.update({ targetVersion: "1.2.0-nightly.20261028.1" }).pipe(Effect.flip))
           .reason,
       ).toBe("Example Corp manages updates for this app. Only stable releases can be installed.");
+      // A release candidate is a Nightly build to the policy.
+      expect(
+        (yield* selfUpdate.update({ targetVersion: "1.2.0-rc.1" }).pipe(Effect.flip)).reason,
+      ).toBe("Example Corp manages updates for this app. Only stable releases can be installed.");
       expect(order).toEqual([]);
       // The mirror lists only 1.1.0's archive.
       expect((yield* selfUpdate.update({ targetVersion: "1.2.0" }).pipe(Effect.flip)).reason).toBe(
@@ -443,6 +447,49 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         expect(transfers).toEqual(["download"]);
         expect(order).toEqual(["extract", "preflight", "preflight", "accept"]);
       }),
+  );
+
+  it.effect("stages the next release candidate on a release candidate server", () =>
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const { version } = packageJson;
+          packageJson.version = "1.2.0-rc.1";
+          return version;
+        }),
+        (version) =>
+          Effect.sync(() => {
+            packageJson.version = version;
+          }),
+      );
+      // "download" once a release is picked, "none" once the whole index is read without one.
+      const outcome = yield* Deferred.make<"download" | "none">();
+      const urls: string[] = [];
+      const { order } = yield* makeHarness({
+        releaseVersion: "1.2.0-rc.2",
+        httpClient: releaseHttpClient(
+          [],
+          urls,
+          Deferred.succeed(outcome, "download"),
+          "1.2.0-rc.2",
+        ).pipe(
+          HttpClient.transform((response, request) => {
+            if (!request.url.startsWith("https://api.github.com/")) return response;
+            const lastPage = request.url.includes("per_page=100");
+            const releases = lastPage ? [] : [{ tag_name: "v1.2.0-rc.2" }];
+            return (lastPage ? Deferred.succeed(outcome, "none") : Effect.void).pipe(
+              Effect.as(
+                HttpClientResponse.fromWeb(request, new Response(JSON.stringify(releases))),
+              ),
+            );
+          }),
+        ),
+      });
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Deferred.await(outcome)).toBe("download");
+      expect(urls.some((url) => url.includes("/v1.2.0-rc.2/"))).toBe(true);
+      expect(order).not.toContain("accept");
+    }),
   );
 
   it.effect("keeps preparing after the progress stream closes", () =>

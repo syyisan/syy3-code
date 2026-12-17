@@ -184,7 +184,10 @@ export function isSafeAppRemovalPath(input: {
 }
 
 export function normalizeProjectPathForDispatch(value: string): string {
-  return trimTrailingPathSeparators(value.trim());
+  const trimmed = value.trim();
+  // A bare `C:` is drive-relative; adding a separator would turn it into the drive root.
+  // The removal guards keep reading it as the root, which is the safer side for them.
+  return /^[a-zA-Z]:$/.test(trimmed) ? trimmed : trimTrailingPathSeparators(trimmed);
 }
 
 export function normalizeProjectPathForComparison(value: string): string {

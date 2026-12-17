@@ -307,6 +307,9 @@ describe("serializeRenderedMarkdownFragment", () => {
 
   it.each([
     ["array[index]", "https://example.com"] as const,
+    [String.raw`C:\work\[id]\page.tsx`, "https://example.com"] as const,
+    ["C:/work/a]b", "https://example.com"] as const,
+    ["C:]", "https://example.com"] as const,
     ...[
       "support@example.com?subject=Help",
       "foo",

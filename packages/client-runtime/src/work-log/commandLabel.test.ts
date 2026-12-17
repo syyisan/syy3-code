@@ -17,6 +17,10 @@ describe("commandProgramName", () => {
     ['"C:\\Program Files\\Git\\bin\\bash.exe" -lc "git status"', "git"],
     // regression: #9371 a multiline script whose later line re-quotes must still label its first program
     ["/bin/zsh -lc 'git status\nsed -n '\"'1,20p' apps/web/src/components/DiffPanel.tsx\"", "git"],
+    ['powershell -Command ".venv\\Scripts\\python.exe -m pytest"', "python.exe"],
+    ['cmd /c "node_modules\\.bin\\vitest run"', "vitest"],
+    // POSIX shells read `\` as an escape, not a path separator
+    ["bash -c 'my\\tool --version'", "mytool"],
   ])("unwraps shell scripts without executing them: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
@@ -27,8 +31,20 @@ describe("commandProgramName", () => {
     ["zsh -onoclobber run.sh", "zsh"],
     ["my-shell -c 'git status'", "my-shell"],
     ["$HOME/.bun/bin/bun test", "bun"],
+    ["my\\tool --version", "mytool"],
+    ["a\\b\\c --version", "abc"],
+    // a backtick is literal inside PowerShell single quotes
+    ["& 'C:\\tools\\my`tool.exe' -Release", "my`tool.exe"],
   ])("preserves ordinary programs and actual shell launches: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
+  });
+
+  it.each([
+    [".venv\\Scripts\\python.exe -m pytest", "python.exe"],
+    ["node_modules\\.bin\\vitest run", "vitest"],
+    ["bash -c 'my\\tool --version'", "mytool"],
+  ])("reads bare backslash paths as Windows paths on a Windows host: %s", (command, program) => {
+    expect(commandProgramName(command, true)).toBe(program);
   });
 
   it.each(["pwsh -NoProfile -Command -", "powershell -c -", "powershell.exe -File -"])(
@@ -104,6 +120,10 @@ describe("commandProgramName", () => {
     ["timeout 10s python3 script.py", "python3"],
     ["arch -arch arm64 /opt/tools/check", "check"],
     ["timeout 60 script -q /dev/null env CI=1 node app.js", "node"],
+    ['script -qec "cd /app && pytest -q" /dev/null', "pytest"],
+    ["script -q -a /dev/null git status", "git"],
+    [`script --quiet --return -c "git status" /dev/null`, "git"],
+    [`script -qc"npm test" /dev/null`, "npm"],
   ])("unwraps process-launch wrappers: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });

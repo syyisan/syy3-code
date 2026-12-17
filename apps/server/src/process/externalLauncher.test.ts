@@ -21,7 +21,9 @@ import { resolveEditorCommand } from "@t3tools/shared/editor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as ExternalLauncher from "./externalLauncher.ts";
+import * as DesktopHostChannel from "../resourceMonitor/DesktopHostChannel.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
+import * as WindowsShellOpen from "./windowsShellOpen.ts";
 
 // Windows drive letters break mocked POSIX PATH splitting; these tests also require /bin/sh stubs.
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";
@@ -66,6 +68,8 @@ const layerTest = (input: {
   readonly onUnref?: () => void;
   readonly spawnResult?: (command: ChildProcess.StandardCommand) => MockSpawnResult | undefined;
   readonly existingPaths?: ReadonlyArray<string>;
+  readonly revealInDesktopApp?: (path: string) => boolean;
+  readonly openFolder?: (path: string) => WindowsShellOpen.WindowsFolderOpenResult;
 }) => {
   const layerSpawner = Layer.succeed(
     ChildProcessSpawner.ChildProcessSpawner,
@@ -93,6 +97,14 @@ const layerTest = (input: {
           NodeServices.layer,
           layerSpawner,
           input.path ? Layer.succeed(Path.Path, input.path) : Layer.empty,
+          input.revealInDesktopApp
+            ? DesktopHostChannel.layerTest({
+                revealItemInFolder: (path) => Effect.sync(() => input.revealInDesktopApp!(path)),
+              })
+            : Layer.empty,
+          input.openFolder
+            ? Layer.succeed(WindowsShellOpen.Opener, async (path) => input.openFolder!(path))
+            : Layer.empty,
           // Reveal fixtures name paths that do not exist on the test host.
           Layer.effect(
             FileSystem.FileSystem,
@@ -769,6 +781,7 @@ for (const [replacement, verb, handler, target, expected] of [
     () =>
       Effect.gen(function* () {
         let spawned: ChildProcess.StandardCommand | undefined;
+        let nativeReveal: string | undefined;
         yield* Effect.gen(function* () {
           const launcher = yield* ExternalLauncher.ExternalLauncher;
           yield* launcher.launchEditor({
@@ -777,17 +790,32 @@ for (const [replacement, verb, handler, target, expected] of [
             reveal: true,
           });
         }).pipe(
+          Effect.provideService(WindowsVerbatimSpawn, (command, args) =>
+            Effect.sync(() => {
+              nativeReveal = `${command.split("\\").at(-1)} ${args.join(" ")}`;
+            }),
+          ),
           Effect.provide(
             layerTest({
               platform: "win32",
               env: { PATH: "C:\\Windows", PATHEXT: ".EXE" },
               existingPaths: [target],
               onSpawn: (command) => {
-                spawned = command;
+                if (!command.command.endsWith("\\reg.exe")) spawned = command;
+              },
+              spawnResult: (command) => {
+                if (!command.command.endsWith("\\reg.exe")) return undefined;
+                const key = command.args[1];
+                const defaultVerb = key === `HKCR\\${replacement}\\shell` ? verb : "none";
+                return { stdout: `    (Default)    REG_SZ    ${defaultVerb}\r\n` };
               },
             }),
           ),
         );
+        if (nativeReveal !== undefined) {
+          assert.equal(nativeReveal, expected, "Reveal used the wrong file manager");
+          return;
+        }
         assert.ok(spawned);
         const source = Buffer.from(String(spawned.args.at(-1) ?? ""), "base64").toString("utf16le");
         const stubs = `function Get-ItemProperty { param($LiteralPath, $ErrorAction) @{ '(default)' = if ($LiteralPath -eq 'Registry::HKEY_CLASSES_ROOT\\${replacement}\\shell') { '${verb}' } elseif ($LiteralPath -eq 'Registry::HKEY_CLASSES_ROOT\\${replacement}\\shell\\${verb}\\command') { '${handler}' } else { 'none' }; DelegateExecute = if ('${handler}' -eq 'ExplorerDelegate') { '{11dbb47c-a525-400b-9e80-a54615a090c0}' } else { '' } } }; function Invoke-Item { param($LiteralPath) Write-Output "shell:$LiteralPath" }; function Start-Process { param($FilePath, $ArgumentList) Write-Output "$FilePath $ArgumentList" }; `;
@@ -860,25 +888,162 @@ it.effect.skipIf(windowsHost)(
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect.skipIf(windowsHost)(
+  "reveals a file written as a Windows drive path from a WSL server",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const binDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-editors-" });
+      for (const name of ["explorer.exe", "powershell.exe", "wslpath"]) {
+        const filePath = path.join(binDir, name);
+        yield* fileSystem.writeFileString(filePath, "#!/bin/sh\n");
+        yield* fileSystem.chmod(filePath, 0o755);
+      }
+
+      const spawned: Array<ChildProcess.StandardCommand> = [];
+      yield* Effect.gen(function* () {
+        const launcher = yield* ExternalLauncher.ExternalLauncher;
+        yield* launcher.launchEditor({
+          editor: "file-manager",
+          cwd: "F:\\work\\report.xlsx",
+          reveal: true,
+        });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            platform: "linux",
+            env: {
+              PATH: binDir,
+              WSL_DISTRO_NAME: "Ubuntu-24.04",
+              WSL_INTEROP: "/run/WSL/1_interop",
+            },
+            existingPaths: ["/mnt/f/work/report.xlsx"],
+            onSpawn: (command) => {
+              spawned.push(command);
+            },
+            spawnResult: (command) => {
+              if (command.command !== "wslpath") return undefined;
+              const [flag, target] = command.args;
+              if (flag === "-u" && target === "F:\\work\\report.xlsx") {
+                return { stdout: "/mnt/f/work/report.xlsx\n" };
+              }
+              if (flag === "-w" && target === "/mnt/f/work/report.xlsx") {
+                return { stdout: "F:\\work\\report.xlsx\n" };
+              }
+              if (flag === "-w" && target === "/mnt/f/work") return { stdout: "F:\\work\n" };
+              return { exitCode: 1 };
+            },
+          }),
+        ),
+      );
+
+      const reveal = spawned.find((command) => command.command === "powershell.exe");
+      assert.ok(reveal);
+      const decodedCommand = Buffer.from(String(reveal.args.at(-1) ?? ""), "base64").toString(
+        "utf16le",
+      );
+      assert.include(decodedCommand, "('/select,\"' + 'F:\\work\\report.xlsx' + '\"')");
+      assert.include(decodedCommand, "Invoke-Item -LiteralPath 'F:\\work'");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 const STOCK_FOLDER_VERB =
   "\r\nHKEY_CLASSES_ROOT\\Directory\\shell\r\n    (Default)    REG_SZ    none\r\n\r\n";
+// reg.exe's answer for Folder\shell on stock Windows, which has no default verb.
+const STOCK_FOLDER_UNSET =
+  "\r\nHKEY_CLASSES_ROOT\\Folder\\shell\r\n    (Default)    REG_SZ    (value not set)\r\n\r\n";
+const stockShellVerb = (command: ChildProcess.StandardCommand) => ({
+  stdout: command.args[1] === "HKCR\\Folder\\shell" ? STOCK_FOLDER_UNSET : STOCK_FOLDER_VERB,
+});
+
+const REPLACED_FOLDER_VERB = { stdout: "    (Default)    REG_SZ    open\r\n" };
+
+// A root that exists on no host: a Windows machine would otherwise find its own powershell.exe.
+const windowsRoot = "C:\\t3-test-windows";
 
 it.effect.each([
-  ["selects the file with Explorer on stock Windows", { stdout: STOCK_FOLDER_VERB }, true],
-  [
-    "keeps the PowerShell reveal for a replacement file manager",
-    { stdout: "    (Default)    REG_SZ    open\r\n" },
-    false,
-  ],
-  ["keeps the PowerShell reveal when the registry lookup fails", { exitCode: 1 }, false],
-] as const)("%s", ([, registry, native]) =>
+  { name: "selects the file with Explorer on stock Windows", reveal: "explorer" },
+  {
+    name: "selects the file through the desktop app that hosts the server",
+    reveal: "desktop-select",
+    desktopHosted: true,
+  },
+  {
+    name: "opens the parent through the shell-open worker for a replacement file manager",
+    registry: REPLACED_FOLDER_VERB,
+    opener: "opened",
+    reveal: "folder",
+    lookups: 9,
+  },
+  {
+    name: "opens the parent through the shell-open worker for a replacement under Folder only",
+    registry: { stdout: "    (Default)    REG_SZ    openindopus\r\n" },
+    only: "Folder",
+    opener: "opened",
+    reveal: "folder",
+    lookups: 5,
+  },
+  {
+    name: "falls back to the PowerShell reveal when the shell-open worker fails",
+    registry: REPLACED_FOLDER_VERB,
+    opener: "failed",
+    reveal: "powershell",
+    lookups: 9,
+  },
+  {
+    name: "starts no PowerShell reveal after the shell-open worker times out",
+    registry: REPLACED_FOLDER_VERB,
+    opener: "timed-out",
+    reveal: "folder",
+    lookups: 9,
+  },
+  {
+    name: "selects the file with Explorer when the default verb runs Explorer",
+    registry: REPLACED_FOLDER_VERB,
+    handler: {
+      stdout: "    (Default)    REG_EXPAND_SZ    %SystemRoot%\\Explorer.exe /idlist,%I,%L\r\n",
+    },
+    reveal: "explorer",
+    lookups: 9,
+  },
+  {
+    name: "keeps the PowerShell reveal when the registry lookup fails",
+    registry: { exitCode: 1 },
+    reveal: "powershell",
+    desktopHosted: true,
+  },
+  {
+    name: "fails instead of starting an invisible Explorer from session 0",
+    session: 0,
+    reveal: "no-desktop",
+  },
+] as const satisfies ReadonlyArray<{
+  readonly name: string;
+  readonly registry?: MockSpawnResult;
+  readonly handler?: MockSpawnResult;
+  readonly only?: string;
+  readonly opener?: WindowsShellOpen.WindowsFolderOpenResult;
+  readonly reveal: "explorer" | "desktop-select" | "folder" | "powershell" | "no-desktop";
+  readonly session?: number;
+  readonly desktopHosted?: boolean;
+  readonly lookups?: number;
+}>)("$name", (testCase) =>
   Effect.gen(function* () {
+    const registry: MockSpawnResult | undefined =
+      "registry" in testCase ? testCase.registry : undefined;
+    const handler: MockSpawnResult | undefined =
+      "handler" in testCase ? testCase.handler : undefined;
+    const only: string | undefined = "only" in testCase ? testCase.only : undefined;
+    const desktopHosted = "desktopHosted" in testCase && testCase.desktopHosted;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const binDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-editors-" });
     yield* fileSystem.writeFileString(path.join(binDir, "explorer.EXE"), "");
     const spawned: ChildProcess.StandardCommand[] = [];
     const verbatim: Array<readonly [string, ReadonlyArray<string>]> = [];
+    const desktopReveals: string[] = [];
+    const folderOpens: string[] = [];
     const exit = yield* Effect.gen(function* () {
       const launcher = yield* ExternalLauncher.ExternalLauncher;
       return yield* launcher
@@ -895,33 +1060,74 @@ it.effect.each([
       Effect.provide(
         layerTest({
           platform: "win32",
-          env: { PATH: binDir, PATHEXT: ".COM;.EXE;.BAT;.CMD", SYSTEMROOT: "C:\\Windows" },
+          env: { PATH: binDir, PATHEXT: ".COM;.EXE;.BAT;.CMD", SYSTEMROOT: windowsRoot },
           existingPaths: ["C:/Users/t3/my project/a,b.ts"],
           onSpawn: (command) => spawned.push(command),
-          spawnResult: (command) => (command.command.endsWith("reg.exe") ? registry : undefined),
+          revealInDesktopApp: (path) => {
+            desktopReveals.push(path);
+            return desktopHosted;
+          },
+          openFolder: (path) => {
+            folderOpens.push(path);
+            return "opener" in testCase ? testCase.opener : "failed";
+          },
+          spawnResult: (command) => {
+            if (command.command === `${windowsRoot}\\System32\\tasklist.exe`) {
+              const session = "session" in testCase ? testCase.session : 1;
+              return { stdout: `"node.exe","4724","Services","${session}","60,464 K"\r\n` };
+            }
+            if (!command.command.endsWith("reg.exe")) return undefined;
+            const key = String(command.args[1]);
+            if (key.endsWith("\\command")) return handler ?? registry;
+            return registry !== undefined && (only === undefined || key === `HKCR\\${only}\\shell`)
+              ? registry
+              : stockShellVerb(command);
+          },
         }),
       ),
     );
 
     assert.deepEqual(
       spawned.map((command) => command.command),
-      ["C:\\Windows\\System32\\reg.exe"],
+      [
+        `${windowsRoot}\\System32\\tasklist.exe`,
+        ...Array(
+          testCase.reveal === "no-desktop" ? 0 : "lookups" in testCase ? testCase.lookups : 3,
+        ).fill(`${windowsRoot}\\System32\\reg.exe`),
+      ],
     );
-    if (native) {
+    assert.deepEqual(
+      desktopReveals,
+      testCase.reveal === "explorer" || testCase.reveal === "desktop-select"
+        ? ["C:\\Users\\t3\\my project\\a,b.ts"]
+        : [],
+    );
+    assert.deepEqual(
+      verbatim,
+      testCase.reveal === "explorer"
+        ? [[`${windowsRoot}\\explorer.exe`, ['/select,"C:\\Users\\t3\\my project\\a,b.ts"']]]
+        : [],
+    );
+    assert.deepEqual(folderOpens, "opener" in testCase ? ["C:\\Users\\t3\\my project"] : []);
+    if (testCase.reveal === "no-desktop") {
+      assert.isTrue(Exit.isFailure(exit));
+      if (Exit.isFailure(exit)) {
+        assert.instanceOf(
+          Cause.squash(exit.cause),
+          ExternalLauncher.ExternalLauncherNoDesktopSessionError,
+        );
+      }
+    } else if (testCase.reveal !== "powershell") {
       assert.isTrue(Exit.isSuccess(exit));
-      assert.deepEqual(verbatim, [
-        ["C:\\Windows\\explorer.exe", ['/select,"C:\\Users\\t3\\my project\\a,b.ts"']],
-      ]);
     } else {
-      assert.deepEqual(verbatim, []);
-      // The PowerShell launch is reached; this host has no powershell.exe to run it.
+      // The PowerShell launch is reached; no host has a powershell.exe under this root.
       assert.isTrue(Exit.isFailure(exit));
       if (Exit.isFailure(exit)) {
         const error = Cause.squash(exit.cause);
         assert.instanceOf(error, ExternalLauncher.ExternalLauncherCommandNotFoundError);
         assert.equal(
           (error as ExternalLauncher.ExternalLauncherCommandNotFoundError).command,
-          "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+          `${windowsRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
         );
       }
     }
@@ -951,7 +1157,7 @@ it.effect("does not ask Explorer to select a file that does not exist", () =>
           platform: "win32",
           env: { PATH: binDir, PATHEXT: ".COM;.EXE;.BAT;.CMD", SYSTEMROOT: "C:\\Windows" },
           spawnResult: (command) =>
-            command.command.endsWith("reg.exe") ? { stdout: STOCK_FOLDER_VERB } : undefined,
+            command.command.endsWith("reg.exe") ? stockShellVerb(command) : undefined,
         }),
       ),
     );
@@ -1652,6 +1858,42 @@ it.effect.skipIf(windowsHost)("ignores unusable app bundles and keeps PATH launc
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect.skipIf(windowsHost)(
+  "resolves IntelliJ IDEA's idea.sh launcher on Linux PATH after Toolbox scripts",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-idea-sh-" });
+      const bin = path.join(home, "IntelliJ IDEA 2023.3/bin");
+      yield* fs.makeDirectory(bin, { recursive: true });
+      yield* fs.writeFileString(path.join(bin, "idea.sh"), "#!/bin/sh\n");
+      yield* fs.chmod(path.join(bin, "idea.sh"), 0o755);
+      const env = { HOME: home, PATH: bin, DISPLAY: ":0" };
+      const idea = EDITORS.find((editor) => editor.id === "idea")!;
+      const resolve = () =>
+        resolveEditorCommand(idea, env).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            stat: (f) => fs.stat(f.startsWith(home) ? f : path.join(home, "missing")),
+          }),
+        );
+
+      assert.deepEqual(yield* resolve(), Option.some({ command: "idea.sh", baseArgs: [] }));
+
+      // A numbered Toolbox launcher keeps opening the Toolbox install, as before.
+      const toolbox = path.join(home, ".local/share/JetBrains/Toolbox/scripts");
+      yield* fs.makeDirectory(toolbox, { recursive: true });
+      yield* fs.writeFileString(path.join(toolbox, "idea2"), "#!/bin/sh\n");
+      yield* fs.chmod(path.join(toolbox, "idea2"), 0o755);
+      assert.deepEqual(
+        yield* resolve(),
+        Option.some({ command: path.join(toolbox, "idea2"), baseArgs: [] }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect(
   "memoizes editor discovery and refreshes in the background after the cache window",
   () => {
@@ -1835,4 +2077,28 @@ it.effect("starts a Windows command shim for unicode paths with cmd metacharacte
       ),
     );
   }),
+);
+
+// IDEA's installer puts bin on PATH; there `idea` resolves through PATHEXT to idea.bat, whose
+// per-line pipes open one console window each when it runs detached.
+it.effect("opens JetBrains IDEs on Windows through idea64.exe when bin is on PATH", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-idea-win-" });
+    const bin = path.join(home, "Programs", "IntelliJ IDEA 2025.3.1.1", "bin");
+    yield* fs.makeDirectory(bin, { recursive: true });
+    yield* fs.writeFileString(path.join(bin, "idea.bat"), "@echo off\r\n");
+    yield* fs.writeFileString(path.join(bin, "idea64.exe"), "");
+    const editor = EDITORS.find((editor) => editor.id === "idea")!;
+    const resolved = yield* resolveEditorCommand(editor, {
+      LOCALAPPDATA: home,
+      PATH: bin,
+      PATHEXT: ".COM;.EXE;.BAT;.CMD",
+    }).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+    assert.deepEqual(
+      Option.map(resolved, ({ command }) => command),
+      Option.some(path.join(bin, "idea64.exe")),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
