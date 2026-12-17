@@ -1646,8 +1646,10 @@ export class GhosttyTerminalSurface {
     // Only DEC 1003 reports hover motion without a captured pressed button.
     const anyEventTracking = this.synchronizeMouseTrackingState();
     if (
-      this.mouseReportingPointerId === (pressId ?? event.pointerId) ||
-      shouldReportTerminalMouse(anyEventTracking, event)
+      (pressId !== null && this.mouseReportingPointerId === pressId) ||
+      (pressId === null &&
+        !this.canvas.hasPointerCapture(event.pointerId) &&
+        shouldReportTerminalMouse(anyEventTracking, event))
     ) {
       event.preventDefault();
       this.hoverPointer = { x: event.clientX, y: event.clientY };
