@@ -1644,13 +1644,13 @@ describe("deriveAvailableRevertTurnCounts", () => {
   }
 
   it.each([
-    [false, "inline"],
-    [true, "inline"],
-    [true, "injected"],
+    [false, "inline", false],
+    [true, "inline", false],
+    [true, "injected", false],
     [true, "inline", true],
   ] as const)(
     "offers edit after the failed source run (delivered=%s, handoff=%s, checkpointed=%s)",
-    (delivered, handoffDelivery, checkpointed = false) => {
+    (delivered, handoffDelivery, checkpointed) => {
       const base = projection({ providerSessionId: ProviderSessionId.make("session") });
       const [a, b, c] = [base.runs[0]!, base.runs[1]!, base.runs[2]!];
       const handoffId = ContextHandoffId.make("handoff");
