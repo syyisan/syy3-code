@@ -22,6 +22,7 @@ import WorkflowStepThreadIndexMigration from "../persistence/Migrations/173_Work
 import WorkflowRunsByWorkflowIndexMigration from "../persistence/Migrations/174_WorkflowRunsByWorkflowIndex.ts";
 import WorkflowExpiryIndexesMigration from "../persistence/Migrations/175_WorkflowExpiryIndexes.ts";
 import WorkflowRunningStepIndexMigration from "../persistence/Migrations/176_WorkflowRunningStepIndex.ts";
+import WorkflowRunsParentWaitIndexMigration from "../persistence/Migrations/177_WorkflowRunsParentWaitIndex.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -47,6 +48,7 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowRunsByWorkflowIndexMigration),
         Effect.andThen(WorkflowExpiryIndexesMigration),
         Effect.andThen(WorkflowRunningStepIndexMigration),
+        Effect.andThen(WorkflowRunsParentWaitIndexMigration),
       ),
     );
     return yield* Effect.provide(
@@ -971,6 +973,31 @@ it.effect("the expiry sweep reads only expired mail and receipts, not every one 
       );
     }),
   ),
+);
+
+it.effect(
+  "the untold sweep finds each open wait's child by parent and wait, not every sibling",
+  () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        const sql = yield* SqlClient.SqlClient;
+        const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+        yield* store.untold.pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile());
+            return Effect.succeed(statement);
+          }),
+        );
+        const plan = (yield* Effect.forEach(statements, ([query, params]) =>
+          sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params),
+        )).flatMap((rows) => rows.map((row) => row.detail));
+        assert.isTrue(
+          plan.some((detail) => /^SEARCH c .*\(parent_run_id=\? AND parent_wait=\?\)/.test(detail)),
+          JSON.stringify(plan),
+        );
+      }),
+    ),
 );
 
 it.effect("keeps new runs in start order when the list shares a timestamp", () =>

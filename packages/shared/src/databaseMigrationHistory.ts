@@ -154,6 +154,7 @@ export const migrationManifest = [
   [174, "WorkflowRunsByWorkflowIndex"],
   [175, "WorkflowExpiryIndexes"],
   [176, "WorkflowRunningStepIndex"],
+  [177, "WorkflowRunsParentWaitIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -197,7 +198,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [152, "GuestShareLookupIndex"],
   [153, "RunUpdatedEventIndex"],
   [157, "FreshContextRunIndex"],
-  [158, "WorkflowRunsParentWaitIndex"],
   [160, "ProjectSettledThreadsIndex"],
   // A bucket-count table that three turn-item triggers keep, which nothing here reads.
   [161, "TimelineHistoryReadIndexes"],
