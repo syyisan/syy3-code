@@ -574,8 +574,9 @@ function TerminalSessionViewport({
     setFind((current) => ({ ...current, open: true, focusId: current.focusId + 1 }));
   const openFind = useEffectEvent(showFind);
   const metadataThreadRef = useContext(FileMetadataThreadContext);
-  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const hostname = serverConfig?.hostname;
+  const configAtom = serverEnvironment.configValueAtom(environmentId);
+  const hostname = useAtomValue(configAtom, (config) => config?.hostname);
+  const availableEditors = useAtomValue(configAtom, (config) => config?.availableEditors);
   const readHostname = useEffectEvent(() => hostname);
   const linkMetadataQueries = (hoveredLink ?? []).map((text) =>
     canOpenHostEditor && canReadFilesystem
@@ -629,7 +630,7 @@ function TerminalSessionViewport({
   });
   const openInPreferredEditor = useOpenInPreferredEditor(
     environmentId,
-    serverConfig?.availableEditors ?? [],
+    availableEditors ?? [],
     worktreePath ?? cwd,
   );
   const openTerminalPath = useEffectEvent((target: string) => openInPreferredEditor(target));
