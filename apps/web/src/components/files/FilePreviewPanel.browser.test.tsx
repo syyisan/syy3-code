@@ -2,7 +2,7 @@ import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { StrictMode, type ReactNode } from "react";
+import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
@@ -18,6 +18,7 @@ import {
 const state = vi.hoisted(() => ({
   file: null as ProjectReadFileResult | null,
   optimistic: null as ProjectReadFileResult | null,
+  optimisticListeners: new Set<() => void>(),
   writeFile: vi.fn(),
   assetUrl: { _tag: "Loading" } as import("~/assets/assetUrls").AssetUrlState,
   assetResources: [] as Array<import("@t3tools/contracts").AssetResource>,
@@ -153,17 +154,27 @@ vi.mock(import("../DiffWorkerPoolProvider"), () => ({
 }));
 vi.mock(import("./projectFilesQueryState"), async (original) => ({
   ...(await original()),
-  useProjectFileQuery: () => ({
-    data: state.file,
-    error: null,
-    isPending: false,
-    readError: null,
-    isNotFile: false,
-    isFile: true,
-    changedOnDisk: false,
-    isOverwriting: false,
-    refresh: vi.fn(),
-  }),
+  useProjectFileQuery: () => {
+    // Like the real query, an unsaved edit re-renders the panel and wins over the read.
+    const optimistic = useSyncExternalStore(
+      (listener) => {
+        state.optimisticListeners.add(listener);
+        return () => state.optimisticListeners.delete(listener);
+      },
+      () => state.optimistic,
+    );
+    return {
+      data: optimistic ?? state.file,
+      error: null,
+      isPending: false,
+      readError: null,
+      isNotFile: false,
+      isFile: true,
+      changedOnDisk: false,
+      isOverwriting: false,
+      refresh: vi.fn(),
+    };
+  },
   getOptimisticProjectFileQueryData: () => state.optimistic,
   getUnsavedProjectFile: () =>
     state.optimistic && {
@@ -179,6 +190,7 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
     contents: string,
   ) => {
     state.optimistic = { relativePath, contents, truncated: false, byteLength: contents.length };
+    for (const listener of state.optimisticListeners) listener();
   },
   confirmProjectFileQueryData: () => true,
 }));
@@ -378,6 +390,18 @@ describe("source file focus", () => {
     await screen.rerender(file("const server = 2;\r\nconst port = 3;\n"));
     await vi.waitFor(() => expect(editor()?.textContent).toContain("port = 3"));
     expect(state.optimistic).toBeNull();
+
+    await vi.waitFor(() => expect(editor()?.getAttribute("contenteditable")).toBe("true"));
+    await userEvent.click(editor()!);
+    await userEvent.keyboard("{Control>}{Home}{/Control}x");
+    await vi.waitFor(() => expect(editor()?.textContent).toContain("xconst server"));
+    expect(state.optimistic?.contents).toContain("xconst server");
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform) ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}",
+    );
+    await vi.waitFor(() =>
+      expect(state.optimistic?.contents).toBe("const server = 2;\r\nconst port = 3;\n"),
+    );
   });
 
   it("focuses the editor when a file row is clicked or activated with Enter", async () => {
