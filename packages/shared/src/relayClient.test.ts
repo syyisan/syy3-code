@@ -11,6 +11,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -160,20 +161,16 @@ describe("RelayClient", () => {
       yield* fileSystem.makeDirectory(directory, { recursive: true });
       yield* fileSystem.writeFileString(lockPath, "other-installer");
       const contended = yield* Deferred.make<void>();
-      const manager = yield* RelayClient.makeCloudflaredRelayClient({ baseDir }).pipe(
-        Effect.provideService(FileSystem.FileSystem, {
-          ...fileSystem,
-          rename: (from, to) =>
-            fileSystem
-              .rename(from, to)
-              .pipe(
-                Effect.tapError(() =>
-                  to === lockPath ? Deferred.succeed(contended, undefined) : Effect.void,
-                ),
-              ),
+      const clock = yield* Clock.Clock;
+      const manager = yield* RelayClient.makeCloudflaredRelayClient({ baseDir });
+      const installing = yield* manager.install.pipe(
+        // The installer only sleeps between attempts on a lock it could not take.
+        Effect.provideService(Clock.Clock, {
+          ...clock,
+          sleep: () => Deferred.succeed(contended, undefined).pipe(Effect.andThen(Effect.never)),
         }),
+        Effect.forkChild,
       );
-      const installing = yield* manager.install.pipe(Effect.forkChild);
       yield* Deferred.await(contended);
       yield* Fiber.interrupt(installing);
       expect(yield* fileSystem.readFileString(lockPath)).toBe("other-installer");
@@ -284,7 +281,15 @@ describe("RelayClient", () => {
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-cloudflared-test-" });
-      const lockPath = `${baseDir}/tools/cloudflared/${RelayClient.CLOUDFLARED_VERSION}/linux-x64/cloudflared.lock`;
+      // Matched against the paths the client builds, which use the host's separator.
+      const lockPath = (yield* Path.Path).join(
+        baseDir,
+        "tools",
+        "cloudflared",
+        RelayClient.CLOUDFLARED_VERSION,
+        "linux-x64",
+        "cloudflared.lock",
+      );
       const abandoned = "2147483647-exited-installer";
       const replacement = `${process.pid}-replacement`;
       yield* fileSystem.makeDirectory(lockPath, { recursive: true });
