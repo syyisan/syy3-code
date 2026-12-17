@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - The test drives the launcher client against real files.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
