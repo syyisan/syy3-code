@@ -414,12 +414,15 @@ const runObservedSetup = Effect.fnUntraced(function* (
               "-NoProfile",
               "-NonInteractive",
               "-Command",
-              shellInput.replaceAll("\r", "\n"),
+              // A pipe gets the console code page (cp932 on Japanese Windows); a terminal does not.
+              "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n" +
+                shellInput.replaceAll("\r", "\n"),
             ]
           : ["--noprofile", "--norc", "-c", shellInput.replaceAll("\r", "\n")],
         {
           cwd,
-          env: { PATH: env.PATH },
+          // PowerShell needs PATHEXT to find a bare command name on Windows.
+          env: { PATH: env.PATH, PATHEXT: env.PATHEXT },
         },
       ),
     );

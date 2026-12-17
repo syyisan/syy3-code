@@ -2063,7 +2063,11 @@ it.layer(
         expect(ptyAdapter.processes[0]!.resizeCalls).toEqual([{ cols: 80, rows: 30 }]);
         expect(ptyAdapter.processes[0]!.killed).toBe(false);
         yield* manager.close({ threadId: "thread-1" });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }).pipe(
+        // closeIdle runs in this fiber, so a Windows host would otherwise read its real process table.
+        Effect.provideService(WindowsProcessTable.NativeBinding, null),
+        Effect.provide(TestClock.layer()),
+      ),
   );
 
   it.effect("keeps terminals that get input or output while closeIdle checks them", () =>
