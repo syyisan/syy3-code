@@ -1226,7 +1226,9 @@ describe("large text preview recovery", () => {
               viewport().getBoundingClientRect().top -
               offset,
           ),
-        ).toBeLessThan(Math.max(5, visibleRow().offsetHeight / 29 + 1));
+          // A million rows share a compressed scroll range, so one scroll pixel spans a few
+          // of a row's 29 units. How tall the wrapped row is follows the host's fonts.
+        ).toBeLessThan(Math.max(5, (visibleRow().offsetHeight * 2) / 29 + 1));
       });
     },
   );

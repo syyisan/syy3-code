@@ -82,9 +82,9 @@ describe("applyAppearanceFontVariables", () => {
       }
     };
     try {
-      // `0. ` in a 14px monospace font is about 25px, past the 20px default.
-      expect(gutter("monospace")).toBeGreaterThan(24);
-      expect(gutter("sans-serif", true)).toBeGreaterThan(24);
+      // `0. ` in a 14px monospace font passes the 20px default; by how much is the host font's.
+      expect(gutter("monospace")).toBeGreaterThan(20);
+      expect(gutter("sans-serif", true)).toBeGreaterThan(20);
       expect(root.style.getPropertyValue("--font-sans")).toBe("var(--font-mono)");
       expect(gutter("sans-serif")).toBe(20);
       expect(root.style.getPropertyValue("--font-sans")).toContain("sans-serif");
