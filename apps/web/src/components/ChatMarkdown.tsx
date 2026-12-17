@@ -16,7 +16,7 @@ import {
 } from "@t3tools/shared/markdownLinks";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { taskListMarkerOffset } from "@t3tools/shared/markdownTaskEdits";
-import { isHostPath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import { isHostPath, isWindowsDrivePath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
 import {
   AuthFilesystemReadScope,
@@ -466,6 +466,7 @@ function markdownServerConfigFields(config: ServerConfig | null) {
     pullRequestsEnabled: config !== null,
     issuesEnabled: config?.environment.capabilities.issues === true,
     isMacOS: config?.environment.platform.os === "darwin",
+    windowsDrivePaths: config?.environment.capabilities.windowsDrivePaths,
     availableEditors: config?.availableEditors ?? NO_MARKDOWN_EDITORS,
     revealInFileManager:
       config?.shellRevealInFileManager === true && config.availableEditors.includes("file-manager")
@@ -482,6 +483,7 @@ function markdownServerConfigFieldsEqual(
     previous.pullRequestsEnabled === next.pullRequestsEnabled &&
     previous.issuesEnabled === next.issuesEnabled &&
     previous.isMacOS === next.isMacOS &&
+    previous.windowsDrivePaths === next.windowsDrivePaths &&
     previous.revealInFileManager === next.revealInFileManager &&
     previous.availableEditors.length === next.availableEditors.length &&
     previous.availableEditors.every((editor, index) => editor === next.availableEditors[index])
@@ -562,6 +564,7 @@ function resolveFileLinkSources(
   key: string,
   cwd: string | undefined,
   imageBaseDir: string | undefined,
+  windowsDrivePaths: boolean | undefined,
 ) {
   const [hrefs, spans] = JSON.parse(key) as [string[], string[]];
   const markdownFileLinkMetaByHref = new Map<string, MarkdownFileLinkMeta>();
@@ -576,7 +579,10 @@ function resolveFileLinkSources(
   }
   const fileLinkParentSuffixByPath = buildFileLinkParentSuffixByPath([
     ...[...markdownFileLinkMetaByHref.values()].map((meta) => meta.filePath),
-    ...[...inlineCodeFileLinkMetaByText.values()].map((meta) => meta.filePath),
+    // Inline `C:\x` that MarkdownCode keeps as code is not a chip, so it takes no part in naming.
+    ...[...inlineCodeFileLinkMetaByText.values()].flatMap((meta) =>
+      windowsDrivePaths === false && isWindowsDrivePath(meta.filePath) ? [] : [meta.filePath],
+    ),
   ]);
   return { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath };
 }
@@ -734,8 +740,14 @@ function useChatMarkdownState(
       },
     );
   };
-  const { pullRequestsEnabled, issuesEnabled, availableEditors, revealInFileManager, isMacOS } =
-    useAtomValue(markdownServerConfigFieldsAtom(environmentId));
+  const {
+    pullRequestsEnabled,
+    issuesEnabled,
+    availableEditors,
+    revealInFileManager,
+    isMacOS,
+    windowsDrivePaths,
+  } = useAtomValue(markdownServerConfigFieldsAtom(environmentId));
   const revealInFileManagerLabel =
     revealInFileManager === undefined
       ? undefined
@@ -817,7 +829,7 @@ function useChatMarkdownState(
   // A template literal marks the key as a string, so the compiler memoizes the maps on its value.
   const fileLinksKey = `${fileLinkSourcesKey(text, cwd, imageBaseDir, isStreaming ? (streamingBlocks ?? splitMarkdownBlocks(text) ?? [text]) : null)}`;
   const { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath } =
-    resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir);
+    resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir, windowsDrivePaths);
   const resolveThreadPullRequest = (
     href: string,
   ): (ThreadPullRequestKey & { readonly url: string }) | null => {
@@ -1155,6 +1167,7 @@ function useChatMarkdownState(
     skills,
     threadRef,
     updateThreadPullRequestLink,
+    windowsDrivePaths,
   };
   return {
     componentState,
@@ -1327,6 +1340,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       updateThreadPullRequestLink,
       fileLinkChip,
       renderContextReference,
+      windowsDrivePaths,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
     const citation = href ? parseAssistantCitationHref(href) : null;
@@ -1362,6 +1376,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
         <span>{label}</span>
       );
     }
+    // Prose is linked by its shape alone. On a host that cannot open drive paths, `C:\x` names a
+    // file on another machine, so it stays text instead of a chip that opens nothing.
+    if (windowsDrivePaths === false && "data-bare-drive-path" in props) return children;
     const normalizedHref = href ? normalizeMarkdownLinkHrefKey(href) : "";
     const fileLinkMeta = normalizedHref
       ? (markdownFileLinkMetaByHref.get(normalizedHref) ??
@@ -1628,7 +1645,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const copyMarkdown =
       source.startsWith("[") && source.includes("](")
         ? source
-        : `[${(label || fileLinkMeta.basename).replace(/[\\[\]]/g, "\\$&")}](${normalizedHref})`;
+        : // Drive paths keep backslash escapes literally, so character references stand in.
+          `[${(label || fileLinkMeta.basename).replace(/[\\[\]]/g, (char) => `&#${char.charCodeAt(0)};`)}](${normalizedHref})`;
     // Media previews resolve the parsed host path; they do not understand the sandbox: scheme.
     const chip = fileLinkChip(
       fileLinkMeta,
@@ -1645,15 +1663,19 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
   },
   code: function MarkdownCode({ node, children, className, ...props }) {
-    const { cwd, imageBaseDir, inlineCodeFileLinkMetaByText, fileLinkChip } = use(
-      ChatMarkdownRendererContext,
-    );
+    const { cwd, imageBaseDir, inlineCodeFileLinkMetaByText, fileLinkChip, windowsDrivePaths } =
+      use(ChatMarkdownRendererContext);
     if (node?.properties?.dataInlineCode != null) {
       const codeText = nodeToPlainText(children);
       const fileLinkMeta =
         inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
         resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd);
-      if (fileLinkMeta) {
+      // Code is linked by its shape alone. On a host that cannot open drive paths, `C:\x` names a
+      // file on another machine, so it stays code instead of a chip that opens nothing.
+      if (
+        fileLinkMeta &&
+        (windowsDrivePaths !== false || !isWindowsDrivePath(fileLinkMeta.filePath))
+      ) {
         return fileLinkChip(
           fileLinkMeta,
           `\`${codeText}\``,

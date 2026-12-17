@@ -155,6 +155,15 @@ export class ProjectTooManyTrackedFoldersError extends Schema.TaggedError<Projec
   }
 }
 
+export class ProjectPathTrailingWhitespaceError extends Schema.TaggedError<ProjectPathTrailingWhitespaceError>()(
+  "ProjectPathTrailingWhitespaceError",
+  { operation: Schema.Literal("addProject") },
+) {
+  override get message(): string {
+    return "Project paths cannot end in whitespace. Rename the folder before adding it.";
+  }
+}
+
 export const ProjectCommandError = Schema.Union([
   ProjectCommandIdGenerationError,
   ProjectLiveServerDeclaredResponseError,
@@ -164,6 +173,7 @@ export const ProjectCommandError = Schema.Union([
   ProjectNotFoundError,
   ProjectAlreadyExistsError,
   ProjectTooManyTrackedFoldersError,
+  ProjectPathTrailingWhitespaceError,
 ]);
 export type ProjectCommandError = typeof ProjectCommandError.Type;
 
@@ -277,15 +287,18 @@ const findActiveProjectTarget = Effect.fn("findActiveProjectTarget")(function* (
       ? normalizedWorkspaceRootResult.success
       : normalizedWorkspaceRootResult.failure.normalizedWorkspaceRoot;
 
-  const exactWorkspaceMatch = activeProjects.find(
-    (project) => project.workspaceRoot === normalizedWorkspaceRoot,
-  );
+  // Project roots are stored trimmed, so on POSIX "ws " names a sibling of the project at "ws".
+  const namesSibling =
+    !(yield* HostProcess.isWindows) && input.identifier !== input.identifier.trimEnd();
+  const exactWorkspaceMatch = namesSibling
+    ? undefined
+    : activeProjects.find((project) => project.workspaceRoot === normalizedWorkspaceRoot);
 
   const resolved = exactWorkspaceMatch;
   if (!resolved) {
     return yield* new ProjectNotFoundError({
       operation: "resolveProjectTarget",
-      identifier: trimmedIdentifier,
+      identifier: input.identifier,
       activeProjectCount: activeProjects.length,
       normalizedWorkspaceRoot,
       ...(normalizedWorkspaceRootResult._tag === "Failure"
@@ -393,6 +406,13 @@ const projectAddCommand = Command.make("add", {
           command: ProjectCliDispatchCommand,
         ) => Effect.Effect<void, Error, FileSystem.FileSystem | HttpClient.HttpClient | Path.Path>;
       }) {
+        // Stored project roots are trimmed, so saving this path could register its sibling.
+        if (
+          !(yield* HostProcess.isWindows) &&
+          flags.workspaceRoot !== flags.workspaceRoot.trimEnd()
+        ) {
+          return yield* new ProjectPathTrailingWhitespaceError({ operation: "addProject" });
+        }
         const workspaceRoot = yield* normalizeWorkspaceRootForProjectCommand(flags.workspaceRoot);
         const existingProject = snapshot.projects.find(
           (project) => project.deletedAt === null && project.workspaceRoot === workspaceRoot,

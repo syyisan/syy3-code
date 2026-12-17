@@ -215,7 +215,7 @@ function serializeDetails(details: Element): string {
 // backticks, brackets, and emphasis or strikethrough runs (user remark-gfm sets singleTilde: false).
 const INLINE_MARKDOWN = /\\(?=[!-/:-@[-`{-~\n]|$)|[`[\]]|\*+|_+|~{2,}/g;
 const ESCAPED_PUNCTUATION = /\\([!-/:-@[-`{-~])/g;
-const DRIVE_COLON = /(^|\W)([A-Za-z]):(?=[\\/])/g;
+export const DRIVE_COLON = /(^|\W)([A-Za-z]):(?=[\\/])/g;
 const ODD_BACKSLASH = /(?:^|[^\\])(?:\\\\)*\\$/;
 
 /** Escapes rendered prose so it parses back to the same text, leaving runs that cannot open or close. */

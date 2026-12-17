@@ -106,7 +106,7 @@ export function parsePullRequestQuery(raw: string): {
       case "":
         break;
       default:
-        if (!value.startsWith("/")) {
+        if (!value.startsWith("/") && !/^[A-Za-z]:\\/.test(token)) {
           const names = boundedNames(
             splitQualifierList(qualifier?.[3] ?? "").map((name) =>
               name.includes(":") ? name : `${qualifier?.[2] ?? ""}:${name}`,

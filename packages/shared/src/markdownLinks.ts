@@ -2,6 +2,7 @@ import type { mediaKindFromPath } from "./mediaPreview.ts";
 import {
   isNetworkPath,
   isWindowsAbsolutePath,
+  isWindowsDrivePath,
   stripSlashPrefixedWindowsDrive,
   workspaceRelativeFilePath,
 } from "./path.ts";
@@ -20,6 +21,9 @@ const RELATIVE_PATH_PREFIX_PATTERN = /^(~\/|\.{1,2}\/)/;
 // folder link may end in `/` (`patches/`, `docs/My Folder/`). A bare name with no slash still fails.
 const RELATIVE_FILE_PATH_PATTERN =
   /^(?:[\p{L}\p{M}\p{N}._$+@()[\]-]+(?: +[\p{L}\p{M}\p{N}._$+@()[\]-]+)*\/)+(?:[\p{L}\p{M}\p{N}._$+@()[\]-]+(?: +[\p{L}\p{M}\p{N}._$+@()[\]-]+)*(?::\d+(?::\d+|-\d+)?)?)?$/u;
+
+// A bare dotfile (`.gitignore`, `.npmrc`) has no name before its only dot.
+const DOTFILE_NAME_PATTERN = /^\.[\p{L}\p{N}][\p{L}\p{N}_-]*$/u;
 
 // No `@` here: `me@example.com` is an address, not a file.
 const RELATIVE_FILE_NAME_PATTERN =
@@ -393,7 +397,7 @@ function looksLikePosixFilesystemPath(path: string): boolean {
 function looksLikeFilePath(path: string, authoredPath: string): boolean {
   if (isWindowsAbsolutePath(path) || RELATIVE_PATH_PREFIX_PATTERN.test(path)) return true;
   if (path.startsWith("/")) return looksLikePosixFilesystemPath(authoredPath);
-  if (EXTENSIONLESS_FILE_NAMES.has(path)) return true;
+  if (EXTENSIONLESS_FILE_NAMES.has(path) || DOTFILE_NAME_PATTERN.test(path)) return true;
   return RELATIVE_FILE_PATH_PATTERN.test(authoredPath) || RELATIVE_FILE_NAME_PATTERN.test(path);
 }
 
@@ -407,13 +411,19 @@ function hasExternalScheme(path: string): boolean {
 }
 
 export function parseMarkdownSandboxFileLink(href: string): FilePathPosition | null {
-  const prefix = /^sandbox:(?=\/)/i.exec(href);
+  const prefix = /^sandbox:/i.exec(href);
   if (!prefix) return null;
 
   const source = splitMarkdownLinkSearchAndHash(href.slice(prefix[0].length));
   const path = safeDecodeURIComponent(source.path);
   // A sandbox URI names a local file on the thread host, never a network share.
-  if (path.length < 2 || isNetworkPath(path) || path.includes("\0") || /[\t\r\n]/.test(path)) {
+  if (
+    !/^(?:\/|[A-Za-z]:[\\/])/.test(path) ||
+    path.length < 2 ||
+    isNetworkPath(path) ||
+    path.includes("\0") ||
+    /[\t\r\n]/.test(path)
+  ) {
     return null;
   }
   const position = splitFilePathPosition(
@@ -653,11 +663,32 @@ export function scriptPunctuationAfterAscii(text: string): number {
   return index > 0 && SCRIPT_PUNCTUATION.test(text.charAt(index)) ? index : -1;
 }
 
+const PATH_SEPARATOR = `[,;]|${SCRIPT_PUNCTUATION.source}`;
+// A separator right before a root starts the next path, so `/a.md,/b.md` is two paths.
+const pathFrom = (root: string, nextRoot: string) =>
+  `${root}(?:(?!(?:${PATH_SEPARATOR})(?:${nextRoot}))[^\\s<>"'\`])+`;
+const bareAbsolutePath = (path: string) =>
+  new RegExp(`(^|[\\s(["']|${PATH_SEPARATOR})(${path})`, "gu");
+const DRIVE_ROOT = "[A-Za-z]:[\\\\/]";
+const POSIX_PATH = pathFrom("\\/", "\\/");
+const BARE_ABSOLUTE_PATH = bareAbsolutePath(POSIX_PATH);
+// Only a drive path splits before a drive root: POSIX allows `,a:` in a name (`/tmp/notes,a:/x.md`).
+const BARE_ABSOLUTE_OR_DRIVE_PATH = bareAbsolutePath(
+  `${POSIX_PATH}|${pathFrom(DRIVE_ROOT, `\\/|${DRIVE_ROOT}`)}`,
+);
+
 // Bare prose paths need a filesystem root or a position, so `/api/users.json` stays a route,
 // and a file-shaped last segment.
-export function absoluteFilePathMatches(text: string): Array<{ index: number; path: string }> {
+/** Bare absolute file paths in prose. Drive paths (`C:\x`) count unless the host cannot open
+ * them (`windowsDrivePaths: false`). Callers pass Markdown source text, where `\.` is still a
+ * separator and not an escape. */
+export function absoluteFilePathMatches(
+  text: string,
+  windowsDrivePaths?: boolean,
+): Array<{ index: number; path: string }> {
   const paths: Array<{ index: number; path: string }> = [];
-  for (const match of text.matchAll(/(^|[\s(["'])(\/[^\s<>"'`]+)/g)) {
+  const pattern = windowsDrivePaths === false ? BARE_ABSOLUTE_PATH : BARE_ABSOLUTE_OR_DRIVE_PATH;
+  for (const match of text.matchAll(pattern)) {
     const cut = scriptPunctuationAfterAscii(match[2]!);
     const source = cut > 0 ? match[2]!.slice(0, cut) : match[2]!;
     let parentheses = 0;
@@ -673,19 +704,24 @@ export function absoluteFilePathMatches(text: string): Array<{ index: number; pa
       const character = source[end - 1]!;
       if (character === ")" && parentheses < 0) parentheses += 1;
       else if (character === "]" && brackets < 0) brackets += 1;
-      else if (!".,;!?:".includes(character)) break;
+      else if (!".,;!?:".includes(character) && !SCRIPT_PUNCTUATION.test(character)) break;
       end -= 1;
     }
     const path = source.slice(0, end);
     // Trimming `/tmp/a/....` to `/tmp/a/` would hide its elided segment.
     if (path.endsWith("/") && source.startsWith("...", end)) continue;
+    const drive = isWindowsDrivePath(path);
     if (
+      !drive &&
       !POSIX_FILE_ROOT_PREFIXES.some((prefix) => path.startsWith(prefix)) &&
       !POSITION_SUFFIX_PATTERN.test(path)
     )
       continue;
     // Prose ends a path at whitespace, so `/Users/me/Library/Application Support/...` must not link.
-    const basename = path.slice(path.lastIndexOf("/") + 1);
+    // A drive path separates with `\` as well as `/`.
+    const basename = path.slice(
+      Math.max(path.lastIndexOf("/"), drive ? path.lastIndexOf("\\") : -1) + 1,
+    );
     if (
       !POSITION_SUFFIX_PATTERN.test(path) &&
       !FILE_EXTENSION_PATTERN.test(basename) &&
