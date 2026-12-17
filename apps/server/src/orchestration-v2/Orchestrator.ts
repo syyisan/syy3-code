@@ -3782,8 +3782,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const checkpointCapturePending = (run: OrchestrationV2Run) =>
-    run.checkpointId !== null ||
-    (run.status !== "completed" && run.status !== "interrupted" && run.status !== "cancelled")
+    run.checkpointId !== null
       ? Effect.succeed(false)
       : effectOutbox
           .get(`effect:checkpoint.capture:${run.id}`)

@@ -2052,7 +2052,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
     ),
   );
 
-  // regression: #54037 a failed first turn kept no checkpoint, so it lost Edit from here.
+  // regression: upstream issue `54037` a failed first turn kept no checkpoint, so it lost Edit from here.
   it.effect("records the checkpoint and thread baseline for a failed run, keeping it failed", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
