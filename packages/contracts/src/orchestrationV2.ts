@@ -1749,7 +1749,6 @@ export function findProviderHandoffAtRewindBoundary(
 ): OrchestrationV2ContextHandoff | undefined {
   if (
     predecessor?.status !== "failed" ||
-    predecessor.checkpointId !== null ||
     predecessor.providerThreadId === null ||
     predecessor.providerThreadId === providerThread.id ||
     providerThread.firstRunOrdinal !== predecessor.ordinal + 1

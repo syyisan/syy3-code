@@ -558,7 +558,8 @@ effectIt.effect("hands a checkout left by a failed recreate to the next restore 
     };
     const failed = yield* restore(retry).pipe(Effect.flip);
     expect(failed._tag).toBe("WorktreeRecreateError");
-    expect(yield* pendingSetup({ projectId, worktreePath })).toBeUndefined();
+    // Recorded at once, so setup still runs if the server restarts before the next restore.
+    expect(yield* pendingSetup({ projectId, worktreePath })).toMatchObject({ worktreePath });
     // The kept checkout is reused, never removed or created again.
     yield* restore(retry);
     expect(createWorktree).toHaveBeenCalledTimes(1);

@@ -15758,15 +15758,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const intermediateBaseline = isIntermediateCheckpointBaseline(targetCheckpoint);
       const targetOrdinal = targetCheckpoint.appRunOrdinal ?? targetCheckpoint.ordinalWithinScope;
-      if (intermediateBaseline) {
-        if (command.restoreFiles !== false) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause:
-              "The preceding run has no file checkpoint. Rewind the conversation and keep file changes.",
-          });
-        }
+      if (intermediateBaseline && command.restoreFiles !== false) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "The preceding run has no file checkpoint. Rewind the conversation and keep file changes.",
+        });
+      }
+      const targetRun = projection.runs.find((run) => run.ordinal === targetOrdinal);
+      // A run that failed on the previous provider has no turn here: this conversation starts after it.
+      const handoffBoundary =
+        intermediateBaseline ||
+        (targetRun?.status === "failed" &&
+          targetRun.providerThreadId !== providerThread.id &&
+          providerThread.firstRunOrdinal === targetOrdinal + 1);
+      if (handoffBoundary) {
         const { rewindHandoff } = yield* mapDispatchError(command)(
           projectionStore.getCheckpointRollbackContext(command.threadId, {
             providerThreadId: providerThread.id,
@@ -15877,8 +15884,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
       }
 
-      if (!intermediateBaseline && targetOrdinal > 0) {
-        const targetRun = projection.runs.find((run) => run.ordinal === targetOrdinal);
+      if (!handoffBoundary && targetOrdinal > 0) {
         const targetProviderTurn =
           targetRun === undefined ? undefined : providerTurnForRun(projection, targetRun);
         if (
