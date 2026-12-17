@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   PINNED_LGPL_SOURCE_ARCHIVES,
   downloadAndVerifyArchive,
+  downloadUbuntuSourcePackage,
   parseDscSha256Checksums,
   sanitizeReleaseAssetSegment,
   verifyDscDirectory,
@@ -77,6 +78,68 @@ describe("collect-release-license-sources", () => {
       Buffer.from("Xrig-source-tarball-content"),
     );
     expect(() => verifyDscDirectory(dir)).toThrow(/SHA-256 mismatch/);
+  });
+
+  it("downloads the exact Ubuntu source version from Launchpad and rejects a mismatched .dsc", async () => {
+    const version = "14.2.0-4ubuntu2~24.04.1";
+    const origBytes = Buffer.from("orig-source-tarball-content");
+    const debianBytes = Buffer.from("debian-packaging-content");
+    const sha = (bytes: Buffer) => NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+    const dscFor = (dscVersion: string) =>
+      Buffer.from(
+        [
+          "-----BEGIN PGP SIGNED MESSAGE-----",
+          "Hash: SHA512",
+          "",
+          "Format: 3.0 (quilt)",
+          "Source: gcc-14",
+          `Version: ${dscVersion}`,
+          "Checksums-Sha256:",
+          ` ${sha(origBytes)} ${origBytes.length} gcc-14_14.2.0.orig.tar.gz`,
+          ` ${sha(debianBytes)} ${debianBytes.length} gcc-14_${version}.debian.tar.xz`,
+          "Files:",
+          " 00000000000000000000000000000000 1 gcc-14_14.2.0.orig.tar.gz",
+          "",
+        ].join("\n"),
+      );
+    const base =
+      "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-14/14.2.0-4ubuntu2~24.04.1";
+    const fetcherFor = (dscBytes: Buffer) => {
+      const files = new Map([
+        [`${base}/gcc-14_14.2.0-4ubuntu2~24.04.1.dsc`, dscBytes],
+        [`${base}/gcc-14_14.2.0.orig.tar.gz`, origBytes],
+        [`${base}/gcc-14_14.2.0-4ubuntu2~24.04.1.debian.tar.xz`, debianBytes],
+      ]);
+      return (async (url: string | URL | Request) => {
+        const bytes = files.get(String(url));
+        return bytes ? new Response(bytes, { status: 200 }) : new Response(null, { status: 404 });
+      }) as typeof fetch;
+    };
+
+    const dir = makeTempDir("t3-launchpad-src-");
+    await downloadUbuntuSourcePackage("gcc-14", version, dir, fetcherFor(dscFor(version)));
+    expect(verifyDscDirectory(dir).files).toEqual([
+      "gcc-14_14.2.0-4ubuntu2~24.04.1.dsc",
+      "gcc-14_14.2.0.orig.tar.gz",
+      "gcc-14_14.2.0-4ubuntu2~24.04.1.debian.tar.xz",
+    ]);
+
+    await expect(
+      downloadUbuntuSourcePackage(
+        "gcc-14",
+        version,
+        makeTempDir("t3-launchpad-src-"),
+        fetcherFor(dscFor("14.2.0-4ubuntu2~24.04.2")),
+      ),
+    ).rejects.toThrow(/expected gcc-14 14\.2\.0-4ubuntu2~24\.04\.1/);
+    await expect(
+      downloadUbuntuSourcePackage(
+        "gcc-14",
+        "14.2.0-4ubuntu2~24.04.2",
+        makeTempDir("t3-launchpad-src-"),
+        fetcherFor(dscFor(version)),
+      ),
+    ).rejects.toThrow(/HTTP 404/);
   });
 
   it("downloads and verifies pinned archives and rejects SHA-256 mismatches", async () => {

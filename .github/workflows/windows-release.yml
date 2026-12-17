@@ -196,13 +196,6 @@ jobs:
       - name: Collect LGPL and GPL source tarballs
         run: |
           set -euo pipefail
-          if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
-            sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-          fi
-          if [[ -f /etc/apt/sources.list ]]; then
-            sudo sed -i 's/^# deb-src /deb-src /' /etc/apt/sources.list
-          fi
-          sudo apt-get update
           node scripts/collect-release-license-sources.ts \
             --output-dir release-license-sources \
             --libatomic-exe apps/server/dist-exe/t3
