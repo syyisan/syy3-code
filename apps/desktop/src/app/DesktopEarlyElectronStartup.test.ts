@@ -110,7 +110,7 @@ describe("DesktopEarlyElectronStartup", () => {
     ])("detects Hyprland via $label", ({ env }) => {
       assert.equal(
         resolveLinuxDisableFeaturesSwitch({ ...brokenHyprland, env }),
-        "WaylandWpColorManagerV1",
+        "FontDataServiceLinux,WaylandWpColorManagerV1",
       );
     });
 
@@ -126,21 +126,29 @@ describe("DesktopEarlyElectronStartup", () => {
       },
       { label: "a missing platform", ozonePlatform: null },
       { label: "an unrelated platform", ozonePlatform: "headless" },
-      { label: "already disabled features", disableFeatures: "Vulkan, WaylandWpColorManagerV1" },
+      {
+        label: "already disabled features",
+        disableFeatures: "Vulkan, WaylandWpColorManagerV1",
+        expected: "Vulkan, WaylandWpColorManagerV1,FontDataServiceLinux",
+      },
       { label: "an explicitly enabled feature", enableFeatures: "Vulkan,WaylandWpColorManagerV1" },
       {
         label: "a feature enabled with trial parameters",
         enableFeatures: "*WaylandWpColorManagerV1<Study.Group:mode/strict",
       },
-    ])("skips the Hyprland probe for $label", (overrides) => {
-      assert.isNull(
-        resolveLinuxDisableFeaturesSwitch({
-          ...brokenHyprland,
-          ...overrides,
-          readHyprctlVersionJson: () => assert.fail("hyprctl should not run"),
-        }),
-      );
-    });
+    ])(
+      "skips the Hyprland probe for $label",
+      ({ expected = "FontDataServiceLinux", ...overrides }) => {
+        assert.equal(
+          resolveLinuxDisableFeaturesSwitch({
+            ...brokenHyprland,
+            ...overrides,
+            readHyprctlVersionJson: () => assert.fail("hyprctl should not run"),
+          }),
+          expected,
+        );
+      },
+    );
   });
 });
 
