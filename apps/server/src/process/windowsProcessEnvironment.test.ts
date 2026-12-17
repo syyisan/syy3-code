@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- a real child process exercises the native PEB read on Windows.
 import * as NodeChildProcess from "node:child_process";
 
 import { assert, it } from "@effect/vitest";

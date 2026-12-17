@@ -62,7 +62,7 @@ const isEditorCommand = Effect.fn("editor.isEditorCommand")(
   Effect.catchCause(() => Effect.succeed(false)),
 );
 
-// The IDE launcher's `bin` sits beside or in `resources/app`; only Kiro's router needs `ide`.
+// The IDE launcher's `bin` sits beside or in `resources/app`.
 const isIdeLauncher = Effect.fn("editor.isIdeLauncher")(function* (command: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
