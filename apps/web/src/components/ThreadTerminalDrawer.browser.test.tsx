@@ -28,6 +28,8 @@ const fixture = vi.hoisted(() => ({
   statusByThreadId: new Map<string, "starting" | "running" | "exited">(),
   supportsConditionalWrites: true,
   pendingSurfaces: [] as Array<() => void>,
+  emitFocusInput: false,
+  surfaceMount: null as HTMLElement | null,
   typeIntoSurface: null as ((data: string) => void) | null,
   pressKey: null as ((event: KeyboardEvent) => boolean) | null,
   writes: [] as Array<{ threadId: string; data: string; expectedPid?: number }>,
@@ -63,30 +65,35 @@ const fixture = vi.hoisted(() => ({
 }));
 
 // Every other surface method is a no-op; `then` stays undefined so awaiting the surface resolves to it.
-const fakeSurface: object = new Proxy(
-  {
-    input: document.createElement("textarea"),
-    write: (data: string) => fixture.messages.push(data),
-    // The real surface re-reports its measured grid.
-    resendSize: () => {
-      const size = fixture.reportedSize;
-      if (size) fixture.surfaceOptions.at(-1)!.onResize(size.cols, size.rows);
+const createFakeSurface = (options: GhosttyTerminalSurfaceOptions): object =>
+  new Proxy(
+    {
+      input: document.createElement("textarea"),
+      focus: () => {
+        if (fixture.emitFocusInput) options.onData("\u001b[I");
+      },
+      write: (data: string) => fixture.messages.push(data),
+      // The real surface re-reports its measured grid.
+      resendSize: () => {
+        const size = fixture.reportedSize;
+        if (size) fixture.surfaceOptions.at(-1)!.onResize(size.cols, size.rows);
+      },
     },
-  },
-  {
-    get: (target, key) =>
-      key === "then" ? undefined : key in target ? Reflect.get(target, key) : () => undefined,
-  },
-);
+    {
+      get: (target, key) =>
+        key === "then" ? undefined : key in target ? Reflect.get(target, key) : () => undefined,
+    },
+  );
 vi.mock("~/terminal/ghostty/surface", () => ({
   GhosttyTerminalSurface: {
-    create: (_mount: HTMLElement, options: GhosttyTerminalSurfaceOptions) =>
+    create: (mount: HTMLElement, options: GhosttyTerminalSurfaceOptions) =>
       new Promise((resolve) => {
         fixture.surfaceOptions.push(options);
+        fixture.surfaceMount = mount;
         fixture.pendingSurfaces.push(() => {
           fixture.typeIntoSurface = options.onData;
           fixture.pressKey = options.beforeKey ?? null;
-          resolve(fakeSurface);
+          resolve(createFakeSurface(options));
         });
       }),
   },
@@ -307,6 +314,7 @@ function setup(originalStatus: "starting" | "exited" = "exited") {
     [other.threadId, "running"],
   ]);
   fixture.pendingSurfaces = [];
+  fixture.emitFocusInput = false;
   fixture.typeIntoSurface = null;
   fixture.pressKey = null;
   fixture.writes = [];
@@ -366,6 +374,21 @@ it("switches terminals from a click anywhere on an inactive terminal tab", async
   await userEvent.click(tab, { position: { x: width - 3, y: height / 2 } });
   await userEvent.click(tab, { position: { x: width / 2, y: 1 } });
   expect(onActiveTerminalChange.mock.calls).toEqual([["term-1"], ["term-1"]]);
+});
+
+it("accepts focus reports when a terminal finishes loading while focused", async () => {
+  const { other: threadRef } = setup();
+  fixture.emitFocusInput = true;
+  await using _screen = await render(<Drawer threadRef={threadRef} onCloseTerminal={() => {}} />);
+  const mount = fixture.surfaceMount!;
+  mount.focus();
+  expect(mount.ownerDocument.activeElement).toBe(mount);
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
+  await vi.waitFor(() =>
+    expect(fixture.writes).toContainEqual(expect.objectContaining({ data: "\u001b[I" })),
+  );
 });
 
 it("closes an exited terminal on its own thread after navigating to one reusing its ID", async () => {
