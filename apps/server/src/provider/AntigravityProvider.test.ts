@@ -14,6 +14,7 @@ import {
 import { collectLimitAccounts } from "@t3tools/shared/usageLimits";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -1143,6 +1144,184 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       } satisfies ServerProviderUsageLimits;
       yield* Deferred.succeed(readResult, limits);
       expect((yield* published)?.usageLimits).toEqual(limits);
+    }),
+  );
+
+  it.effect("knows the saved account before the first quota read finishes", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        probeUsage: Effect.never,
+        readAccountEmail: Effect.succeed("saved@example.com"),
+      });
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBe("saved@example.com");
+      yield* harness.initialize;
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBe("saved@example.com");
+    }),
+  );
+
+  it.effect("publishes a refresh whose caller disconnected before the read finished", () =>
+    Effect.gen(function* () {
+      const initialLimits = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 10 }],
+      } satisfies ServerProviderUsageLimits;
+      const nextLimits = {
+        checkedAt: "2026-10-09T12:01:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 20 }],
+      } satisfies ServerProviderUsageLimits;
+      const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+        Effect.succeed(initialLimits),
+      );
+      const harness = yield* makeHarness({ probeUsage: Ref.get(usage).pipe(Effect.flatten) });
+      const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* initial;
+      const readStarted = yield* Deferred.make<void>();
+      const readResult = yield* Deferred.make<ServerProviderUsageLimits>();
+      yield* Ref.set(
+        usage,
+        Deferred.succeed(readStarted, undefined).pipe(Effect.andThen(Deferred.await(readResult))),
+      );
+      const refresh = yield* harness.provider.snapshot
+        .refreshUsage({ fresh: true })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(readStarted);
+      yield* Fiber.interrupt(refresh);
+      const published = yield* harness.nextPublish(
+        (snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === 20,
+      );
+      yield* Deferred.succeed(readResult, nextLimits);
+      expect((yield* published)?.usageLimits).toEqual(nextLimits);
+    }),
+  );
+
+  it.effect.each([
+    { name: "is still pending", healthCheck: Effect.never },
+    {
+      name: "reports the CLI missing",
+      healthCheck: Effect.fail(
+        new ProviderSetupError({ instanceId, operation: "resolve", detail: "not installed" }),
+      ),
+    },
+  ])("publishes a disconnected refresh while the health check $name", ({ healthCheck }) =>
+    Effect.gen(function* () {
+      const limits = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 10 }],
+      } satisfies ServerProviderUsageLimits;
+      const nextLimits = {
+        checkedAt: "2026-10-09T12:01:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 20 }],
+      } satisfies ServerProviderUsageLimits;
+      const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+        Effect.succeed(limits),
+      );
+      const harness = yield* makeHarness({ probeUsage: Ref.get(usage).pipe(Effect.flatten) });
+      const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* initial;
+      const readStarted = yield* Deferred.make<void>();
+      const readResult = yield* Deferred.make<ServerProviderUsageLimits>();
+      yield* Ref.set(
+        usage,
+        Deferred.succeed(readStarted, undefined).pipe(Effect.andThen(Deferred.await(readResult))),
+      );
+      const refresh = yield* harness.provider.snapshot
+        .refreshUsage({ fresh: true })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(readStarted);
+      yield* Fiber.interrupt(refresh);
+      const checkStarted = yield* Deferred.make<void>();
+      yield* Ref.set(
+        harness.probe,
+        Deferred.succeed(checkStarted, undefined).pipe(Effect.andThen(healthCheck)),
+      );
+      const check = yield* harness.provider.snapshot.refresh.pipe(Effect.forkChild);
+      yield* Deferred.await(checkStarted);
+      if (healthCheck !== Effect.never) yield* Fiber.join(check);
+      const published = yield* harness.provider.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === 20),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(readResult, nextLimits);
+      expect(Option.getOrThrow(yield* Fiber.join(published)).usageLimits).toEqual(nextLimits);
+    }),
+  );
+
+  it.effect("keeps a newer quota result when an older one is published late", () =>
+    Effect.gen(function* () {
+      const newer = {
+        checkedAt: "2026-10-09T12:01:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 20 }],
+      } satisfies ServerProviderUsageLimits;
+      const older = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 10 }],
+      } satisfies ServerProviderUsageLimits;
+      const harness = yield* makeHarness({ probeUsage: Effect.succeed(newer) });
+      const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* published;
+      yield* harness.provider.snapshot.publishUsageProbe!(older);
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(newer);
+    }),
+  );
+
+  it.effect.each([
+    { name: "hangs", read: Effect.never },
+    { name: "dies", read: Effect.die("unreadable") },
+  ])("starts without the saved account when reading it $name", ({ read }) =>
+    Effect.gen(function* () {
+      const starting = yield* makeHarness({ readAccountEmail: read }).pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      const harness = yield* Fiber.join(starting);
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBeUndefined();
+    }),
+  );
+
+  it.effect("keeps a read when the account email changes only in case", () =>
+    Effect.gen(function* () {
+      const emailReads = yield* Ref.make(0);
+      const limits = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 10 }],
+      } satisfies ServerProviderUsageLimits;
+      const harness = yield* makeHarness({
+        probeUsage: Effect.succeed(limits),
+        readAccountEmail: Ref.getAndUpdate(emailReads, (count) => count + 1).pipe(
+          Effect.map((count) => (count % 2 === 0 ? "same@example.com" : "Same@Example.com")),
+        ),
+      });
+      const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      const snapshot = yield* published;
+      expect(snapshot?.usageLimits).toEqual(limits);
+      expect(snapshot?.auth.email?.toLowerCase()).toBe("same@example.com");
+    }),
+  );
+
+  it.effect("throttles a refresh without fresh for five minutes", () =>
+    Effect.gen(function* () {
+      const reads = yield* Ref.make(0);
+      const harness = yield* makeHarness({
+        probeUsage: Ref.update(reads, (count) => count + 1).pipe(
+          Effect.as({
+            checkedAt: "2026-10-09T12:00:00.000Z",
+            windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 10 }],
+          } satisfies ServerProviderUsageLimits),
+        ),
+      });
+      const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* published;
+      const refreshUsage = harness.provider.snapshot.refreshUsage();
+      yield* refreshUsage;
+      expect(yield* Ref.get(reads)).toBe(1);
+      yield* TestClock.adjust("5 minutes");
+      yield* refreshUsage;
+      expect(yield* Ref.get(reads)).toBe(2);
     }),
   );
 
