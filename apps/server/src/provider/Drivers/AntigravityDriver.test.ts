@@ -1,9 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off -- a junction fixture needs node:fs/promises symlink type.
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   EnvironmentId,
@@ -58,7 +59,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import { resolveProviderCompatibility } from "../providerCompatibility.ts";
 import { writeProviderStatusCache } from "../providerStatusCache.ts";
-import { AntigravityDriver } from "./AntigravityDriver.ts";
+import { AntigravityDriver, isAntigravityOfficialStandalonePath } from "./AntigravityDriver.ts";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -2090,4 +2091,27 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         yield* h.assertClosed;
       }),
   );
+});
+
+describe("isAntigravityOfficialStandalonePath on Windows", () => {
+  const isStandalone = (realCommandPath: string, localAppData: string | null) =>
+    isAntigravityOfficialStandalonePath({
+      realCommandPath,
+      platform: "win32",
+      userHome: "C:\\Users\\dev",
+      realUserHome: "C:\\Users\\dev",
+      localAppData,
+      realLocalAppData: localAppData,
+      path: NodePath.win32,
+    });
+
+  it("accepts only agy.exe in the installer's folder, so only it is offered `agy update`", () => {
+    const local = "C:\\Users\\dev\\AppData\\Local";
+    expect(isStandalone(`${local}\\agy\\bin\\agy.exe`, local)).toBe(true);
+    expect(isStandalone("c:\\users\\dev\\appdata\\local\\Agy\\bin\\AGY.EXE", local)).toBe(true);
+    // Without LOCALAPPDATA the default profile folder still counts.
+    expect(isStandalone(`${local}\\agy\\bin\\agy.exe`, null)).toBe(true);
+    expect(isStandalone(`${local}\\agy\\bin\\agy.cmd`, local)).toBe(false);
+    expect(isStandalone("C:\\tools\\agy.exe", local)).toBe(false);
+  });
 });

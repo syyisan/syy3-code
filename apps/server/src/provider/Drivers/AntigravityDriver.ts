@@ -170,7 +170,7 @@ function antigravityPathMaintenanceCapabilities(input: {
   };
 }
 
-function isAntigravityOfficialStandalonePath(input: {
+export function isAntigravityOfficialStandalonePath(input: {
   readonly realCommandPath: string;
   readonly platform: NodeJS.Platform;
   readonly userHome: string;

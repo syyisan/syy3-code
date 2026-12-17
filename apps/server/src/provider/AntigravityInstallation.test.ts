@@ -631,6 +631,51 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     }),
   );
 
+  // Real .cmd shims through cmd.exe, so only a Windows host can run it.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
+    "runs a Windows PATH agy.cmd for its version and passes over an antigravity launcher",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs
+          .makeTempDirectoryScoped({ prefix: "t3-agy-cmd-test-" })
+          .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
+        const launcherDirectory = path.join(baseDir, "IDE bin");
+        const cliDirectory = path.join(baseDir, "cli bin");
+        yield* fs.makeDirectory(launcherDirectory);
+        yield* fs.makeDirectory(cliDirectory);
+        yield* fs.writeFileString(
+          path.join(launcherDirectory, "antigravity.cmd"),
+          "@echo off\r\nexit /b 0\r\n",
+        );
+        yield* fs.writeFileString(
+          path.join(cliDirectory, "agy.cmd"),
+          '@echo off\r\nif "%~1"=="--version" echo 1.5.18\r\nexit /b 0\r\n',
+        );
+        const hostEnvironment = HostProcess.Environment.defaultValue();
+        const environment = (...directories: ReadonlyArray<string>): NodeJS.ProcessEnv => ({
+          SystemRoot: hostEnvironment.SystemRoot,
+          ComSpec: hostEnvironment.ComSpec,
+          PATHEXT: ".EXE;.CMD",
+          PATH: directories.join(";"),
+        });
+        const { installation } = yield* makeHarness({ baseDir, previous: true });
+
+        const fromPath = yield* installation.resolve(
+          undefined,
+          environment(launcherDirectory, cliDirectory),
+        );
+        expect(fromPath).toMatchObject({ source: "path", version: "1.5.18" });
+        expect(fromPath.executablePath.toLowerCase()).toBe(
+          path.join(cliDirectory, "agy.cmd").toLowerCase(),
+        );
+        expect(
+          yield* installation.resolve(undefined, environment(launcherDirectory)),
+        ).toMatchObject({ source: "managed", version: previousVersion });
+      }),
+  );
+
   it.effect("reports missing Node before downloading the standalone provider runtime", () =>
     Effect.gen(function* () {
       const { installation, requests, validations } = yield* makeHarness();
