@@ -40,6 +40,7 @@ import {
   makeManualOnlyProviderMaintenanceCapabilities,
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
+import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import {
   buildServerProvider,
   isCommandMissingCause,
@@ -64,6 +65,10 @@ const FreshUsage = Context.Reference<boolean>("t3/provider/AntigravityFreshUsage
 const PublishingUsage = Context.Reference<boolean>("t3/provider/AntigravityPublishingUsage", {
   defaultValue: () => false,
 });
+
+// Providers do not keep an email's case stable, so case alone is not another account.
+const isSameEmail = (left: string, right: string | undefined) =>
+  left.toLowerCase() === right?.toLowerCase();
 
 type SessionSetupResult = Pick<
   AcpSessionRuntime.AcpSessionRuntimeStartResult["sessionSetupResult"],
@@ -263,6 +268,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     ? `Antigravity is installed. Connect with ${options.auth.label} to load models.`
     : AUTH_UNCHECKED_MESSAGE;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
+  // Usage rows group by account, so the saved email cannot wait for the first quota read.
+  // It is only a hint, so a slow or broken read never holds up or fails startup.
+  const savedEmail = yield* (options.readAccountEmail ?? Effect.undefined).pipe(
+    Effect.timeoutOption("1 second"),
+    Effect.map(Option.getOrUndefined),
+    Effect.catchDefect(() => Effect.undefined),
+  );
   const initialDraft = {
     ...buildServerProvider({
       presentation: {
@@ -278,7 +290,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         installed: false,
         version: options.rememberedMetadata?.version ?? null,
         status: "warning",
-        auth: { status: "unknown", ...(options.auth ? { type: options.auth.type } : {}) },
+        auth: {
+          status: "unknown",
+          ...(options.auth ? { type: options.auth.type } : {}),
+          ...(savedEmail ? { email: savedEmail } : {}),
+        },
         message: settings.enabled
           ? "Checking Antigravity availability."
           : `Antigravity is disabled in ${APP_NAME} settings.`,
@@ -337,6 +353,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     | undefined
   >();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
+  const publishLate =
+    yield* Deferred.make<NonNullable<ManagedServerProvider["publishUsageProbe"]>>();
   const scope = yield* Effect.scope;
   let lastUsageReadAt: number | undefined;
   const startUsageRead = Effect.fn("AntigravityProvider.startUsageRead")(function* (
@@ -365,14 +383,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           const before = yield* readAccountEmail;
           const probed = yield* probeUsage;
           const email = yield* readAccountEmail;
-          if (before !== undefined && before !== email) return;
+          if (before !== undefined && !isSameEmail(before, email)) return;
           yield* SubscriptionRef.update(metadata, (state) => {
             const { draft } = state;
             const previousEmail = draft.auth.email;
             const switched =
               previousEmail !== undefined &&
               email !== undefined &&
-              previousEmail.toLowerCase() !== email.toLowerCase();
+              !isSameEmail(previousEmail, email);
             return {
               ...state,
               draft: {
@@ -401,7 +419,19 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const checkUsageLimits = Effect.fn("AntigravityProvider.checkUsageLimits")(function* () {
     const fiber = yield* startUsageRead(false);
     if (!fiber) return;
-    const exit = yield* Fiber.await(fiber);
+    const exit = yield* Fiber.await(fiber).pipe(
+      // The read outlives a disconnected caller, so publish its result when it lands.
+      Effect.onInterrupt(() =>
+        Fiber.await(fiber).pipe(
+          Effect.flatMap((late) => {
+            const value = Exit.isSuccess(late) ? late.value : undefined;
+            if (!value) return Effect.void;
+            return Deferred.await(publishLate).pipe(Effect.flatMap((publish) => publish(value)));
+          }),
+          Effect.forkIn(scope),
+        ),
+      ),
+    );
     if (Exit.isSuccess(exit)) return exit.value;
   });
   const resetUsage = Effect.gen(function* () {
@@ -514,6 +544,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       ),
   });
   yield* Deferred.succeed(republish, managed.refresh);
+  yield* Deferred.succeed(publishLate, managed.publishUsageProbe ?? (() => Effect.void));
 
   const onSessionStarted = Effect.fn("AntigravityProvider.onSessionStarted")(function* (
     started: AcpSessionRuntime.AcpSessionRuntimeStartResult,

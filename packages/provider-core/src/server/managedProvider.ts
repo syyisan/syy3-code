@@ -53,7 +53,7 @@ export const DeferringFailedCheck = Context.Reference<boolean>("t3/provider/Defe
   defaultValue: () => false,
 });
 
-type UsageLimitsProbeResult =
+export type UsageLimitsProbeResult =
   | ServerProvider["usageLimits"]
   | {
       readonly usageLimits: ServerProvider["usageLimits"];
@@ -354,14 +354,12 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     );
   };
 
-  const applyUsageLimitsProbe = Effect.fn("ManagedServerProvider.applyUsageLimitsProbe")(function* (
-    checkUsageLimits: Effect.Effect<UsageLimitsProbeResult>,
+  const applyUsageLimitsResult = Effect.fn("ManagedServerProvider.publishUsage")(function* (
+    before: ServerProvider,
+    result: UsageLimitsProbeResult,
+    late = false,
   ) {
-    const { snapshot: before } = yield* Ref.get(snapshotStateRef);
-    if (!canRefreshUsage(before)) return;
-    const { usageLimits: probed, auth: probedAuth } = unpackUsageLimitsProbe(
-      yield* checkUsageLimits,
-    );
+    const { usageLimits: probed, auth: probedAuth } = unpackUsageLimitsProbe(result);
     if (probed === undefined) return;
     const next = yield* Ref.modify(snapshotStateRef, (state) => {
       if (!state.snapshot.enabled || state.snapshot.auth.status === "unauthenticated") {
@@ -373,6 +371,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         differs(state.snapshot.auth.email?.toLowerCase(), before.auth.email?.toLowerCase()) ||
         differs(state.snapshot.auth.workspaceId, before.auth.workspaceId);
       if (concurrentSwitch) return [null, state] as const;
+      // A late result has no caller to order it, so a newer read may already be published.
+      const published = state.snapshot.usageLimits;
+      if (late && published && probed.checkedAt < published.checkedAt) {
+        return [null, state] as const;
+      }
       const probedSwitched =
         probedAuth !== undefined &&
         (differs(probedAuth.email?.toLowerCase(), state.snapshot.auth.email?.toLowerCase()) ||
@@ -427,6 +430,14 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     if (next !== null) {
       yield* PubSub.publish(changesPubSub, next);
     }
+  });
+
+  const applyUsageLimitsProbe = Effect.fn("ManagedServerProvider.applyUsageLimitsProbe")(function* (
+    checkUsageLimits: Effect.Effect<UsageLimitsProbeResult>,
+  ) {
+    const { snapshot: before } = yield* Ref.get(snapshotStateRef);
+    if (!canRefreshUsage(before)) return;
+    yield* applyUsageLimitsResult(before, yield* checkUsageLimits);
   });
 
   const refreshUsage = Effect.fn("ManagedServerProvider.refreshUsage")(function* () {
@@ -595,6 +606,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       .pipe(Effect.andThen(refreshSnapshot), Effect.tapError(Effect.logError), Effect.orDie),
     applyUsageLimits,
     refreshUsage: () => refreshUsage(),
+    publishUsageProbe: (result) =>
+      Ref.get(snapshotStateRef).pipe(
+        Effect.flatMap(({ snapshot }) => applyUsageLimitsResult(snapshot, result, true)),
+      ),
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },
