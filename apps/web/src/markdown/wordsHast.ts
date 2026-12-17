@@ -18,7 +18,7 @@ import {
 } from "@t3tools/shared/markdownGithubAlerts";
 import { isWindowsDrivePath } from "@t3tools/shared/path";
 import { parseUrl } from "@t3tools/shared/url";
-import { absoluteFilePathMatches } from "@t3tools/shared/markdownLinks";
+import { absoluteFilePathMatches, literalFileLinkLabel } from "@t3tools/shared/markdownLinks";
 import {
   rehypeNormalizeLocalFileLinks,
   rehypePreserveImageSourceMeta,
@@ -498,9 +498,23 @@ function parse(markdown: string, options: RenderOptions): Root {
         escapedAlertQuotes.add(quote);
     });
   }
-  if (options.escapeHtml || options.skipHtml || !/data-sourcepos/i.test(markdown)) return root;
+  if (!options.escapeHtml && !options.skipHtml && /data-sourcepos/i.test(markdown)) {
+    verifyPositions(positioned, render(true).positioned);
+  }
+  if (options.math && markdown.includes("$")) {
+    for (const node of positioned) {
+      if (node.tagName !== "a" || !node.position || typeof node.properties.href !== "string")
+        continue;
+      const value = literalFileLinkLabel(markdown, node.properties.href, node.children);
+      if (value !== null) node.children = [{ type: "text", value }];
+    }
+  }
+  return root;
+}
+
+function verifyPositions(positioned: Element[], escaped: Element[]) {
   const generated = new Map<string, number>();
-  for (const node of render(true).positioned) {
+  for (const node of escaped) {
     const key = positionKey(node);
     generated.set(key, (generated.get(key) ?? 0) + 1);
   }
@@ -513,7 +527,6 @@ function parse(markdown: string, options: RenderOptions): Root {
     const key = positionKey(node);
     if (claimed.get(key)! > (generated.get(key) ?? 0)) delete node.position;
   }
-  return root;
 }
 
 /** The stack index of the `<p>` an HTML parser would close, or -1 when none is in scope. */

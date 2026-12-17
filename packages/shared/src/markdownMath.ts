@@ -4,6 +4,7 @@ import remarkMath from "remark-math";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import { unified } from "unified";
+import { literalFileLinkLabel } from "./markdownLinks.ts";
 
 const mathParser = unified()
   .use(remarkParse)
@@ -11,8 +12,26 @@ const mathParser = unified()
   .use(remarkMath, { singleDollarTextMath: true })
   .freeze();
 
-export function parseMarkdownWithMath(source: string) {
-  return mathParser.parse(source);
+export function parseMarkdownWithMath(
+  source: string,
+  parser: Pick<typeof mathParser, "parse"> = mathParser,
+) {
+  const tree = parser.parse(source);
+  if (!source.includes("$") || !source.includes("](")) return tree;
+  // Remark positions start after the optional byte order mark.
+  const markdown = source.startsWith("\uFEFF") ? source.slice(1) : source;
+  const visit = (node: Root | Root["children"][number]) => {
+    if (node.type === "link") {
+      const value = literalFileLinkLabel(markdown, node.url, node.children);
+      const start = node.children[0]?.position?.start;
+      const end = node.children.at(-1)?.position?.end;
+      if (value !== null && start && end) {
+        node.children = [{ type: "text", value, position: { start, end } }];
+      }
+    } else if ("children" in node) node.children.forEach(visit);
+  };
+  visit(tree);
+  return tree;
 }
 
 /** Closed, parser-owned formulas with authored source for editors. */
