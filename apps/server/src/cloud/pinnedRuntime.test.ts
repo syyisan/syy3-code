@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - node:path.win32 stands in for a Windows host in one test.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -671,6 +672,31 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
     return { baseDir, versionsDir, install };
   });
 
+  it.effect("keeps a reused runtime between preflight and launcher handoff", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir } = yield* setup([version]);
+      const paths = yield* ensurePinnedRuntimeInstalled({
+        baseDir,
+        version,
+        fs,
+        path,
+        platform: "linux",
+        arch: "x64",
+        runner: extractingRunner(fs, path),
+        httpClient: releaseHttpClient(""),
+        validate: () => Effect.void,
+      });
+      yield* prunePinnedRuntimes({ baseDir, keep: ["1.2.4"] }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("p42\nftxt\nn/bin/sh\n")),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      assert.isTrue(yield* fs.exists(paths.entryPath));
+    }),
+  );
+
   it.effect("removes only completed runtimes nothing references", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -935,6 +961,31 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
       assert.deepEqual(removed, []);
       assert.isTrue(yield* fs.exists(path.join(versionsDir, "1.0.0", "t3")));
     }),
+  );
+
+  it.effect("keeps a recorded Windows shim target reached through a junction", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir, versionsDir } = yield* setup(["1.0.0", "1.1.0"]);
+      const root = yield* fs.makeTempDirectoryScoped();
+      const alias = path.join(root, "alias");
+      yield* Effect.promise(() => NodeFSP.symlink(baseDir, alias, "junction"));
+      const shim = path.join(root, `${APP_CLI_COMMAND}.cmd`);
+      const target = path.join(alias, "runtime", "versions", "1.0.0", "t3.exe");
+      yield* fs.writeFileString(path.join(versionsDir, "1.0.0", "t3.exe"), "");
+      yield* fs.writeFileString(shim, `@echo off\r\n"${target}" %*`);
+      yield* fs.writeFileString(path.join(baseDir, "runtime", "launchers"), `${shim}\r\n`);
+      assert.isTrue(yield* fs.exists(target));
+
+      yield* prunePinnedRuntimes({ baseDir, keep: ["2.0.0"] }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("explorer.exe\n")),
+        Effect.provideService(HostProcess.Environment, { USERPROFILE: root }),
+        Effect.provideService(HostProcess.HomeDirectory, root),
+      );
+      assert.isFalse(yield* fs.exists(path.join(versionsDir, "1.1.0")));
+      assert.isTrue(yield* fs.exists(target));
+    }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "win32")),
   );
 
   it.effect("matches a Windows shim whatever its casing", () =>

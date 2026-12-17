@@ -38,6 +38,9 @@ it.effect(
       const path = yield* Path.Path;
       const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-" });
       const serverRuntimeStatePath = path.join(stateDir, "server-runtime.json");
+      const dbPath = path.join(stateDir, "statev2.sqlite");
+      yield* fs.writeFileString(dbPath, "");
+      const file = yield* fs.stat(dbPath);
       const calls: string[] = [];
       const services =
         yield* Effect.context<Effect.Services<ReturnType<typeof acquireServerOwnership>>>();
@@ -51,7 +54,7 @@ it.effect(
       );
       const doctor = (dryRun: boolean) =>
         runDoctor(
-          { dbPath: path.join(stateDir, "statev2.sqlite"), serverRuntimeStatePath },
+          { dbPath, serverRuntimeStatePath },
           { fix: true, dryRun, interactive: false },
         ).pipe(
           Effect.provide(
@@ -68,7 +71,8 @@ it.effect(
                   Effect.succeed({
                     databaseBytes: 2000,
                     reclaimableBytes: 1000,
-                    incrementalVacuumEnabled: false,
+                    file,
+                    autoVacuum: 0,
                     legacyDatabaseBytes: 4000,
                     legacyOnlyRecords: { projects: 0, threads: 0 },
                   }),
@@ -134,7 +138,8 @@ it.effect("reports sizes just under the next unit in that unit", () =>
               Effect.succeed({
                 databaseBytes: 1024 ** 3 - 4096,
                 reclaimableBytes: 1024 ** 2 - 512,
-                incrementalVacuumEnabled: true,
+                file: {} as FileSystem.File.Info,
+                autoVacuum: 2,
                 legacyDatabaseBytes: null,
                 legacyOnlyRecords: null,
               }),
@@ -158,8 +163,11 @@ it.effect("warns how long reclaiming can take and reports each step with its ela
       ["rebuild-search", "1 second"],
       ["checkpoint", "1 second"],
     ] as const;
-    const stateDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const fileSystem = yield* FileSystem.FileSystem;
+    const stateDir = yield* fileSystem.makeTempDirectoryScoped();
     const path = yield* Path.Path;
+    // The free-space check resolves the database before the service is paused.
+    yield* fileSystem.writeFileString(path.join(stateDir, "statev2.sqlite"), "");
     yield* runDoctor(
       {
         dbPath: path.join(stateDir, "statev2.sqlite"),
@@ -181,11 +189,12 @@ it.effect("warns how long reclaiming can take and reports each step with its ela
               Effect.succeed({
                 databaseBytes,
                 reclaimableBytes: databaseBytes - liveBytes,
-                incrementalVacuumEnabled: false,
+                file: {} as FileSystem.File.Info,
+                autoVacuum: 0,
                 legacyDatabaseBytes: null,
                 legacyOnlyRecords: null,
               }),
-            compact: (_databasePath, onStep) =>
+            compact: (_databasePath, _target, onStep) =>
               Effect.gen(function* () {
                 for (const [step, duration] of steps) {
                   if (onStep) yield* onStep(step);
@@ -236,11 +245,14 @@ it.effect(
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-space-" });
+      const dbPath = path.join(stateDir, "statev2.sqlite");
+      yield* fs.writeFileString(dbPath, "");
+      const file = yield* fs.stat(dbPath);
       const calls: string[] = [];
       const hugeLiveBytes = 1024 ** 5;
       const refused = yield* runDoctor(
         {
-          dbPath: path.join(stateDir, "statev2.sqlite"),
+          dbPath,
           serverRuntimeStatePath: path.join(stateDir, "server-runtime.json"),
         },
         { fix: true, dryRun: false, interactive: false },
@@ -259,7 +271,8 @@ it.effect(
                 Effect.succeed({
                   databaseBytes: hugeLiveBytes,
                   reclaimableBytes: 0,
-                  incrementalVacuumEnabled: false,
+                  file,
+                  autoVacuum: 0,
                   legacyDatabaseBytes: null,
                   legacyOnlyRecords: null,
                 }),

@@ -5,9 +5,9 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import {
-  DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
+  formatDatabaseMigrationProgress,
 } from "@t3tools/shared/databaseMigrationLog";
 import { reconcileV2PreviewMigration } from "./reconcileV2PreviewMigration.ts";
 import {
@@ -292,6 +292,13 @@ const migrationEntries = [
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
+// Each of these scans or rewrites every turn item, event, or message: upstream measured 38s for one
+// on a 10 GB database while the rest took milliseconds. Startup screens warn before these, so tag
+// new ones. The numbers are the fork's, which differ from upstream's past 80.
+const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
+  60, 62, 64, 66, 68, 69, 72, 73, 103, 104, 107, 108, 110, 114, 116, 117, 121, 154,
+]);
+
 const makeMigrationLoader = (throughId?: number) =>
   Migrator.fromRecord(
     Object.fromEntries(
@@ -380,11 +387,13 @@ const adoptUpstreamMigrationHistory = Effect.fn("adoptUpstreamMigrationHistory")
       const missingIds = new Set(plan.missing.map((row) => row.id));
       for (const [id, name, migration] of migrationEntries) {
         if (!missingIds.has(id)) continue;
-        const step = { current: executed.length + 1, total: missingIds.size };
+        const step = {
+          current: executed.length + 1,
+          total: missingIds.size,
+          ...(LONG_MIGRATION_IDS.has(id) ? { long: true } : {}),
+        };
         if (Option.isSome(progress)) yield* Ref.set(progress.value.current, step);
-        yield* Effect.log(
-          `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${step.current} of ${step.total})`,
-        ).pipe(
+        yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: `${id}_${name}`,
             progress: `${step.current} of ${step.total}`,
@@ -469,13 +478,16 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   ];
   yield* Effect.gen(function* () {
     for (const [index, [id, name]] of pending.entries()) {
+      const step = {
+        current: index + 1,
+        total: pending.length,
+        ...(LONG_MIGRATION_IDS.has(id) ? { long: true } : {}),
+      };
       if (Option.isSome(progress)) {
-        yield* Ref.set(progress.value.current, { current: index + 1, total: pending.length });
+        yield* Ref.set(progress.value.current, step);
       }
       if (latestRecordedId > 0) {
-        yield* Effect.log(
-          `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${index + 1} of ${pending.length})`,
-        ).pipe(
+        yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: `${id}_${name}`,
             progress: `${index + 1} of ${pending.length}`,

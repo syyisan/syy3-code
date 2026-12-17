@@ -4,6 +4,16 @@ T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provid
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
 
+## Reading this file in the fork (syy3code)
+
+This repository is the syy3code fork. Apart from "Names and mentions", the rest of this file is upstream text, left as is to keep merges conflict-free; where it differs, this section wins.
+
+- **Safety first: both `~/.syy3code/userdata` and `~/.t3/userdata` are real user databases.** "The three ways to hurt yourself" #2 applies to both: never write to them, never start a server against them, never clean them up. Reading or copying from them is fine.
+- The CLI command is `syy3code`. T3 Connect is disabled in this fork, so the T3 Connect parts of "Remote ready" do not apply.
+- Upstream product background (user counts, the note from Theo, maintainer names) is context only.
+- Fork operations follow `docs/operations/syy3code-*` and [CONTRIBUTING.md](CONTRIBUTING.md), including its PR flow. Record upstream imports in the [upstream ledger](docs/operations/syy3code-upstream-ledger.md). Renumber new upstream migrations to the next free number (144 or higher), keeping the upstream name.
+- "Names and mentions" is already written for this fork; follow it as is.
+
 ## What makes T3 Code special?
 
 We have over 500,000 users who love T3 Code. It's important we maintain the things they love as we continue to iterate on the product. Here's a brief list of the things we can never compromise on.

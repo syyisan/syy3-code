@@ -6,6 +6,8 @@ of the sidebar and **Settings → Environments** offer to update it.
 
 ## Update everything at once
 
+The desktop app and servers running as a syy3code background service download updates for their current track in advance. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day.
+
 The update button at the bottom of the sidebar updates every connected machine
 in one step. It updates outdated providers, then servers that are behind, then
 the desktop app you are using. Servers move to the
