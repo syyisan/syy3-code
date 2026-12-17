@@ -1585,6 +1585,7 @@ it.live.each([
         setThreads,
         setBranchPullRequests,
         setDuringPullRequestLookup,
+        join,
       } = yield* cleanupFixture({
         ...DEFAULT_SERVER_SETTINGS.storageCleanup,
         worktreeOnMerge: true,
@@ -1601,7 +1602,7 @@ it.live.each([
         prefix: "cleanup-tracked-remote-",
       });
       yield* command(trackedRemote, ["init", "--bare", "-b", "main"]);
-      const folder = `${repo}/dist/api`;
+      const folder = join(repo, "dist", "api");
       yield* fs.makeDirectory(folder, { recursive: true });
       yield* command(folder, ["init", "-b", "main"]);
       yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
@@ -3414,7 +3415,7 @@ describe("orphan worktree reports", () => {
         }
         fixture.setThreads([]);
         yield* fixture.fs.utimes(fixture.worktree, 1, 1);
-        const orphan = `${fixture.config.worktreesDir}/repository/orphan`;
+        const orphan = fixture.join(fixture.config.worktreesDir, "repository", "orphan");
         yield* fixture.fs.makeDirectory(orphan, { recursive: true });
         yield* fixture.fs.utimes(orphan, 1, 1);
         const report = yield* fixture.service.runNow;
@@ -5378,10 +5379,10 @@ describe("storage cleanup reports and local file policies", () => {
     ),
   );
   it.live.each([
-    ["uncommitted-changes", "untracked", "Local changes exceed the inspection limit"],
-    ["any-local-files", "ignored", "Ignored files exceed the inspection limit"],
+    ["uncommitted-changes", "untracked", "Has uncommitted changes (1 file)"],
+    ["any-local-files", "ignored", "Has ignored files (many/)"],
   ] as const)(
-    "keeps a worktree under %s when its %s file listing exceeds the inspection limit",
+    "keeps a worktree under %s when it holds thousands of %s files",
     ([policy, kind, reason]) =>
       runCleanupTest(
         Effect.gen(function* () {
@@ -5669,7 +5670,7 @@ describe("storage cleanup reports and local file policies", () => {
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           let hugeCacheDir: string | undefined;
-          const { service, worktree, command, setPolicy } = yield* cleanupFixture().pipe(
+          const { service, worktree, command, setPolicy, join } = yield* cleanupFixture().pipe(
             Effect.provideService(FileSystem.FileSystem, {
               ...fs,
               readDirectory: (directory, options) =>
@@ -5680,7 +5681,7 @@ describe("storage cleanup reports and local file policies", () => {
           );
           setPolicy("tracked-changes");
           const realWorktree = yield* fs.realPath(worktree);
-          hugeCacheDir = `${realWorktree}/dist/cache`;
+          hugeCacheDir = join(realWorktree, "dist", "cache");
           yield* fs.makeDirectory(`${hugeCacheDir}/nested`, { recursive: true });
           yield* command(`${hugeCacheDir}/nested`, ["init", "-b", "main"]);
 

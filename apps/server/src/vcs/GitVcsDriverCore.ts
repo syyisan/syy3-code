@@ -7726,6 +7726,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // Resolve sub/.. before taking the basename.
     const repoName = path.basename(path.resolve(input.cwd));
     let rawWorktreePath = input.path;
+    let identityCommonDir: string | null = null;
     if (rawWorktreePath == null) {
       const parentDir = resolveWorktreesDirectory(
         options?.worktreesDirectory ?? "",
@@ -7741,7 +7742,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           detail: `The worktree location "${options?.worktreesDirectory}" must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees.`,
         });
       }
-      const identity = `${yield* readGitCommonDir(input.cwd)}\0${targetBranch}`;
+      identityCommonDir = yield* readGitCommonDir(input.cwd);
+      const identity = `${identityCommonDir}\0${targetBranch}`;
       const hash = yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity));
       // UTF-8 bytes bound UTF-16 length too, leaving room for files on Windows.
       let prefix = "";
@@ -7806,8 +7808,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     let createdBranch = false;
     let claimed = false;
     const onWorktreeClaimed = progress?.onWorktreeClaimed;
+    // Only a generated path looked up the common directory; asking Git again could fail a
+    // creation that named its own folder.
+    const lockRepository =
+      identityCommonDir ??
+      (yield* fileSystem.realPath(input.cwd).pipe(Effect.orElseSucceed(() => input.cwd)));
     const worktreePath = yield* withWorktreeCreationLock(
-      `${yield* readGitCommonDir(input.cwd)}\0${targetBranch}`,
+      `${lockRepository}\0${targetBranch}`,
       Effect.gen(function* () {
         if (newRefName) {
           // Kept apart from the checkout so the shared-config lock only covers the tracking write.
@@ -7951,7 +7958,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             : Effect.void,
         ),
         Effect.onExit(() =>
-          lockReason
+          // Without the branch, Git never registered a worktree to unlock.
+          lockReason && createdBranch
             ? releaseWorktreeRegistration(input.cwd, lockReason, false).pipe(
                 Effect.catch((cause) =>
                   Effect.logWarning("could not unlock a created worktree", { cause }),
