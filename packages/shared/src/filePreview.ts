@@ -87,6 +87,8 @@ export function filePreviewKind(
   }
   if (
     mime.startsWith("text/") ||
+    // Windows labels .csv files as Excel sheets when Excel is installed.
+    (extension === ".csv" && mime === "application/vnd.ms-excel") ||
     /^(application\/(json|.*\+json|xml|.*\+xml|javascript|x-javascript|yaml|x-yaml|toml|sql))$/.test(
       mime,
     )

@@ -36,6 +36,9 @@ export async function runCliCommand() {
   } else if (command === "noname-acp") {
     const { runNoNameAcpBridgeCli } = await import("@t3tools/provider-noname/bridge");
     runNoNameAcpBridgeCli();
+  } else if (command === "__shell-open") {
+    const { runWindowsShellOpenWorker } = await import("./process/windowsShellOpenWorker.ts");
+    runWindowsShellOpenWorker();
   } else if (command === "__speech-worker") {
     const mode = process.argv[3];
     if (mode !== "discover" && mode !== "model") throw new Error("Unknown speech worker mode.");

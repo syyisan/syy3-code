@@ -781,7 +781,7 @@ function leadingPowerShellLiteral(command: string): string | null {
   let value = "";
   for (let index = 1; index < input.length; index += 1) {
     const character = input[index]!;
-    if (character === "`" && input[index + 1] !== undefined) {
+    if (quote === '"' && character === "`" && input[index + 1] !== undefined) {
       value += input[index + 1];
       index += 1;
       continue;
@@ -857,6 +857,25 @@ type WindowsShellPayload = {
   readonly program: string | null;
 };
 
+// Only cmd and PowerShell treat `\` as a path separator; POSIX shells and fish
+// read it as an escape. A bare command runs in the host's shell.
+let payloadShell: "posix" | "fish" | "windows" | null = null;
+
+function shellPayloadProgram(
+  shell: "posix" | "fish" | "windows",
+  script: string,
+  depth: number,
+  segments: number,
+) {
+  const previous = payloadShell;
+  payloadShell = shell;
+  try {
+    return commandProgramNameInternal(script, depth + 1, "shell", segments);
+  } finally {
+    payloadShell = previous;
+  }
+}
+
 function windowsShellPayloadProgramName(
   shell: string,
   tokens: ReadonlyArray<string>,
@@ -870,7 +889,7 @@ function windowsShellPayloadProgramName(
     if (!payload) return null;
     const command =
       remainingCommand && separator ? `${payload} ${separator} ${remainingCommand}` : payload;
-    return commandProgramNameInternal(command, depth + 1, "shell", segmentsRemaining);
+    return shellPayloadProgram("windows", command, depth, segmentsRemaining);
   };
 
   if (shell === "cmd" || shell === "cmd.exe") {
@@ -1140,9 +1159,13 @@ function parseCommandProgramName(
     segmentsRemaining,
   );
   if (powerShellAssignment.matched) return powerShellAssignment.program;
-  const windowsPath = commandSplit.firstCommand.match(
-    /^\s*((?:\.{1,2}|%[A-Za-z_][A-Za-z0-9_]*%|\$env:[A-Za-z_][A-Za-z0-9_]*)\\\S+)/iu,
-  )?.[1];
+  const windowsPath =
+    commandSplit.firstCommand.match(
+      /^\s*((?:\.{1,2}|%[A-Za-z_][A-Za-z0-9_]*%|\$env:[A-Za-z_][A-Za-z0-9_]*)\\\S+)/iu,
+    )?.[1] ??
+    (payloadShell === "windows"
+      ? commandSplit.firstCommand.match(/^\s*([\w.-]+(?:\\[\w.-]+)+)(?![^\s;|&<>])/u)?.[1]
+      : undefined);
   if (windowsPath) return staticProgramName(windowsPath);
   const tokens = tokenizeShellCommand(withoutShellLineContinuations(commandSplit.firstCommand));
   if (tokens === null) return null;
@@ -1273,7 +1296,12 @@ function parseCommandProgramName(
       if (scriptIndex !== null) {
         const script = tokens[scriptIndex];
         return script
-          ? commandProgramNameInternal(script, depth + 1, "shell", segmentsRemaining)
+          ? shellPayloadProgram(
+              shellProgram === "fish" ? "fish" : "posix",
+              script,
+              depth,
+              segmentsRemaining,
+            )
           : null;
       }
     }
@@ -1408,8 +1436,14 @@ function commandProgramNameInternal(
   );
 }
 
-export function commandProgramName(command: string, depth = 0): string | null {
-  return commandProgramNameInternal(command, depth, "shell", MAX_COMMAND_SEGMENTS);
+export function commandProgramName(command: string, windowsHost = false): string | null {
+  const previous = payloadShell;
+  payloadShell = windowsHost ? "windows" : null;
+  try {
+    return commandProgramNameInternal(command, 0, "shell", MAX_COMMAND_SEGMENTS);
+  } finally {
+    payloadShell = previous;
+  }
 }
 
 // Escape bytes and other control characters render as invisible gaps; display

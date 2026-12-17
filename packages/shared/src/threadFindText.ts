@@ -21,6 +21,7 @@ import {
   shouldRenderMarkdownImageAsFileLink,
 } from "./markdownLinks.ts";
 import { mediaKindFromPath } from "./mediaPreview.ts";
+import { isWindowsDrivePath } from "./path.ts";
 import { upgradeLegacyContextMessage } from "./composerContextLegacy.ts";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -70,6 +71,7 @@ interface TextTree {
   readonly properties?: ChatMarkdownImageProperties & {
     readonly href?: unknown;
     readonly dataInlineCode?: unknown;
+    readonly dataBareDrivePath?: unknown;
   };
   readonly children?: ReadonlyArray<TextTree>;
 }
@@ -83,6 +85,7 @@ function markdownThreadFindText(
     lineBreaks = false,
     renderInsights = false,
     theme,
+    windowsDrivePaths,
   }: {
     userMessage?: boolean;
     cwd: string | undefined;
@@ -90,6 +93,7 @@ function markdownThreadFindText(
     lineBreaks?: boolean;
     renderInsights?: boolean;
     theme: "dark" | "light" | undefined;
+    windowsDrivePaths: boolean | undefined;
   },
 ): string[] {
   const processor = userMessage
@@ -103,15 +107,22 @@ function markdownThreadFindText(
       : insightProcessor
     : processor;
   const tree = renderer.runSync(renderer.parse(markdown), markdown);
+  const resolvedPaths = (hrefs: string[]) =>
+    hrefs.flatMap((href) => {
+      const resolved = resolveMarkdownFileLink(href, cwd);
+      return resolved ? [resolved.position.path] : [];
+    });
   const paths = [
-    ...extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown)).map(
-      decodeMarkdownLinkEscapes,
+    ...resolvedPaths(
+      extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown)).map(
+        decodeMarkdownLinkEscapes,
+      ),
     ),
-    ...extractInlineCodeSpans(markdown).flatMap((span) => inlineCodeFilePathCandidate(span) ?? []),
-  ].flatMap((href) => {
-    const resolved = resolveMarkdownFileLink(href, cwd);
-    return resolved ? [resolved.position.path] : [];
-  });
+    // Inline `C:\x` that chat keeps as code is not a chip, so it takes no part in naming.
+    ...resolvedPaths(
+      extractInlineCodeSpans(markdown).flatMap((span) => inlineCodeFilePathCandidate(span) ?? []),
+    ).filter((path) => windowsDrivePaths !== false || !isWindowsDrivePath(path)),
+  ];
   const parentSuffixes = buildFileLinkParentSuffixByPath(paths);
   const segments: string[] = [];
   let text = "";
@@ -159,7 +170,16 @@ function markdownThreadFindText(
           (node.children ?? []).map((child) => child.value ?? "").join(""),
         );
       }
-      const resolved = candidate ? resolveMarkdownFileLink(candidate, cwd) : null;
+      let resolved = candidate ? resolveMarkdownFileLink(candidate, cwd) : null;
+      // Chat shows inline and prose `C:\x` as written on a host that cannot open drive paths.
+      if (
+        (node.tagName === "code" || node.properties?.dataBareDrivePath !== undefined) &&
+        windowsDrivePaths === false &&
+        resolved &&
+        isWindowsDrivePath(resolved.position.path)
+      ) {
+        resolved = null;
+      }
       if (candidate && resolved) {
         const labelText = (node: TextTree): string =>
           node.value ?? (node.children ?? []).map(labelText).join("");
@@ -211,10 +231,15 @@ export function searchablePlanSegments(
   markdown: string,
   cwd?: string,
   theme?: "dark" | "light",
+  windowsDrivePaths?: boolean,
 ): readonly string[] {
   return [
     proposedPlanTitle(markdown) ?? "Proposed plan",
-    ...markdownThreadFindText(stripDisplayedPlanMarkdown(markdown), { cwd, theme }),
+    ...markdownThreadFindText(stripDisplayedPlanMarkdown(markdown), {
+      cwd,
+      theme,
+      windowsDrivePaths,
+    }),
   ];
 }
 
@@ -223,12 +248,19 @@ export function searchableMessageSegments(
   cwd?: string,
   skills: readonly InlineSkill[] = [],
   theme?: "dark" | "light",
+  windowsDrivePaths?: boolean,
 ): readonly string[] | null {
   if (message.role === "user") {
     // Clients hide this prompt, so find must not match text nobody can see.
     if (isAttachmentOnlyBootstrapPrompt(message.text)) return [];
     const text = message.context ? message.text : upgradeLegacyContextMessage(message.text).text;
-    return markdownThreadFindText(text, { userMessage: true, cwd, skills, theme });
+    return markdownThreadFindText(text, {
+      userMessage: true,
+      cwd,
+      skills,
+      theme,
+      windowsDrivePaths,
+    });
   }
   if (message.role !== "assistant") return null;
   return markdownThreadFindText(message.text || (message.streaming ? "" : "(empty response)"), {
@@ -237,5 +269,6 @@ export function searchableMessageSegments(
     lineBreaks: shouldPreserveAssistantLineBreaks(message.text),
     renderInsights: true,
     theme,
+    windowsDrivePaths,
   });
 }

@@ -151,6 +151,11 @@ describe("toolCallDiff", () => {
     expect(
       paths(toolCallDiff({ fileName: `${root}/a.ts`, diffStr: twoFiles }, root).patch),
     ).toEqual(["a.ts", `backup${root}/b.ts`]);
+    // Windows line endings: the same headers change, and every line keeps its CRLF.
+    const crlf = (text: string | undefined) => text?.replaceAll("\n", "\r\n");
+    expect(toolCallDiff({ fileName: `${root}/a.ts`, diffStr: crlf(twoFiles)! }, root).patch).toBe(
+      crlf(toolCallDiff({ fileName: `${root}/a.ts`, diffStr: twoFiles }, root).patch),
+    );
     // Only where a name starts: a quoted name with a space before the root.
     expect(
       paths(toolCallDiff({ fileName: `${root}/docs ${root}/a.md`, diffStr: hunk }, root).patch),
