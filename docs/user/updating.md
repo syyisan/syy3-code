@@ -169,13 +169,13 @@ details** to include the error in a bug report.
 
 ## Registries and proxies
 
-Each server checks syy3code releases, and providers installed with npm, through
-its own npm, so the checks use npm's configured registry, authentication, and
-proxy settings. Providers installed with Homebrew or pnpm check through those
-tools.
-Configure npm on the server's machine. If that registry cannot be reached, the
-release shows as unavailable; syy3code does not try the public registry instead.
-Machines without npm check the public npm registry directly.
+Each server checks providers installed with npm through its own npm, so the
+checks use npm's configured registry, authentication, and proxy settings.
+Providers installed with Homebrew or pnpm check through those tools. Configure
+npm on the server's machine.
+
+The update-track dialog reads syy3code releases from the update feed on GitHub,
+not from npm.
 
 ## Update providers
 

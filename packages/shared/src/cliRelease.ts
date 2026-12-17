@@ -1,6 +1,3 @@
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
-
 import { compareSemverVersions, isReleaseCandidateVersion } from "./semver.ts";
 
 // Fork: runtime downloads (`t3 service install`, `t3 update`, SSH fallback) must come from this
@@ -122,6 +119,11 @@ export function updateFeedFileName(
   return `${channel}.yml`;
 }
 
+/** The version an update feed manifest announces. */
+export function updateFeedVersion(manifest: string): string | undefined {
+  return /^version:\s*["']?([^"'\s]+)/m.exec(manifest)?.[1];
+}
+
 /** Whether a track switch may install `found` after its database check cleared `checked`: any build
  * on the switch's track at least as new, since later releases only add migrations. */
 export function acceptsTrackSwitchRelease(
@@ -155,15 +157,4 @@ export function newestCliReleaseVersion(
     if (cliReleaseChannelOf(version) === channel) return version;
   }
   return undefined;
-}
-
-const NpmReleaseMigrationManifest = Schema.Struct({
-  t3code: Schema.Struct({ databaseMigration: Schema.Int }),
-});
-const decodeNpmReleaseMigrationManifest = Schema.decodeUnknownOption(NpmReleaseMigrationManifest);
-
-/** Highest database migration a release's server knows, from its npm `t3` manifest. */
-export function npmReleaseDatabaseMigration(manifest: unknown): number | undefined {
-  return Option.getOrUndefined(decodeNpmReleaseMigrationManifest(manifest))?.t3code
-    .databaseMigration;
 }

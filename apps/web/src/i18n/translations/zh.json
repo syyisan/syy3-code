@@ -1645,6 +1645,7 @@
   "e438613cacb4471b": "无法访问该环境：{detail}",
   "39e4b7beb3fa5c3a": "无法读取环境的云端关联状态。",
   "b23ebc612a0d8111": "无法读取环境的云端关联状态：{detail}",
+  "89dc1a5878370698": "无法检查 Remote Connect。",
   "418dedfaa42f0c86": "无法检查 Remote Connect：{detail}",
   "6898e8cf7d36ee4a": "无法更新环境的云端偏好设置。",
   "d483dc58ae9695bf": "无法更新环境的云端偏好设置：{detail}",
@@ -2389,6 +2390,16 @@
   "c65de112b48a66ed": "添加配对链接",
   "bc8ab792af1d656f": "在你的电脑上运行：",
   "0ba14e4e920cfa00": "或下载桌面应用",
+  "f7a71de8c42359e6": [
+    "Install the desktop app, which includes the ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "syy3code"
+    },
+    " ",
+    "command, then run"
+  ],
   "87b24d00c08f54bb": "无法打开快捷键文件",
   "0ee16208cbfcdbf4": "打开文件时发生未知错误。",
   "9e20856550715c74": [
@@ -3270,8 +3281,8 @@
   "b08d105dd2553f8d": "该项目未出现在桌面应用中。",
   "d85822b18e9475df": "由 {organization} 管理。",
   "a6dd531d58080010": "连接此服务器以检查版本。",
-  "314cdccee9c14774": "此服务器不支持查询仓库。请先更新，再切换通道。",
-  "22da1d00403ab2fd": "无法检查此环境的 npm 仓库。请检查连接和仓库设置。",
+  "9c1471a7fba9ae4a": "此服务器不支持版本查询。请先更新它，再切换更新通道。",
+  "1671240d140dacc4": "无法从此环境检查版本。请检查连接。",
   "2fc0f7a698c95c90": "连接一个服务器以检查版本。",
   "922269f8691aa3ba": "无法判断此环境是否运行在这台计算机上。",
   "9e303e0a794898d4": "此环境运行在这台计算机上，localhost:{port} 已经可以访问它。",
@@ -5371,7 +5382,9 @@
   "6120db6070524903": "{name}，可缩放图片",
   "8f5a5e74cf9d9df3": "点击放大或恢复适应窗口。双指捏合或按住 Ctrl 滚动可缩放，滚动或拖动可平移。按 Enter 切换缩放，按加号或减号缩放，按 0 适应窗口。",
   "eda0aff2e22d2c23": "缩放 {percent}%",
+  "f8353c605580098d": "Remote Connect 设置",
   "274cd0955b76a349": "它已不在你的 Remote Connect 账户中。",
+  "f4cc87f30683e150": "Remote Connect 设置",
   "83a0e763474f61be": [
     "从此设备中移除 ",
     {
@@ -6265,6 +6278,7 @@
   "97370f7ca457d991": "此设备无法在 {environment} 上授予此权限。",
   "1ca354e90da029e9": "{environment} 的 Remote Connect 已离线",
   "fec012ae9bc60af7": "无法检查 {environment} 上的 Remote Connect",
+  "baf116ee6ef616e7": "登录 Remote Connect",
   "2e54b83eebac5a5b": "Poke 和 Claude 等应用运行在云端。它们需要一个公开地址才能访问 {environment}。",
   "cec0d906707b9e24": "Remote Connect 为 {environment} 提供该地址。每个应用仍需你批准。",
   "987158d85ee17ae8": "请先连接到 {environment}。",
@@ -6278,6 +6292,7 @@
   "91ffc62a69e19703": "只有你批准的应用才能使用它。你可以在设置中关闭。",
   "e76bfbe44a97f9e8": "启用",
   "6ba196fe7ecd3167": "管理隧道",
+  "cae8242be121bac2": "此版本中无法使用 Remote Connect。",
   "0097a82f48d7b5c9": "应用打开登录页面时，选择允许它执行的操作，并用你的 Remote Connect 账户批准。",
   "54eb5939c987fe09": "当 {app} 打开登录页面时，选择它可以执行的操作，并使用你的 Remote Connect 账户批准。",
   "bf14b3522e13a2c3": "URL",
@@ -6300,6 +6315,7 @@
   "402ad504ab1fe6a4": "已关联：{environments}",
   "fb4516dffeebe159": "完成",
   "18f9324a15826ae0": "正在检查 Remote Connect…",
+  "ef6ea94267b9defd": "登录 Remote Connect",
   "7cff0fa5983059fa": "你的 Remote Connect 账号已没有可用隧道。",
   "82b53d699f86a160": "哪个应用？",
   "9df5ffc1581d2291": "其他应用…",
@@ -6483,6 +6499,7 @@
     " on your phone"
   ],
   "37c66042ce1906da": "用手机扫码获取应用。",
+  "b5156a0f249fb6b6": "无法检查 Remote Connect。",
   "7b10d40dd15938e5": "你的手机可以访问这台电脑。请在应用中登录同一账号。",
   "ba280caa5155a826": "这台电脑已开启 Remote Connect。请在应用中登录同一账号。",
   "f13c21ab23f5fc9b": "先在这里登录 Remote Connect，再在应用中登录同一账号。",
@@ -10460,7 +10477,6 @@
   "b37f900012f12ed3": "Remote Connect 状态不同步。此环境的关联仅用于发布智能体活动，其他设备无法连接。请开启 Remote Connect 修复。",
   "864a18cc358bba05": "让你的其他设备通过 Remote Connect 访问此环境。",
   "7a3c7dd5ff9e0da7": "此环境已从 Remote Connect 移除。",
-  "cae8242be121bac2": "此版本中无法使用 Remote Connect。",
   "0a3123a6ce981075": "登录后即可向手机通知和实时活动发送活动信息。",
   "515c7373f77710f2": "无需 Remote Connect，即可将活动发送到手机通知和实时活动。",
   "5f8ca828eca1ce1a": "向移动客户端发布智能体活动",
@@ -12565,7 +12581,7 @@
   "645434b1c788cf95": "目前没有机器可以切换到 {label}。",
   "aae7db6120929d16": "所有已连接机器都已使用 {label}。这只会保存更新通道。",
   "49ab4bbf2971d31b": "目前没有机器可以切换到 {label}。这只会保存更新通道。",
-  "9f3126cbc5f8231f": "无法在此环境的 npm 仓库中找到最新的 {label} 版本。",
+  "b833b772cf8310bf": "在更新源中找不到最新的 {label} 版本。",
   "ddc1bd4973399c8d": "正在检查版本…",
   "3d71fc8318449b6c": "此应用未下载任何内容，没有 {version} 或更新版本。",
   "e352bf3e07df7627": "此应用下载的是 {downloaded}，而不是 {version} 或更新版本。",
@@ -13604,21 +13620,5 @@
   "27d76249d09eb69f": "审查导览已就绪",
   "faa3bb26abb39c93": "审查导览生成失败",
   "b7df38b7d8792d78": "打开导览",
-  "9e91e9a77b664e4e": "无法开始生成审查导览",
-  "89dc1a5878370698": "无法检查 Remote Connect。",
-  "f7a71de8c42359e6": [
-    "Install the desktop app, which includes the ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "syy3code"
-    },
-    " ",
-    "command, then run"
-  ],
-  "f8353c605580098d": "Remote Connect 设置",
-  "f4cc87f30683e150": "Remote Connect 设置",
-  "baf116ee6ef616e7": "登录 Remote Connect",
-  "ef6ea94267b9defd": "登录 Remote Connect",
-  "b5156a0f249fb6b6": "无法检查 Remote Connect。"
+  "9e91e9a77b664e4e": "无法开始生成审查导览"
 }

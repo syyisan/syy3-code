@@ -8,6 +8,7 @@ import {
   newestCliReleaseVersion,
   releaseAssetUrl,
   updateFeedFileName,
+  updateFeedVersion,
   type CliReleaseChannel,
 } from "@t3tools/shared/cliRelease";
 import * as Console from "effect/Console";
@@ -146,7 +147,7 @@ export const resolveMirrorVersion = Effect.fn("cli.update.resolve_mirror")(funct
       orElse: () => Effect.fail(unreadable),
     }),
   );
-  const version = /^version:\s*["']?([^"'\s]+)/m.exec(body)?.[1];
+  const version = updateFeedVersion(body);
   if (
     version === undefined ||
     !isExactServiceVersion(version) ||

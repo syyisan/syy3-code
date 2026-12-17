@@ -1645,6 +1645,7 @@
   "e438613cacb4471b": "Umgebung nicht erreichbar: {detail}",
   "39e4b7beb3fa5c3a": "Der Cloud-Verknüpfungsstatus der Umgebung konnte nicht gelesen werden.",
   "b23ebc612a0d8111": "Cloud-Verknüpfungsstatus der Umgebung konnte nicht gelesen werden: {detail}",
+  "89dc1a5878370698": "Remote Connect konnte nicht geprüft werden.",
   "418dedfaa42f0c86": "Remote Connect konnte nicht geprüft werden: {detail}",
   "6898e8cf7d36ee4a": "Die Cloud-Einstellungen der Umgebung konnten nicht aktualisiert werden.",
   "d483dc58ae9695bf": "Cloud-Einstellungen der Umgebung konnten nicht aktualisiert werden: {detail}",
@@ -2385,6 +2386,16 @@
   "c65de112b48a66ed": "Kopplungslink hinzufügen",
   "bc8ab792af1d656f": "Auf deinem Computer ausführen:",
   "0ba14e4e920cfa00": "Oder lade die Desktop-App herunter",
+  "f7a71de8c42359e6": [
+    "Install the desktop app, which includes the ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "syy3code"
+    },
+    " ",
+    "command, then run"
+  ],
   "87b24d00c08f54bb": "Tastenkürzel-Datei kann nicht geöffnet werden",
   "0ee16208cbfcdbf4": "Unbekannter Fehler beim Öffnen der Datei.",
   "9e20856550715c74": [
@@ -3267,8 +3278,8 @@
   "b08d105dd2553f8d": "Das Projekt ist nicht in der Desktop-App erschienen.",
   "d85822b18e9475df": "Verwaltet von {organization}.",
   "a6dd531d58080010": "Verbinde dich mit diesem Server, um nach Releases zu suchen.",
-  "314cdccee9c14774": "Dieser Server unterstützt keine Registry-Abfragen. Aktualisiere ihn, bevor du den Kanal wechselst.",
-  "22da1d00403ab2fd": "Die npm-Registry dieser Umgebung konnte nicht geprüft werden. Prüfe die Verbindung und die Registry-Einstellungen.",
+  "9c1471a7fba9ae4a": "Dieser Server unterstützt keine Versionsabfragen. Aktualisiere ihn, bevor du den Update-Kanal wechselst.",
+  "1671240d140dacc4": "Versionen konnten von dieser Umgebung aus nicht geprüft werden. Prüfe die Verbindung.",
   "2fc0f7a698c95c90": "Verbinde dich mit einem Server, um nach Releases zu suchen.",
   "922269f8691aa3ba": "Es ließ sich nicht feststellen, ob diese Umgebung auf diesem Computer läuft.",
   "9e303e0a794898d4": "Diese Umgebung läuft auf diesem Computer, daher erreicht localhost:{port} sie bereits.",
@@ -5368,7 +5379,9 @@
   "6120db6070524903": "{name}, zoombares Bild",
   "8f5a5e74cf9d9df3": "Klicke zum Vergrößern oder zum Einpassen. Zum Zoomen zusammenziehen oder Ctrl+Scrollen, zum Verschieben scrollen oder ziehen. Enter schaltet den Zoom um, Plus oder Minus zoomt, 0 passt ein.",
   "eda0aff2e22d2c23": "{percent} % Zoom",
+  "f8353c605580098d": "T3-Connect-Einstellungen",
   "274cd0955b76a349": "Es ist nicht mehr in deinem T3-Connect-Konto.",
+  "f4cc87f30683e150": "T3-Connect-Einstellungen",
   "83a0e763474f61be": [
     {
       "i": 1,
@@ -6260,6 +6273,7 @@
   "97370f7ca457d991": "Dieses Gerät kann dies auf {environment} nicht erteilen.",
   "1ca354e90da029e9": "Remote Connect von {environment} ist offline",
   "fec012ae9bc60af7": "Remote Connect auf {environment} kann nicht geprüft werden",
+  "baf116ee6ef616e7": "Bei Remote Connect anmelden",
   "2e54b83eebac5a5b": "Apps wie Poke und Claude laufen in der Cloud. Sie brauchen eine öffentliche Adresse, um {environment} zu erreichen.",
   "cec0d906707b9e24": "Remote Connect gibt {environment} diese Adresse. Jede App braucht trotzdem deine Genehmigung.",
   "987158d85ee17ae8": "Verbinde dich zuerst mit {environment}.",
@@ -6273,6 +6287,7 @@
   "91ffc62a69e19703": "Nur von dir genehmigte Apps können sie nutzen. Du kannst sie in den Einstellungen abschalten.",
   "e76bfbe44a97f9e8": "Aktivieren",
   "6ba196fe7ecd3167": "Tunnel verwalten",
+  "cae8242be121bac2": "Remote Connect ist in diesem Build nicht verfügbar.",
   "0097a82f48d7b5c9": "Wenn die App die Anmeldeseite öffnet, wähle aus, was sie darf, und genehmige es mit deinem T3-Connect-Konto.",
   "54eb5939c987fe09": "Wenn {app} die Anmeldeseite öffnet, wähle, was es tun darf, und genehmige mit deinem T3-Connect-Konto.",
   "bf14b3522e13a2c3": "URL",
@@ -6295,6 +6310,7 @@
   "402ad504ab1fe6a4": "Verknüpft: {environments}",
   "fb4516dffeebe159": "Fertig",
   "18f9324a15826ae0": "Remote Connect wird geprüft…",
+  "ef6ea94267b9defd": "Bei Remote Connect anmelden",
   "7cff0fa5983059fa": "Dein T3-Connect-Konto hat keine Tunnel mehr.",
   "82b53d699f86a160": "Welche App?",
   "9df5ffc1581d2291": "Etwas anderes…",
@@ -6475,6 +6491,7 @@
     " on your phone"
   ],
   "37c66042ce1906da": "Scanne mit deinem Smartphone, um die App zu holen.",
+  "b5156a0f249fb6b6": "Remote Connect konnte nicht geprüft werden.",
   "7b10d40dd15938e5": "Dein Smartphone kann diesen Computer erreichen. Melde dich in der App mit demselben Konto an.",
   "ba280caa5155a826": "Remote Connect ist für diesen Computer aktiv. Melde dich in der App mit demselben Konto an.",
   "f13c21ab23f5fc9b": "Melde dich hier bei Remote Connect an und dann in der App mit demselben Konto.",
@@ -10444,7 +10461,6 @@
   "b37f900012f12ed3": "Remote Connect ist nicht synchron. Diese Umgebung ist nur zum Veröffentlichen der Agentenaktivität verknüpft, daher können sich andere Geräte nicht verbinden. Schalte Remote Connect ein, um das zu reparieren.",
   "864a18cc358bba05": "Diese Umgebung über Remote Connect für deine anderen Geräte verfügbar machen.",
   "7a3c7dd5ff9e0da7": "Diese Umgebung wurde aus Remote Connect entfernt.",
-  "cae8242be121bac2": "Remote Connect ist in diesem Build nicht verfügbar.",
   "0a3123a6ce981075": "Melde dich an, um Aktivität an mobile Benachrichtigungen und Live-Aktivitäten zu senden.",
   "515c7373f77710f2": "Aktivität ohne Remote Connect an mobile Benachrichtigungen und Live-Aktivitäten senden.",
   "5f8ca828eca1ce1a": "Agentenaktivität an mobile Clients veröffentlichen",
@@ -12541,7 +12557,7 @@
   "645434b1c788cf95": "Kein Rechner kann jetzt zu {label} wechseln.",
   "aae7db6120929d16": "Jeder verbundene Rechner ist bereits auf {label}. Es wird nur der Kanal gespeichert.",
   "49ab4bbf2971d31b": "Kein Rechner kann jetzt zu {label} wechseln. Es wird nur der Kanal gespeichert.",
-  "9f3126cbc5f8231f": "Die neueste Version von {label} wurde in der npm-Registry dieser Umgebung nicht gefunden.",
+  "b833b772cf8310bf": "Die neueste Version von {label} wurde im Update-Feed nicht gefunden.",
   "ddc1bd4973399c8d": "Versionen werden geprüft…",
   "3d71fc8318449b6c": "Diese App hat nichts heruntergeladen, weder {version} noch neuer.",
   "e352bf3e07df7627": "Diese App hat {downloaded} heruntergeladen, nicht {version} oder neuer.",
@@ -13584,21 +13600,5 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
-  "89dc1a5878370698": "Remote Connect konnte nicht geprüft werden.",
-  "f7a71de8c42359e6": [
-    "Install the desktop app, which includes the ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "syy3code"
-    },
-    " ",
-    "command, then run"
-  ],
-  "f8353c605580098d": "T3-Connect-Einstellungen",
-  "f4cc87f30683e150": "T3-Connect-Einstellungen",
-  "baf116ee6ef616e7": "Bei Remote Connect anmelden",
-  "ef6ea94267b9defd": "Bei Remote Connect anmelden",
-  "b5156a0f249fb6b6": "Remote Connect konnte nicht geprüft werden."
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
 }

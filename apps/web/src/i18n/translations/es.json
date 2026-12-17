@@ -1645,6 +1645,7 @@
   "e438613cacb4471b": "No se pudo llegar al entorno: {detail}",
   "39e4b7beb3fa5c3a": "No se pudo leer el estado del vínculo del entorno con la nube.",
   "b23ebc612a0d8111": "No se pudo leer el estado del vínculo del entorno con la nube: {detail}",
+  "89dc1a5878370698": "No se pudo comprobar Remote Connect.",
   "418dedfaa42f0c86": "No se pudo comprobar Remote Connect: {detail}",
   "6898e8cf7d36ee4a": "No se pudieron actualizar las preferencias de nube del entorno.",
   "d483dc58ae9695bf": "No se pudieron actualizar las preferencias de nube del entorno: {detail}",
@@ -2385,6 +2386,16 @@
   "c65de112b48a66ed": "Añadir enlace de emparejamiento",
   "bc8ab792af1d656f": "Ejecuta en tu equipo:",
   "0ba14e4e920cfa00": "O descarga la app de escritorio",
+  "f7a71de8c42359e6": [
+    "Install the desktop app, which includes the ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "syy3code"
+    },
+    " ",
+    "command, then run"
+  ],
   "87b24d00c08f54bb": "No se puede abrir el archivo de atajos de teclado",
   "0ee16208cbfcdbf4": "Error desconocido al abrir el archivo.",
   "9e20856550715c74": [
@@ -3266,8 +3277,8 @@
   "b08d105dd2553f8d": "El proyecto no apareció en la app de escritorio.",
   "d85822b18e9475df": "Gestionado por {organization}.",
   "a6dd531d58080010": "Conéctate a este servidor para comprobar las versiones.",
-  "314cdccee9c14774": "Este servidor no permite consultas al registro. Actualízalo antes de cambiar de canal.",
-  "22da1d00403ab2fd": "No se pudo comprobar el registro npm de este entorno. Revisa la conexión y los ajustes del registro.",
+  "9c1471a7fba9ae4a": "Este servidor no admite la consulta de versiones. Actualízalo antes de cambiar de canal.",
+  "1671240d140dacc4": "No se pudieron comprobar las versiones desde este entorno. Revisa la conexión.",
   "2fc0f7a698c95c90": "Conéctate a un servidor para comprobar las versiones.",
   "922269f8691aa3ba": "No se pudo saber si este entorno se ejecuta en este equipo.",
   "9e303e0a794898d4": "Este entorno se ejecuta en este equipo, así que localhost:{port} ya lo alcanza.",
@@ -5365,7 +5376,9 @@
   "6120db6070524903": "{name}, imagen ampliable",
   "8f5a5e74cf9d9df3": "Haz clic para acercar o volver a ajustar. Pellizca o usa Ctrl+desplazamiento para hacer zoom; desplázate o arrastra para moverte. Usa Enter para alternar el zoom, más o menos para hacer zoom y 0 para ajustar.",
   "eda0aff2e22d2c23": "Zoom al {percent} %",
+  "f8353c605580098d": "Ajustes de Remote Connect",
   "274cd0955b76a349": "Ya no está en tu cuenta de Remote Connect.",
+  "f4cc87f30683e150": "Ajustes de Remote Connect",
   "83a0e763474f61be": [
     "¿Quitar ",
     {
@@ -6259,6 +6272,7 @@
   "97370f7ca457d991": "Este dispositivo no puede conceder esto en {environment}.",
   "1ca354e90da029e9": "El Remote Connect de {environment} no tiene conexión",
   "fec012ae9bc60af7": "No se puede comprobar Remote Connect en {environment}",
+  "baf116ee6ef616e7": "Iniciar sesión en Remote Connect",
   "2e54b83eebac5a5b": "Las apps como Poke y Claude se ejecutan en la nube. Necesitan una dirección pública para acceder a {environment}.",
   "cec0d906707b9e24": "Remote Connect da esa dirección a {environment}. Cada app sigue necesitando tu aprobación.",
   "987158d85ee17ae8": "Conéctate primero a {environment}.",
@@ -6272,6 +6286,7 @@
   "91ffc62a69e19703": "Solo las apps que apruebes pueden usarla. Puedes desactivarla en Ajustes.",
   "e76bfbe44a97f9e8": "Activar",
   "6ba196fe7ecd3167": "Gestionar túneles",
+  "cae8242be121bac2": "Remote Connect no está disponible en esta versión.",
   "0097a82f48d7b5c9": "Cuando la app abra la página de inicio de sesión, elige lo que puede hacer y apruébalo con tu cuenta de Remote Connect.",
   "54eb5939c987fe09": "Cuando {app} abra la página de inicio de sesión, elige lo que puede hacer y apruébalo con tu cuenta de Remote Connect.",
   "bf14b3522e13a2c3": "URL",
@@ -6294,6 +6309,7 @@
   "402ad504ab1fe6a4": "Vinculado: {environments}",
   "fb4516dffeebe159": "Terminado",
   "18f9324a15826ae0": "Comprobando Remote Connect…",
+  "ef6ea94267b9defd": "Iniciar sesión en Remote Connect",
   "7cff0fa5983059fa": "Tu cuenta de Remote Connect se quedó sin túneles.",
   "82b53d699f86a160": "¿Qué app?",
   "9df5ffc1581d2291": "Otra…",
@@ -6476,6 +6492,7 @@
     " on your phone"
   ],
   "37c66042ce1906da": "Escanéalo con tu teléfono para obtener la app.",
+  "b5156a0f249fb6b6": "No se pudo comprobar Remote Connect.",
   "7b10d40dd15938e5": "Tu teléfono puede acceder a este equipo. Inicia sesión en la app con la misma cuenta.",
   "ba280caa5155a826": "Remote Connect está activado en este equipo. Inicia sesión en la app con la misma cuenta.",
   "f13c21ab23f5fc9b": "Inicia sesión en Remote Connect aquí y luego en la app con la misma cuenta.",
@@ -10442,7 +10459,6 @@
   "b37f900012f12ed3": "Remote Connect no está sincronizado. Este entorno solo está vinculado para publicar la actividad de agentes, así que otros dispositivos no pueden conectarse. Activa Remote Connect para repararlo.",
   "864a18cc358bba05": "Haz que este entorno esté disponible para tus otros dispositivos a través de Remote Connect.",
   "7a3c7dd5ff9e0da7": "Este entorno se quitó de Remote Connect.",
-  "cae8242be121bac2": "Remote Connect no está disponible en esta versión.",
   "0a3123a6ce981075": "Inicia sesión para enviar la actividad a las notificaciones móviles y a las Actividades en directo.",
   "515c7373f77710f2": "Envía la actividad a las notificaciones móviles y a las Actividades en directo sin Remote Connect.",
   "5f8ca828eca1ce1a": "Publicar la actividad de agentes en los clientes móviles",
@@ -12538,7 +12554,7 @@
   "645434b1c788cf95": "Ninguna máquina puede cambiar a {label} ahora.",
   "aae7db6120929d16": "Todas las máquinas conectadas ya están en {label}. Esto solo guarda el canal.",
   "49ab4bbf2971d31b": "Ninguna máquina puede cambiar a {label} ahora. Esto solo guarda el canal.",
-  "9f3126cbc5f8231f": "No se encontró la última versión de {label} en el registro npm de este entorno.",
+  "b833b772cf8310bf": "No se encontró la última versión de {label} en el canal de actualizaciones.",
   "ddc1bd4973399c8d": "Comprobando versiones…",
   "3d71fc8318449b6c": "Esta app no descargó nada, ni {version} ni una más reciente.",
   "e352bf3e07df7627": "Esta app descargó {downloaded}, no {version} ni una más reciente.",
@@ -13581,21 +13597,5 @@
   "27d76249d09eb69f": "Guía de revisión lista",
   "faa3bb26abb39c93": "Falló la guía de revisión",
   "b7df38b7d8792d78": "Abrir guía",
-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
-  "89dc1a5878370698": "No se pudo comprobar Remote Connect.",
-  "f7a71de8c42359e6": [
-    "Install the desktop app, which includes the ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "syy3code"
-    },
-    " ",
-    "command, then run"
-  ],
-  "f8353c605580098d": "Ajustes de Remote Connect",
-  "f4cc87f30683e150": "Ajustes de Remote Connect",
-  "baf116ee6ef616e7": "Iniciar sesión en Remote Connect",
-  "ef6ea94267b9defd": "Iniciar sesión en Remote Connect",
-  "b5156a0f249fb6b6": "No se pudo comprobar Remote Connect."
+  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
 }
