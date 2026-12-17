@@ -121,7 +121,7 @@ export function codexWithoutGatewayRefusal(
 ): string | undefined {
   if (resolution === undefined) return undefined;
   if (resolution.managed) {
-    return "M3 Code could not route this request through its gateway, and this Codex instance runs local models, so it does not use the cloud instead.";
+    return `${APP_NAME} could not route this request through its gateway, and this Codex instance runs local models, so it does not use the cloud instead.`;
   }
   return resolution.local
     ? `${resolution.reason} This Codex instance runs local models, so it waits instead of using the cloud.`

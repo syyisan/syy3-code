@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import {
   IssueCapabilities,
   IssueListState,
@@ -339,8 +340,7 @@ const SetIssueStateTool = Tool.make("set_issue_state", {
   .annotate(Tool.OpenWorld, true);
 
 const LinkIssueTool = Tool.make("link_issue", {
-  description:
-    "Link an issue to a thread so M3 Code shows it beside the thread. Link every issue you work on or file.",
+  description: `Link an issue to a thread so ${APP_NAME} shows it beside the thread. Link every issue you work on or file.`,
   parameters: Schema.Struct({ ...IssueTargetInput.fields, ...ThreadTargetInput.fields }),
   success: LinkIssueResult,
   failure: IssueToolError,

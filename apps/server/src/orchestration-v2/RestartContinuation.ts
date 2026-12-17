@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -348,8 +349,8 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
             input.cause === "provider_exit"
               ? "The agent runtime exited and stopped background work"
               : note.settled
-                ? "M3 Code restarted and stopped background work"
-                : "M3 Code restarted and resumed this turn",
+                ? `${APP_NAME} restarted and stopped background work`
+                : `${APP_NAME} restarted and resumed this turn`,
           detail: text,
         },
         attachments: [],
