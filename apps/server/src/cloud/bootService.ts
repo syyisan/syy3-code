@@ -24,9 +24,11 @@ import * as Schema from "effect/Schema";
 import { CLI_RELEASE_BASE_URL_ENV } from "@t3tools/shared/cliRelease";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { runStagedServicePreflight } from "./servicePreflight.ts";
 import { acquireServiceSelectionLock } from "./serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 import {
+  restoreMarkerPath,
   serviceLauncherIsRunning,
   serviceLauncherLockPath,
   serviceTaskName,
@@ -1515,7 +1517,37 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           const previousStateText = yield* fs.readFileString(statePath).pipe(Effect.option);
           if (Option.isSome(previousStateText)) {
             const installedVersion = serviceStateActiveVersion(previousStateText.value);
-            if (serviceStateHasPendingUpdate(previousStateText.value)) {
+            // Uninstall keeps the state file, so without a unit nothing can finish the update. An
+            // interrupted rollback is the exception: only the old launcher restores the snapshot.
+            // syy3code: install has no preflight of its own, so ask this version whether it can run
+            // on the database a stopped trial may have migrated, and that no launcher is still on it.
+            const update = parseServiceState(previousStateText.value)?.update;
+            const pendingUpdate = serviceStateHasPendingUpdate(previousStateText.value)
+              ? update?.status === "pending"
+                ? update
+                : null
+              : undefined;
+            if (
+              pendingUpdate !== undefined &&
+              (currentlyInstalled ||
+                pendingUpdate === null ||
+                (yield* fs.exists(restoreMarkerPath(input.baseDir, pendingUpdate.id))) ||
+                (yield* Effect.promise(() =>
+                  serviceLauncherIsRunning(serviceLauncherLockPath(input.baseDir)),
+                )) ||
+                !(yield* runStagedServicePreflight({
+                  runner,
+                  runtime: pinnedRuntimePaths(path, input.baseDir, input.cliVersion, platform),
+                  targetVersion: input.cliVersion,
+                  databasePath: pendingUpdate.dbPath,
+                }).pipe(
+                  Effect.as(true),
+                  Effect.tapError((cause) =>
+                    Effect.logWarning("Could not clear the interrupted update.", cause),
+                  ),
+                  Effect.orElseSucceed(() => false),
+                )))
+            ) {
               return yield* new BootServiceUpdatePendingError(
                 !currentlyInstalled && installedVersion !== undefined
                   ? { recoveryCommand: foregroundLauncherCommand(installedVersion) }

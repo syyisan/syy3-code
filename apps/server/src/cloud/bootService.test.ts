@@ -20,7 +20,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { vi } from "vite-plus/test";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { serviceLauncherLockPath } from "../serviceLauncher.ts";
+import { restoreMarkerPath, serviceLauncherLockPath } from "../serviceLauncher.ts";
 import * as BootService from "./bootService.ts";
 import { pinnedRuntimePaths } from "./pinnedRuntime.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
@@ -245,6 +245,8 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     task?: { xml: string; enabled: boolean };
     /** What Win32_Process lists for the launcher query. */
     processes?: ReadonlyArray<object>;
+    /** The staged runtime reports that it cannot run on the database. */
+    preflightBlocked?: boolean;
   } = {
     failCommand: undefined,
     linger: "yes",
@@ -337,19 +339,26 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
                     "/etc/systemd/user",
                   ],
                 })
-              : input.args[0] === "--version"
-                ? `t3 v${/versions[\\/]([^\\/]+)[\\/]/.exec(input.command)?.[1] ?? "1.2.3"}\n`
-                : input.command === SCHTASKS && input.args.includes("/XML")
-                  ? control.task?.enabled === false
-                    ? disabledServiceTask(control.task.xml)
-                    : (control.task?.xml ?? "")
-                  : input.command === "loginctl" && input.args[0] === "show-user"
-                    ? `${control.linger ?? ""}\n`
-                    : input.args[1] === "is-enabled"
-                      ? control.enabled
-                        ? "enabled\n"
-                        : "disabled\n"
-                      : "",
+              : input.args[0] === "__service-preflight"
+                ? JSON.stringify({
+                    version: "1.2.3",
+                    ...(control.preflightBlocked
+                      ? { status: "blocked", reason: "newer migrations" }
+                      : { status: "ready", launcherProtocol: SERVICE_LAUNCHER_PROTOCOL }),
+                  })
+                : input.args[0] === "--version"
+                  ? `t3 v${/versions[\\/]([^\\/]+)[\\/]/.exec(input.command)?.[1] ?? "1.2.3"}\n`
+                  : input.command === SCHTASKS && input.args.includes("/XML")
+                    ? control.task?.enabled === false
+                      ? disabledServiceTask(control.task.xml)
+                      : (control.task?.xml ?? "")
+                    : input.command === "loginctl" && input.args[0] === "show-user"
+                      ? `${control.linger ?? ""}\n`
+                      : input.args[1] === "is-enabled"
+                        ? control.enabled
+                          ? "enabled\n"
+                          : "disabled\n"
+                        : "",
         stderr: "",
         code: ChildProcessSpawner.ExitCode(
           taskMissing && input.args.includes("/HRESULT")
@@ -988,6 +997,70 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
+  it.effect.each(["linux", "darwin"] as const)(
+    "installs again after the service was uninstalled during a pending update on %s",
+    (platform) =>
+      Effect.gen(function* () {
+        const { service, fs, statePath } = yield* makeHarness(platform);
+        yield* service.install();
+        yield* fs.writeFileString(
+          statePath,
+          JSON.stringify({
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.2.3",
+            update: {
+              id: "interrupted-update",
+              fromVersion: "1.2.3",
+              targetVersion: "1.2.4",
+              dbPath: "/state.sqlite",
+              status: "pending",
+            },
+          }),
+        );
+        expect(yield* service.uninstall).toBe(true);
+
+        yield* service.install();
+
+        expect(parseServiceState(yield* fs.readFileString(statePath))).toEqual({
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.2.3",
+        });
+        expect((yield* service.status).installed).toBe(true);
+      }),
+  );
+
+  it.effect("keeps an interrupted rollback for the old launcher after uninstall on linux", () =>
+    Effect.gen(function* () {
+      const { service, fs, baseDir, statePath } = yield* makeHarness();
+      const path = yield* Path.Path;
+      yield* service.install();
+      const pendingState = JSON.stringify({
+        protocol: SERVICE_LAUNCHER_PROTOCOL,
+        activeVersion: "1.2.3",
+        update: {
+          id: "interrupted-rollback",
+          fromVersion: "1.2.3",
+          targetVersion: "1.2.4",
+          dbPath: "/state.sqlite",
+          status: "pending",
+        },
+      });
+      yield* fs.writeFileString(statePath, pendingState);
+      const marker = restoreMarkerPath(baseDir, "interrupted-rollback");
+      yield* fs.makeDirectory(path.dirname(marker), { recursive: true });
+      yield* fs.writeFileString(marker, "");
+      expect(yield* service.uninstall).toBe(true);
+
+      const error = yield* service.install().pipe(Effect.flip);
+
+      expect(error).toMatchObject({
+        _tag: "BootServiceUpdatePendingError",
+        recoveryCommand: expect.stringContaining("/runtime/versions/1.2.3/t3' __service-launcher"),
+      });
+      expect(yield* fs.readFileString(statePath)).toBe(pendingState);
+    }),
+  );
+
   // regression: #5302 prevent accidental service downgrades
   posixOnly("allows an explicit downgrade", () =>
     Effect.gen(function* () {
@@ -1247,7 +1320,7 @@ process.disconnect();
 
   posixOnly("install with start=false refuses while a remote update is pending", () =>
     Effect.gen(function* () {
-      const { service, fs, statePath } = yield* makeHarness();
+      const { service, fs, statePath, control } = yield* makeHarness();
       yield* service.install();
       const pendingState = JSON.stringify({
         protocol: SERVICE_LAUNCHER_PROTOCOL,
@@ -1266,6 +1339,8 @@ process.disconnect();
       expect(error._tag).toBe("BootServiceUpdatePendingError");
       expect(yield* fs.readFileString(statePath)).toBe(pendingState);
       yield* fs.remove((yield* service.status).unitPath);
+      // The stopped trial already migrated the database past what this version knows.
+      control.preflightBlocked = true;
       expect((yield* service.install({ start: false }).pipe(Effect.flip))._tag).toBe(
         "BootServiceUpdatePendingError",
       );
@@ -1675,7 +1750,8 @@ process.disconnect();
     "restart on %s says how to finish a pending update once the service is gone",
     (platform) =>
       Effect.gen(function* () {
-        const { service, fs, statePath } = yield* makeHarness(platform);
+        const { service, fs, statePath, control } = yield* makeHarness(platform);
+        control.preflightBlocked = true;
         yield* service.install();
         const writeState = (status: "pending" | "committed") =>
           fs.writeFileString(
