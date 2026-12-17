@@ -1,6 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import { ServerNpmReleaseError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Fiber from "effect/Fiber";
 import * as Result from "effect/Result";
 import * as TestClock from "effect/testing/TestClock";
@@ -11,7 +13,10 @@ import * as NpmRelease from "./npmRelease.ts";
 const feed = "https://github.com/syyisan/syy3-code/releases/download/update-feed";
 const manifest = (version: string) => `version: ${version}\nfiles:\n  - url: installer.exe\n`;
 
-const makeService = (respond: (url: string) => Response) => {
+const makeService = (
+  respond: (url: string) => Response,
+  host: { platform?: NodeJS.Platform; arch?: NodeJS.Architecture; kernel?: string } = {},
+) => {
   const urls: string[] = [];
   const http = HttpClient.make((request) => {
     urls.push(request.url);
@@ -19,6 +24,13 @@ const makeService = (respond: (url: string) => Response) => {
   });
   return NpmRelease.make().pipe(
     Effect.provideService(HttpClient.HttpClient, http),
+    Effect.provideService(HostProcess.Platform, host.platform ?? "win32"),
+    Effect.provideService(HostProcess.Architecture, host.arch ?? "x64"),
+    Effect.provide(
+      FileSystem.layerNoop({
+        readFileString: () => Effect.succeed(host.kernel ?? "6.8.0-generic"),
+      }),
+    ),
     Effect.map((service) => ({ service, urls })),
   );
 };
@@ -32,6 +44,23 @@ it.effect.each(["latest", "nightly"])("reads %s from the update feed and caches 
     yield* TestClock.adjust("1 minute");
     yield* service.get({ spec });
     expect(urls).toHaveLength(2);
+  }),
+);
+
+it.effect.each([
+  { name: "a Linux x64 host", host: { platform: "linux" }, file: "latest-linux.yml" },
+  {
+    name: "a WSL host, which serves a Windows desktop",
+    host: { platform: "linux", kernel: "6.6.87.2-microsoft-standard-WSL2" },
+    file: "latest.yml",
+  },
+  { name: "a Linux arm64 host", host: { platform: "linux", arch: "arm64" }, file: "latest.yml" },
+  { name: "a macOS host", host: { platform: "darwin", arch: "arm64" }, file: "latest.yml" },
+] as const)("reads $file on $name", ({ host, file }) =>
+  Effect.gen(function* () {
+    const { service, urls } = yield* makeService(() => new Response(manifest("1.2.0")), host);
+    expect(yield* service.get({ spec: "latest" })).toEqual({ version: "1.2.0" });
+    expect(urls).toEqual([`${feed}/${file}`]);
   }),
 );
 

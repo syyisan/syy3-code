@@ -5,11 +5,13 @@ import {
 } from "@t3tools/contracts";
 import { APP_UPDATE_FEED_URL } from "@t3tools/shared/appIdentity";
 import { releaseAssetUrl, updateFeedFileName } from "@t3tools/shared/cliRelease";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { updateFeedVersion } from "@t3tools/shared/updateFeed";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient } from "effect/http";
@@ -30,10 +32,22 @@ export class NpmRelease extends Context.Service<
 
 export const make = Effect.fn("NpmRelease.make")(function* () {
   const http = yield* HttpClient.HttpClient;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
+  const arch = yield* HostProcess.Architecture;
+  const isWsl =
+    platform === "linux" &&
+    (yield* fileSystem.readFileString("/proc/sys/kernel/osrelease").pipe(
+      Effect.map((release) => release.toLowerCase().includes("microsoft")),
+      Effect.orElseSucceed(() => false),
+    ));
+  // The desktop's track switch installs this version, so a Linux x64 host reads its own build's
+  // manifest. A WSL server serves a Windows desktop, and hosts the feed has no build for (macOS,
+  // Linux arm64) read Windows'.
+  const feedPlatform = platform === "linux" && arch === "x64" && !isWsl ? "linux" : "win32";
   /** The version the track's manifest announces, or null while the feed has none. */
   const readTrack = Effect.fn("NpmRelease.readTrack")(function* (channel: "latest" | "nightly") {
-    // The feed only publishes Windows builds, whatever platform this server runs on.
-    const fileName = updateFeedFileName(channel, "win32", "x64");
+    const fileName = updateFeedFileName(channel, feedPlatform, "x64");
     const unreadable = new ServerNpmReleaseError({ reason: `Could not read ${fileName}.` });
     if (APP_UPDATE_FEED_URL === undefined) return null;
     const url = releaseAssetUrl(APP_UPDATE_FEED_URL, fileName);
