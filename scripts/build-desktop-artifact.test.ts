@@ -109,7 +109,9 @@ const makeLinuxCliArchiveFixture = Effect.fn("test.makeLinuxCliArchiveFixture")(
   }
   const archivePath = path.join(input.root, `${input.stem}.tar.gz`);
   const tar = yield* spawner.spawn(
-    ChildProcess.make("tar", ["-czf", archivePath, "-C", contentRoot, "."], {
+    // Relative paths, so a GNU tar on Windows does not read "C:" as a remote host.
+    ChildProcess.make("tar", ["-czf", `../${input.stem}.tar.gz`, "."], {
+      cwd: contentRoot,
       stdin: "ignore",
       stdout: "ignore",
       stderr: "pipe",
