@@ -663,11 +663,11 @@ export const make = Effect.gen(function* () {
             // A shell that exited before this write would otherwise drop it without an error.
             ...(shellPid === null ? {} : { expectedPid: shellPid }),
             // macOS zsh garbles long typed-ahead multiline input; a live line editor takes it as one paste.
-            data: projectScriptTerminalInput(
+            // The pasted lines keep their LF; projectScriptTerminalInput would turn them back into Enter.
+            data:
               shell === "ready" && completionShell === "posix" && commandLine.includes("\r")
-                ? `\x1b[200~${commandLine.replaceAll("\r", "\n")}\x1b[201~`
-                : commandLine,
-            ),
+                ? ` \x1b[200~${commandLine.replaceAll("\r", "\n")}\x1b[201~\r`
+                : projectScriptTerminalInput(commandLine),
           };
           if (input.canWriteCommand === undefined) {
             yield* terminalManager.write(writeInput);
