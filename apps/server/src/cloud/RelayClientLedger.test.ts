@@ -47,66 +47,69 @@ const entryNames = (stateDir: string) =>
 const hostPlatform = HostProcess.Platform.defaultValue();
 // procps accepts the same `ps` flags as macOS, so Linux also covers the macOS path.
 const observedPlatforms: ReadonlyArray<NodeJS.Platform> =
-  hostPlatform === "linux" ? ["linux", "darwin"] : hostPlatform === "darwin" ? ["darwin"] : [];
+  hostPlatform === "linux" ? ["linux", "darwin"] : ["darwin"];
 
-describe.each(observedPlatforms)("RelayClientLedger observing as %s", (platform) => {
-  const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      Effect.scoped,
-      Effect.provideService(HostProcess.Platform, platform),
-      Effect.provide(NodeServices.layer),
+// The ledger reads POSIX `ps`, so a Windows host has nothing to observe.
+describe.skipIf(hostPlatform === "win32")("RelayClientLedger", () => {
+  describe.each(observedPlatforms)("RelayClientLedger observing as %s", (platform) => {
+    const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.scoped,
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provide(NodeServices.layer),
+      );
+
+    it.live("stops a client left by a dead server and keeps one whose server still runs", () =>
+      run(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-relay-ledger-" });
+          const deadOwner = yield* spawnSleep;
+          const liveOwner = yield* spawnSleep;
+          const orphan = yield* spawnSleep;
+          const adopted = yield* spawnSleep;
+
+          const dead = yield* RelayClientLedger.make({ stateDir, ownerPid: deadOwner.pid });
+          yield* Effect.asVoid(dead.track(orphan.pid));
+          const live = yield* RelayClientLedger.make({ stateDir, ownerPid: liveOwner.pid });
+          yield* Effect.asVoid(live.track(adopted.pid));
+          yield* deadOwner.kill;
+
+          const restarted = yield* RelayClientLedger.make({ stateDir });
+          yield* restarted.reapOrphans;
+
+          expect(isAlive(orphan.pid)).toBe(false);
+          expect(isAlive(adopted.pid)).toBe(true);
+          expect(yield* entryNames(stateDir)).toEqual([`${adopted.pid}.json`]);
+        }),
+      ),
     );
 
-  it.live("stops a client left by a dead server and keeps one whose server still runs", () =>
-    run(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-relay-ledger-" });
-        const deadOwner = yield* spawnSleep;
-        const liveOwner = yield* spawnSleep;
-        const orphan = yield* spawnSleep;
-        const adopted = yield* spawnSleep;
+    it.live("never signals a recycled pid and forgets the stale record", () =>
+      run(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-relay-ledger-" });
+          const deadOwner = yield* spawnSleep;
+          const unrelated = yield* spawnSleep;
 
-        const dead = yield* RelayClientLedger.make({ stateDir, ownerPid: deadOwner.pid });
-        yield* Effect.asVoid(dead.track(orphan.pid));
-        const live = yield* RelayClientLedger.make({ stateDir, ownerPid: liveOwner.pid });
-        yield* Effect.asVoid(live.track(adopted.pid));
-        yield* deadOwner.kill;
+          const dead = yield* RelayClientLedger.make({ stateDir, ownerPid: deadOwner.pid });
+          yield* Effect.asVoid(dead.track(unrelated.pid));
+          yield* deadOwner.kill;
+          // The recorded client has exited and its pid now belongs to another process.
+          const entryPath = path.join(stateDir, "relay-clients", `${unrelated.pid}.json`);
+          const entry = JSON.parse(yield* fs.readFileString(entryPath));
+          entry.client.startTime = "0";
+          yield* fs.writeFileString(entryPath, JSON.stringify(entry));
 
-        const restarted = yield* RelayClientLedger.make({ stateDir });
-        yield* restarted.reapOrphans;
+          const restarted = yield* RelayClientLedger.make({ stateDir });
+          yield* restarted.reapOrphans;
 
-        expect(isAlive(orphan.pid)).toBe(false);
-        expect(isAlive(adopted.pid)).toBe(true);
-        expect(yield* entryNames(stateDir)).toEqual([`${adopted.pid}.json`]);
-      }),
-    ),
-  );
-
-  it.live("never signals a recycled pid and forgets the stale record", () =>
-    run(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-relay-ledger-" });
-        const deadOwner = yield* spawnSleep;
-        const unrelated = yield* spawnSleep;
-
-        const dead = yield* RelayClientLedger.make({ stateDir, ownerPid: deadOwner.pid });
-        yield* Effect.asVoid(dead.track(unrelated.pid));
-        yield* deadOwner.kill;
-        // The recorded client has exited and its pid now belongs to another process.
-        const entryPath = path.join(stateDir, "relay-clients", `${unrelated.pid}.json`);
-        const entry = JSON.parse(yield* fs.readFileString(entryPath));
-        entry.client.startTime = "0";
-        yield* fs.writeFileString(entryPath, JSON.stringify(entry));
-
-        const restarted = yield* RelayClientLedger.make({ stateDir });
-        yield* restarted.reapOrphans;
-
-        expect(isAlive(unrelated.pid)).toBe(true);
-        expect(yield* entryNames(stateDir)).toEqual([]);
-      }),
-    ),
-  );
+          expect(isAlive(unrelated.pid)).toBe(true);
+          expect(yield* entryNames(stateDir)).toEqual([]);
+        }),
+      ),
+    );
+  });
 });
