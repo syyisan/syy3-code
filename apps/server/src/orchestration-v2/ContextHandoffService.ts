@@ -427,9 +427,9 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
   return [header, ...selected].join("\n\n");
 }
 
-// The stored text only links to an answer the user replied to, so it names the answer the way the
-// turn that sent the reply did.
-function withReplySources(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+// The stored text only links to an answer the user replied to or a thread they attached, so each
+// is named the way the turn that sent the message named it.
+function withContextSources(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   return item.type !== "user_message" || item.context === undefined
     ? item
     : {
@@ -437,7 +437,7 @@ function withReplySources(item: OrchestrationV2TurnItem): OrchestrationV2TurnIte
         text: appendComposerContextEntries({
           text: item.text,
           records: item.context.records,
-          kinds: ["response"],
+          kinds: ["response", "thread"],
         }),
       };
 }
@@ -549,7 +549,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         });
         const selected = selectHistory({
           messages: input.deltaItems.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(withReplySources(item)));
+            const message = historicalMessage(limitCommandOutput(withContextSources(item)));
             return message === null ? [] : [message];
           }),
           coverage,
@@ -625,7 +625,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       });
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {
-          const message = historicalMessage(limitCommandOutput(withReplySources(item)));
+          const message = historicalMessage(limitCommandOutput(withContextSources(item)));
           return message === null
             ? []
             : [
