@@ -1,3 +1,4 @@
+import { isCompactionCommandMessage } from "@t3tools/contracts";
 import type {
   OrchestrationV2ContextHandoff,
   OrchestrationV2ProviderThread,
@@ -70,7 +71,14 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         if (seen.has(message.itemId)) return false;
         seen.add(message.itemId);
         return true;
-      });
+      })
+      // A record stored without the flag may have lost its attachments, so it keeps its place as
+      // an instruction.
+      .map((message) =>
+        isCompactionCommandMessage(message)
+          ? { ...message, compactionCommand: message.compactionCommand === true }
+          : message,
+      );
     const oldContext = pending
       .filter((handoff) => handoff.history === undefined)
       .map((handoff) => handoff.summaryText)
