@@ -23,7 +23,7 @@ export const KernelRelease = Context.Reference<string>(
   },
 );
 
-// Both defaults need the same process report. A failed read can be transient.
+// Only a successful read is cached: a failed one can be transient.
 let cachedGlibcVersionRuntime: string | undefined;
 
 // Without excludeNetwork, getReport() does a synchronous reverse DNS lookup per open socket.
