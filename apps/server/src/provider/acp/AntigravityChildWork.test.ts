@@ -501,6 +501,60 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
     }),
   );
 
+  it.effect("keeps tracking a child past 256 inbox messages and 64 killed records", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-long-session-" });
+      const writeJson = (segments: ReadonlyArray<string>, value: unknown) => {
+        const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+        return fileSystem
+          .makeDirectory(path.dirname(file), { recursive: true })
+          .pipe(Effect.andThen(fileSystem.writeFileString(file, JSON.stringify(value))));
+      };
+      const record = (childId: string, state: string) =>
+        writeJson([ROOT, ".system_generated", "subagents", `${childId}.json`], {
+          conversationId: childId,
+          subagentDescriptor: { typeName: "research", role: "Auditor" },
+          state,
+        });
+
+      yield* record(CHILD, "SUBAGENT_STATE_ALIVE");
+      yield* writeJson([CHILD, ".system_generated", "messages", "launch.json"], {
+        sender: ROOT,
+        content: "Audit the repository",
+        sourceMetadata: {
+          tool: { conversationId: ROOT, toolCall: { id: "call_alive", name: "invoke_subagent" } },
+        },
+      });
+      yield* Effect.forEach(
+        Array.from({ length: 65 }, (_, index) => index),
+        (index) =>
+          record(
+            `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+            "SUBAGENT_STATE_KILLED",
+          ),
+        { concurrency: 16 },
+      );
+      yield* Effect.forEach(
+        Array.from({ length: 260 }, (_, index) => index),
+        (index) =>
+          writeJson([ROOT, ".system_generated", "messages", `msg-${index}.json`], {
+            sender: `${ROOT}/task-${index}`,
+          }),
+        { concurrency: 16 },
+      );
+
+      expect(
+        yield* readAntigravityChildrenAtWork({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          toolCallIds: ["call_alive"],
+        }),
+      ).toEqual(["call_alive"]);
+    }),
+  );
+
   it.effect("counts a detached child killed before it reported as no longer at work", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
