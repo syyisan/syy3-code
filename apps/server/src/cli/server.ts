@@ -43,15 +43,11 @@ const runServerCommand = Effect.fn("server.runServerCommand")(function* (
   const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
   const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
   const run = Effect.raceFirst(
-    runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
-    awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
-  ).pipe(
-    // Settings' Reclaim stops the server; repair once the database is closed, before the restart.
-    Effect.ensuring(
-      DatabaseMaintenance.runRequestedReclaim(config.dbPath).pipe(
-        Effect.provide(DatabaseMaintenance.layer),
-      ),
+    DatabaseMaintenance.withReclaimOnExit(
+      config,
+      runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
     ),
+    awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
   );
   if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
   return yield* stopOnLauncherLoss(run).pipe(
