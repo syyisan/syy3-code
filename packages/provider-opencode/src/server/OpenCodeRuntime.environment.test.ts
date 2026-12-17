@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -38,16 +39,25 @@ describe("startOpenCodeServerProcess", () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-opencode-password-" });
-      const binaryPath = path.join(tempDir, "opencode");
+      const windows = HostProcess.Platform.defaultValue() === "win32";
+      const binaryPath = path.join(tempDir, windows ? "opencode.cmd" : "opencode");
       const receivedPath = path.join(tempDir, "received");
       yield* fs.writeFileString(
         binaryPath,
-        [
-          "#!/bin/sh",
-          `printf %s "$OPENCODE_SERVER_PASSWORD" > "${receivedPath}"`,
-          'echo "opencode server listening on http://127.0.0.1:4096"',
-          "",
-        ].join("\n"),
+        (windows
+          ? [
+              "@echo off",
+              `<nul set /p "=%OPENCODE_SERVER_PASSWORD%" > "${receivedPath}"`,
+              "echo opencode server listening on http://127.0.0.1:4096",
+              "",
+            ]
+          : [
+              "#!/bin/sh",
+              `printf %s "$OPENCODE_SERVER_PASSWORD" > "${receivedPath}"`,
+              'echo "opencode server listening on http://127.0.0.1:4096"',
+              "",
+            ]
+        ).join(windows ? "\r\n" : "\n"),
       );
       yield* fs.chmod(binaryPath, 0o755);
 
