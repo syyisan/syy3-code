@@ -6,9 +6,9 @@ You can think of T3 Code as an open source "bring-your-own-subscription" alterna
 
 ## Reading this file in the fork (syy3code)
 
-This repository is the syy3code fork. The rest of this file is upstream text, left as is to keep merges conflict-free; where it differs, this section wins.
+This repository is the syy3code fork. Apart from "Names and mentions", the rest of this file is upstream text, left as is to keep merges conflict-free; where it differs, this section wins.
 
-- **Safety first: `~/.syy3code/userdata` is the real database here, as is `~/.t3/userdata`.** "The three ways to hurt yourself" #2 covers both: never write to it, never start a server against it, never clean it up. Reading or copying from it is fine.
+- **Safety first: both `~/.syy3code/userdata` and `~/.t3/userdata` are real user databases.** "The three ways to hurt yourself" #2 applies to both: never write to them, never start a server against them, never clean them up. Reading or copying from them is fine.
 - The CLI command is `syy3code`. T3 Connect is disabled in this fork, so the T3 Connect parts of "Remote ready" do not apply.
 - Upstream product background (user counts, the note from Theo, maintainer names) is context only.
 - Fork operations follow `docs/operations/syy3code-*` and [CONTRIBUTING.md](CONTRIBUTING.md), including its PR flow. Record upstream imports in the [upstream ledger](docs/operations/syy3code-upstream-ledger.md). Renumber new upstream migrations to the next free number (144 or higher), keeping the upstream name.
