@@ -239,8 +239,10 @@ it.effect("runs background Git in its own lane so user commands never queue behi
       concurrency: "unbounded",
     }).pipe(Effect.forkChild);
 
+    // A command reaches the spawner after real I/O, which the test clock does not wait for.
+    const started = yield* Queue.takeN(starts, 6);
     yield* TestClock.adjust("2 seconds");
-    const started = yield* Queue.takeAll(starts);
+    assert.equal(yield* Queue.size(starts), 0);
     assert.deepStrictEqual([...started].toSorted(), [
       "background",
       "background",
@@ -1648,9 +1650,9 @@ describe("pullCurrentBranch", () => {
           },
         });
         yield* Effect.gen(function* () {
-          for (const blocker of blockers) {
-            yield* driver.statusDetailsRemote(blocker).pipe(Effect.forkChild);
-          }
+          const blocked = yield* Effect.forEach(blockers, (blocker) =>
+            driver.statusDetailsRemote(blocker).pipe(Effect.forkChild),
+          );
           yield* Deferred.await(blockersStarted);
           const status = yield* driver
             .statusDetailsRemote(cwd)
@@ -1663,6 +1665,9 @@ describe("pullCurrentBranch", () => {
           assert.isTrue(waiterSucceeded);
           assert.equal(refreshed.behindCount, 0);
           assert.equal(targetFetches, 0);
+          // Their Git processes hold the folders open, which Windows cannot then remove.
+          yield* Deferred.succeed(release, undefined);
+          yield* Effect.forEach(blocked, Fiber.await);
         }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
       }),
     ).pipe(Effect.provide(layerTest)),
@@ -8040,6 +8045,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             Effect.sync(() =>
               NodeNet.createServer((socket) => {
                 sockets.add(socket);
+                // Windows reports a killed hook as a connection reset.
+                socket.on("error", () => undefined);
                 connected.resolve();
               }),
             ),
@@ -8091,11 +8098,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             .pipe(Effect.forkChild);
           yield* Deferred.await(hookStarted);
           yield* Effect.promise(() => connected.promise);
-          assert.include(yield* worktrees, worktreePath);
+          assert.include(yield* worktrees, gitPath(worktreePath));
           yield* Fiber.interrupt(cancelled);
 
           assert.equal(claims, 0);
-          assert.notInclude(yield* worktrees, worktreePath);
+          assert.notInclude(yield* worktrees, gitPath(worktreePath));
           assert.equal(yield* git(cwd, ["branch", "--list", "t3/cancel"]), "");
           assert.isFalse(yield* fs.exists(worktreePath));
 
@@ -8109,7 +8116,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             .pipe(Effect.forkChild);
           yield* Deferred.await(claimed);
           yield* Fiber.interrupt(retry);
-          assert.include(yield* worktrees, worktreePath);
+          assert.include(yield* worktrees, gitPath(worktreePath));
           assert.notInclude(yield* worktrees, "locked");
           assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "t3/cancel");
         }),
