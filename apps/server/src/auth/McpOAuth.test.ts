@@ -1020,6 +1020,7 @@ it.live("stops an app linking once Linked environments is turned off", () => {
         const refused = yield* approve;
         expect(refused.status).toBe(400);
         expect(refused.message).toContain("Linked environments is off");
+        expect(refused.message).toContain("(~/.syy3code by default)");
         const response = yield* handler(
           at(`/oauth/mcp/authorize?${new URLSearchParams(authorizeParams(peer.client_id))}`),
         );
