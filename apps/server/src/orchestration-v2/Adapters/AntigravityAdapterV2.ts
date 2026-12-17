@@ -72,6 +72,9 @@ import {
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 
+/** Reopening `agy` after idle injects a misleading server-restart notice and kills daemon tasks. */
+const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
+
 const AntigravityProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
   sessions: {
@@ -318,6 +321,7 @@ export function makeAntigravityAcpAdapterFlavor(
       ),
     // Loading history replays tool calls; resume avoids replay.
     preferResumeSession: true,
+    idleTimeoutMs: ANTIGRAVITY_IDLE_TIMEOUT_MS,
     subagentsIdleOnTurnCompletion: true,
     // A finished background command or timer wakes the agent with no prompt open: it streams a
     // reply and asks for permissions, and no prompt response ever ends that reply.

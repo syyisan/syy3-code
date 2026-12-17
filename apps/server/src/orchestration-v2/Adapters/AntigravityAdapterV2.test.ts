@@ -87,6 +87,10 @@ function permissionRequest(
 }
 
 describe("AntigravityAdapterV2 flavor", () => {
+  it("keeps an idle session open for 30 minutes so agy is not reopened", () => {
+    assert.equal(flavor.idleTimeoutMs, 30 * 60_000);
+  });
+
   it("keeps a successful subagent launch running until the parent turn becomes idle", () => {
     const batch = flavor.extractSubagentUpdate?.({
       toolCallId: "trajectory:4",
