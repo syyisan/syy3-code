@@ -8581,6 +8581,74 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("follows a session refusal fallback to the model the CLI switched to", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({ close: Queue.shutdown });
+        const now = yield* DateTime.now;
+        const turn = (ordinal: number, model: string) =>
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make(`attempt-refusal-fallback:${ordinal}`),
+            text: `Request ${ordinal}`,
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+            modelSelection: { instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID, model },
+          });
+        const fallback = (scope: "session" | "local") =>
+          ({
+            type: "system",
+            subtype: "model_refusal_fallback",
+            trigger: "refusal",
+            direction: "retry",
+            scope,
+            original_model: "claude-opus-5-5",
+            fallback_model: "claude-opus-4-8",
+            request_id: null,
+            content: "Switched to Claude Opus 4.8",
+            uuid: `00000000-0000-4000-8000-00000000000${scope === "local" ? 1 : 2}`,
+            session_id: WAKE_NATIVE_SESSION,
+          }) satisfies SDKMessage;
+        const finish = Effect.fnUntraced(function* (uuid: string) {
+          yield* harness.offerAndWait(makeResultFrame({ uuid, result: "Done." }));
+          yield* Queue.take(harness.terminalReceipts);
+        });
+        const modelChanges = () =>
+          harness.events.flatMap((event) =>
+            event.type === "thread_model_selection.updated" ? [event.modelChange] : [],
+          );
+
+        yield* harness.runtime.startTurn(turn(1, "claude-opus-5-5"));
+        yield* harness.offerAndWait(fallback("local"));
+        yield* finish("00000000-0000-4000-8000-000000000c01");
+        assert.deepEqual(modelChanges(), []);
+
+        yield* harness.runtime.startTurn(turn(2, "claude-opus-5-5"));
+        yield* harness.offerAndWait(fallback("session"));
+        yield* finish("00000000-0000-4000-8000-000000000c02");
+        assert.deepEqual(modelChanges(), [{ from: "claude-opus-5-5", to: "claude-opus-4-8" }]);
+
+        yield* harness.runtime.startTurn(turn(3, "claude-opus-4-8"));
+        assert.lengthOf(harness.processQueues, 1);
+        assert.deepEqual(harness.liveSelectionChanges, [
+          { model: "claude-opus-4-8" },
+          { effortLevel: "high", fastMode: false, ultracode: null },
+        ]);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("sends the model id Claude Code reported for the selected catalog model", () =>
     Effect.scoped(
       Effect.gen(function* () {
