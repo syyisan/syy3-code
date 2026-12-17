@@ -118,9 +118,16 @@ export default mergeConfig(
           : ["src/bin.ts", "src/claude-history-worker.ts", "src/process-launcher.ts"],
       outDir: packBootstrap ? "dist-exe" : packExecutable ? cliAssetDir : "dist",
       sourcemap: !packExecutable,
+      // V8 keeps every loaded module's source resident.
+      minify: true,
       clean: true,
-      // SEA can only resolve built-ins; keep dynamic imports inside each emitted module.
-      ...(packExecutable ? { outputOptions: { codeSplitting: false } } : {}),
+      outputOptions: {
+        // One non-ASCII character makes V8 store a chunk's whole source as UTF-16.
+        charset: "ascii",
+        keepNames: true,
+        // SEA can only resolve built-ins; keep dynamic imports inside each emitted module.
+        ...(packExecutable ? { codeSplitting: false } : {}),
+      },
       ...(packMode === "1"
         ? {
             exe: {

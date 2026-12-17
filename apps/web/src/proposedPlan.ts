@@ -52,6 +52,8 @@ function sanitizePlanFileSegment(input: string): string {
     .replace(/[`'".,!?()[\]{}]+/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+  // Windows reserves device names even when followed by .md.
+  if (/^(?:con|prn|aux|nul|(?:com|lpt)[1-9])$/.test(sanitized)) return `${sanitized}-plan`;
   return sanitized.length > 0 ? sanitized : "plan";
 }
 

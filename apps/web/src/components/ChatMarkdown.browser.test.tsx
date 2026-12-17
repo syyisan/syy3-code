@@ -18,6 +18,7 @@ import type { MarkdownExtensions } from "../markdown/wordsHast";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
+import { markdownTree } from "../markdown/wordsHast";
 
 const { workspaceSearch, filesystemMetadata } = vi.hoisted(() => ({
   workspaceSearch: vi.fn(),
@@ -69,12 +70,25 @@ vi.mock(import("../state/server"), async (original) => {
       },
     ],
   });
+  const hostConfig = (os: string, windowsDrivePaths: boolean) =>
+    Atom.make({
+      environment: { platform: { os }, capabilities: { windowsDrivePaths } },
+      availableEditors: [],
+      settings: { providerInstances: {} },
+      providers: [],
+    });
+  const hostConfigs: Record<string, ReturnType<typeof hostConfig>> = {
+    "host-linux": hostConfig("linux", false),
+    "host-windows": hostConfig("windows", true),
+  };
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: ((environmentId: string) =>
-        environmentId === "models" ? modelsConfig : noConfig) as never,
+        environmentId === "models"
+          ? modelsConfig
+          : (hostConfigs[environmentId] ?? noConfig)) as never,
     },
   };
 });
@@ -1013,6 +1027,23 @@ describe("ChatMarkdown copy", () => {
     expect(chatMarkdownClipboardPayload(selection)?.text).toBe("items[0]*_");
   });
 
+  it("keeps a Windows drive path in a copied image's alt text", async () => {
+    setup();
+    await using screen = await renderText(
+      String.raw`See ![C:\Users\alice\shot_1.png](missing.png) now.`,
+    );
+    const paragraph = screen.container.querySelector("p")!;
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const text = chatMarkdownClipboardPayload(selection)?.text;
+    // Pasted back, the image reads as it did.
+    await using pasted = await renderText(text!);
+    expect(pasted.container.querySelector("p")!.textContent).toBe(paragraph.textContent);
+  });
+
   it.each([
     {
       source: "10. First\n11. Second\n12. Third\n\nAfter.",
@@ -1394,6 +1425,23 @@ describe("ChatMarkdown Windows file links", () => {
       expect(fileHrefs(container)).toEqual([]);
     }
   });
+
+  it("links backslash and bare file names with a line as file chips", async () => {
+    setup();
+    for (const parseRawHtml of [true, false]) {
+      await using screen = await renderWindows(
+        String.raw`[a.ts](src\a.ts:3) and [b.ts](b.ts:7)`,
+        parseRawHtml,
+      );
+      const { container } = screen;
+      await vi.waitFor(() =>
+        expect(fileHrefs(container)).toEqual([
+          String.raw`C:/Users/shawn/project\src\a.ts:3`,
+          String.raw`C:/Users/shawn/project\b.ts:7`,
+        ]),
+      );
+    }
+  });
 });
 
 describe("ChatMarkdown host media", () => {
@@ -1409,6 +1457,110 @@ describe("ChatMarkdown host media", () => {
       expect(screen.container.textContent).toContain(MISSING_FILE_ACCESS_MESSAGE),
     );
     expect(screen.container.textContent).not.toContain("Retry video");
+  });
+});
+
+describe("ChatMarkdown inline code paths of another OS", () => {
+  const windowsPath = String.raw`C:\Users\alice\Downloads\report.pdf`;
+  const posixPath = "/home/alice/notes/plan.md";
+
+  it.each([
+    // A Linux host cannot reach `C:\…`; the reply names a file on another machine.
+    { host: "host-linux", chips: [posixPath] },
+    // Windows reads root paths on its current drive.
+    { host: "host-windows", chips: [windowsPath, posixPath] },
+    // Older servers do not say, so their chips stay.
+    { host: "host-older", chips: [windowsPath, posixPath] },
+  ])("links on $host: $chips", async ({ host, chips }) => {
+    setup();
+    await using screen = await renderText(`See \`${windowsPath}\` and \`${posixPath}\`.`, {
+      cwd: host === "host-windows" ? "C:/Users/alice/project" : "/home/alice/project",
+      environmentId: EnvironmentId.make(host),
+    });
+    const { container } = screen;
+    await vi.waitFor(() =>
+      expect(
+        [...container.querySelectorAll(".chat-markdown-file-link")].map((chip) =>
+          chip.getAttribute("href"),
+        ),
+      ).toEqual(chips),
+    );
+    // An unlinked path still reads as code.
+    if (!chips.includes(windowsPath)) {
+      expect(container.querySelector("code")?.textContent).toBe(windowsPath);
+    }
+  });
+
+  // Prose drive paths link as a Markdown link to them does, through a file URL.
+  const windowsUrlPath = windowsPath.replaceAll("\\", "/");
+
+  it.each([
+    { host: "host-linux", chips: [posixPath] },
+    { host: "host-windows", chips: [windowsUrlPath, posixPath] },
+    { host: "host-older", chips: [windowsUrlPath, posixPath] },
+  ])("links prose paths on $host: $chips", async ({ host, chips }) => {
+    setup();
+    await using screen = await renderText(`See ${windowsPath} and ${posixPath}.`, {
+      cwd: host === "host-windows" ? "C:/Users/alice/project" : "/home/alice/project",
+      environmentId: EnvironmentId.make(host),
+    });
+    const { container } = screen;
+    await vi.waitFor(() =>
+      expect(
+        [...container.querySelectorAll(".chat-markdown-file-link")].map((chip) =>
+          chip.getAttribute("href"),
+        ),
+      ).toEqual(chips),
+    );
+    // An unlinked path still reads as written.
+    if (!chips.includes(windowsUrlPath)) {
+      expect(container.textContent).toContain(`See ${windowsPath} and`);
+    }
+  });
+
+  it.each([
+    // Unlinked `C:\…` code does not make a chip with the same name show its folder.
+    { host: "host-linux", labels: ["app.ts"] },
+    { host: "host-windows", labels: ["app.ts · ci/src", "app.ts · project/src"] },
+    { host: "host-older", labels: ["app.ts · ci/src", "app.ts · project/src"] },
+  ])("names chips on $host: $labels", async ({ host, labels }) => {
+    setup();
+    await using screen = await renderText("See `C:\\ci\\src\\app.ts` and `src/app.ts`.", {
+      cwd: host === "host-windows" ? "C:/Users/alice/project" : "/home/alice/project",
+      environmentId: EnvironmentId.make(host),
+    });
+    await vi.waitFor(() =>
+      expect(
+        [...screen.container.querySelectorAll(".chat-markdown-file-link")].map(
+          (chip) => chip.textContent,
+        ),
+      ).toEqual(labels),
+    );
+  });
+});
+
+describe("ChatMarkdown copy of file link labels", () => {
+  it.each([
+    "file:///C:/work/[id]/page.tsx",
+    String.raw`file:///C:\work\app\page.tsx`,
+    "file:///home/me/[id]/page.tsx",
+  ])("copies the label as shown: %s", async (url) => {
+    setup();
+    await using screen = await renderText(`See <${url}> here`, {
+      className: "user-message-markdown",
+      lineBreaks: true,
+      parseRawHtml: false,
+      extensions: { userMessage: true, leadingWhitespace: true },
+    });
+    const copy = screen.container
+      .querySelector("[data-markdown-copy]")
+      ?.getAttribute("data-markdown-copy");
+    const link = markdownTree(copy ?? "", { singleTilde: false }).children[0];
+    const label = (node: unknown): string => {
+      const n = node as { value?: string; children?: unknown[] };
+      return n.value ?? (n.children ?? []).map(label).join("");
+    };
+    expect(label(link)).toBe(url);
   });
 });
 

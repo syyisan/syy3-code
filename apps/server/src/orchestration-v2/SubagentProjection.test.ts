@@ -749,3 +749,43 @@ it.effect("ends a runless root turn's items when its node already ended", () =>
     );
   }),
 );
+it("adds no model note when Antigravity reports the requested model with its thinking level", () => {
+  const { projection, run } = taskFixture();
+  const antigravityRun: OrchestrationV2Run = {
+    ...run,
+    providerInstanceId: ProviderInstanceId.make("antigravity"),
+    modelSelection: { instanceId: ProviderInstanceId.make("antigravity"), model: "gemini-4-neon" },
+  };
+  const report = makeSubagentConversationArtifacts({
+    messageId: MessageId.make("report"),
+    turnItemId: TurnItemId.make("report"),
+    threadId: parentThreadId,
+    rootNodeId: NodeId.make("root"),
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    role: "assistant",
+    text: "PONG",
+    ordinal: 1,
+    now: childCreatedAt,
+  });
+  // agy's transcript names the model with its thinking level appended.
+  const reported = {
+    runAttemptId: antigravityRun.activeAttemptId,
+    ordinal: 1,
+    model: "gemini-4-neon-high",
+  };
+  assert.equal(
+    subagentResultForRun(
+      {
+        ...projection,
+        runs: [antigravityRun],
+        messages: [{ ...report.message, runId: antigravityRun.id }],
+        turnItems: [{ ...report.turnItem, runId: antigravityRun.id }],
+        providerTurns: [reported as never],
+      },
+      antigravityRun,
+    ).text,
+    "PONG",
+  );
+});

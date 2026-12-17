@@ -65,6 +65,7 @@ import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -2227,6 +2228,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const enqueueMetadataChange = (change: TerminalMetadataChange) => {
     for (const listener of metadataListeners) listener(change);
   };
+  const sessionStarted = yield* Latch.make();
   const workerScope = yield* Scope.make("sequential");
   yield* Effect.addFinalizer(() => Scope.close(workerScope, Exit.void));
 
@@ -3384,6 +3386,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         });
         // Publish startup before draining any events replayed during subscription.
         eventsActivated = true;
+        sessionStarted.openUnsafe();
         if (session.processEventDrainRunning) runFork(drainProcessEvents(session, processPid));
       }),
     );
@@ -3443,7 +3446,6 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   ) {
     const key = toSessionKey(threadId, terminalId);
     const session = yield* getSession(threadId, terminalId);
-    const closedEventSequence = Option.isSome(session) ? session.value.eventSequence + 1 : 0;
 
     if (Option.isSome(session)) {
       yield* stopProcess(session.value);
@@ -3453,7 +3455,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
     yield* flushPersist(threadId, terminalId);
 
-    const removed = yield* modifyManagerState((state) => {
+    // Stamped at removal: output drained while the process stopped has taken earlier sequences.
+    const closedEventSequence = yield* modifyManagerState((state) => {
       closedSessionKeys.add(key);
       const current = state.sessions.get(key);
       if (current !== undefined) {
@@ -3463,22 +3466,23 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         closedHistories.add(session.value.history);
       }
       if (current === undefined) {
-        return [false, state] as const;
+        return [Option.none<number>(), state] as const;
       }
       // `closed` takes the number after the session's last.
-      retiredEventSequence = Math.max(retiredEventSequence, current.eventSequence + 1);
+      const eventStamp = advanceEventSequence(current);
+      retiredEventSequence = Math.max(retiredEventSequence, eventStamp.sequence);
       const sessions = new Map(state.sessions);
       sessions.delete(key);
       enqueueMetadataChange({ type: "removed", threadId, terminalId });
-      return [true, { ...state, sessions }] as const;
+      return [Option.some(eventStamp.sequence), { ...state, sessions }] as const;
     });
 
-    if (removed) {
+    if (Option.isSome(closedEventSequence)) {
       yield* publishEvent({
         type: "closed",
         threadId,
         terminalId,
-        sequence: closedEventSequence,
+        sequence: closedEventSequence.value,
       });
     }
 
@@ -3522,9 +3526,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         mark: terminalActivityMark(session),
       }));
 
-    if (runningSessions.length === 0) {
-      return { snapshotSucceeded: true, queryElapsedMs: 0 };
-    }
+    if (runningSessions.length === 0) return undefined;
     const snapshotEveryTicks = Math.min(
       ...runningSessions.map(({ session }) => quietSnapshotEveryTicks(session)),
     );
@@ -3652,35 +3654,27 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     return { snapshotSucceeded, queryElapsedMs };
   });
 
-  const hasRunningSessions = readManagerState.pipe(
-    Effect.map((state) =>
-      [...state.sessions.values()].some((session) => session.status === "running"),
-    ),
-  );
-
   let subprocessSnapshotFailureCount = 0;
   yield* Effect.forever(
-    hasRunningSessions.pipe(
-      Effect.flatMap((active) =>
-        active
-          ? pollSubprocessActivity().pipe(
-              Effect.flatMap(({ snapshotSucceeded, queryElapsedMs }) => {
-                subprocessSnapshotFailureCount = snapshotSucceeded
-                  ? 0
-                  : Math.min(subprocessSnapshotFailureCount + 1, 30);
-                const delayMs = subprocessSnapshotPollDelayMs(
-                  subprocessPollIntervalMs,
-                  subprocessSnapshotFailureCount,
-                  queryElapsedMs,
-                );
-                return Effect.sleep(delayMs);
-              }),
-            )
-          : Effect.sync(() => {
-              subprocessSnapshotFailureCount = 0;
-            }).pipe(Effect.flatMap(() => Effect.sleep(subprocessPollIntervalMs))),
-      ),
-    ),
+    Effect.gen(function* () {
+      // Close before reading sessions so a shell starting concurrently cannot be missed.
+      sessionStarted.closeUnsafe();
+      const result = yield* pollSubprocessActivity();
+      if (result === undefined) {
+        subprocessSnapshotFailureCount = 0;
+        return yield* sessionStarted.await;
+      }
+      subprocessSnapshotFailureCount = result.snapshotSucceeded
+        ? 0
+        : Math.min(subprocessSnapshotFailureCount + 1, 30);
+      return yield* Effect.sleep(
+        subprocessSnapshotPollDelayMs(
+          subprocessPollIntervalMs,
+          subprocessSnapshotFailureCount,
+          result.queryElapsedMs,
+        ),
+      );
+    }),
   ).pipe(Effect.forkIn(workerScope));
 
   yield* Effect.addFinalizer(() =>

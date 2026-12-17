@@ -8,6 +8,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -23,6 +24,7 @@ import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
+import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
 import { detectServerEnvironmentMachineKind } from "./ServerEnvironmentMachine.ts";
 
@@ -193,8 +195,14 @@ export const make = Effect.gen(function* () {
   const hostLibc = hostPlatform === "linux" ? yield* HostProcess.LinuxLibc : undefined;
   const environmentId = yield* identity.getEnvironmentId;
   const cwdBaseName = path.basename(serverConfig.cwd).trim();
-  const label = yield* resolveServerEnvironmentLabel({ cwdBaseName });
-  const machine = yield* detectServerEnvironmentMachineKind();
+  // Host label and machine probes spawn OS commands; run them concurrently with startup and join on descriptor reads.
+  const hostMetadataFiber = yield* Effect.all(
+    {
+      label: resolveServerEnvironmentLabel({ cwdBaseName }),
+      machine: detectServerEnvironmentMachineKind(),
+    },
+    { concurrency: "unbounded" },
+  ).pipe(Effect.forkScoped);
   const launcher = yield* resolveServiceLauncherMode();
   const serverSelfUpdate = resolveServerSelfUpdateCapability({
     desktopManaged: serverConfig.mode === "desktop",
@@ -208,14 +216,9 @@ export const make = Effect.gen(function* () {
     serverConfig.desktopHostControlFd !== undefined;
 
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
-  const descriptor: ExecutionEnvironmentDescriptor = {
+  const windowsDrivePaths = yield* opensWindowsDrivePaths();
+  const baseDescriptor: Omit<ExecutionEnvironmentDescriptor, "label" | "platform"> = {
     environmentId,
-    label,
-    platform: {
-      os: platformOs(hostPlatform),
-      arch: platformArch(hostArchitecture),
-      ...(machine === null ? {} : { machine }),
-    },
     serverVersion: packageJson.version,
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
     ...(databaseMigration === undefined ? {} : { databaseMigration }),
@@ -282,6 +285,7 @@ export const make = Effect.gen(function* () {
       projectOrganization: true,
       ignoredFileListing: true,
       ignoredFileSearch: true,
+      windowsDrivePaths,
       triage: true,
       oneTimeSchedules: true,
       freshContext: true,
@@ -315,12 +319,22 @@ export const make = Effect.gen(function* () {
   return ServerEnvironment.of({
     getEnvironmentId: Effect.succeed(environmentId),
     // Publishing opt-in and relay links change at runtime; read the capability per request.
-    getDescriptor: readAgentActivityPublishingActive(secrets).pipe(
-      Effect.map((agentActivityPublishing) => ({
-        ...descriptor,
-        capabilities: { ...descriptor.capabilities, agentActivityPublishing },
-      })),
-    ),
+    getDescriptor: Effect.gen(function* () {
+      const [{ label, machine }, agentActivityPublishing] = yield* Effect.all(
+        [Fiber.join(hostMetadataFiber), readAgentActivityPublishingActive(secrets)],
+        { concurrency: "unbounded" },
+      );
+      return {
+        ...baseDescriptor,
+        label,
+        platform: {
+          os: platformOs(hostPlatform),
+          arch: platformArch(hostArchitecture),
+          ...(machine === null ? {} : { machine }),
+        },
+        capabilities: { ...baseDescriptor.capabilities, agentActivityPublishing },
+      };
+    }),
   });
 });
 

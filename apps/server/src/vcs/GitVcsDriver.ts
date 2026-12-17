@@ -149,6 +149,8 @@ export interface CreateWorktreeProgress {
    * For new-branch calls on Git supporting add --reason, cancellation before the claim removes what it made.
    */
   readonly onWorktreeClaimed?: (path: string) => Effect.Effect<void, never>;
+  /** Runs uninterruptibly once this call has made the new branch, before the checkout starts. */
+  readonly onBranchCreated?: () => Effect.Effect<void, never>;
   readonly onCheckoutProgress?: (input: {
     percent: number;
     completed: number;
@@ -588,7 +590,7 @@ export class GitVcsDriver extends Context.Service<
       input: GitWriteConfigValueInput,
     ) => Effect.Effect<void, GitCommandError>;
     readonly removeWorktree: (
-      input: VcsRemoveWorktreeInput,
+      input: VcsRemoveWorktreeInput & { readonly allowUntracked?: boolean },
     ) => Effect.Effect<void, GitCommandError>;
     readonly pruneWorktrees: (input: {
       readonly cwd: string;
@@ -1344,7 +1346,33 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       if (preparing && input.prepareObjectsIn !== gitCommonDir) return null;
       // Read before the snapshot and pinned to the same HEAD: a switch that lands while files are
       // being staged then belongs to the next checkpoint instead of being applied to this one.
-      const headMoves = preparing || head === undefined ? [] : yield* readHeadMoves(input.cwd);
+      const { headMoves, config, workspaceIgnored } = yield* Effect.all(
+        {
+          headMoves:
+            preparing || head === undefined ? Effect.succeed([]) : readHeadMoves(input.cwd),
+          // One read for sparse checkout and the config deciding the blobs of unchanged files.
+          config: execute({
+            operation,
+            cwd: input.cwd,
+            args: [
+              "config",
+              "--null",
+              "--get-regexp",
+              "^(core\\.(sparsecheckout|autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|checkstat|trustctime|ignorestat|attributesfile|checkroundtripencoding)|filter\\..*)$",
+            ],
+            allowNonZeroExit: true,
+          }),
+          // The working-tree root is never ignored. Probe a subdirectory without the trailing slash
+          // Git adds to ".", which a blank or whitespace-only ignore line matches as an empty pattern.
+          workspaceIgnored:
+            prefix === ""
+              ? Effect.succeed(false)
+              : filterIgnoredPaths(input.cwd, [`../${prefix.slice(0, -1).split("/").at(-1)}`]).pipe(
+                  Effect.map((kept) => kept.length === 0),
+                ),
+        },
+        { concurrency: "unbounded" },
+      );
       const lastMove = headMoves.at(0);
       // Moves share a second, so the mark also counts how many of that second it has seen.
       const headMark =
@@ -1473,18 +1501,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       );
 
       const range = yield* Effect.gen(function* () {
-        // One read for sparse checkout and the config deciding the blobs of unchanged files.
-        const config = yield* execute({
-          operation,
-          cwd: input.cwd,
-          args: [
-            "config",
-            "--null",
-            "--get-regexp",
-            "^(core\\.(sparsecheckout|autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|checkstat|trustctime|ignorestat|attributesfile|checkroundtripencoding)|filter\\..*)$",
-          ],
-          allowNonZeroExit: true,
-        });
         const sparseValue = CheckpointCaptureIndex.lastConfigValue(
           config.stdout,
           "core.sparsecheckout",
@@ -1500,12 +1516,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           });
           sparseCheckout = /--(?:\[no-\])?sparse\b/.test(`${help.stdout}${help.stderr}`);
         }
-        // The working-tree root is never ignored. Probe a subdirectory without the trailing slash
-        // Git adds to ".", which a blank or whitespace-only ignore line matches as an empty pattern.
-        const workspaceIgnored =
-          prefix !== "" &&
-          (yield* filterIgnoredPaths(input.cwd, [`../${prefix.slice(0, -1).split("/").at(-1)}`]))
-            .length === 0;
         const captureIndex =
           preparing ||
           head === undefined ||
@@ -2375,16 +2385,22 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         cwd: input.cwd,
         args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", ...scope],
       });
-      const sparseConfig =
+      const config =
         tracked.stdout.length > 0
           ? yield* execute({
               operation,
               cwd: input.cwd,
-              args: ["config", "--bool", "core.sparseCheckout"],
+              args: ["config", "--null", "--get-regexp", "^core\\.(sparsecheckout|ignorecase)$"],
               allowNonZeroExit: true,
             })
           : null;
-      const sparseCheckout = sparseConfig?.stdout.trim() === "true";
+      const configEnabled = (key: string) => {
+        const value =
+          config === null ? undefined : CheckpointCaptureIndex.lastConfigValue(config.stdout, key);
+        return value !== undefined && CheckpointCaptureIndex.gitBool(value);
+      };
+      const sparseCheckout = configEnabled("core.sparsecheckout");
+      const ignoreCase = configEnabled("core.ignorecase");
       // Restoring away the last tracked file can remove a nested workspace directory.
       const recreateWorkspace = fileSystem.makeDirectory(input.cwd, { recursive: true }).pipe(
         Effect.mapError(
@@ -2420,7 +2436,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const restore = [...longPaths, "restore", "--source", commitOid, "--worktree", "--staged"];
         // restore leaves skip-worktree paths alone. Outside a sparse checkout every such bit was
         // set by hand and capture recorded the file, so override them all.
-        yield* execute({
+        const restoreAll = execute({
           operation,
           cwd: input.cwd,
           args: [
@@ -2431,6 +2447,20 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           ],
           onSpawn,
         });
+        yield* restoreAll;
+        // restore writes and removes in one pass in index order, so on a case-insensitive volume
+        // removing `components/a` deletes the `Components/a` it just wrote. The index now matches
+        // the checkpoint, so a second pass only writes back what is missing.
+        if (ignoreCase) {
+          const missing = yield* execute({
+            operation,
+            cwd: input.cwd,
+            args: [...longPaths, "ls-files", "--deleted", "-z", "--", ...scope],
+            maxOutputBytes: 1,
+            outputMode: "truncate",
+          });
+          if (missing.stdout.length > 0) yield* restoreAll;
+        }
         if (sparseCheckout) {
           // Sparse exclusions stay excluded; only skip-worktree paths the rules select are manual.
           const manual = yield* Effect.gen(function* () {

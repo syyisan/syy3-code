@@ -26,6 +26,9 @@ vi.mock("../ipc/DesktopIpcHandlers.ts", () => ({
   installDesktopIpcHandlers: () => Effect.void,
 }));
 vi.mock("../updates/DesktopRemoteUpdates.ts", () => ({ listen: Effect.void }));
+vi.mock("../backend/DesktopBackendRecoveryProcess.ts", () => ({
+  make: () => ({ recover: async () => undefined }),
+}));
 vi.mock("./DesktopStartupRecovery.ts", () => ({ listen: Effect.void }));
 const receiveCodexAuthCallbackMock = vi.fn(
   async (
@@ -83,6 +86,7 @@ import * as DesktopConnectionCatalogStore from "./DesktopConnectionCatalogStore.
 import * as DesktopIpc from "../ipc/DesktopIpc.ts";
 import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironmentAuth.ts";
 import * as DesktopManagedPolicy from "./DesktopManagedPolicy.ts";
+import * as DesktopClockFormat from "./DesktopClockFormat.ts";
 import * as DesktopPrimaryPaste from "./DesktopPrimaryPaste.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopSshPasswordPrompts from "../ssh/DesktopSshPasswordPrompts.ts";
@@ -124,6 +128,7 @@ interface StubbedDesktop {
   readonly onReady?: (quitting: Ref.Ref<boolean>) => Effect.Effect<void>;
   readonly homeImport?: DesktopHomeImport.HomeImportOutcome;
   readonly showMessageBoxes?: Array<unknown>;
+  readonly initializeSnapShot?: Effect.Effect<void>;
   readonly backends?: ReadonlyArray<{ readonly stop: () => Effect.Effect<void> }>;
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
@@ -233,7 +238,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           load: () => Effect.void,
         } as unknown as DesktopLegacyLocalStorage.DesktopLegacyLocalStorage["Service"]),
         Effect.provideService(DesktopSnapShot.DesktopSnapShot, {
-          initialize: Effect.void,
+          initialize: stub.initializeSnapShot ?? Effect.void,
         } as DesktopSnapShot.DesktopSnapShot["Service"]),
         Effect.provideService(DesktopState.DesktopState, {
           quitting,
@@ -302,6 +307,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           }),
           Layer.mock(DesktopManagedPolicy.DesktopManagedPolicy, {}),
           Layer.succeed(DesktopPrimaryPaste.DesktopPrimaryPaste, { enabled: true }),
+          Layer.succeed(DesktopClockFormat.DesktopClockFormat, { hourCycle: undefined }),
           Layer.mock(DesktopSshEnvironment.DesktopSshEnvironment, {}),
           Layer.mock(DesktopSshPasswordPrompts.DesktopSshPasswordPrompts, {}),
           Layer.mock(DesktopHostMonitor.DesktopHostMonitor, {}),
@@ -344,6 +350,7 @@ it.effect.each([false, true])(
     Effect.gen(function* () {
       const registrationStarted = yield* Deferred.make<void>();
       const releaseRegistration = yield* Deferred.make<void>();
+      const releaseSnapShot = yield* Deferred.make<void>();
       const registrationStopped = yield* Deferred.make<void>();
       const windowStarted = yield* Deferred.make<void>();
       const firstStopStarted = yield* Deferred.make<void>();
@@ -363,6 +370,7 @@ it.effect.each([false, true])(
           }),
         windowStarted,
         tokenRequested,
+        initializeSnapShot: Deferred.await(releaseSnapShot),
         registerLinuxUrlHandler: Deferred.succeed(registrationStarted, undefined).pipe(
           Effect.andThen(Deferred.await(releaseRegistration)),
           Effect.ensuring(Deferred.succeed(registrationStopped, undefined)),
@@ -388,7 +396,9 @@ it.effect.each([false, true])(
         ),
       });
       yield* Deferred.await(registrationStarted);
+      // Window creation must not wait on capture shortcut registration.
       yield* Deferred.await(windowStarted);
+      yield* Deferred.succeed(releaseSnapShot, undefined);
       yield* Deferred.await(tokenRequested);
       // The backend spawns before menus, and its token is minted without waiting for the renderer.
       assert.deepEqual(

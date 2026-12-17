@@ -144,7 +144,12 @@ let composerDraftLastWrite: ComposerDraftWrite | null = null;
 let composerDraftPendingWrite: ComposerDraftWrite | null = null;
 
 function readStoredComposerDraftState(): PersistedComposerDraftStoreState | null {
-  const text = composerDraftBaseStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
+  let text: string | null | Promise<string | null>;
+  try {
+    text = composerDraftBaseStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
   if (typeof text !== "string") return null;
   if (text === composerDraftLastWrite?.text) return composerDraftLastWrite.merged;
   try {
@@ -217,14 +222,28 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
 
 const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPersistState>>(
   {
-    getItem: (name) => composerDraftBaseStorage.getItem(name),
+    getItem: (name) => {
+      try {
+        return composerDraftBaseStorage.getItem(name);
+      } catch {
+        return null;
+      }
+    },
     setItem: (name, text) => {
-      composerDraftBaseStorage.setItem(name, text);
-      if (composerDraftPendingWrite?.text === text)
-        composerDraftLastWrite = composerDraftPendingWrite;
+      try {
+        composerDraftBaseStorage.setItem(name, text);
+        if (composerDraftPendingWrite?.text === text)
+          composerDraftLastWrite = composerDraftPendingWrite;
+      } catch {
+        // Leave composerDraftLastWrite unchanged so attachment verification detects failed writes.
+      }
     },
     removeItem: (name) => {
-      composerDraftBaseStorage.removeItem(name);
+      try {
+        composerDraftBaseStorage.removeItem(name);
+      } catch {
+        // Ignore storage removal errors.
+      }
       composerDraftLoadedState = null;
       composerDraftLastWrite = null;
     },
@@ -1649,10 +1668,10 @@ export function queuedRunEditDraftId(threadRef: ScopedThreadRef, runId: string):
   );
 }
 
-function queuedRunEditThreadId(draftId: string): ThreadId | null {
+function queuedRunEditThreadRef(draftId: string): ScopedThreadRef | null {
   if (!draftId.startsWith(QUEUED_RUN_EDIT_DRAFT_PREFIX)) return null;
   const rest = draftId.slice(QUEUED_RUN_EDIT_DRAFT_PREFIX.length);
-  return parseScopedThreadKey(rest.slice(0, rest.lastIndexOf(":")))?.threadId ?? null;
+  return parseScopedThreadKey(rest.slice(0, rest.lastIndexOf(":")));
 }
 
 function resolveComposerThreadId(
@@ -1668,7 +1687,8 @@ function resolveComposerThreadId(
   }
   return (
     state.draftThreadsByThreadKey[normalizedTarget]?.threadId ??
-    queuedRunEditThreadId(normalizedTarget)
+    queuedRunEditThreadRef(normalizedTarget)?.threadId ??
+    null
   );
 }
 
@@ -1888,7 +1908,20 @@ function removeDraftThreadReferences(
     state.draftThreadsByThreadKey;
   const { [threadKey]: removedComposerDraft, ...restDraftsByThreadKey } = state.draftsByThreadKey;
   if (composerDestination && removedComposerDraft) {
-    restDraftsByThreadKey[composerTargetKey(composerDestination)] = removedComposerDraft;
+    const destinationKey = composerTargetKey(composerDestination);
+    const existingDestination = restDraftsByThreadKey[destinationKey];
+    if (existingDestination && existingDestination !== removedComposerDraft) {
+      const keptUrls = new Set(removedComposerDraft.images.map((image) => image.previewUrl));
+      for (const image of existingDestination.images) {
+        if (!keptUrls.has(image.previewUrl)) {
+          revokeObjectPreviewUrl(image.previewUrl);
+        }
+      }
+    }
+    restDraftsByThreadKey[destinationKey] = clearStaleFileUploadMetadata(
+      removedComposerDraft,
+      composerDestination.environmentId,
+    );
   } else {
     revokeDraftThreadPreviewUrls(removedComposerDraft);
   }
@@ -2771,6 +2804,9 @@ function toHydratedThreadDraft(
         : {}),
     })) ?? [];
 
+  const images = hydrateImagesFromPersisted(persistedDraft.attachments);
+  const hydratedImageIds = new Set(images.map((image) => image.id));
+
   return {
     prompt: ensureInlineContextReferences(persistedDraft.prompt, [
       ...(persistedDraft.reviewComments ?? []).map(reviewCommentContextReference),
@@ -2779,10 +2815,12 @@ function toHydratedThreadDraft(
       ...(persistedDraft.environmentContexts ?? []).map(environmentContextReference),
       ...files.map(fileContextReference),
     ]),
-    images: hydrateImagesFromPersisted(persistedDraft.attachments),
+    images,
     files,
     nonPersistedImageIds: [],
-    persistedAttachments: [...persistedDraft.attachments],
+    persistedAttachments: persistedDraft.attachments.filter((attachment) =>
+      hydratedImageIds.has(attachment.id),
+    ),
     terminalContexts:
       persistedDraft.terminalContexts?.map((context) => ({
         ...context,
@@ -3334,8 +3372,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           });
         },
         setPrompt: (threadRef, prompt) => {
-          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
-          if (threadKey.length === 0) {
+          const current = get();
+          const threadKey = resolveComposerDraftKey(current, threadRef);
+          if (!threadKey || (current.draftsByThreadKey[threadKey]?.prompt ?? "") === prompt) {
             return;
           }
           set((state) => {
@@ -3785,13 +3824,12 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               }
               const duplicate = options?.allowDuplicates
                 ? undefined
-                : (knownFiles.get(key) ??
-                  existing.files.find(
+                : (existing.files.find(
                     (candidate) =>
                       composerFileNeedsReattach(candidate) &&
                       !replacements.has(candidate.id) &&
                       composerFileMatchesReattachMarker(candidate, file),
-                  ));
+                  ) ?? knownFiles.get(key));
               if (duplicate) {
                 if (composerFileNeedsReattach(duplicate) && !replacements.has(duplicate.id)) {
                   replacements.set(duplicate.id, file);
@@ -3804,7 +3842,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 existing.images.length + existing.files.length + accepted.length >=
                 PROVIDER_SEND_TURN_MAX_ATTACHMENTS
               ) {
-                break;
+                continue;
               }
               accepted.push(file);
               knownIds.add(file.id);
@@ -4584,6 +4622,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const destinationEnvironmentId =
               typeof to === "string"
                 ? (state.draftThreadsByThreadKey[toKey]?.environmentId ??
+                  queuedRunEditThreadRef(toKey)?.environmentId ??
                   parseScopedThreadKey(toKey)?.environmentId ??
                   null)
                 : to.environmentId;

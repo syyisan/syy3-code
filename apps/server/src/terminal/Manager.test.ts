@@ -1899,8 +1899,8 @@ it.layer(
         slowProcessTable("linux", "5 seconds", queries, [started]),
       );
 
+      // A started session wakes the idle poller at once, without waiting for the poll interval.
       yield* manager.open(openInput());
-      yield* TestClock.adjust("1 second");
       yield* Deferred.await(started);
       yield* TestClock.adjust("5 seconds");
       yield* TestClock.adjust(Duration.millis(19_999));

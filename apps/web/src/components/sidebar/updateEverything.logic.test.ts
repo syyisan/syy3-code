@@ -185,6 +185,10 @@ describe("collectServerUpdateTargets", () => {
         "0.0.50-nightly.20261028.1",
       ).skipped.map((entry) => entry.label),
     ).toEqual(["off", "no-nightly"]);
+    // A release candidate is a Nightly build to the policy.
+    expect(
+      collectServerUpdateTargets(machines, "0.0.50-rc.1").skipped.map((entry) => entry.label),
+    ).toEqual(["off", "no-nightly"]);
   });
 });
 

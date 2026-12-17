@@ -49,6 +49,7 @@ import {
 import { resolveUsageLimitsAfterProbe } from "@t3tools/provider-core/server/usageLimits";
 
 import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
+import { ANTIGRAVITY_BUILTIN_SKILL_SCOPE } from "./Drivers/AntigravitySkills.ts";
 
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
@@ -75,16 +76,27 @@ type SessionSetupResult = Pick<
   "configOptions" | "models"
 >;
 
-type ThinkingConfig = NonNullable<ReturnType<typeof antigravityThinkingConfig>>;
+type RawThinkingConfig = NonNullable<ReturnType<typeof antigravityThinkingConfig>>;
+/** Live and resumed observations omit `currentValue` until an authoritative default is known. */
+type ThinkingConfig = Omit<RawThinkingConfig, "currentValue"> & {
+  readonly currentValue?: string | undefined;
+};
 
 /** Thinking options each model reported when selected; `null` means it has none. */
 export type AntigravityThinkingLevels = ReadonlyMap<string, ThinkingConfig | null>;
 
 function thinkingCapabilities(config: ThinkingConfig | null | undefined) {
   const descriptor = config
-    ? acpProviderOptionDescriptors({ configOptions: [config], modeState: undefined })[0]
+    ? acpProviderOptionDescriptors({
+        configOptions: [{ ...config, currentValue: config.currentValue ?? "" }],
+        modeState: undefined,
+      })[0]
     : undefined;
   if (descriptor?.type !== "select") return EMPTY_MODEL_CAPABILITIES;
+  if (config?.currentValue === undefined) {
+    const { currentValue: _placeholder, ...withoutDefault } = descriptor;
+    return createModelCapabilities({ optionDescriptors: [withoutDefault] });
+  }
   return createModelCapabilities({ optionDescriptors: [descriptor] });
 }
 
@@ -96,14 +108,17 @@ function selectOptionValues(config: ThinkingConfig): ReadonlyArray<string> {
 
 function mergeLiveThinkingConfig(
   existing: ThinkingConfig | null | undefined,
-  next: ThinkingConfig | null,
-): ThinkingConfig | null | undefined {
-  if (existing === undefined) return undefined;
+  next: RawThinkingConfig | null,
+): ThinkingConfig | null {
   if (next === null) return null;
-  if (existing === null) return undefined;
-  return selectOptionValues(next).includes(existing.currentValue)
-    ? { ...next, currentValue: existing.currentValue }
-    : next;
+  if (existing?.currentValue !== undefined) {
+    return selectOptionValues(next).includes(existing.currentValue)
+      ? { ...next, currentValue: existing.currentValue }
+      : next;
+  }
+  // A live session's value is the thread's choice, not the model's default.
+  const { currentValue: _selected, ...withoutDefault } = next;
+  return withoutDefault;
 }
 
 function sessionModelSlug(setup: SessionSetupResult): string | undefined {
@@ -166,7 +181,8 @@ export function buildAntigravityModelsFromSession(
         ...(entry.value === defaultModel
           ? { isDefault: true, aliases: [ANTIGRAVITY_DEFAULT_MODEL] }
           : {}),
-        // Levels differ per model; an unobserved model reports none so the registry keeps its cached ones.
+        // Levels differ per model. The registry keeps cached levels for a model reported without
+        // any, and a cached default for one learned from a live session.
         capabilities: thinkingCapabilities(observed),
       },
     ];
@@ -190,6 +206,18 @@ function nativeCommands(
       },
     ];
   });
+}
+
+/** Offer a bundled skill only when agy lists it, since agy leaves most of them inactive. */
+function offeredSkills(
+  skills: ServerProvider["skills"],
+  slashCommands: ServerProvider["slashCommands"],
+): ServerProvider["skills"] {
+  return skills.filter(
+    (skill) =>
+      skill.scope !== ANTIGRAVITY_BUILTIN_SKILL_SCOPE ||
+      slashCommands.some((command) => command.name === skill.name),
+  );
 }
 
 function isMissingInstallation(
@@ -229,12 +257,15 @@ interface AntigravityProviderOptions {
   readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
   readonly readAccountEmail?: Effect.Effect<string | undefined>;
   readonly clearUsage?: Effect.Effect<void>;
-  readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
+  readonly resolveMaintenance?: Effect.Effect<ProviderMaintenanceCapabilities>;
+  /** Republishes the snapshot when something `stampIdentity` reads besides the draft changes. */
+  readonly snapshotInputChanges?: Stream.Stream<unknown>;
+  readonly canInstall?: boolean;
   readonly auth?: { readonly type: string; readonly label: string };
   /** Modes the last session advertised, saved because initialize alone does not report them. */
   readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly rememberRuntimeModes?: (modes: ReadonlyArray<RuntimeMode>) => Effect.Effect<void>;
-  /** Last saved values, because the health check does not run a PATH agy and observes neither. */
+  /** Last saved values, because passive health checks do not open an ACP session to observe slash commands or unversioned overrides. */
   readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands">;
 }
 
@@ -300,7 +331,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           : `Antigravity is disabled in ${APP_NAME} settings.`,
       },
     }),
-    setup: { canAuthenticate: true, canInstall: true },
+    setup: { canAuthenticate: true, canInstall: options.canInstall ?? true },
     supportsConversationRollback: true,
     supportsTextGeneration: false,
     workspaceSnapshots: [],
@@ -326,10 +357,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       thinkingLevels.set(model.currentValue, next);
       return;
     }
-    const merged = mergeLiveThinkingConfig(thinkingLevels.get(model.currentValue), next);
-    if (merged !== undefined) {
-      thinkingLevels.set(model.currentValue, merged);
-    }
+    thinkingLevels.set(
+      model.currentValue,
+      mergeLiveThinkingConfig(thinkingLevels.get(model.currentValue), next),
+    );
   };
   const rememberRuntimeModes = Effect.fn("AntigravityProvider.rememberRuntimeModes")(function* (
     previous: ReadonlyArray<RuntimeMode> | undefined,
@@ -522,14 +553,16 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     return yield* options.stampIdentity(next.draft);
   });
 
-  const maintenanceCapabilities =
-    options.maintenanceCapabilities ??
-    makeManualOnlyProviderMaintenanceCapabilities({
-      provider: ProviderDriverKind.make("antigravity"),
-      packageName: null,
-    });
+  const resolveMaintenance =
+    options.resolveMaintenance ??
+    Effect.succeed(
+      makeManualOnlyProviderMaintenanceCapabilities({
+        provider: ProviderDriverKind.make("antigravity"),
+        packageName: null,
+      }),
+    );
   const managed = yield* makeManagedServerProvider({
-    resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+    resolveMaintenance: () => resolveMaintenance,
     getSettings: Effect.succeed(settings),
     streamSettings: Stream.empty,
     haveSettingsChanged: () => false,
@@ -537,7 +570,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     checkProvider: checkProvider(),
     ...(options.probeUsage ? { checkUsageLimits: checkUsageLimits() } : {}),
     enrichSnapshot: ({ publishSnapshot }) =>
-      SubscriptionRef.changes(metadata).pipe(
+      Stream.merge(
+        SubscriptionRef.changes(metadata),
+        Stream.mapEffect(options.snapshotInputChanges ?? Stream.empty, () =>
+          SubscriptionRef.get(metadata),
+        ),
+      ).pipe(
         Stream.runForEach((state) =>
           options.stampIdentity(state.draft).pipe(Effect.flatMap(publishSnapshot)),
         ),
@@ -572,6 +610,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const { message: _previousMessage, ...draft } = state.draft;
       const workspaces = draft.workspaceSnapshots ?? [];
       const workspace = cwd ? workspaces.find((entry) => entry.cwd === cwd) : undefined;
+      const commands = workspace?.slashCommands ?? draft.slashCommands;
       const next = {
         authRevision: state.authRevision + 1,
         draft: {
@@ -599,8 +638,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                   {
                     cwd,
                     checkedAt: updatedAt,
-                    slashCommands: workspace?.slashCommands ?? draft.slashCommands,
-                    skills: workspace?.skills ?? discoveredSkills.get(cwd) ?? [],
+                    slashCommands: commands,
+                    skills: offeredSkills(
+                      discoveredSkills.get(cwd) ?? workspace?.skills ?? [],
+                      commands,
+                    ),
                   },
                 ].slice(-MAX_WORKSPACE_SNAPSHOTS),
               }
@@ -655,10 +697,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                     cwd,
                     checkedAt: updatedAt,
                     slashCommands,
-                    skills:
-                      state.draft.workspaceSnapshots?.find((entry) => entry.cwd === cwd)?.skills ??
+                    skills: offeredSkills(
                       discoveredSkills.get(cwd) ??
-                      [],
+                        state.draft.workspaceSnapshots?.find((entry) => entry.cwd === cwd)
+                          ?.skills ??
+                        [],
+                      slashCommands,
+                    ),
                   },
                 ].slice(-MAX_WORKSPACE_SNAPSHOTS),
               }
@@ -714,7 +759,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
               draft: {
                 ...state.draft,
                 workspaceSnapshots: state.draft.workspaceSnapshots.map((entry) =>
-                  entry.cwd === cwd ? { ...entry, skills } : entry,
+                  entry.cwd === cwd
+                    ? { ...entry, skills: offeredSkills(skills, entry.slashCommands) }
+                    : entry,
                 ),
               },
             }
@@ -723,7 +770,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     }
     const snapshot = yield* getSnapshot;
     const workspace = snapshot.workspaceSnapshots?.find((entry) => entry.cwd === cwd);
-    const resolvedSkills = skills ?? workspace?.skills ?? discoveredSkills.get(cwd) ?? [];
+    const resolvedSkills = offeredSkills(
+      skills ?? discoveredSkills.get(cwd) ?? workspace?.skills ?? [],
+      workspace?.slashCommands ?? snapshot.slashCommands,
+    );
     return workspace
       ? { ...snapshot, slashCommands: workspace.slashCommands, skills: resolvedSkills }
       : { ...snapshot, skills: resolvedSkills };

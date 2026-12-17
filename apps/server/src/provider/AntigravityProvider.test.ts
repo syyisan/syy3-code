@@ -654,7 +654,19 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           currentValue: "high",
         });
         expect(carbon?.isDefault).toBeUndefined();
-        expect(carbon?.capabilities?.optionDescriptors).toEqual([]);
+        expect(carbon?.capabilities?.optionDescriptors).toEqual([
+          {
+            id: "thought_level",
+            label: "Thinking Level",
+            type: "select",
+            role: "reasoning",
+            options: [
+              { id: "low", label: "low" },
+              { id: "medium", label: "medium" },
+              { id: "high", label: "high" },
+            ],
+          },
+        ]);
 
         // Updating an observed model's choices keeps its recorded default while still offered,
         // and falls back if the agent removes that default.
@@ -960,6 +972,38 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           (entry) => entry.cwd === "/workspace",
         )?.skills,
       ).toEqual(rescanned);
+    }),
+  );
+
+  it.effect("offers only the bundled skills agy lists as commands", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+      const personal = { name: "deploy", path: "/home/.gemini/skills/deploy", enabled: true };
+      const listed = {
+        name: "plan",
+        path: "/profile/builtin/plan",
+        scope: "system",
+        enabled: true,
+      };
+      const inactive = {
+        name: "theme",
+        path: "/profile/builtin/theme",
+        scope: "system",
+        enabled: true,
+      };
+      yield* harness.provider.snapshotForCwd("/workspace", [personal, listed, inactive]);
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      yield* harness.provider.onAvailableCommands(commands, "/workspace");
+
+      const snapshot = yield* harness.provider.snapshot.getSnapshot;
+      expect(
+        snapshot.workspaceSnapshots?.find((entry) => entry.cwd === "/workspace")?.skills,
+      ).toEqual([personal, listed]);
+      expect((yield* harness.provider.snapshotForCwd("/workspace")).skills).toEqual([
+        personal,
+        listed,
+      ]);
     }),
   );
 

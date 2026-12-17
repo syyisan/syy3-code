@@ -196,6 +196,8 @@ export class DesktopHostChannel extends Context.Service<
     readonly cancelDesktopUpdate: (
       requestId: string,
     ) => Effect.Effect<void, DesktopHostControlError>;
+    /** False when no desktop app hosts this server, so nothing was asked to reveal the item. */
+    readonly revealItemInFolder: (path: string) => Effect.Effect<boolean, DesktopHostControlError>;
     readonly desktopUpdates: Effect.Effect<
       {
         readonly latest: Option.Option<DesktopUpdateStatusReport>;
@@ -741,6 +743,11 @@ export const make = Effect.fn("resourceMonitor.desktopHostChannel.make")(functio
     cancelDesktopUpdate: Effect.fn("DesktopHostChannel.cancelDesktopUpdate")(function (requestId) {
       return sendControlMessage({ version: 1, type: "cancelDesktopUpdate", requestId });
     }),
+    revealItemInFolder: Effect.fn("DesktopHostChannel.revealItemInFolder")(function* (path) {
+      if (config.desktopHostControlFd === undefined) return false;
+      yield* sendControlMessage({ version: 1, type: "revealItemInFolder", path });
+      return true;
+    }),
     desktopUpdates: Effect.gen(function* () {
       const subscription = yield* PubSub.subscribe(updateReportChanges);
       const initial = yield* Ref.get(latestUpdateReport);
@@ -801,6 +808,9 @@ export const layerTest = (
       }),
       cancelDesktopUpdate: Effect.fn("DesktopHostChannel.cancelDesktopUpdate")(function () {
         return Effect.void;
+      }),
+      revealItemInFolder: Effect.fn("DesktopHostChannel.revealItemInFolder")(function () {
+        return Effect.succeed(false);
       }),
       desktopUpdates:
         overrides.desktopUpdates ??

@@ -56,10 +56,10 @@ import * as Deferred from "effect/Deferred";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
@@ -1041,7 +1041,10 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(AcpRegistrySessions.AcpRegistrySessions)({}),
   Layer.mock(AgentSessionImporter.AgentSessionImporter)({}),
   Layer.mock(AgentSessionScanner.AgentSessionScanner)({}),
-  Layer.mock(AntigravityInstallation.AntigravityInstallation)({ managedDirectory: "/unused" }),
+  Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+    managedDirectory: "/unused",
+    supported: true,
+  }),
   Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
   Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({}),
   Layer.mock(NativeChildWorkQuery.NativeChildWorkQuery)({}),
@@ -1271,6 +1274,8 @@ it.effect.each([
   "omit-keybindings",
   "direct-pending",
   "direct-cached",
+  "direct-settled",
+  "direct-reversed-completion",
   "direct-failed",
   "direct-interrupted",
 ] as const)(
@@ -1296,13 +1301,19 @@ it.effect.each([
       const omitKeybindings = discovery === "omit-keybindings";
       const direct = discovery.startsWith("direct-");
       const bound = [{ kind: "lan" as const, httpBaseUrl: "http://192.168.1.10:3773/" }];
-      const endpoints = [
+      const fresherBound = [
         ...bound,
-        { kind: "tailnet" as const, httpBaseUrl: "https://test.ts.net/" },
+        { kind: "lan" as const, httpBaseUrl: "http://192.168.1.20:3773/" },
       ];
+      const tailnet = { kind: "tailnet" as const, httpBaseUrl: "https://test.ts.net/" };
+      const endpoints = [...bound, tailnet];
+      const mergedEndpoints = [...fresherBound, tailnet];
       const directStarted = yield* Deferred.make<void>();
       const finishDirect = yield* Deferred.make<void>();
       const directStopped = yield* Deferred.make<void>();
+      const availableStarted = yield* Deferred.make<void>();
+      const finishAvailable = yield* Deferred.make<void>();
+      let resolveAvailableCalls = 0;
       const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
       const configRpcServices = Layer.mergeAll(
         layerUnusedConfigRpcServices,
@@ -1341,17 +1352,37 @@ it.effect.each([
             ),
         }),
         Layer.mock(DirectEndpoints.DirectEndpoints)({
-          resolveAvailable: () => Effect.succeed(discovery === "direct-cached" ? endpoints : bound),
+          resolveAvailable: () =>
+            Effect.suspend(() => {
+              resolveAvailableCalls += 1;
+              return discovery === "direct-reversed-completion"
+                ? Deferred.succeed(availableStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(finishAvailable)),
+                    Effect.as(bound),
+                  )
+                : Effect.succeed(discovery === "direct-cached" ? endpoints : bound);
+            }),
           resolve: () =>
             direct
               ? Deferred.succeed(directStarted, undefined).pipe(
                   Effect.andThen(
-                    discovery === "direct-cached" ? Effect.void : Deferred.await(finishDirect),
+                    discovery === "direct-cached" || discovery === "direct-settled"
+                      ? Effect.void
+                      : discovery === "direct-reversed-completion"
+                        ? Deferred.await(availableStarted)
+                        : Deferred.await(finishDirect),
                   ),
                   Effect.andThen(
                     discovery === "direct-failed"
                       ? Effect.die("probe failed")
-                      : Effect.succeed(endpoints),
+                      : Effect.succeed(
+                          discovery === "direct-reversed-completion" ? mergedEndpoints : endpoints,
+                        ),
+                  ),
+                  Effect.tap(() =>
+                    discovery === "direct-reversed-completion"
+                      ? Deferred.succeed(finishAvailable, undefined)
+                      : Effect.void,
                   ),
                   Effect.onExit(() => Deferred.succeed(directStopped, undefined)),
                 )
@@ -1443,8 +1474,15 @@ it.effect.each([
       assert.equal(snapshot.config.remoteOpenStatus?.resolved, discovery === "cached" || direct);
       assert.deepEqual(
         snapshot.config.directEndpoints,
-        discovery === "direct-cached" ? endpoints : bound,
+        discovery === "direct-reversed-completion"
+          ? mergedEndpoints
+          : discovery === "direct-cached" || discovery === "direct-settled"
+            ? endpoints
+            : bound,
       );
+      if (discovery === "direct-settled") {
+        assert.equal(resolveAvailableCalls, 0);
+      }
       assert.isFalse(snapshot.config.settings.defaultAutoPull);
       assert.deepEqual(snapshot.config.keybindings, omitKeybindings ? [] : initialKeybindings);
       // Upstream clients require this key; the fork's own contracts dropped it, so the payload
@@ -2277,8 +2315,7 @@ it.effect(
               Effect.sync(() => seen.push(options.projectCommands)).pipe(
                 Effect.as({ worktree: { path: "/repo-worktrees/feature", refName: "feature" } }),
               ),
-            removeIfTaskFolder: (input) =>
-              Effect.sync(() => seen.push(input.projectCommands)).pipe(Effect.as(true)),
+            removeWorktree: (input) => Effect.sync(() => seen.push(input.projectCommands)),
           }),
           Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
             refreshStatus: () => Effect.die("unused"),
@@ -3537,25 +3574,16 @@ it.effect("a worktree's thread ids include an archived thread that still uses it
       Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
         latestApplicationSequence: Effect.succeed(0),
       }),
-      // Like the projection store: a pinned `location` leaves the other location's rows out.
-      Layer.mock(ThreadManagement.ThreadManagementService)({
-        readShellSnapshot: (options) =>
-          Effect.succeed(
-            Effect.succeed({
-              schemaVersion: 1,
-              snapshotSequence: 0,
-              threads: (options?.location === "archive" ? [] : active).filter(
-                (thread) =>
-                  options?.worktreePath === undefined ||
-                  thread.worktreePath === options.worktreePath,
-              ),
-              archivedThreads: (options?.location === "active" ? [] : archived).filter(
-                (thread) =>
-                  options?.worktreePath === undefined ||
-                  thread.worktreePath === options.worktreePath,
-              ),
-            } as never),
-          ),
+      // The lookup itself is real; only the stored thread paths are made up.
+      Layer.mock(TaskFolders.TaskFolders)({
+        worktreeThreadIds: (path) =>
+          TaskFolders.findWorktreeThreadIds(
+            [...active, ...archived].map((thread) => ({
+              threadId: thread.id,
+              worktreePath: thread.worktreePath!,
+            })),
+            path,
+          ).pipe(Effect.provide(NodeServices.layer)),
       }),
     );
     const client = yield* RpcTest.makeClient(

@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - A loopback stand-in for agy's language server.
+import * as NodeHttp from "node:http";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -20,6 +23,8 @@ import {
   antigravitySessionMeta,
   antigravitySessionMode,
   buildAntigravityPrompt,
+  waitForAntigravityProfileMcpServers,
+  readAntigravityProfileMcpNames,
 } from "./AntigravityAcpSupport.ts";
 
 const modelConfig = {
@@ -72,7 +77,7 @@ describe("antigravityServesT3Code", () => {
   });
 });
 
-describe("Antigravity system prompt append", () => {
+describe("Antigravity session _meta", () => {
   it.each([false, true])("advertised append %s", (advertisedAppend) => {
     const initialize = {
       protocolVersion: 1,
@@ -87,6 +92,29 @@ describe("Antigravity system prompt append", () => {
         ? { antigravity: { systemPrompt: { append: "<pull_request_linking/>" } } }
         : undefined,
     );
+  });
+
+  it("names eager MCP servers from agy 1.5.26", () => {
+    const initialize = (version?: string, append = false) => ({
+      protocolVersion: 1,
+      ...(version === undefined ? {} : { agentInfo: { name: "agy", version } }),
+      ...(append
+        ? { agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } } }
+        : {}),
+    });
+    const eager = ["t3-code"];
+    expect(antigravitySessionMeta(initialize(), undefined, eager)).toBeUndefined();
+    expect(antigravitySessionMeta(initialize("1.5.25"), undefined, eager)).toBeUndefined();
+    expect(antigravitySessionMeta(initialize("1.5.25", true), "<x/>", eager)).toEqual({
+      antigravity: { systemPrompt: { append: "<x/>" } },
+    });
+    expect(antigravitySessionMeta(initialize("1.5.26"))).toBeUndefined();
+    expect(antigravitySessionMeta(initialize("1.5.26"), undefined, eager)).toEqual({
+      antigravity: { eagerMcpServers: ["t3-code"] },
+    });
+    expect(antigravitySessionMeta(initialize("1.5.30", true), "<x/>", eager)).toEqual({
+      antigravity: { systemPrompt: { append: "<x/>" }, eagerMcpServers: ["t3-code"] },
+    });
   });
 });
 
@@ -255,6 +283,17 @@ describe("applyAntigravityAcpModelSelection", () => {
       });
       expect(fallback).toBe("gemini-default");
       expect(otherSelections).toEqual([]);
+
+      // A runtime 1.3 ID also sets a thinking level, so the alias selects its listed family.
+      const { runtime: legacy, selections: legacySelections } = makeModelRuntime();
+      const family = yield* applyAntigravityAcpModelSelection({
+        runtime: legacy,
+        model: ANTIGRAVITY_DEFAULT_MODEL,
+        defaultModel: "gemini-saved-high",
+        mapError: (cause) => cause,
+      });
+      expect(family).toBe("gemini-saved");
+      expect(legacySelections).toEqual(["gemini-saved"]);
     }),
   );
 
@@ -770,5 +809,83 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
         errorMessage: "Could not read attachment 'screen.png'.",
       });
     }),
+  );
+});
+
+const makeMcpProfile = Effect.fn(function* (port: number) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const profile = yield* fs.makeTempDirectoryScoped();
+  yield* fs.makeDirectory(path.join(profile, "config"));
+  yield* fs.writeFileString(
+    path.join(profile, "config", "mcp_config.json"),
+    JSON.stringify({ mcpServers: { hub: { command: "x" }, off: { disabled: true } } }),
+  );
+  const logFile = path.join(profile, "agy.log");
+  yield* fs.writeFileString(
+    logFile,
+    `I1208 00:00:00.000000 1 server.go:1] Language server listening on random port at ${port} for HTTP\r\n`,
+  );
+  return { profile, logFile };
+});
+
+it.live("waits until the language server reports every enabled server settled", () =>
+  Effect.gen(function* () {
+    let requests = 0;
+    const server = yield* Effect.acquireRelease(
+      Effect.callback<NodeHttp.Server>((resume) => {
+        const created = NodeHttp.createServer((_request, response) => {
+          requests += 1;
+          const status = requests === 1 ? "PENDING" : "READY";
+          response.setHeader("content-type", "application/json");
+          response.end(
+            JSON.stringify({
+              states: [{ spec: { serverName: "hub" }, status: `MCP_SERVER_STATUS_${status}` }],
+            }),
+          );
+        });
+        created.listen(0, "127.0.0.1", () => resume(Effect.succeed(created)));
+      }),
+      (created) => Effect.sync(() => void created.close()),
+    );
+    const address = server.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    const { profile, logFile } = yield* makeMcpProfile(port);
+    yield* waitForAntigravityProfileMcpServers(profile, logFile);
+    expect(requests).toBe(2);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.layer(NodeServices.layer)("waitForAntigravityProfileMcpServers", (it) => {
+  it.effect("does not wait when this process has not logged a language server", () =>
+    Effect.gen(function* () {
+      const { profile } = yield* makeMcpProfile(1);
+      yield* waitForAntigravityProfileMcpServers(profile, `${profile}/missing.log`);
+    }),
+  );
+});
+
+describe("readAntigravityProfileMcpNames", () => {
+  it.effect("waits only for servers of plugins agy loads", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped();
+      const plugins = path.join(profile, "config", "plugins");
+      const mcpConfig = JSON.stringify({ mcpServers: { srv: { command: "x" } } });
+      const addPlugin = Effect.fn("addPlugin")(function* (name: string, manifest?: object) {
+        const directory = path.join(plugins, name);
+        yield* fs.makeDirectory(directory, { recursive: true });
+        yield* fs.writeFileString(path.join(directory, "mcp_config.json"), mcpConfig);
+        if (manifest !== undefined) {
+          yield* fs.writeFileString(path.join(directory, "plugin.json"), JSON.stringify(manifest));
+        }
+      });
+      yield* addPlugin("on", { name: "on" });
+      yield* addPlugin("shipoff", { name: "shipoff", disabled: true });
+      yield* addPlugin("nomanifest");
+
+      expect(yield* readAntigravityProfileMcpNames(profile)).toEqual(["on_srv"]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

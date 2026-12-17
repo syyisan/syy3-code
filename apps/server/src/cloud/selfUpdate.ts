@@ -23,7 +23,7 @@ import { HttpClient } from "effect/http";
 
 import {
   CLI_RELEASE_BASE_URL_ENV,
-  cliReleaseChannelOf,
+  cliUpdateChannelOf,
   crossesReleaseTrack,
 } from "@t3tools/shared/cliRelease";
 
@@ -34,7 +34,11 @@ import * as DesktopAppUpdate from "../desktopUpdate/DesktopAppUpdate.ts";
 import * as DesktopUpdateMarker from "../desktopUpdate/DesktopUpdateMarker.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpdates.ts";
+import {
+  managedDefaultUpdateChannel,
+  managedUpdateMirror,
+  managedUpdateRefusal,
+} from "../policy/managedUpdates.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { forkParked } from "../serverActivation.ts";
 import {
@@ -187,7 +191,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   )(function* (input, reportProgress = () => Effect.void, onHandoffAccepted = () => Effect.void) {
     const policyRefusal = managedUpdateRefusal(
       policy.document,
-      capability === "boot-service" ? cliReleaseChannelOf(input.targetVersion.trim()) : undefined,
+      capability === "boot-service" ? cliUpdateChannelOf(input.targetVersion.trim()) : undefined,
     );
     if (policyRefusal !== undefined) {
       return yield* failWith(policyRefusal);
@@ -305,7 +309,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     }).pipe(Effect.onError(() => (stageOnly ? Effect.void : Ref.set(installing, false))));
   });
 
-  const channel = cliReleaseChannelOf(packageJson.version);
+  const channel = managedDefaultUpdateChannel(policy.document, packageJson.version);
   if (
     capability === "boot-service" &&
     launcher.protocol !== undefined &&
