@@ -1,4 +1,5 @@
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
+import { splitTransferredFiles } from "./workspaceFileDrop";
 import { eventDocument } from "~/lib/ownerWindow";
 
 export const TYPE_TO_FOCUS_EDITABLE_SELECTOR = [
@@ -132,10 +133,13 @@ export function wslImagePasteReader(data: DataTransfer, trusted: boolean) {
     : undefined;
 }
 
-export function pasteTextToFocusComposer(event: ClipboardEvent): string | null {
-  if (!event.clipboardData || event.clipboardData.files.length > 0) return null;
-  if (!shouldRedirectInputToComposer(event)) return null;
-  const text = event.clipboardData.getData("text/plain");
+export function shouldPasteToFocusComposer(event: ClipboardEvent): boolean {
+  const clipboardData = event.clipboardData;
+  if (!clipboardData) return false;
+  if (!shouldRedirectInputToComposer(event)) return false;
+  if (clipboardData.getData("text/plain").length > 0) return true;
+  const { files, folders, unreadyImages } = splitTransferredFiles(clipboardData);
+  if (files.length > 0 || folders.length > 0 || unreadyImages > 0) return true;
   // A WSLg screenshot arrives as empty text; pasteTextAtEnd reads its image from the desktop.
-  return text.length > 0 || wslImagePasteReader(event.clipboardData, event.isTrusted) ? text : null;
+  return wslImagePasteReader(clipboardData, event.isTrusted) !== undefined;
 }
