@@ -121,6 +121,11 @@ it.effect("reads the newest version from the update feed file a mirror publishes
       "Could not read latest.yml from Example Corp's update mirror.",
     );
     assert.include(yield* resolve("preview", "win32", "x64", ""), "has no preview builds");
+    assert.include(
+      yield* resolve("stable", "win32", "x64", "version: 1.5.0-rc.1\n"),
+      "Could not read latest.yml from Example Corp's update mirror.",
+    );
+    assert.equal(yield* resolve("nightly", "win32", "x64", "version: 1.5.0-rc.1\n"), "1.5.0-rc.1");
   }),
 );
 
