@@ -2062,11 +2062,7 @@ const make = Effect.gen(function* () {
                 ],
                 allowNonZeroExit: true,
               })
-              .pipe(
-                Effect.map(
-                  (result) => result.exitCode === 0 && trimAsciiWhitespace(result.stdout) === "",
-                ),
-              ));
+              .pipe(Effect.map((result) => result.exitCode === 0 && result.stdout.trim() === "")));
           eligible = !detached && integrated && unchangedApplies;
           if (eligible)
             removalReason =
