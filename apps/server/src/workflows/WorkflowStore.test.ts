@@ -268,6 +268,60 @@ it.effect("reads the oldest signal that was not passed over", () =>
   ),
 );
 
+it.effect("finds the runs with an open question of a kind, alone or with another filter", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const start = (runId: string, workflow: string) =>
+        store.runStarted({
+          runId,
+          workflow,
+          version: 1,
+          engineTag: `${workflow}@1`,
+          idempotencyKey: runId,
+          input: {},
+        });
+      const ask = (runId: string, name: string, requestJson: string | null) =>
+        store.waitOpened({
+          runId,
+          name,
+          workflow: "fix",
+          key: undefined,
+          token: `${runId}-${name}`,
+          schemaJson: "{}",
+          requestJson,
+          watchJson: null,
+          deadline: null,
+        });
+      yield* start("asks-twice", "fix");
+      yield* start("asks-other", "ship");
+      yield* start("answered", "fix");
+      yield* start("other-kind", "fix");
+      yield* start("plain-wait", "fix");
+      yield* ask("asks-twice", "a", '{"kind":"approval"}');
+      yield* ask("asks-twice", "b", '{"kind":"approval"}');
+      yield* ask("asks-other", "a", '{"kind":"approval"}');
+      yield* ask("answered", "a", '{"kind":"approval"}');
+      yield* ask("other-kind", "a", '{"kind":"input"}');
+      yield* ask("plain-wait", "a", null);
+      const answer = { expired: false, value: 1 };
+      assert.isTrue(yield* store.waitSignalled("answered", "a", "answered-a", answer, "s1"));
+
+      const found = (filter: Parameters<typeof store.runsWhere>[0]) =>
+        store
+          .runsWhere({ kind: "approval", ...filter })
+          .pipe(Effect.map((rows) => rows.map((row) => row.run_id).sort()));
+      assert.deepStrictEqual(yield* found({}), ["asks-other", "asks-twice"]);
+      assert.deepStrictEqual(yield* found({ omitSkippedTopLevel: true }), [
+        "asks-other",
+        "asks-twice",
+      ]);
+      assert.deepStrictEqual(yield* found({ workflow: "fix" }), ["asks-twice"]);
+      assert.deepStrictEqual(yield* found({ keyPrefix: "asks-o" }), ["asks-other"]);
+    }),
+  ),
+);
+
 it.effect("counts what waits on a person, and finds the run's latest agent thread", () =>
   withStore(
     Effect.gen(function* () {
