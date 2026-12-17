@@ -1,13 +1,36 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { assert, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
-import { watchDirectoryPath } from "./watchDirectoryReplacements.ts";
+import { watchDirectoryEntry, watchDirectoryPath } from "./watchDirectoryReplacements.ts";
+
+// Watches under this root open but report only what a test sends.
+const silent = vi.hoisted(() => ({
+  root: null as string | null,
+  listeners: new Map<string, (event: string, filename: string | null) => void>(),
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const watch = (...args: Parameters<typeof actual.watch>) => {
+    const [path, listener] = args;
+    if (path !== silent.root) return actual.watch(...args);
+    const report = listener as (event: string, filename: string | null) => void;
+    silent.listeners.set(silent.root, report);
+    return { on: () => undefined, close: () => silent.listeners.delete(path as string) };
+  };
+  return { ...actual, watch };
+});
 
 it.live.skipIf(!symlinksSupported)(
   "backs off stopped watches for an unchanged linked directory",
@@ -102,4 +125,40 @@ it.live.skipIf(!symlinksSupported)(
       yield* Queue.takeN(refreshes, 3);
       assert.deepEqual(identities, []);
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  { name: "a same-mode chmod", replace: false, expected: false },
+  { name: "a replacement", replace: true, expected: true },
+] as const)("reports a parent rename event for $name: $expected", ({ replace, expected }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = path.resolve(yield* fs.makeTempDirectoryScoped());
+    silent.root = root;
+    const entry = path.join(root, "codex-home");
+    yield* fs.makeDirectory(entry, { mode: 0o700 });
+    const ready = yield* Deferred.make<void>();
+    const pull = yield* Stream.toPull(watchDirectoryEntry(entry, ready));
+    const next = yield* pull.pipe(Effect.timeoutOption("1 second"), Effect.forkScoped);
+    yield* Deferred.await(ready);
+
+    // Linux reports chmod on a directory as a "rename" of it in the parent watch.
+    if (replace) {
+      // Recreating in place can get back the same inode and birth time, so create the new
+      // directory while the old one exists. Windows cannot rename over a directory.
+      const replacement = path.join(root, "codex-home.next");
+      yield* fs.makeDirectory(replacement, { mode: 0o700 });
+      yield* fs.remove(entry, { recursive: true });
+      yield* fs.rename(replacement, entry);
+    } else {
+      yield* fs.chmod(entry, 0o700);
+    }
+    const listener = silent.listeners.get(root);
+    assert.isDefined(listener);
+    listener("rename", "codex-home");
+
+    yield* TestClock.adjust("1 second");
+    assert.equal(Option.isSome(yield* Fiber.join(next)), expected);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

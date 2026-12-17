@@ -4,7 +4,8 @@ import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_CHANNELS,
   cliReleaseIndexPageUrl,
-  cliReleaseChannelOf,
+  cliUpdateChannelOf,
+  isOfferedOnCliChannel,
   newestCliReleaseVersion,
   releaseAssetUrl,
   updateFeedFileName,
@@ -47,7 +48,11 @@ import {
 } from "../cloud/serviceProtocol.ts";
 import { runStagedServicePreflight } from "../cloud/servicePreflight.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpdates.ts";
+import {
+  managedDefaultUpdateChannel,
+  managedUpdateMirror,
+  managedUpdateRefusal,
+} from "../policy/managedUpdates.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
@@ -155,7 +160,7 @@ export const resolveMirrorVersion = Effect.fn("cli.update.resolve_mirror")(funct
   if (
     version === undefined ||
     !isExactServiceVersion(version) ||
-    cliReleaseChannelOf(version) !== channel
+    !isOfferedOnCliChannel(version, channel)
   ) {
     return yield* unreadable;
   }
@@ -422,10 +427,11 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const mirror = managedUpdateMirror(policy.document);
 
   const currentVersion = packageJson.version;
-  const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
+  const defaultChannel = managedDefaultUpdateChannel(policy.document, currentVersion);
+  const channel = input.channel ?? defaultChannel;
   const refusal = managedUpdateRefusal(
     policy.document,
-    input.requestedVersion === undefined ? channel : cliReleaseChannelOf(input.requestedVersion),
+    input.requestedVersion === undefined ? channel : cliUpdateChannelOf(input.requestedVersion),
   );
   if (refusal !== undefined) {
     return yield* new CliUpdateError({ reason: refusal });
@@ -444,16 +450,15 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
         ? resolveNewestVersion(channel)
         : resolveMirrorVersion(mirror, channel)
   ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
-  const targetChannel = cliReleaseChannelOf(targetVersion);
+  const targetChannel = cliUpdateChannelOf(targetVersion);
 
-  const currentChannel = cliReleaseChannelOf(currentVersion);
-  if (targetChannel === "preview" && currentChannel !== "preview") {
+  if (targetChannel === "preview" && defaultChannel !== "preview") {
     yield* Console.log(
       [
         `t3@${targetVersion} is a preview build.`,
         "  Preview builds are cut by maintainers from unreleased branches to exercise the release",
         "  pipeline. They can be broken, receive no fixes, and are never offered as updates; you",
-        `  will have to switch back to ${currentChannel} yourself with \`${APP_CLI_COMMAND} update --channel ${currentChannel} --allow-downgrade\`.`,
+        `  will have to switch back to ${defaultChannel} yourself with \`${APP_CLI_COMMAND} update --channel ${defaultChannel} --allow-downgrade\`.`,
       ].join("\n"),
     );
     if (!(process.stdin.isTTY && process.stdout.isTTY)) {

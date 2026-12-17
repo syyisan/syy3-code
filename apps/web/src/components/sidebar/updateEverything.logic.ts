@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import {
   cliReleaseChannelOf,
+  cliUpdateChannelOf,
   desktopUpdateChannelOf,
   isOnDesktopTrack,
 } from "@t3tools/shared/cliRelease";
@@ -327,7 +328,7 @@ function managedMachineUpdateDenial(
     (policy !== undefined &&
     policy.limits?.updates?.allowNightly === false &&
     targetVersion !== undefined &&
-    cliReleaseChannelOf(targetVersion) !== "stable"
+    cliUpdateChannelOf(targetVersion) !== "stable"
       ? managedNightlyDeniedMessage(policy.organization, resolve)
       : undefined)
   );
