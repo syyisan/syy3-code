@@ -288,7 +288,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
               }
             }
 
-            const result = yield* runtime.prompt({
+            const prompt = runtime.prompt({
               prompt: [
                 {
                   type: "text",
@@ -301,6 +301,13 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
                 },
               ],
             });
+            const result = yield* prompt.pipe(
+              Effect.onInterrupt(() =>
+                runtime.cancel.pipe(Effect.timeoutOption(2_000), Effect.ignore),
+              ),
+              // Cold runtime startup and session-file cleanup can outlast the answer; only it is timed.
+              TextGenerationOperations.timeoutResponse(input),
+            );
             if (yield* Deferred.isDone(rejected)) {
               return yield* Deferred.await(rejected);
             }
@@ -311,12 +318,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
               });
             }
             return (yield* Ref.get(output)).trim();
-          }).pipe(
-            Effect.onInterrupt(() =>
-              runtime.cancel.pipe(Effect.timeoutOption(2_000), Effect.ignore),
-            ),
-            Effect.raceFirst(Deferred.await(rejected)),
-          );
+          }).pipe(Effect.raceFirst(Deferred.await(rejected)));
         }).pipe(Effect.scoped);
 
         if (!(yield* hasOnlyRuntimeDirectories(cwd))) {
@@ -375,5 +377,6 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
   return TextGenerationOperations.fromRunner(
     "AntigravityTextGeneration",
     TextGenerationOperations.withoutInvestigation("Antigravity", runAntigravityJson),
+    { timesResponse: true },
   );
 });
