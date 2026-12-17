@@ -275,7 +275,14 @@ describe("Pi MCP tool exposure", () => {
     await bridge.handlers.get("session_start")!(event, discoveryContext);
     assert.notInclude(bridge.getActiveTools(), "mcp__t3_code__delegate_task");
     const gatewayContext = { model: { api: "openai-completions" }, ui: { notify: assert.fail } };
+    const alias = "mcp__t3_code__preview_snapshot";
+    assert.include(bridge.getActiveTools(), alias);
     await bridge.handlers.get("model_select")!(event, gatewayContext);
+    assert.notInclude(bridge.getActiveTools(), alias);
+    // Pi projects historical additions and removals through the current loadout.
+    assert.deepEqual(bridge.projectDeclarations([alias, "mcp__t3-code__preview_snapshot"]), [
+      "mcp__t3-code__preview_snapshot",
+    ]);
     bridge.restoreActiveTools(["read", "mcp__t3-code__task_status"]);
     await bridge.handlers.get("session_tree")!(event, gatewayContext);
     assert.deepEqual(bridge.getActiveTools(), [
