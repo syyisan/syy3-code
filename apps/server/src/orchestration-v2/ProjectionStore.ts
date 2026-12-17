@@ -10645,7 +10645,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             )
             WHERE t.deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}
               AND json_extract(t.payload_json, '$.archivedAt') IS NULL
-              AND json_extract(t.payload_json, '$.settledOverride') IS NULL
+              AND (
+                json_extract(t.payload_json, '$.settledOverride') IS NULL
+                OR (
+                  json_extract(t.payload_json, '$.settledOverride') = 'active'
+                  AND json_extract(t.payload_json, '$.snoozedUntil') IS NOT NULL
+                )
+              )
               AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
               AND (
