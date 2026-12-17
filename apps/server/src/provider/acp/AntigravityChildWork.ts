@@ -1174,6 +1174,8 @@ const decodeChildMessage = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       sender: Schema.String,
+      timestamp: Schema.optional(Schema.String),
+      priority: Schema.optional(Schema.String),
       content: Schema.optional(Schema.String),
       sourceMetadata: Schema.optional(
         Schema.Struct({
@@ -1304,6 +1306,46 @@ function detachedLaunchCall(message: ChildMessage, rootSessionId: string) {
     ? call
     : undefined;
 }
+
+const messageTime = (message: ChildMessage, missing: number) => {
+  const time = message.timestamp === undefined ? Number.NaN : Date.parse(message.timestamp);
+  return Number.isNaN(time) ? missing : time;
+};
+
+// agy writes one of these to the parent when a server restart or the user's Stop ends every
+// subagent and background task. It leaves the stopped children's records ALIVE.
+const STOP_NOTICE_REASONS = [
+  "stopped due to server restart",
+  "stopped due to user force cancellation",
+] as const;
+
+// A child's idle report quotes its last response, so only a notice that names no child counts.
+const isStopNotice = (message: ChildMessage) =>
+  message.sender === "system" &&
+  message.sourceMetadata?.conversationId === undefined &&
+  (message.content ?? "").startsWith("[Notice]") &&
+  STOP_NOTICE_REASONS.some((reason) => message.content?.includes(reason));
+
+/**
+ * Every sender that reported into the parent's inbox, and when agy last told the parent that it
+ * stopped all of its subagents.
+ */
+async function readParentInbox(profileRoot: string, rootSessionId: string) {
+  const reported = new Set<string | undefined>();
+  let stoppedAt: number | undefined;
+  await forEachInboxMessage(profileRoot, rootSessionId, (message) => {
+    // A child that ends its turn without send_message is reported by the runtime's
+    // "has gone idle" notice, which names the child only in its metadata.
+    reported.add(
+      message.sender === "system" ? message.sourceMetadata?.conversationId : message.sender,
+    );
+    const noticeAt = isStopNotice(message) ? messageTime(message, Number.NaN) : Number.NaN;
+    if (!Number.isNaN(noticeAt)) stoppedAt = Math.max(stoppedAt ?? noticeAt, noticeAt);
+  });
+  return { reported, stoppedAt };
+}
+
+type ParentInbox = Awaited<ReturnType<typeof readParentInbox>>;
 
 function swarmRoleLabel(descriptorRole: string | undefined): string | undefined {
   const trimmed = descriptorRole?.trim() ?? "";
@@ -1477,36 +1519,49 @@ const decodeInboxPriorityMessage = Schema.decodeUnknownOption(
   ),
 );
 
-async function hasUnreadWakingInboxMessage(
+/** Whether a high-priority message waits unread; `undefined` when the inbox cannot be read in full. */
+async function readUnreadWakingInboxMessage(
   profileRoot: string,
   sessionId: string,
-): Promise<boolean> {
+): Promise<boolean | undefined> {
   const directory = ["antigravity-acp", "brain", sessionId, ".system_generated", "messages"];
   const inbox = await antigravityManagedPath(profileRoot, directory, "directory");
   if (inbox === undefined) return false;
   const entries = await NodeFSP.readdir(inbox.path).catch(() => undefined);
-  if (entries === undefined) return false;
+  if (entries === undefined) return undefined;
   const messageNames = entries.filter((name) => name.endsWith(".json") && name !== "read.json");
-  if (messageNames.length === 0 || messageNames.length > MAX_INBOX_DIRECTORY_FILES) return false;
+  if (messageNames.length === 0) return false;
+  if (messageNames.length > MAX_INBOX_DIRECTORY_FILES) return undefined;
   let readReceipts: Readonly<Record<string, boolean>> = {};
   if (entries.includes("read.json")) {
     const rawReceipts = await readManagedChildFile(inbox.path, "read.json");
-    if (rawReceipts === undefined) return false;
+    if (rawReceipts === undefined) return undefined;
     const decodedReceipts = decodeReadReceipts(rawReceipts);
-    if (Option.isNone(decodedReceipts)) return false;
+    if (Option.isNone(decodedReceipts)) return undefined;
     readReceipts = decodedReceipts.value;
   }
   const unreadNames = messageNames.filter((name) => readReceipts[name.slice(0, -5)] !== true);
-  if (unreadNames.length === 0 || unreadNames.length > MAX_MESSAGE_FILES) return false;
+  if (unreadNames.length === 0) return false;
+  if (unreadNames.length > MAX_MESSAGE_FILES) return undefined;
+  let unreadable = false;
   for (const name of unreadNames) {
     const raw = await readManagedChildFile(inbox.path, name);
-    if (raw === undefined) continue;
-    const decoded = decodeInboxPriorityMessage(raw);
-    if (Option.isNone(decoded)) continue;
+    const decoded = raw === undefined ? Option.none() : decodeInboxPriorityMessage(raw);
+    if (Option.isNone(decoded)) {
+      unreadable = true;
+      continue;
+    }
     if (decoded.value.id !== undefined && readReceipts[decoded.value.id] === true) continue;
     if (decoded.value.priority === HIGH_PRIORITY_MESSAGE) return true;
   }
-  return false;
+  return unreadable ? undefined : false;
+}
+
+async function hasUnreadWakingInboxMessage(
+  profileRoot: string,
+  sessionId: string,
+): Promise<boolean> {
+  return (await readUnreadWakingInboxMessage(profileRoot, sessionId)) === true;
 }
 
 async function readLastTranscriptLine(
@@ -1548,6 +1603,43 @@ async function readLastTranscriptLine(
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * agy keeps a stopped child ALIVE and resumes it only on a waking message, whatever its last step.
+ * So a child is stopped when its newest step predates the stop notice and nothing woke it since.
+ * `created_at` has whole seconds: a step in the notice's second, or an unreadable record, stays at work.
+ */
+async function stoppedByNotice(
+  profileRoot: string,
+  childId: string,
+  childInbox: ReadonlyArray<ChildMessage>,
+  stoppedAt: number | undefined,
+): Promise<boolean> {
+  if (stoppedAt === undefined) return false;
+  const stoppedSecond = Math.floor(stoppedAt / 1000) * 1000;
+  // A low-priority notice (e.g. its killed task's report) arrives after the stop without waking it.
+  const wokenSince = childInbox.some(
+    (message) =>
+      message.priority !== LOW_PRIORITY_MESSAGE &&
+      messageTime(message, Number.POSITIVE_INFINITY) >= stoppedSecond,
+  );
+  if (wokenSince) return false;
+  const lastStep = await readLastTranscriptLine(profileRoot, childId).catch(() => undefined);
+  const stepAt = parseTranscriptTimestamp(lastStep?.created_at);
+  if (lastStep === undefined || stepAt === undefined) return false;
+  if (DateTime.toEpochMillis(stepAt) >= stoppedSecond) return false;
+  const unreadWake = await readUnreadWakingInboxMessage(profileRoot, childId).catch(
+    () => undefined,
+  );
+  if (unreadWake !== false) return false;
+  // A wake dequeued between the two reads leaves no unread message but appends a step.
+  const stepAfterInbox = await readLastTranscriptLine(profileRoot, childId).catch(() => undefined);
+  return (
+    stepAfterInbox?.step_index === lastStep.step_index &&
+    stepAfterInbox.type === lastStep.type &&
+    stepAfterInbox.status === lastStep.status
+  );
 }
 
 /**
@@ -1664,27 +1756,17 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
       for (const convId of detachedChildIds ?? []) {
         childIds.add(convId);
       }
-      let reported: ReadonlySet<string | undefined> | null | undefined;
-      const getReported = async (): Promise<ReadonlySet<string | undefined> | null> => {
-        if (reported === undefined) {
+      let parent: ParentInbox | null | undefined;
+      const getParent = async (): Promise<ParentInbox | null> => {
+        if (parent === undefined) {
           try {
-            const senders = new Set<string | undefined>();
-            await forEachInboxMessage(profileRoot, input.rootSessionId, (message) => {
-              // A child that ends its turn without send_message is reported by the runtime's
-              // "has gone idle" notice, which names the child only in its metadata.
-              senders.add(
-                message.sender === "system"
-                  ? message.sourceMetadata?.conversationId
-                  : message.sender,
-              );
-            });
-            reported = senders;
+            parent = await readParentInbox(profileRoot, input.rootSessionId);
           } catch {
             // Fail closed for classic children without discarding confirmed roster matches.
-            reported = null;
+            parent = null;
           }
         }
-        return reported;
+        return parent;
       };
       const taskIdsByChildSessionId = new Map<string, Array<string>>();
       if (input.childSessionIds !== undefined) {
@@ -1698,17 +1780,30 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
       const atWork = new Set<string>();
       for (const childId of childIds) {
         const swarmMember = swarmMembers.get(childId);
-        if (swarmMember !== undefined) {
-          // Swarm workers report board notices into the coordinator inbox while still active;
-          // live roster state in members.json takes precedence over historical inbox entries.
-          if (swarmMember.killed || swarmMember.parked || swarmMember.stopped) continue;
-        } else {
-          const reportedIds = await getReported();
-          if (reportedIds === null || reportedIds.has(childId)) continue;
+        // Swarm workers report board notices into the coordinator inbox while still active;
+        // live roster state in members.json takes precedence over historical inbox entries.
+        if (
+          swarmMember !== undefined &&
+          (swarmMember.killed || swarmMember.parked || swarmMember.stopped)
+        ) {
+          continue;
         }
         // `manage_subagents` kill only marks the record; a killed child never reports.
         const subagent = await readDetachedSubagent(profileRoot, input.rootSessionId, childId);
         if (subagent?.state === "SUBAGENT_STATE_KILLED") continue;
+        if (swarmMember === undefined) {
+          const parentInbox = await getParent();
+          if (parentInbox === null || parentInbox.reported.has(childId)) continue;
+          if (parentInbox.stoppedAt !== undefined) {
+            const inbox = await readInbox(profileRoot, childId).catch(() => undefined);
+            if (
+              inbox !== undefined &&
+              (await stoppedByNotice(profileRoot, childId, inbox, parentInbox.stoppedAt))
+            ) {
+              continue;
+            }
+          }
+        }
         let matchedDirectly = false;
         const directTaskId = `swarm:${childId}`;
         if (input.toolCallIds.includes(directTaskId)) {
