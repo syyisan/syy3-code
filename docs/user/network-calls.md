@@ -6,8 +6,9 @@ you or your tools explicitly initiate:
 
 - **Provider traffic**: your prompts, replies, and file context go to the model providers you
   configure (Anthropic, OpenAI, local servers, and so on), under their own privacy policies.
-- **Explicit update / release lookups**: if you explicitly trigger a provider CLI update check or
-  open the update-track dialog, syy3code queries your configured npm registry.
+- **Explicit update / release lookups**: if you explicitly trigger a provider CLI update check,
+  syy3code queries your configured npm registry. If you open the update-track dialog, the server
+  reads `latest.yml` or `nightly.yml` from the update feed below.
 - **Desktop app updates**: the packaged Windows app reads the manifest for your update track
   (`latest.yml` for Stable or `nightly.yml` for Nightly) and its `.sig` file from
   `https://github.com/syyisan/syy3-code/releases/download/update-feed/`

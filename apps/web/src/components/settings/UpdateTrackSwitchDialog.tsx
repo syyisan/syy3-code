@@ -5,6 +5,7 @@ import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime
 import type { DesktopUpdateChannel } from "@t3tools/contracts";
 import { acceptsTrackSwitchRelease, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 import { AsyncResult } from "effect/reactivity";
@@ -49,7 +50,7 @@ export function UpdateTrackSwitchDialog({
 }) {
   const gt = useGT();
   const m = useMessages();
-  // npm dist-tags match the desktop channel names.
+  // The lookup takes the desktop channel names.
   const release = useAtomValue(npmReleaseAtom(channel));
   if (AsyncResult.isSuccess(release) && release.value !== null) {
     return <SwitchPlan release={{ channel, ...release.value }} onClose={onClose} />;
@@ -68,12 +69,9 @@ export function UpdateTrackSwitchDialog({
             {AsyncResult.isFailure(release)
               ? npmReleaseFailureMessage(release.cause, m)
               : AsyncResult.isSuccess(release)
-                ? gt(
-                    "Could not find the latest {label} release in this environment's npm registry.",
-                    {
-                      label,
-                    },
-                  )
+                ? gt("Could not find the latest {label} release in the update feed.", {
+                    label,
+                  })
                 : gt("Checking releases…")}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -178,10 +176,15 @@ function SwitchPlan({
                       ? gt("This app downloaded nothing, not {version} or newer.", {
                           version: release.version,
                         })
-                      : gt("This app downloaded {downloaded}, not {version} or newer.", {
-                          downloaded: downloadedVersion,
-                          version: release.version,
-                        }),
+                      : compareSemverVersions(downloadedVersion, release.version) < 0
+                        ? gt("This app downloaded {downloaded}, not {version} or newer.", {
+                            downloaded: downloadedVersion,
+                            version: release.version,
+                          })
+                        : gt("This app downloaded {downloaded}, which is not a {label} build.", {
+                            downloaded: downloadedVersion,
+                            label,
+                          }),
                   );
                   return false;
                 }
