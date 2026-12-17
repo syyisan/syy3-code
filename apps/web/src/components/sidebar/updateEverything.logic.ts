@@ -9,7 +9,11 @@ import {
   type ServerConfig,
   type ServerSelfUpdateCapability,
 } from "@t3tools/contracts";
-import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import {
+  cliReleaseChannelOf,
+  desktopUpdateChannelOf,
+  isOnDesktopTrack,
+} from "@t3tools/shared/cliRelease";
 import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { msg } from "gt-react";
@@ -359,7 +363,8 @@ export function collectChannelSwitchTargets(
         : { targetDatabaseMigration: release.databaseMigration }),
     });
     const serverVersion = config?.environment.serverVersion;
-    const sameTrack = serverVersion !== undefined && isOnTrack(serverVersion, release.channel);
+    const sameTrack =
+      serverVersion !== undefined && isOnDesktopTrack(serverVersion, release.channel);
     if (
       config !== null &&
       sameTrack &&
@@ -429,13 +434,9 @@ export function awaitsTrackSwitch(
   return (
     !machine.hostedByThisApp &&
     config !== null &&
-    !isOnTrack(config.environment.serverVersion, channel) &&
+    !isOnDesktopTrack(config.environment.serverVersion, channel) &&
     !("skip" in trackSwitchMove(config, false, m))
   );
-}
-
-function isOnTrack(version: string, channel: DesktopUpdateChannel): boolean {
-  return cliReleaseChannelOf(version) !== "preview" && desktopUpdateChannelOf(version) === channel;
 }
 
 /** How a switch moves a host, or why it never can from here, whatever the release. */

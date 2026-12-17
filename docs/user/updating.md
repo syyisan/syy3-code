@@ -53,11 +53,12 @@ A background service cannot move to an older release remotely. When Stable is
 older than its Nightly, run `syy3code update --channel stable --allow-downgrade` on
 that machine.
 
-A switch is blocked for a machine whose database already has changes the
-target release does not support, or when syy3code cannot confirm that it does.
-The dialog says why: update a machine on its current track first when its
-release is too old to check, or wait until the target track includes the
-changes. A Mac running the desktop app must switch on that Mac.
+A switch is blocked for a machine when syy3code cannot confirm that the target
+release supports its database. Releases do not publish that compatibility
+information (the migration number) yet, so for now machines cannot be switched
+between Stable and Nightly this way, and waiting for a newer release does not
+change that. The dialog says why. A Mac running the desktop app must switch on
+that Mac.
 
 Each machine keeps the new track even if its switch did not finish, but it
 moves to that track only through a switch. **Update track** shows how many

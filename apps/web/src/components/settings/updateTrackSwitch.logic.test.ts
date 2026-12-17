@@ -65,6 +65,16 @@ describe("prepareLocalTrackSwitch", () => {
     expect(stale.saved).toEqual(["latest"]);
   });
 
+  it("installs a release candidate the Nightly feed announces", async () => {
+    expect(
+      await prepareLocalTrackSwitch(fakeBridge("0.1.4-rc.1").bridge, {
+        channel: "nightly",
+        version: "0.1.4-rc.1",
+        reinstall: true,
+      }),
+    ).toMatchObject({ ok: true });
+  });
+
   it("tells a build from another track apart from an older one", async () => {
     // The final release is what the Nightly feed announces, yet it is not a Nightly build.
     expect(

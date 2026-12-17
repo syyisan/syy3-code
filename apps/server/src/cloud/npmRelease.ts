@@ -11,7 +11,6 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
@@ -58,19 +57,17 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
     timeToLive: Duration.minutes(1),
     lookup: readTrack,
   });
-  /** The feed has no per-version files: only a version a track announces is known. One track
-   * failing does not hide a match on the other. */
+  /** The feed has no per-version files: only a version a track announces is known. A match
+   * answers at once; both tracks are waited for only to tell unpublished from unknown. */
   const findExact = Effect.fn("NpmRelease.findExact")(function* (spec: string) {
-    const found = yield* Effect.forEach(
-      ["latest", "nightly"] as const,
-      (channel) => Effect.result(Cache.get(tracks, channel)),
-      { concurrency: "unbounded" },
+    const lookups = [Cache.get(tracks, "latest"), Cache.get(tracks, "nightly")] as const;
+    return yield* Effect.raceAll(
+      lookups.map(Effect.filterOrFail((version) => version === spec)),
+    ).pipe(
+      Effect.as({ version: spec }),
+      // Both have settled and are cached: a failed read makes this fail, otherwise it is null.
+      Effect.catch(() => Effect.all(lookups).pipe(Effect.as(null))),
     );
-    if (found.some((result) => Result.isSuccess(result) && result.success === spec)) {
-      return { version: spec };
-    }
-    const failed = found.find(Result.isFailure);
-    return failed === undefined ? null : yield* failed.failure;
   });
   return NpmRelease.of({
     get: Effect.fn("NpmRelease.get")(function* (input) {

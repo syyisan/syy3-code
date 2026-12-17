@@ -70,6 +70,18 @@ it.effect("finds an exact version on one track while the other cannot be read", 
   }),
 );
 
+it.effect("answers a match without waiting for a stalled track", () =>
+  Effect.gen(function* () {
+    // The test clock never reaches the request timeout, so waiting for latest would hang.
+    const { service } = yield* makeService((url) =>
+      url.endsWith("/nightly.yml")
+        ? new Response(manifest("1.2.0"))
+        : new Response(new ReadableStream()),
+    );
+    expect(yield* service.get({ spec: "1.2.0" })).toEqual({ version: "1.2.0" });
+  }),
+);
+
 it.effect.each([
   () => new Response("sensitive", { status: 500 }),
   () => new Response("not a manifest"),

@@ -119,6 +119,12 @@ export function updateFeedFileName(
   return `${channel}.yml`;
 }
 
+/** Whether a build runs on a desktop update track: release candidates are Nightly's, and
+ * preview builds are on neither. */
+export function isOnDesktopTrack(version: string, channel: "latest" | "nightly"): boolean {
+  return cliReleaseChannelOf(version) !== "preview" && desktopUpdateChannelOf(version) === channel;
+}
+
 /** Whether a track switch may install `found` after its database check cleared `checked`: any build
  * on the switch's track at least as new, since later releases only add migrations. */
 export function acceptsTrackSwitchRelease(
@@ -126,10 +132,7 @@ export function acceptsTrackSwitchRelease(
   channel: "latest" | "nightly",
   checked: string,
 ): boolean {
-  return (
-    cliReleaseChannelOf(found) === (channel === "nightly" ? "nightly" : "stable") &&
-    compareSemverVersions(found, checked) >= 0
-  );
+  return isOnDesktopTrack(found, channel) && compareSemverVersions(found, checked) >= 0;
 }
 
 /** Page until the channel matches; nightlies can push preview/stable releases past the first page. */
