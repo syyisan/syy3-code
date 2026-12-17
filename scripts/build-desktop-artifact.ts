@@ -2858,8 +2858,11 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           url: resolveMockUpdateServerUrl(mockUpdateServerPort),
         },
       ];
-    } else if (APP_UPDATE_FEED_URL !== undefined && platform === "win") {
-      // Only Windows releases are uploaded to the feed.
+    } else if (
+      APP_UPDATE_FEED_URL !== undefined &&
+      (platform === "win" || (platform === "linux" && target === "AppImage"))
+    ) {
+      // Releases upload only the Windows installer and the Linux AppImage to the feed.
       buildConfig.publish = [
         {
           provider: "generic",
@@ -2957,7 +2960,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     const repoRoot = yield* RepoRoot;
     buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
     buildConfig.linux = {
-      target: target === "AppImage" ? [target, "deb"] : [target],
+      target: [target],
       executableName: APP_NAME,
       icon: "icons",
       category: "Development",
@@ -2976,6 +2979,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         },
       },
     };
+    // The AppImage has no /usr/share/doc to carry the license the way the deb does.
+    buildConfig.extraFiles = [{ from: path.join(repoRoot, "LICENSE"), to: "LICENSE" }];
     // electron-updater replaces an installed AppImage in place only when its name has no x.y.z version.
     if (buildConfig.publish) {
       buildConfig.appImage = {

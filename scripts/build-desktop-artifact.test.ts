@@ -570,10 +570,15 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
-  it.effect("points only Windows builds at the update feed, never at GitHub", () =>
+  it.effect("points only Windows and AppImage builds at the update feed, never at GitHub", () =>
     Effect.gen(function* () {
-      const publish = (platform: "win" | "mac" | "linux", version: string, mockUpdates = false) =>
-        createBuildConfig(platform, "nsis", version, false, mockUpdates, 4141, undefined).pipe(
+      const publish = (
+        platform: "win" | "mac" | "linux",
+        version: string,
+        mockUpdates = false,
+        target = platform === "linux" ? "AppImage" : "nsis",
+      ) =>
+        createBuildConfig(platform, target, version, false, mockUpdates, 4141, undefined).pipe(
           Effect.map((config) => config.publish),
         );
       const feed = {
@@ -586,7 +591,13 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.deepEqual(yield* publish("win", "1.1.0-rc.1"), [feed]);
       assert.isNull(yield* publish("win", "1.1.0-pr.8182.1"));
       assert.isNull(yield* publish("mac", "1.1.0"));
-      assert.isNull(yield* publish("linux", "1.1.0"));
+      assert.deepEqual(yield* publish("linux", "1.1.0"), [feed]);
+      assert.deepEqual(yield* publish("linux", "1.1.0-rc.1"), [feed]);
+      assert.deepEqual(yield* publish("linux", "1.1.0-nightly.20261201.1"), [
+        { ...feed, channel: "nightly" },
+      ]);
+      assert.isNull(yield* publish("linux", "1.1.0-pr.8182.1"));
+      assert.isNull(yield* publish("linux", "1.1.0", false, "deb"));
       assert.deepEqual(yield* publish("win", "1.1.0", true), [
         { provider: "generic", url: "http://localhost:4141" },
       ]);
@@ -649,10 +660,28 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       );
 
       assert.deepEqual(win.extraFiles, [{ from: rootLicense, to: "LICENSE" }]);
+      assert.deepEqual(linux.extraFiles, [{ from: rootLicense, to: "LICENSE" }]);
       assert.include(
         (linux.deb as { readonly fpm: ReadonlyArray<string> }).fpm,
         `${rootLicense}=/usr/share/doc/syy3code/copyright`,
       );
+    }),
+  );
+
+  it.effect("builds only the requested Linux target", () =>
+    Effect.gen(function* () {
+      const linux = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "1.1.0",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+
+      assert.nestedPropertyVal(linux, "linux.target.length", 1);
+      assert.nestedPropertyVal(linux, "linux.target[0]", "AppImage");
     }),
   );
 
