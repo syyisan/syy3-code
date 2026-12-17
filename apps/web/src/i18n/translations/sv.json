@@ -1042,7 +1042,6 @@
   "caf1f6469208ea0d": "{count, plural, one {Använde {count} verktyg} other {Använde {count} verktyg}}",
   "8607edc6cc0ea393": "{count, plural, one {Tog emot {count} uppdatering} other {Tog emot {count} uppdateringar}}",
   "0435b01700ac8046": "{first} och {second}",
-  "fbf1dd24dd681515": "{items} och {last}",
   "219a211a44b89d07": "Tanke",
   "de377e9ebfd7e1f2": "Tanke (×{count})",
   "eb3de8871016043c": "{count, plural, =1 {Använde integrationen {names}} other {Använde integrationerna {names}}}",

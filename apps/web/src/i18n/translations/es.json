@@ -1042,7 +1042,6 @@
   "caf1f6469208ea0d": "{count, plural, one {Se usó {count} herramienta} other {Se usaron {count} herramientas}}",
   "8607edc6cc0ea393": "{count, plural, one {Se recibió {count} actualización} other {Se recibieron {count} actualizaciones}}",
   "0435b01700ac8046": "{first} y {second}",
-  "fbf1dd24dd681515": "{items} y {last}",
   "219a211a44b89d07": "Razonamiento",
   "de377e9ebfd7e1f2": "Razonamiento (×{count})",
   "eb3de8871016043c": "{count, plural, =1 {Se usó la integración {names}} other {Se usaron las integraciones {names}}}",

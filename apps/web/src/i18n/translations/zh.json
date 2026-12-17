@@ -1042,7 +1042,6 @@
   "caf1f6469208ea0d": "{count, plural, other {已使用 {count} 个工具}}",
   "8607edc6cc0ea393": "{count, plural, other {已收到 {count} 条更新}}",
   "0435b01700ac8046": "{first} 和 {second}",
-  "fbf1dd24dd681515": "{items} 和 {last}",
   "219a211a44b89d07": "已思考",
   "de377e9ebfd7e1f2": "已思考（×{count}）",
   "eb3de8871016043c": "{count, plural, =1 {已使用 {names} 集成} other {已使用 {names} 集成}}",
