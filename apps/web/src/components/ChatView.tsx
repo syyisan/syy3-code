@@ -342,6 +342,7 @@ import {
   useThreadStatus,
   useThreadHistory,
   useDescendantSubagentShells,
+  useQuietThreadShell,
   useQuietThreadShellSelector,
   useReopenedRemoteTasks,
   useSettledDelegations,
