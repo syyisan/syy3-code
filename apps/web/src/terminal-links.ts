@@ -84,6 +84,8 @@ const TRAILING_PATH_PUNCTUATION_PATTERN = /[.,;:!?]+$/;
 // A question mark is legal in filenames; only exclude query-bearing request targets.
 const REQUEST_ROUTE_PATTERN =
   /(?:^|[\s"'`])(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE|proxying)\s+["'`]?(?:\/|[A-Za-z0-9_-]+\/)[^\s?]*\?\S*/g;
+// codespell names a file as given, with the typo and its fix after the line, e.g. `README.md:1: teh ==> the`.
+const CODESPELL_LOCATION_PATTERN = /^(?!-:)[\p{L}\p{M}\p{N}._$+@-]+:\d+(?=: [^\s:]+ ==> )/u;
 // The tail of `redis://host/0` or `file:///a.mjs` is not a path. One-letter schemes stay drives,
 // a diff's `+` or `-` may lead, and the lookbehind keeps runs from being rescanned at every suffix.
 const SCHEME_URL_PATTERN = /(?<![A-Za-z\d+.-])[+-]?[A-Za-z][A-Za-z\d+.-]+:\/\/[^\s"'`<>]+/gu;
@@ -471,10 +473,11 @@ export function extractTerminalLinks(line: string, folder?: string): TerminalLin
     [...promptMatches, ...urlMatches, ...quotedMatches, ...folderMatches],
     nonPathRanges,
   );
+  const codespellFile = CODESPELL_LOCATION_PATTERN.exec(separatedLine);
   const pathMatches = collectMatches(
     line,
     "path",
-    separatedLine.matchAll(FILE_PATH_PATTERN),
+    [...(codespellFile ? [codespellFile] : []), ...separatedLine.matchAll(FILE_PATH_PATTERN)],
     [...promptMatches, ...urlMatches, ...quotedMatches, ...folderMatches, ...structuredMatches],
     nonPathRanges,
   );

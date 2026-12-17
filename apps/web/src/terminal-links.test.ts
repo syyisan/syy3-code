@@ -690,6 +690,16 @@ describe("resolvePathLinkTarget", () => {
     expect(resolveTerminalLinkTarget(link?.text ?? "", "/repo")).toBe(target);
   });
 
+  it("opens the file of a codespell typo at its line", () => {
+    expect(extractTerminalLinks("README.md:1: teh ==> the")).toEqual([
+      { kind: "path", text: "README.md:1", start: 0, end: 11 },
+    ]);
+  });
+
+  it("links nothing for a codespell typo on standard input", () => {
+    expect(extractTerminalLinks("-:1: teh ==> the")).toEqual([]);
+  });
+
   // regression: #36005 OSC 8 file URIs were joined onto the cwd as relative paths
   it("does not resolve an OSC 8 file URI target against the cwd", () => {
     expect(resolveTerminalLinkTarget("file:///var/tmp/report.txt", "/workspace/project")).toBe(
