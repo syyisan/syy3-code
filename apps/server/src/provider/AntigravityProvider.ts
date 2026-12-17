@@ -263,6 +263,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     ? `Antigravity is installed. Connect with ${options.auth.label} to load models.`
     : AUTH_UNCHECKED_MESSAGE;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
+  // Usage rows group by account, so the saved email cannot wait for the first quota read.
+  const savedEmail = yield* options.readAccountEmail ?? Effect.undefined;
   const initialDraft = {
     ...buildServerProvider({
       presentation: {
@@ -278,7 +280,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         installed: false,
         version: options.rememberedMetadata?.version ?? null,
         status: "warning",
-        auth: { status: "unknown", ...(options.auth ? { type: options.auth.type } : {}) },
+        auth: {
+          status: "unknown",
+          ...(options.auth ? { type: options.auth.type } : {}),
+          ...(savedEmail ? { email: savedEmail } : {}),
+        },
         message: settings.enabled
           ? "Checking Antigravity availability."
           : `Antigravity is disabled in ${APP_NAME} settings.`,
@@ -339,6 +345,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
   const scope = yield* Effect.scope;
   let lastUsageReadAt: number | undefined;
+  const publishUsage = Deferred.await(republish).pipe(
+    Effect.flatten,
+    Effect.provideService(PublishingUsage, true),
+    Effect.ignoreCause({ log: true }),
+  );
   const startUsageRead = Effect.fn("AntigravityProvider.startUsageRead")(function* (
     publishInBackground: boolean,
   ) {
@@ -365,7 +376,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           const before = yield* readAccountEmail;
           const probed = yield* probeUsage;
           const email = yield* readAccountEmail;
-          if (before !== undefined && before !== email) return;
+          if (before !== undefined && before.toLowerCase() !== email?.toLowerCase()) return;
           yield* SubscriptionRef.update(metadata, (state) => {
             const { draft } = state;
             const previousEmail = draft.auth.email;
@@ -385,12 +396,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             };
           });
           if (publishInBackground) {
-            yield* Deferred.await(republish).pipe(
-              Effect.flatten,
-              Effect.provideService(PublishingUsage, true),
-              Effect.ignoreCause({ log: true }),
-              Effect.forkIn(scope),
-            );
+            yield* publishUsage.pipe(Effect.forkIn(scope));
           }
           return { usageLimits: probed, ...(email ? { auth: { email } } : {}) };
         }),
@@ -401,7 +407,15 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const checkUsageLimits = Effect.fn("AntigravityProvider.checkUsageLimits")(function* () {
     const fiber = yield* startUsageRead(false);
     if (!fiber) return;
-    const exit = yield* Fiber.await(fiber);
+    const exit = yield* Fiber.await(fiber).pipe(
+      // The read outlives a disconnected caller, so publish its result when it lands.
+      Effect.onInterrupt(() =>
+        Fiber.await(fiber).pipe(
+          Effect.flatMap((late) => (Exit.isSuccess(late) ? publishUsage : Effect.void)),
+          Effect.forkIn(scope),
+        ),
+      ),
+    );
     if (Exit.isSuccess(exit)) return exit.value;
   });
   const resetUsage = Effect.gen(function* () {

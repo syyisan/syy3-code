@@ -1146,6 +1146,54 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
+  it.effect("knows the saved account before the first quota read finishes", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        probeUsage: Effect.never,
+        readAccountEmail: Effect.succeed("saved@example.com"),
+      });
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBe("saved@example.com");
+      yield* harness.initialize;
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBe("saved@example.com");
+    }),
+  );
+
+  it.effect("publishes a refresh whose caller disconnected before the read finished", () =>
+    Effect.gen(function* () {
+      const initialLimits = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 10 }],
+      } satisfies ServerProviderUsageLimits;
+      const nextLimits = {
+        checkedAt: "2026-10-09T12:01:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 20 }],
+      } satisfies ServerProviderUsageLimits;
+      const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+        Effect.succeed(initialLimits),
+      );
+      const harness = yield* makeHarness({ probeUsage: Ref.get(usage).pipe(Effect.flatten) });
+      const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* initial;
+      const readStarted = yield* Deferred.make<void>();
+      const readResult = yield* Deferred.make<ServerProviderUsageLimits>();
+      yield* Ref.set(
+        usage,
+        Deferred.succeed(readStarted, undefined).pipe(Effect.andThen(Deferred.await(readResult))),
+      );
+      const refresh = yield* harness.provider.snapshot
+        .refreshUsage({ fresh: true })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(readStarted);
+      yield* Fiber.interrupt(refresh);
+      const published = yield* harness.nextPublish(
+        (snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === 20,
+      );
+      yield* Deferred.succeed(readResult, nextLimits);
+      expect((yield* published)?.usageLimits).toEqual(nextLimits);
+    }),
+  );
+
   it.effect("a quota read for the previous account is dropped after a new sign-in", () =>
     Effect.gen(function* () {
       const oldReadStarted = yield* Deferred.make<void>();
