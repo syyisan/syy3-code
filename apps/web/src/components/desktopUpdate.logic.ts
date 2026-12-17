@@ -238,8 +238,17 @@ export function getDesktopUpdateInstallConfirmationMessage(
       );
 }
 
-export function getDesktopUpdateActionError(result: DesktopUpdateActionResult): string | null {
-  if (!result.accepted || result.completed) return null;
+export function getDesktopUpdateActionError(
+  result: DesktopUpdateActionResult,
+  expectedVersion?: string,
+  resolve: MessageResolver = m,
+): string | null {
+  if (!result.accepted) {
+    return expectedVersion !== undefined && result.state.downloadedVersion !== expectedVersion
+      ? getDesktopUpdateButtonTooltip(result.state, resolve)
+      : null;
+  }
+  if (result.completed) return null;
   if (typeof result.state.message !== "string") return null;
   const message = result.state.message.trim();
   return message.length > 0 ? message : null;
@@ -281,10 +290,6 @@ export function getDesktopUpdateWithdrawnError(
   return !result.accepted && result.state.downloadedVersion === null
     ? resolve(msg("The downloaded update is no longer offered."))
     : null;
-}
-
-export function shouldToastDesktopUpdateActionResult(result: DesktopUpdateActionResult): boolean {
-  return getDesktopUpdateActionError(result) !== null;
 }
 
 export function canCheckForUpdate(state: DesktopUpdateState | null): boolean {

@@ -151,9 +151,9 @@ export interface DesktopHostChannelHealth {
   readonly lastError: Option.Option<string>;
 }
 
-/** Moves the desktop app to `channel` and installs only `targetVersion`. */
-export interface DesktopTrackSwitch {
-  readonly channel: DesktopUpdateChannel;
+/** Only an explicit track switch changes the desktop's saved channel. */
+export interface DesktopUpdateTarget {
+  readonly channel?: DesktopUpdateChannel;
   readonly targetVersion: string;
 }
 
@@ -188,7 +188,7 @@ export class DesktopHostChannel extends Context.Service<
     readonly announceServerReady: Effect.Effect<void, DesktopHostControlError>;
     readonly requestDesktopUpdate: (
       requestId: string,
-      trackSwitch?: DesktopTrackSwitch,
+      target?: DesktopUpdateTarget,
     ) => Effect.Effect<void, DesktopHostControlError>;
     readonly commitDesktopUpdate: (
       requestId: string,
@@ -726,12 +726,12 @@ export const make = Effect.fn("resourceMonitor.desktopHostChannel.make")(functio
       Effect.withSpan("DesktopHostChannel.announceServerReady"),
     ),
     requestDesktopUpdate: Effect.fn("DesktopHostChannel.requestDesktopUpdate")(
-      function (requestId, trackSwitch) {
+      function (requestId, target) {
         return sendControlMessage({
           version: 1,
           type: "requestDesktopUpdate",
           requestId,
-          ...trackSwitch,
+          ...target,
         });
       },
     ),
