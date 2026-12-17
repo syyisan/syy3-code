@@ -323,7 +323,7 @@ it.effect(
       }
       const realManaged = path.join(baseDir, "real-worktrees");
       yield* fs.remove(path.join(worktreesDir, "escape"));
-      yield* fs.remove(worktreesDir);
+      yield* fs.remove(worktreesDir, { recursive: true });
       yield* fs.makeDirectory(realManaged);
       yield* fs.symlink(realManaged, worktreesDir);
       const worktreePath = path.join(realManaged, "project", "restore");
