@@ -4614,11 +4614,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return [...new Set([...recent.map((row) => row.run_id), ...keep.keepRunIds])];
     });
 
+    // The partial index holds only user messages, so no tool output of a long run is read to find
+    // its prompt.
     const readCommandPrompts = (threadId: ThreadId, runIds: ReadonlyArray<string>) =>
       sql<PayloadRow>`
         SELECT payload_json
         FROM orchestration_v2_projection_turn_items
-          INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+          INDEXED BY orchestration_v2_projection_turn_items_user_message_idx
         WHERE thread_id = ${threadId} AND type = 'user_message'
           AND run_id IN (SELECT value FROM json_each(${encodeIdList(runIds)}))
       `.pipe(Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)));
