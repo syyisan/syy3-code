@@ -165,6 +165,9 @@ const repointWindowsShims = Effect.fn("cloud.service_launcher_client.repoint_win
     const path = yield* Path.Path;
     const environment = yield* HostProcess.Environment;
     const versionsDir = pinnedRuntimeVersionsDir(path, input.baseDir);
+    const realVersionsDir = yield* fs
+      .realPath(versionsDir)
+      .pipe(Effect.orElseSucceed(() => versionsDir));
     const target = pinnedRuntimePaths(path, input.baseDir, input.targetVersion, "win32");
     const installBinDir =
       environment["T3CODE_INSTALL_BIN_DIR"] ||
@@ -199,7 +202,17 @@ const repointWindowsShims = Effect.fn("cloud.service_launcher_client.repoint_win
         const contents = yield* fs.readFileString(shim).pipe(Effect.option);
         if (Option.isNone(contents)) return;
         const current = generatedWindowsShimTarget(contents.value);
-        if (current === undefined || !isVersionExecutable(path, versionsDir, current)) return;
+        if (current === undefined) return;
+        // The installer may have reached the same T3 home through a junction.
+        if (
+          !isVersionExecutable(path, versionsDir, current) &&
+          !isVersionExecutable(
+            path,
+            realVersionsDir,
+            yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => current)),
+          )
+        )
+          return;
         yield* fs.writeFileString(shim, `@echo off\r\n"${target.entryPath}" %*`);
       }).pipe(
         Effect.catchCause((cause) =>
@@ -247,15 +260,6 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
     const realVersionsDir = yield* fs
       .realPath(versionsDir)
       .pipe(Effect.orElseSucceed(() => versionsDir));
-    // The service does not see the installer's bin dir or PATH; the installer records its launcher.
-    const recorded = yield* fs
-      .readFileString(path.join(path.dirname(versionsDir), "launchers"))
-      .pipe(Effect.orElseSucceed(() => ""));
-    for (const launcher of recorded.split(/\r?\n/)) {
-      if (path.isAbsolute(launcher) && path.basename(launcher) === "t3") {
-        candidates.add(path.resolve(launcher));
-      }
-    }
     const target = pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform);
     // The service does not see the installer's bin dir or PATH; the installer records its launcher.
     const recorded = yield* fs
