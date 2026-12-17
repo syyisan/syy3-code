@@ -34,6 +34,7 @@ const KNOWN_SHARED_DIRECTORIES = [
   "mcp-oauth-locks",
   "thread-writer-locks",
 ] as const;
+const KNOWN_SHARED_DIRECTORY_NAMES: ReadonlySet<string> = new Set(KNOWN_SHARED_DIRECTORIES);
 
 // A thread resumes after an account switch only from the shared home, so these may not split.
 const THREAD_HISTORY_DIRECTORY_NAMES = new Set(["sessions", "archived_sessions"]);
@@ -862,13 +863,29 @@ const materializeShadowHome = Effect.fn("CodexHomeLayout.materialize")(function*
       if (isPrivateEntryName(entryKey)) {
         return Effect.void;
       }
-      return ensureSymlink({
+      const linked = ensureSymlink({
         fileSystem,
         sharedHomePath: layout.sharedHomePath,
         effectiveHomePath,
         entryName,
         windows,
       });
+      // Without Developer Mode, Windows refuses to symlink a file, and Codex then creates its own
+      // copy in the shadow home. Either way the entry stays local instead of disabling the provider.
+      return windows && !KNOWN_SHARED_DIRECTORY_NAMES.has(entryKey)
+        ? linked.pipe(
+            Effect.catchIf(
+              (error) =>
+                error._tag === "CodexShadowHomeEntryConflictError" ||
+                (error._tag === "CodexShadowHomeFileSystemError" && error.operation === "symlink"),
+              (error) =>
+                Effect.logDebug("Codex shadow home entry is not shared.", {
+                  entryName,
+                  detail: error.message,
+                }),
+            ),
+          )
+        : linked;
     },
     { discard: true },
   );
