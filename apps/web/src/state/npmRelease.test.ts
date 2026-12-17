@@ -132,6 +132,29 @@ it.effect("resolves track metadata through a supporting server when there is no 
   }),
 );
 
+it.effect.each([
+  { platform: "linux", input: { spec: "latest", desktopPlatform: "linux" } },
+  { platform: "win32", input: { spec: "latest" } },
+  { platform: "darwin", input: { spec: "latest" } },
+])("tells the server when the asking desktop runs Linux: $platform", ({ platform, input }) =>
+  Effect.gen(function* () {
+    const query = setup();
+    query.mockReturnValue(Atom.make(AsyncResult.success({ version })));
+    vi.stubGlobal("window", { desktopBridge: { getClientPlatform: () => platform } });
+    const registry = AtomRegistry.make();
+    const release = npmReleaseAtom("latest");
+    const unmount = registry.mount(release);
+    try {
+      yield* AtomRegistry.getResult(registry, release, { suspendOnWaiting: true });
+      expect(query).toHaveBeenCalledWith({ environmentId: first, input });
+    } finally {
+      unmount();
+      registry.dispose();
+      vi.unstubAllGlobals();
+    }
+  }),
+);
+
 it.effect("does not call an unsupported RPC or fetch public npm for an older primary server", () =>
   Effect.gen(function* () {
     const query = setup(false);

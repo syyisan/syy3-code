@@ -989,6 +989,8 @@ export const ServerNpmReleaseInput = Schema.Struct({
     Schema.isMaxLength(64),
     Schema.isPattern(/^(?:latest|nightly|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/),
   ),
+  /** Set by a Linux desktop to read its build's manifest. Without it, Windows' answers. */
+  desktopPlatform: Schema.optionalKey(Schema.Literal("linux")),
 });
 export type ServerNpmReleaseInput = typeof ServerNpmReleaseInput.Type;
 

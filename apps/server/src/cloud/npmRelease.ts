@@ -5,13 +5,11 @@ import {
 } from "@t3tools/contracts";
 import { APP_UPDATE_FEED_URL } from "@t3tools/shared/appIdentity";
 import { releaseAssetUrl, updateFeedFileName } from "@t3tools/shared/cliRelease";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import { updateFeedVersion } from "@t3tools/shared/updateFeed";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient } from "effect/http";
@@ -32,22 +30,8 @@ export class NpmRelease extends Context.Service<
 
 export const make = Effect.fn("NpmRelease.make")(function* () {
   const http = yield* HttpClient.HttpClient;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const platform = yield* HostProcess.Platform;
-  const arch = yield* HostProcess.Architecture;
-  const isWsl =
-    platform === "linux" &&
-    (yield* fileSystem.readFileString("/proc/sys/kernel/osrelease").pipe(
-      Effect.map((release) => release.toLowerCase().includes("microsoft")),
-      Effect.orElseSucceed(() => false),
-    ));
-  // The desktop's track switch installs this version, so a Linux x64 host reads its own build's
-  // manifest. A WSL server serves a Windows desktop, and hosts the feed has no build for (macOS,
-  // Linux arm64) read Windows'.
-  const feedPlatform = platform === "linux" && arch === "x64" && !isWsl ? "linux" : "win32";
-  /** The version the track's manifest announces, or null while the feed has none. */
-  const readTrack = Effect.fn("NpmRelease.readTrack")(function* (channel: "latest" | "nightly") {
-    const fileName = updateFeedFileName(channel, feedPlatform, "x64");
+  /** The version the manifest announces, or null while the feed has none. */
+  const readManifest = Effect.fn("NpmRelease.readManifest")(function* (fileName: string) {
     const unreadable = new ServerNpmReleaseError({ reason: `Could not read ${fileName}.` });
     if (APP_UPDATE_FEED_URL === undefined) return null;
     const url = releaseAssetUrl(APP_UPDATE_FEED_URL, fileName);
@@ -65,16 +49,21 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
     if (version === undefined || !isExactServiceVersion(version)) return yield* unreadable;
     return version;
   });
-  // By track, not spec, so an alias and an exact lookup share one request and its minute.
-  const tracks = yield* Cache.make({
-    capacity: 2,
+  // By manifest, not spec, so an alias and an exact lookup share one request and its minute.
+  const manifests = yield* Cache.make({
+    capacity: 4,
     timeToLive: Duration.minutes(1),
-    lookup: readTrack,
+    lookup: readManifest,
   });
   /** The feed has no per-version files: only a version a track announces is known. A match
    * answers at once; both tracks are waited for only to tell unpublished from unknown. */
-  const findExact = Effect.fn("NpmRelease.findExact")(function* (spec: string) {
-    const lookups = [Cache.get(tracks, "latest"), Cache.get(tracks, "nightly")] as const;
+  const findExact = Effect.fn("NpmRelease.findExact")(function* (
+    spec: string,
+    readTrack: (
+      channel: "latest" | "nightly",
+    ) => Effect.Effect<string | null, ServerNpmReleaseError>,
+  ) {
+    const lookups = [readTrack("latest"), readTrack("nightly")] as const;
     return yield* Effect.raceAll(
       lookups.map(Effect.filterOrFail((version) => version === spec)),
     ).pipe(
@@ -85,14 +74,18 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
   });
   return NpmRelease.of({
     get: Effect.fn("NpmRelease.get")(function* (input) {
-      const { spec } = yield* decodeInput(input).pipe(
+      const { spec, desktopPlatform = "win32" } = yield* decodeInput(input).pipe(
         Effect.mapError(
           () => new ServerNpmReleaseError({ reason: "Invalid release version or track." }),
         ),
       );
+      // The asking desktop installs this version, so its platform picks the manifest, not the
+      // server's: a Windows app can be connected to a Linux server, and the other way round.
+      const readTrack = (channel: "latest" | "nightly") =>
+        Cache.get(manifests, updateFeedFileName(channel, desktopPlatform, "x64"));
       // The manifests carry no database migration number, so none is reported.
-      if (spec !== "latest" && spec !== "nightly") return yield* findExact(spec);
-      const version = yield* Cache.get(tracks, spec);
+      if (spec !== "latest" && spec !== "nightly") return yield* findExact(spec, readTrack);
+      const version = yield* readTrack(spec);
       return version === null ? null : { version };
     }),
   });
