@@ -12,6 +12,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
@@ -31,6 +32,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -329,6 +331,7 @@ function completedRunRuntime(
       }),
     }),
     noScheduledTasks,
+    BackgroundCompactionService.layer,
   );
 }
 
@@ -456,6 +459,7 @@ describe("IdleCompactionService", () => {
             }),
           }),
           noScheduledTasks,
+          BackgroundCompactionService.layer,
         );
         yield* Effect.gen(function* () {
           const service = yield* IdleCompactionService.make;
@@ -553,6 +557,7 @@ describe("IdleCompactionService", () => {
           }),
         }),
         noScheduledTasks,
+        BackgroundCompactionService.layer,
       );
       yield* Effect.gen(function* () {
         const service = yield* IdleCompactionService.make;
@@ -583,6 +588,43 @@ describe("IdleCompactionService", () => {
       // the run as busy, so the compaction never starts once the checkpoint lands.
       expect(captureChecks).toBe(1);
       expect(dispatches).toBe(0);
+    }),
+  );
+
+  it.effect("waits for a background copy still being prepared for the same provider thread", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      let dispatches = 0;
+      // The idle window is already open.
+      const dependencies = completedRunRuntime(records({ cacheExpiresInMs: 2 * MINUTE_MS }), {
+        hasUnsettledCheckpointCapture: () => Effect.succeed(false),
+        onDispatch: () => dispatches++,
+      });
+      yield* Effect.gen(function* () {
+        const compactions = yield* BackgroundCompactionService.BackgroundCompactions;
+        const start = { appThreadId: threadId, providerThreadId };
+        expect(yield* compactions.reserve(start)).toBe(true);
+        expect(
+          yield* compactions.begin(start, {
+            ...start,
+            providerSessionId: ProviderSessionId.make("provider-session"),
+            providerInstanceId: instanceId,
+            sourceNativeThreadId: "native-thread",
+            modelSelection,
+            requiresUnpinnedHead: true,
+            usedTokensAtCut: 250_000,
+          }),
+        ).toBe(true);
+        const service = yield* IdleCompactionService.make;
+        yield* service.start();
+        yield* TestClock.adjust(MINUTE_MS);
+        // A foreground compaction now would duplicate the copy and discard it when it lands.
+        expect(dispatches).toBe(0);
+        // The copy failed, so the idle timer falls back to a plain `/compact`, once.
+        yield* compactions.dropWhere(() => true);
+        yield* TestClock.adjust(0);
+        expect(dispatches).toBe(1);
+      }).pipe(Effect.provide(dependencies));
     }),
   );
 
@@ -727,6 +769,7 @@ describe("IdleCompactionService", () => {
         Layer.mock(ServerSettings.ServerSettingsService)({
           getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, idleCompaction: "onReturn" }),
         }),
+        BackgroundCompactionService.layer,
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({
           findSettled: () =>
             Effect.succeed({
