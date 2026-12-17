@@ -6,8 +6,6 @@
 name: Windows Tests
 
 on:
-  push:
-    branches: [ci/issue141-windows-tests]
   workflow_dispatch:
     inputs:
       package:
@@ -50,8 +48,8 @@ jobs:
       # so file-scoped runs call `vp test run` inside the package instead.
       - name: Test
         env:
-          PACKAGE: ${{ inputs.package || 'packages/shared' }}
-          FILES: ${{ inputs.files || 'src/String.test.ts' }}
+          PACKAGE: ${{ inputs.package }}
+          FILES: ${{ inputs.files }}
           VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB: "100000"
         run: |
           if [[ -z "$PACKAGE" ]]; then
