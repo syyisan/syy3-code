@@ -112,7 +112,9 @@ describe("collect-release-license-sources", () => {
       ]);
       return (async (url: string | URL | Request) => {
         const bytes = files.get(String(url));
-        return bytes ? new Response(bytes, { status: 200 }) : new Response(null, { status: 404 });
+        return bytes
+          ? new Response(new Uint8Array(bytes), { status: 200 })
+          : new Response(null, { status: 404 });
       }) as typeof fetch;
     };
 
