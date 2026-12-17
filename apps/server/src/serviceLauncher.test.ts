@@ -2600,7 +2600,7 @@ process.exit(0);
           Effect.ensuring(Effect.sync(() => bystander.close())),
         );
 
-        assert.include(["EBUSY", "EPERM"], refused.code);
+        assert.include(["EBUSY", "EPERM"], (refused as NodeJS.ErrnoException).code);
         assert.isTrue(
           yield* fs.exists(path.join(root, "runtime", "db-backup", "update-1", "database")),
         );
