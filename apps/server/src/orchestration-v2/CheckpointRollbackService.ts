@@ -202,12 +202,16 @@ export const layer: Layer.Layer<
 
       const intermediateBaseline = isIntermediateCheckpointBaseline(checkpoint);
       const rewindHandoff = context.rewindHandoff;
-      if (intermediateBaseline && (restoreFiles || rewindHandoff?.delivery?.status !== "inline")) {
+      const handoffBoundary = intermediateBaseline || rewindHandoff !== undefined;
+      if (
+        (intermediateBaseline && restoreFiles) ||
+        (handoffBoundary && rewindHandoff?.delivery?.status !== "inline")
+      ) {
         return yield* invalidTarget();
       }
       const targetOrdinal = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
       const rollbackTarget: ProviderAdapter.ProviderAdapterV2RollbackTarget =
-        targetOrdinal === 0 || intermediateBaseline
+        targetOrdinal === 0 || handoffBoundary
           ? {
               type: "thread_start",
               checkpointId: checkpoint.id,
@@ -382,6 +386,7 @@ export const layer: Layer.Layer<
             (candidate) =>
               candidate.scopeId === repository.id &&
               candidate.ordinalWithinScope > targetOrdinal &&
+              candidate.status !== "stale" &&
               (candidate.status === "ready" || candidate.runId !== null),
           ),
       );
@@ -441,7 +446,9 @@ export const layer: Layer.Layer<
       if (restoreFiles) {
         yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
       }
-      const staleScopeCheckpoints = staleCheckpoints.filter((stale) => stale.scopeId === scope.id);
+      const staleScopeCheckpoints = staleCheckpoints.filter(
+        (stale) => stale.scopeId === scope.id && stale.status !== "missing",
+      );
       if (staleScopeCheckpoints.length > 0) {
         yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints });
       }
@@ -497,9 +504,7 @@ export const layer: Layer.Layer<
               occurredAt: now,
               payload: {
                 ...snapshot.providerThread,
-                ...(intermediateBaseline
-                  ? { firstRunOrdinal: providerThread.firstRunOrdinal }
-                  : {}),
+                ...(handoffBoundary ? { firstRunOrdinal: providerThread.firstRunOrdinal } : {}),
                 lastRunOrdinal: targetOrdinal === 0 ? null : targetOrdinal,
                 updatedAt: now,
               },

@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
+import { APP_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
 import { resolveGitWorktreePath, resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -337,9 +338,24 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   };
 
   const path = yield* Path.Path;
-  // The server stores an explicit home's state in userdata, which for ~/.t3 is the live
-  // install. Left implicit, dev state goes to ~/.t3/dev.
-  const isLiveHome = resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, ".t3");
+  // The server stores an explicit home's state in userdata, which for these is a live
+  // install. Left implicit, dev state goes to <app home>/dev.
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  const isWindows = yield* HostProcess.isWindows;
+  const comparable = (...segments: ReadonlyArray<string>) => {
+    const resolved = path.resolve(...segments);
+    return isWindows ? resolved.toLowerCase() : resolved;
+  };
+  const candidate = comparable(resolvedBaseDir);
+  // Only the home and its userdata: worktrees also live under the home.
+  const isLiveHome = [".t3", APP_HOME_DIR_NAME].some((name) => {
+    const userdata = comparable(homeDirectory, name, "userdata");
+    return (
+      candidate === comparable(homeDirectory, name) ||
+      candidate === userdata ||
+      candidate.startsWith(userdata + path.sep)
+    );
+  });
   if (configuredBaseDir !== undefined && !isLiveHome) {
     output.T3CODE_HOME = resolvedBaseDir;
   } else {

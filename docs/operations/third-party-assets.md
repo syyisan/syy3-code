@@ -26,14 +26,3 @@ owners.
 | LLM Gateway                   | `apps/web/src/components/Icons.tsx`                                                 | LLM Gateway brand asset (<https://llmgateway.io/brand>, nominative identification)                 |
 | OpenRouter, Ollama, Anthropic | `apps/web/src/components/Icons.tsx`                                                 | Simple Icons (`CC0-1.0`, <https://simpleicons.org/>; trademarks belong to their respective owners) |
 | NoName, OMP                   | `packages/provider-noname/src/client.ts`, `packages/provider-omp/src/client.ts`     | Original geometric glyphs created in this repository (`MIT`)                                       |
-
-## Launch-video skill fonts (not shipped in releases)
-
-The fonts under `.agents/skills/launch-video/assets/` are used only by the internal launch-video
-authoring skill and are not included in desktop, web, or CLI distributions. The full SIL Open Font
-License 1.1 text is stored alongside them at `.agents/skills/launch-video/assets/OFL.txt`.
-
-- **Inter** (`inter.woff2`, version `4.001`): Copyright 2016 The Inter Project Authors
-  (<https://github.com/rsms/inter>), licensed under `OFL-1.1`.
-- **JetBrains Mono** (`jbmono.woff2`, version `2.211`): Copyright 2020 The JetBrains Mono Project
-  Authors (<https://github.com/JetBrains/JetBrainsMono>), licensed under `OFL-1.1`.
