@@ -244,6 +244,30 @@ it.effect("keeps each thing a run touched once, with what the latest touch knew"
   ),
 );
 
+it.effect("reads the oldest signal that was not passed over", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const address = { workflow: "gate", channel: "ready" };
+      yield* Effect.forEach(["s1", "s2", "s3"], (signalId) =>
+        store.mailPut({
+          signalId,
+          address,
+          valueJson: `"${signalId}"`,
+          expiresAt: "2999-01-01T00:00:00.000Z",
+        }),
+      );
+      const next = (passed: ReadonlyArray<string>) =>
+        store.mailNext([address], new Set(passed)).pipe(Effect.map((mail) => mail?.signalId));
+      assert.equal(yield* next([]), "s1");
+      assert.equal(yield* next(["s1"]), "s2");
+      assert.equal(yield* next(["s2"]), "s1");
+      assert.equal(yield* next(["s1", "s2"]), "s3");
+      assert.isUndefined(yield* next(["s1", "s2", "s3"]));
+    }),
+  ),
+);
+
 it.effect("counts what waits on a person, and finds the run's latest agent thread", () =>
   withStore(
     Effect.gen(function* () {
