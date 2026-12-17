@@ -135,14 +135,17 @@ export function resolveLinuxDisableFeaturesSwitch(input: {
 }): string | null {
   const enabled = featureListNames(input.enableFeatures);
   const disabled = featureListNames(input.disableFeatures);
-  const additions = [
-    FONT_DATA_SERVICE_FEATURE,
-    ...(input.ozonePlatform === "wayland" &&
+  const isUnlisted = (feature: string) => !enabled.includes(feature) && !disabled.includes(feature);
+  const additions = [FONT_DATA_SERVICE_FEATURE].filter(isUnlisted);
+  // The probe runs hyprctl synchronously, so skip it when the user already chose.
+  if (
+    input.ozonePlatform === "wayland" &&
     isHyprlandSession(input.env) &&
+    isUnlisted(WAYLAND_COLOR_MANAGER_FEATURE) &&
     hasBrokenColorManager(input.readHyprctlVersionJson)
-      ? [WAYLAND_COLOR_MANAGER_FEATURE]
-      : []),
-  ].filter((feature) => !enabled.includes(feature) && !disabled.includes(feature));
+  ) {
+    additions.push(WAYLAND_COLOR_MANAGER_FEATURE);
+  }
   if (additions.length === 0) return null;
   return [...(input.disableFeatures === null ? [] : [input.disableFeatures]), ...additions].join(
     ",",

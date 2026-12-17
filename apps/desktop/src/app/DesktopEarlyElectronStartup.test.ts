@@ -139,14 +139,20 @@ describe("DesktopEarlyElectronStartup", () => {
     ])(
       "skips the Hyprland probe for $label",
       ({ expected = "FontDataServiceLinux", ...overrides }) => {
+        // The probe's errors are swallowed, so a throwing stub cannot show that it ran.
+        let probes = 0;
         assert.equal(
           resolveLinuxDisableFeaturesSwitch({
             ...brokenHyprland,
             ...overrides,
-            readHyprctlVersionJson: () => assert.fail("hyprctl should not run"),
+            readHyprctlVersionJson: () => {
+              probes += 1;
+              return brokenHyprland.readHyprctlVersionJson();
+            },
           }),
           expected,
         );
+        assert.equal(probes, 0);
       },
     );
   });
