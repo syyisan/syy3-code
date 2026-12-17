@@ -302,7 +302,7 @@ const makeClaudeHarness = Effect.fn("ClaudeBackgroundCompaction.test.makeHarness
 );
 
 describe("ClaudeAdapterV2 background compaction", () => {
-  it("discards a failed copy for Claude's own task notification, never for an unmatched prompt", () => {
+  it("only accepts enqueues accounted for by the copy's own /compact or task notification", () => {
     const notification =
       "<task-notification>\n<task-id>bg</task-id>\n<status>stopped</status>\n</task-notification>";
     const enqueue = (content: string) => ({
@@ -322,12 +322,27 @@ describe("ClaudeAdapterV2 background compaction", () => {
     };
     const copy = (...rows: ReadonlyArray<object>) =>
       [
-        { type: "custom-title", customTitle: CLAUDE_COMPACTION_TITLE },
+        { type: "custom-title", customTitle: CLAUDE_COMPACTION_TITLE, sessionId: "copy" },
         { type: "user", uuid: "c1", parentUuid: null, forkedFrom: { messageUuid: "s1" } },
         ...rows,
       ]
         .map((row) => encodeJsonString(row))
         .join("\n");
+    const unlabelled = { type: "queue-operation", operation: "enqueue", sessionId: "copy" };
+    const command = {
+      type: "user",
+      sessionId: "copy",
+      rowSource: "local",
+      message: { role: "user", content: "<command-name>/compact</command-name>\n" },
+    };
+    assert.isTrue(isUnusedClaudeCompaction(copy(unlabelled, command)));
+    assert.isTrue(isUnusedClaudeCompaction(copy(unlabelled, command), "s1"));
+    assert.isFalse(isUnusedClaudeCompaction(copy(unlabelled), "s1"));
+    assert.isFalse(isUnusedClaudeCompaction(copy(unlabelled, { ...command, forkedFrom: {} })));
+    assert.isFalse(isUnusedClaudeCompaction(copy(unlabelled, { ...command, sessionId: "other" })));
+    assert.isFalse(isUnusedClaudeCompaction(copy(unlabelled, command, unlabelled), "s1"));
+    assert.isFalse(isUnusedClaudeCompaction(copy(enqueue("/compact"), command, unlabelled)));
+
     const notified = copy(enqueue(notification), enqueue("/compact"), system);
     assert.isTrue(isUnusedClaudeCompaction(notified, "s1"));
     // Applying the copy still refuses it; only cleanup accepts the notification.
