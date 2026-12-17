@@ -630,7 +630,11 @@ describe("providerMaintenanceRunner", () => {
       });
 
       yield* updater.updateProvider(CODEX_DRIVER);
-      assert.deepStrictEqual(seen, [{ CODEX_HOME: "/work/codex-home" }]);
+      // The server's own environment comes along; only its AppImage runtime is removed.
+      assert.deepStrictEqual(
+        seen.map((env) => env?.CODEX_HOME),
+        ["/work/codex-home"],
+      );
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
