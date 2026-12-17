@@ -1,9 +1,11 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { DesktopBridge, DesktopUpdateChannel, DesktopUpdateState } from "@t3tools/contracts";
 import { acceptsTrackSwitchRelease } from "@t3tools/shared/cliRelease";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
+import { channelSwitchLabel } from "../sidebar/updateEverything.logic";
 
 type TrackSwitchBridge = Pick<DesktopBridge, "setUpdateChannel">;
 
@@ -49,17 +51,36 @@ export async function prepareLocalTrackSwitch(
   }
   return {
     ok: false,
-    message:
-      found !== null
-        ? m(
-            msg(
-              "This app found {found}, which is older than {version}. Try again in a few minutes.",
-              { found, version: input.version },
-            ),
-          )
-        : (local.message ??
-          m(msg("This app found no build of {version} to install.", { version: input.version }))),
+    message: refusedBuildMessage(found, input) ?? local.message ?? noBuildMessage(input.version),
   };
+}
+
+const noBuildMessage = (version: string) =>
+  m(msg("This app found no build of {version} to install.", { version }));
+
+/** Why `found` cannot stand in for the checked release, or null when its version is not why. */
+function refusedBuildMessage(
+  found: string | null,
+  input: { readonly channel: DesktopUpdateChannel; readonly version: string },
+) {
+  if (found === null) return null;
+  if (compareSemverVersions(found, input.version) < 0) {
+    return m(
+      msg("This app found {found}, which is older than {version}. Try again in a few minutes.", {
+        found,
+        version: input.version,
+      }),
+    );
+  }
+  if (acceptsTrackSwitchRelease(found, input.channel, input.version)) return null;
+  // A final release on the Nightly feed is new enough but is not a Nightly build.
+  const label = channelSwitchLabel(input.channel, m);
+  return m(
+    msg("This app found {found}, which is not a {label} build, so it cannot switch with it.", {
+      found,
+      label,
+    }),
+  );
 }
 
 /** When no machine moves, confirming only saves the track; when that track is already saved too,

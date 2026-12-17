@@ -192,7 +192,7 @@ export const channelSwitchLabel = (channel: DesktopUpdateChannel, resolve: Messa
 const crossesTrack = (fromVersion: string, release: ChannelSwitchRelease) =>
   desktopUpdateChannelOf(fromVersion) !== release.channel;
 
-type ChannelSwitchBlock = "server-predates-checks" | "release-predates-checks" | "unsupported";
+type ChannelSwitchBlock = "server-predates-checks" | "release-unverifiable" | "unsupported";
 
 function channelSwitchBlock(
   fromVersion: string,
@@ -200,9 +200,9 @@ function channelSwitchBlock(
   currentMigration: number | undefined,
 ): ChannelSwitchBlock | null {
   if (!crossesTrack(fromVersion, release)) return null;
-  // Servers and releases from before this check report no migration number.
+  // Older servers report no migration number, and the update feed does not publish one yet.
   if (currentMigration === undefined) return "server-predates-checks";
-  if (release.databaseMigration === undefined) return "release-predates-checks";
+  if (release.databaseMigration === undefined) return "release-unverifiable";
   return currentMigration > release.databaseMigration ? "unsupported" : null;
 }
 
@@ -222,9 +222,12 @@ function channelSwitchBlockReason(
       return resolve(
         msg("its server predates database checks; update it on {from} first", { from }),
       );
-    case "release-predates-checks":
+    case "release-unverifiable":
       return resolve(
-        msg("{version} predates database checks; wait for a newer {to} release", { version, to }),
+        msg(
+          "database compatibility information (migration number) for {version} is not published yet",
+          { version },
+        ),
       );
     case "unsupported":
       return resolve(
@@ -253,11 +256,11 @@ function localChannelSwitchBlockReason(
           { from },
         ),
       );
-    case "release-predates-checks":
+    case "release-unverifiable":
       return resolve(
         msg(
-          "This app cannot switch: {version} predates database checks; wait for a newer {to} release.",
-          { version, to },
+          "This app cannot switch: database compatibility information (migration number) for {version} is not published yet.",
+          { version },
         ),
       );
     case "unsupported":

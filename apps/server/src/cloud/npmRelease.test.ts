@@ -51,7 +51,22 @@ it.effect("knows an exact version only while a track announces it", () =>
     );
     expect(yield* service.get({ spec: "1.2.0" })).toEqual({ version: "1.2.0" });
     expect(yield* service.get({ spec: "9.9.9" })).toBeNull();
-    expect([...new Set(urls)]).toEqual([`${feed}/latest.yml`, `${feed}/nightly.yml`]);
+    expect(yield* service.get({ spec: "nightly" })).toEqual({ version: "1.2.0" });
+    expect(urls).toEqual([`${feed}/latest.yml`, `${feed}/nightly.yml`]);
+  }),
+);
+
+it.effect("finds an exact version on one track while the other cannot be read", () =>
+  Effect.gen(function* () {
+    const { service } = yield* makeService((url) =>
+      url.endsWith("/nightly.yml")
+        ? new Response(manifest("1.2.0"))
+        : new Response("unavailable", { status: 503 }),
+    );
+    expect(yield* service.get({ spec: "1.2.0" })).toEqual({ version: "1.2.0" });
+    // Unmatched with a track unread: unknown, not unpublished.
+    const unknown = yield* service.get({ spec: "9.9.9" }).pipe(Effect.result);
+    expect(Result.isFailure(unknown)).toBe(true);
   }),
 );
 
@@ -59,6 +74,8 @@ it.effect.each([
   () => new Response("sensitive", { status: 500 }),
   () => new Response("not a manifest"),
   () => new Response("version: nope\n"),
+  () => new Response('version: "1.2.3\n'),
+  () => new Response("version: 1.2.3 garbage\n"),
 ])("reports an unavailable lookup rather than an unpublished release: %#", (respond) =>
   Effect.gen(function* () {
     const { service } = yield* makeService(respond);

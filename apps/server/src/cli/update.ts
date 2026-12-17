@@ -8,9 +8,9 @@ import {
   newestCliReleaseVersion,
   releaseAssetUrl,
   updateFeedFileName,
-  updateFeedVersion,
   type CliReleaseChannel,
 } from "@t3tools/shared/cliRelease";
+import { updateFeedVersion } from "@t3tools/shared/updateFeed";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

@@ -65,6 +65,20 @@ describe("prepareLocalTrackSwitch", () => {
     expect(stale.saved).toEqual(["latest"]);
   });
 
+  it("tells a build from another track apart from an older one", async () => {
+    // The final release is what the Nightly feed announces, yet it is not a Nightly build.
+    expect(
+      await prepareLocalTrackSwitch(fakeBridge(STABLE).bridge, {
+        channel: "nightly",
+        version: STABLE,
+        reinstall: true,
+      }),
+    ).toEqual({
+      ok: false,
+      message: "This app found 0.1.3, which is not a Nightly build, so it cannot switch with it.",
+    });
+  });
+
   it("reports a track that could not be saved", async () => {
     expect(await prepare(fakeBridge(new Error("feed check failed")).bridge)).toEqual({
       ok: false,

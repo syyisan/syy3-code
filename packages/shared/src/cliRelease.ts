@@ -119,11 +119,6 @@ export function updateFeedFileName(
   return `${channel}.yml`;
 }
 
-/** The version an update feed manifest announces. */
-export function updateFeedVersion(manifest: string): string | undefined {
-  return /^version:\s*["']?([^"'\s]+)/m.exec(manifest)?.[1];
-}
-
 /** Whether a track switch may install `found` after its database check cleared `checked`: any build
  * on the switch's track at least as new, since later releases only add migrations. */
 export function acceptsTrackSwitchRelease(

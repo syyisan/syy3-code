@@ -4,12 +4,14 @@ import {
   type ServerNpmRelease,
 } from "@t3tools/contracts";
 import { APP_UPDATE_FEED_URL } from "@t3tools/shared/appIdentity";
-import { releaseAssetUrl, updateFeedFileName, updateFeedVersion } from "@t3tools/shared/cliRelease";
+import { releaseAssetUrl, updateFeedFileName } from "@t3tools/shared/cliRelease";
+import { updateFeedVersion } from "@t3tools/shared/updateFeed";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
@@ -50,21 +52,25 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
     if (version === undefined || !isExactServiceVersion(version)) return yield* unreadable;
     return version;
   });
-  const cache = yield* Cache.make({
-    capacity: 32,
+  // By track, not spec, so an alias and an exact lookup share one request and its minute.
+  const tracks = yield* Cache.make({
+    capacity: 2,
     timeToLive: Duration.minutes(1),
-    lookup: Effect.fn("NpmRelease.lookup")(function* (spec: string) {
-      // The manifests carry no database migration number, so none is reported.
-      if (spec === "latest" || spec === "nightly") {
-        const version = yield* readTrack(spec);
-        return version === null ? null : { version };
-      }
-      // The feed has no per-version files: only a version a track announces is known.
-      for (const channel of ["latest", "nightly"] as const) {
-        if ((yield* readTrack(channel)) === spec) return { version: spec };
-      }
-      return null;
-    }),
+    lookup: readTrack,
+  });
+  /** The feed has no per-version files: only a version a track announces is known. One track
+   * failing does not hide a match on the other. */
+  const findExact = Effect.fn("NpmRelease.findExact")(function* (spec: string) {
+    const found = yield* Effect.forEach(
+      ["latest", "nightly"] as const,
+      (channel) => Effect.result(Cache.get(tracks, channel)),
+      { concurrency: "unbounded" },
+    );
+    if (found.some((result) => Result.isSuccess(result) && result.success === spec)) {
+      return { version: spec };
+    }
+    const failed = found.find(Result.isFailure);
+    return failed === undefined ? null : yield* failed.failure;
   });
   return NpmRelease.of({
     get: Effect.fn("NpmRelease.get")(function* (input) {
@@ -73,7 +79,10 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
           () => new ServerNpmReleaseError({ reason: "Invalid release version or track." }),
         ),
       );
-      return yield* Cache.get(cache, spec);
+      // The manifests carry no database migration number, so none is reported.
+      if (spec !== "latest" && spec !== "nightly") return yield* findExact(spec);
+      const version = yield* Cache.get(tracks, spec);
+      return version === null ? null : { version };
     }),
   });
 });
