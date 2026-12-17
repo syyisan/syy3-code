@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthMcpClientAccess,
   AuthStandardClientScopes,
+  DEFAULT_SERVER_SETTINGS,
   type AuthCreatePairingCredentialInput,
   type EnvironmentCloudLinkStateResult,
   EnvironmentHttpApi,
@@ -59,6 +60,7 @@ const notLinked: EnvironmentCloudLinkStateResult = {
 const makeLayerRoutes = (
   capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => void,
   linkState: EnvironmentCloudLinkStateResult,
+  layerSettings = ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
 ) =>
   Layer.mergeAll(
     Layer.effectDiscard(
@@ -69,7 +71,7 @@ const makeLayerRoutes = (
       Layer.provide(
         McpOAuthHttp.layer.pipe(
           Layer.provide(McpOAuth.layer),
-          Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+          Layer.provide(layerSettings),
           Layer.provide(
             Layer.mock(CloudLink.CloudLink)({ linkState: () => Effect.succeed(linkState) }),
           ),
@@ -112,14 +114,19 @@ type Handler = (request: Request) => Effect.Effect<Response>;
 const withRoutes = <A, E>(
   use: (handler: Handler, auth: EnvironmentAuth.EnvironmentAuth["Service"]) => Effect.Effect<A, E>,
   linkState = notLinked,
+  layerSettings?: ReturnType<typeof ServerSettings.layerTest>,
 ) =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const context = Context.make(SecureRandom.SecureRandom, random);
     let routerAuth: EnvironmentAuth.EnvironmentAuth["Service"] | undefined;
-    const layerRoutes = makeLayerRoutes((auth) => {
-      routerAuth = auth;
-    }, linkState);
+    const layerRoutes = makeLayerRoutes(
+      (auth) => {
+        routerAuth = auth;
+      },
+      linkState,
+      layerSettings,
+    );
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
       (web) =>
@@ -958,6 +965,74 @@ it.live("one-click approves only access the browser session holds the scopes for
     }),
   ),
 );
+
+it.live("stops an app linking once Linked environments is turned off", () => {
+  let enabled = true;
+  const layerSettings = Layer.mock(ServerSettings.ServerSettingsService)({
+    getSettings: Effect.sync(() => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      linkedEnvironmentsEnabled: enabled,
+    })),
+  });
+  return withRoutes(
+    (handler, auth) =>
+      Effect.gen(function* () {
+        const peer = yield* handler(
+          at("/oauth/mcp/register", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: encodeJson({
+              client_name: "Studio",
+              software_id: MCP_PEER_LINK_SOFTWARE_ID,
+              redirect_uris: [REDIRECT],
+            }),
+          }),
+        ).pipe(Effect.flatMap(json<{ client_id: string }>));
+        const params = authorizeParams(peer.client_id, REDIRECT);
+        const approve = Effect.gen(function* () {
+          const pairing = yield* auth.issuePairingCredential();
+          return yield* decide(handler, params, {
+            _tag: "pairing-code",
+            access: "auto",
+            code: pairing.credential,
+          });
+        });
+        const issued = yield* approve;
+        expect(issued.status).toBe(200);
+        enabled = false;
+
+        // A code approved while links were on no longer becomes a token.
+        const exchanged = yield* handler(
+          at(
+            "/oauth/mcp/token",
+            form({
+              grant_type: "authorization_code",
+              code: new URL(issued.redirectTo!).searchParams.get("code")!,
+              redirect_uri: params.redirect_uri,
+              client_id: peer.client_id,
+              code_verifier: verifier,
+              resource: `${ORIGIN}/mcp`,
+            }),
+          ),
+        );
+        expect(exchanged.status).toBe(400);
+        expect(yield* json<unknown>(exchanged)).toMatchObject({ error: "invalid_grant" });
+        const refused = yield* approve;
+        expect(refused.status).toBe(400);
+        expect(refused.message).toContain("Linked environments is off");
+        expect(refused.message).toContain("(~/.syy3code by default)");
+        const response = yield* handler(
+          at(`/oauth/mcp/authorize?${new URLSearchParams(authorizeParams(peer.client_id))}`),
+        );
+        expect(response.status).toBe(400);
+        expect(yield* Effect.promise(() => response.text())).toContain(
+          "Linked environments is off",
+        );
+      }),
+    notLinked,
+    layerSettings,
+  );
+});
 
 it("matches loopback redirects on everything but the port, and https redirects exactly", () => {
   const matches = McpOAuth.redirectMatches;
