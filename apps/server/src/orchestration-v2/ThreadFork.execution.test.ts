@@ -1541,6 +1541,22 @@ it.effect("a side chat cannot be promoted while its first turn is running", () =
     });
     const pendingCapture = yield* promote("side-chat-promote-capture-pending");
     assert.include(String(pendingCapture.cause), "checkpoint is pending");
+
+    // A failed turn captures a checkpoint too.
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("side-chat-promote-busy-failed-reply"),
+          type: "run.updated",
+          threadId: sideChatId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "failed", completedAt: now },
+        },
+      ],
+    });
+    const failedCapture = yield* promote("side-chat-promote-failed-capture-pending");
+    assert.include(String(failedCapture.cause), "checkpoint is pending");
     assert.isTrue((yield* orchestrator.getThreadProjection(sideChatId)).thread.lineage.sideChat);
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );

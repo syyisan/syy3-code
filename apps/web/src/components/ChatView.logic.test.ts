@@ -1644,12 +1644,13 @@ describe("deriveAvailableRevertTurnCounts", () => {
   }
 
   it.each([
-    [false, "inline"],
-    [true, "inline"],
-    [true, "injected"],
+    [false, "inline", false],
+    [true, "inline", false],
+    [true, "injected", false],
+    [true, "inline", true],
   ] as const)(
-    "offers conversation-only edit after the failed source run (delivered=%s, handoff=%s)",
-    (delivered, handoffDelivery) => {
+    "offers edit after the failed source run (delivered=%s, handoff=%s, checkpointed=%s)",
+    (delivered, handoffDelivery, checkpointed) => {
       const base = projection({ providerSessionId: ProviderSessionId.make("session") });
       const [a, b, c] = [base.runs[0]!, base.runs[1]!, base.runs[2]!];
       const handoffId = ContextHandoffId.make("handoff");
@@ -1673,19 +1674,22 @@ describe("deriveAvailableRevertTurnCounts", () => {
                 : []
               : [turn],
           ),
-        checkpoints: [
-          {
-            ...base.checkpoints[0]!,
-            id: CheckpointId.make("before-b"),
-            scopeId: CheckpointScopeId.make("root"),
-            runId: null,
-            ordinalWithinScope: 1,
-            appRunOrdinal: null,
-            status: "ready",
-            conversationOnly: true,
-          },
-          ...base.checkpoints.slice(1),
-        ],
+        // A failed run that kept its own checkpoint needs no baseline from the next run.
+        checkpoints: checkpointed
+          ? base.checkpoints
+          : [
+              {
+                ...base.checkpoints[0]!,
+                id: CheckpointId.make("before-b"),
+                scopeId: CheckpointScopeId.make("root"),
+                runId: null,
+                ordinalWithinScope: 1,
+                appRunOrdinal: null,
+                status: "ready",
+                conversationOnly: true,
+              },
+              ...base.checkpoints.slice(1),
+            ],
         contextHandoffs: [
           {
             id: handoffId,
@@ -1732,6 +1736,10 @@ describe("deriveAvailableRevertTurnCounts", () => {
       expect(targets.get(MessageId.make(b.id))).toBe(handoffDelivery === "inline" ? 1 : undefined);
       expect(targets.get(MessageId.make(c.id))).toBe(2);
       const checkpoint = findRevertCheckpoint(state, 1);
+      if (checkpointed) {
+        expect(checkpoint?.appRunOrdinal).toBe(1);
+        return;
+      }
       expect(checkpoint?.id).toBe("before-b");
       expect(
         rewindFileRestore({
