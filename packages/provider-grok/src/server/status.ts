@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import {
   type CustomModelSetting,
@@ -92,7 +93,7 @@ export const buildInitialGrokProviderSnapshot = Effect.fn(
         version: null,
         status: "warning",
         auth: { status: "unknown" },
-        message: "Grok is disabled in M3 Code settings.",
+        message: `Grok is disabled in ${APP_NAME} settings.`,
       },
     });
   }
@@ -418,7 +419,7 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
         version: null,
         status: "warning",
         auth: { status: "unknown" },
-        message: "Grok is disabled in M3 Code settings.",
+        message: `Grok is disabled in ${APP_NAME} settings.`,
       },
     });
   }

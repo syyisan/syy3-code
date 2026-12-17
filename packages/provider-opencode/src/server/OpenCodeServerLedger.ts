@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -260,7 +261,7 @@ export const make = Effect.fn("OpenCodeServerLedger.make")(function* (input: {
     ) {
       return;
     }
-    yield* Effect.logInfo("Stopping an OpenCode server left by a previous M3 Code server", {
+    yield* Effect.logInfo(`Stopping an OpenCode server left by a previous ${APP_NAME} server`, {
       pid: entry.pgid,
       port: entry.port,
     });

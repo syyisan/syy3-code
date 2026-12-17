@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import {
   type ModelCapabilities,
@@ -106,7 +107,7 @@ export const buildInitialKiroProviderSnapshot = Effect.fn(
     auth: { status: "unknown" },
     message: settings.enabled
       ? "Checking Kiro CLI availability..."
-      : "Kiro is disabled in M3 Code settings.",
+      : `Kiro is disabled in ${APP_NAME} settings.`,
   });
 });
 
@@ -371,7 +372,7 @@ export const checkKiroProviderStatus = Effect.fn("checkKiroProviderStatus")(func
       version: null,
       status: "warning",
       auth: { status: "unknown" },
-      message: "Kiro is disabled in M3 Code settings.",
+      message: `Kiro is disabled in ${APP_NAME} settings.`,
     });
   }
 

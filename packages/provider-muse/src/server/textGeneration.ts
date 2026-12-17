@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import {
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
   MUSE_DEFAULT_MODEL,
@@ -149,7 +150,7 @@ async function generateMuseText(
       await host.connection.command("userInput/cancel", {
         sessionId,
         userInputId: request.userInputId,
-        reason: "M3 Code text generation cannot request user input.",
+        reason: `${APP_NAME} text generation cannot request user input.`,
       });
     }
   };
@@ -198,7 +199,7 @@ async function generateMuseText(
   });
   host.connection.onProtocolError(rejectCompletion);
   host.connection.onServerRequest(async () => {
-    const error = new Error("M3 Code text generation cannot approve interactive requests.");
+    const error = new Error(`${APP_NAME} text generation cannot approve interactive requests.`);
     rejectCompletion(error);
     throw error;
   });

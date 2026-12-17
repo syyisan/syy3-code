@@ -3224,7 +3224,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       assert.equal(ended?.status, "failed");
       assert.equal(
         ended?.status === "failed" ? ended.failure.message : undefined,
-        "OpenCode is waiting on a request M3 Code couldn't answer.",
+        "OpenCode is waiting on a request syy3code couldn't answer.",
       );
     }),
   );

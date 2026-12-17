@@ -1,4 +1,5 @@
 // Shared with the client settings form; keep schema code browser-safe.
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import {
   CustomModelSetting,
   makeBinaryPathSetting,
@@ -30,7 +31,7 @@ export const OpenCodeSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
         title: "Server URL",
-        description: "Leave blank to let M3 Code spawn the server when needed.",
+        description: `Leave blank to let ${APP_NAME} spawn the server when needed.`,
         providerSettingsForm: {
           placeholder: "http://127.0.0.1:4096",
           clearWhenEmpty: "omit",

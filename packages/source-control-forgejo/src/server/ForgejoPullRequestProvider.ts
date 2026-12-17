@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { resolvePullRequestAuthorFilter, SourceControlProviderKind } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -69,8 +70,7 @@ const ForgejoUserSearch = Schema.Struct({
 const UNAVAILABLE_REQUIREMENT = {
   missing:
     "Install Forgejo CLI (`fj` 0.6 or later) from https://codeberg.org/forgejo-contrib/forgejo-cli or Gitea CLI (`gt`) from https://gitea.com/gitea/cli to browse Forgejo pull requests.",
-  unauthenticated:
-    "Authenticate your Forgejo or Gitea server with `fj --host <server-url> auth add-token` on the M3 Code server. If fj is missing or unconfigured for that server, use `gt auth login`. A configured fj account must be repaired with fj.",
+  unauthenticated: `Authenticate your Forgejo or Gitea server with \`fj --host <server-url> auth add-token\` on the ${APP_NAME} server. If fj is missing or unconfigured for that server, use \`gt auth login\`. A configured fj account must be repaired with fj.`,
 };
 
 const repoPath = (input: ProviderRepositoryRef) =>

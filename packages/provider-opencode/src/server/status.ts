@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import {
   ProviderDriverKind,
@@ -506,8 +507,8 @@ export const makePendingOpenCodeProvider = Effect.fn(
         auth: { status: "unknown" },
         message:
           openCodeSettings.serverUrl.trim().length > 0
-            ? "OpenCode is disabled in M3 Code settings. A server URL is configured."
-            : "OpenCode is disabled in M3 Code settings.",
+            ? `OpenCode is disabled in ${APP_NAME} settings. A server URL is configured.`
+            : `OpenCode is disabled in ${APP_NAME} settings.`,
       },
     });
   }
@@ -1052,8 +1053,8 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
         status: "warning",
         auth: { status: "unknown" },
         message: isExternalServer
-          ? "OpenCode is disabled in M3 Code settings. A server URL is configured."
-          : "OpenCode is disabled in M3 Code settings.",
+          ? `OpenCode is disabled in ${APP_NAME} settings. A server URL is configured.`
+          : `OpenCode is disabled in ${APP_NAME} settings.`,
       },
     });
   }
