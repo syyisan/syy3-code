@@ -5,6 +5,8 @@ import {
   CLI_RELEASE_CHANNELS,
   cliReleaseIndexPageUrl,
   cliReleaseChannelOf,
+  cliUpdateChannelOf,
+  isOfferedOnCliChannel,
   newestCliReleaseVersion,
   releaseAssetUrl,
   updateFeedFileName,
@@ -151,7 +153,7 @@ export const resolveMirrorVersion = Effect.fn("cli.update.resolve_mirror")(funct
   if (
     version === undefined ||
     !isExactServiceVersion(version) ||
-    cliReleaseChannelOf(version) !== channel
+    !isOfferedOnCliChannel(version, channel)
   ) {
     return yield* unreadable;
   }
@@ -392,7 +394,13 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const mirror = managedUpdateMirror(policy.document);
 
   const currentVersion = packageJson.version;
-  const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
+  // A policy without Nightly leaves a release candidate on Stable instead of refusing it.
+  const defaultChannel = cliUpdateChannelOf(currentVersion);
+  const channel =
+    input.channel ??
+    (managedUpdateRefusal(policy.document, defaultChannel) === undefined
+      ? defaultChannel
+      : cliReleaseChannelOf(currentVersion));
   const refusal = managedUpdateRefusal(
     policy.document,
     input.requestedVersion === undefined ? channel : cliReleaseChannelOf(input.requestedVersion),
@@ -414,7 +422,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
         ? resolveNewestVersion(channel)
         : resolveMirrorVersion(mirror, channel)
   ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
-  const targetChannel = cliReleaseChannelOf(targetVersion);
+  const targetChannel = cliUpdateChannelOf(targetVersion);
 
   const currentChannel = cliReleaseChannelOf(currentVersion);
   if (targetChannel === "preview" && currentChannel !== "preview") {

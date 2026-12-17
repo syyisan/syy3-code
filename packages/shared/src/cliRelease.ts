@@ -1,4 +1,8 @@
-import { compareSemverVersions, isReleaseCandidateVersion } from "./semver.ts";
+import {
+  compareSemverVersions,
+  isFinalReleaseVersion,
+  isReleaseCandidateVersion,
+} from "./semver.ts";
 
 // Fork: runtime downloads (`t3 service install`, `t3 update`, SSH fallback) must come from this
 // fork. Upstream's releases share version numbers with ours and would install upstream T3 Code.
@@ -125,6 +129,19 @@ export function isOnDesktopTrack(version: string, channel: "latest" | "nightly")
   return cliReleaseChannelOf(version) !== "preview" && desktopUpdateChannelOf(version) === channel;
 }
 
+/** The channel `t3 update` follows when none is named. As on the desktop, release candidates
+ * follow Nightly. */
+export function cliUpdateChannelOf(version: string): CliReleaseChannel {
+  return isReleaseCandidateVersion(version) ? "nightly" : cliReleaseChannelOf(version);
+}
+
+/** Whether `channel` offers `version` as an update. */
+export function isOfferedOnCliChannel(version: string, channel: CliReleaseChannel): boolean {
+  if (channel === "stable") return isFinalReleaseVersion(version);
+  if (channel === "nightly") return isOnDesktopTrack(version, "nightly");
+  return cliReleaseChannelOf(version) === "preview";
+}
+
 /** Whether a track switch may install `found` after its database check cleared `checked`: any build
  * on the switch's track at least as new, since later releases only add migrations. */
 export function acceptsTrackSwitchRelease(
@@ -152,7 +169,7 @@ export function newestCliReleaseVersion(
     if (release.draft) continue;
     const version = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(release.tag_name)?.[1];
     if (version === undefined) continue;
-    if (cliReleaseChannelOf(version) === channel) return version;
+    if (isOfferedOnCliChannel(version, channel)) return version;
   }
   return undefined;
 }
