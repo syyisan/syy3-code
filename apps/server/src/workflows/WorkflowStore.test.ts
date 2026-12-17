@@ -20,6 +20,7 @@ import WorkflowRunTagIndexMigration from "../persistence/Migrations/145_Workflow
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/172_WorkflowRunResultPreviews.ts";
 import WorkflowStepThreadIndexMigration from "../persistence/Migrations/173_WorkflowStepThreadIndex.ts";
 import WorkflowRunsByWorkflowIndexMigration from "../persistence/Migrations/174_WorkflowRunsByWorkflowIndex.ts";
+import WorkflowExpiryIndexesMigration from "../persistence/Migrations/175_WorkflowExpiryIndexes.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -43,6 +44,7 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowRunResultPreviewsMigration),
         Effect.andThen(WorkflowStepThreadIndexMigration),
         Effect.andThen(WorkflowRunsByWorkflowIndexMigration),
+        Effect.andThen(WorkflowExpiryIndexesMigration),
       ),
     );
     return yield* Effect.provide(
@@ -941,6 +943,30 @@ it.effect("a page of one workflow's runs comes in index order, with no sort of a
           `${JSON.stringify(filter)}: ${JSON.stringify(plan)}`,
         );
       }
+    }),
+  ),
+);
+
+it.effect("the expiry sweep reads only expired mail and receipts, not every one kept", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const sql = yield* SqlClient.SqlClient;
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      yield* store.mailExpire.pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          statements.push(statement.compile());
+          return Effect.succeed(statement);
+        }),
+      );
+      const plan = (yield* Effect.forEach(statements, ([query, params]) =>
+        sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params),
+      )).flatMap((rows) => rows.map((row) => row.detail));
+      assert.deepStrictEqual(
+        plan.filter((detail) => /^SCAN (workflow_mail|workflow_signals)$/.test(detail)),
+        [],
+        JSON.stringify(plan),
+      );
     }),
   ),
 );

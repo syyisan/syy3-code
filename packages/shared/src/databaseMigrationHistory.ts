@@ -152,6 +152,7 @@ export const migrationManifest = [
   [172, "WorkflowRunResultPreviews"],
   [173, "WorkflowStepThreadIndex"],
   [174, "WorkflowRunsByWorkflowIndex"],
+  [175, "WorkflowExpiryIndexes"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -194,7 +195,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [149, "HomeWidgetInlineWorkOutput"],
   [152, "GuestShareLookupIndex"],
   [153, "RunUpdatedEventIndex"],
-  [155, "WorkflowExpiryIndexes"],
   [156, "WorkflowRunningStepIndex"],
   [157, "FreshContextRunIndex"],
   [158, "WorkflowRunsParentWaitIndex"],
