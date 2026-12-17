@@ -1,4 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off -- The layout scripts are written while the test builds its t3.json.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -106,6 +111,25 @@ const withState = <A, E>(
 ) => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   return test(state).pipe(Effect.provide(layerFor(state, policy)), Effect.scoped);
+};
+
+// The commands below are sh scripts. Windows runs a layout command in cmd.exe, so there each one is
+// handed to the sh that Git for Windows ships.
+const gitShell =
+  HostProcess.Platform.defaultValue() === "win32"
+    ? `${NodeChildProcess.execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim()}/../../../bin/sh.exe`
+    : undefined;
+// One file per script: a command is approved by its exact text.
+const shellFiles = new Map<string, string>();
+const inSh = (script: string) => {
+  if (gitShell === undefined) return script;
+  let file = shellFiles.get(script);
+  if (file === undefined) {
+    file = `${NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/t3-layout-`)}/layout.sh`;
+    NodeFS.writeFileSync(file, script);
+    shellFiles.set(script, file);
+  }
+  return `"${gitShell}" "${file}"`;
 };
 
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>
@@ -542,11 +566,13 @@ it.live("adopts the checkouts a project's own layout command makes, and runs its
         JSON.stringify({
           worktreeLayout: {
             // A plain project's folder is no worktree, even when the command leaves a `.git` there.
-            create:
+            create: inSh(
               'mkdir -p "$T3_WORKTREE_PROJECT_PATH/cache" && git init -q "$T3_WORKTREE_PROJECT_PATH" && printf %s "$T3_WORKTREE_REPOSITORIES" > "$T3_WORKTREE_PROJECT_PATH/chosen" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api" "$T3_WORKTREE_BASE"',
+            ),
             // Cleanup never deletes files that exist only here, so the teardown clears its own.
-            remove:
+            remove: inSh(
               'touch "$T3_PROJECT_ROOT/torn-down" && rm -rf "$T3_WORKTREE_PROJECT_PATH/cache" "$T3_WORKTREE_PROJECT_PATH/chosen" "$T3_WORKTREE_PROJECT_PATH/.git"',
+            ),
           },
         }),
       );
@@ -647,8 +673,12 @@ it.live("keeps a checkout that gained work while its folder's remove command wai
         path.join(shop, "t3.json"),
         JSON.stringify({
           worktreeLayout: {
-            create: `mkdir -p "$T3_WORKTREE_PROJECT_PATH" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api"`,
-            remove: `echo "$T3_WORKTREE_ROOT" >> "${ran}"; rm -f "$T3_WORKTREE_PROJECT_PATH/api/draft.txt"`,
+            create: inSh(
+              `mkdir -p "$T3_WORKTREE_PROJECT_PATH" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api"`,
+            ),
+            remove: inSh(
+              `echo "$T3_WORKTREE_ROOT" >> "${ran}"; rm -f "$T3_WORKTREE_PROJECT_PATH/api/draft.txt"`,
+            ),
           },
         }),
       );
@@ -717,8 +747,10 @@ it.live("leaves a project's layout commands out for a request that may not run t
         path.join(shop, "t3.json"),
         JSON.stringify({
           worktreeLayout: {
-            create: `echo create >> "${ran}" && mkdir -p "$T3_WORKTREE_PROJECT_PATH" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api"`,
-            remove: `echo remove >> "${ran}"`,
+            create: inSh(
+              `echo create >> "${ran}" && mkdir -p "$T3_WORKTREE_PROJECT_PATH" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api"`,
+            ),
+            remove: inSh(`echo remove >> "${ran}"`),
           },
         }),
       );
@@ -780,7 +812,7 @@ it.live(
         const attempt = Effect.fnUntraced(function* (command: string) {
           yield* fileSystem.writeFileString(
             path.join(shop, "t3.json"),
-            JSON.stringify({ worktreeLayout: { create: command } }),
+            JSON.stringify({ worktreeLayout: { create: inSh(command) } }),
           );
           yield* approveLayoutCommands;
           const plan = yield* taskFolders.plan({ projectId, repositories: [{ path: api }] });
@@ -840,8 +872,9 @@ it.live.each([{ linked: false }, { linked: true }])(
           path.join(mono, "t3.json"),
           JSON.stringify({
             worktreeLayout: {
-              create:
+              create: inSh(
                 '(git worktree add -q "$T3_WORKTREE_PROJECT_PATH" "$T3_WORKTREE_BRANCH" 2>/dev/null || git worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH") && touch "$T3_WORKTREE_PROJECT_PATH/prepared"',
+              ),
             },
           }),
         );
@@ -902,7 +935,9 @@ it.live("adopts a layout command's worktree in a reftable repository", (ctx) =>
         path.join(mono, "t3.json"),
         JSON.stringify({
           worktreeLayout: {
-            create: 'git worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH"',
+            create: inSh(
+              'git worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH"',
+            ),
           },
         }),
       );
@@ -1398,8 +1433,10 @@ const layoutProject = Effect.gen(function* () {
       JSON.stringify({
         worktreeLayout: {
           // Restore runs it again, when the branch is already there.
-          create: `touch "${path.join(tmp, create)}" && (git worktree add -q "$T3_WORKTREE_PROJECT_PATH" "$T3_WORKTREE_BRANCH" 2>/dev/null || git worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH")`,
-          remove: `touch "${path.join(tmp, remove)}"`,
+          create: inSh(
+            `touch "${path.join(tmp, create)}" && (git worktree add -q "$T3_WORKTREE_PROJECT_PATH" "$T3_WORKTREE_BRANCH" 2>/dev/null || git worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH")`,
+          ),
+          remove: inSh(`touch "${path.join(tmp, remove)}"`),
         },
       }),
     );
@@ -1661,7 +1698,9 @@ it.live(
           path.join(project, "t3.json"),
           JSON.stringify({
             worktreeLayout: {
-              create: `[ "$T3_WORKTREE_BRANCH" = one ] && git worktree add -q -b one "$T3_WORKTREE_PROJECT_PATH"`,
+              create: inSh(
+                `[ "$T3_WORKTREE_BRANCH" = one ] && git worktree add -q -b one "$T3_WORKTREE_PROJECT_PATH"`,
+              ),
             },
           }),
         );
