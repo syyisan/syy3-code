@@ -66,6 +66,10 @@ const PublishingUsage = Context.Reference<boolean>("t3/provider/AntigravityPubli
   defaultValue: () => false,
 });
 
+// Providers do not keep an email's case stable, so case alone is not another account.
+const isSameEmail = (left: string, right: string | undefined) =>
+  left.toLowerCase() === right?.toLowerCase();
+
 type SessionSetupResult = Pick<
   AcpSessionRuntime.AcpSessionRuntimeStartResult["sessionSetupResult"],
   "configOptions" | "models"
@@ -265,7 +269,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     : AUTH_UNCHECKED_MESSAGE;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   // Usage rows group by account, so the saved email cannot wait for the first quota read.
-  const savedEmail = yield* options.readAccountEmail ?? Effect.undefined;
+  // It is only a hint, so a slow or broken read never holds up or fails startup.
+  const savedEmail = yield* (options.readAccountEmail ?? Effect.undefined).pipe(
+    Effect.timeoutOption("1 second"),
+    Effect.map(Option.getOrUndefined),
+    Effect.catchDefect(() => Effect.undefined),
+  );
   const initialDraft = {
     ...buildServerProvider({
       presentation: {
@@ -374,14 +383,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           const before = yield* readAccountEmail;
           const probed = yield* probeUsage;
           const email = yield* readAccountEmail;
-          if (before !== undefined && before.toLowerCase() !== email?.toLowerCase()) return;
+          if (before !== undefined && !isSameEmail(before, email)) return;
           yield* SubscriptionRef.update(metadata, (state) => {
             const { draft } = state;
             const previousEmail = draft.auth.email;
             const switched =
               previousEmail !== undefined &&
               email !== undefined &&
-              previousEmail.toLowerCase() !== email.toLowerCase();
+              !isSameEmail(previousEmail, email);
             return {
               ...state,
               draft: {

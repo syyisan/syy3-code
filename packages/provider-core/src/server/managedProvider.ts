@@ -357,6 +357,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const applyUsageLimitsResult = Effect.fn("ManagedServerProvider.publishUsage")(function* (
     before: ServerProvider,
     result: UsageLimitsProbeResult,
+    late = false,
   ) {
     const { usageLimits: probed, auth: probedAuth } = unpackUsageLimitsProbe(result);
     if (probed === undefined) return;
@@ -370,6 +371,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         differs(state.snapshot.auth.email?.toLowerCase(), before.auth.email?.toLowerCase()) ||
         differs(state.snapshot.auth.workspaceId, before.auth.workspaceId);
       if (concurrentSwitch) return [null, state] as const;
+      // A late result has no caller to order it, so a newer read may already be published.
+      const published = state.snapshot.usageLimits;
+      if (late && published && probed.checkedAt < published.checkedAt) {
+        return [null, state] as const;
+      }
       const probedSwitched =
         probedAuth !== undefined &&
         (differs(probedAuth.email?.toLowerCase(), state.snapshot.auth.email?.toLowerCase()) ||
@@ -602,7 +608,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     refreshUsage: () => refreshUsage(),
     publishUsageProbe: (result) =>
       Ref.get(snapshotStateRef).pipe(
-        Effect.flatMap(({ snapshot }) => applyUsageLimitsResult(snapshot, result)),
+        Effect.flatMap(({ snapshot }) => applyUsageLimitsResult(snapshot, result, true)),
       ),
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);

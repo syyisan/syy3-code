@@ -1250,6 +1250,37 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
+  it.effect("keeps a newer quota result when an older one is published late", () =>
+    Effect.gen(function* () {
+      const newer = {
+        checkedAt: "2026-10-09T12:01:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 20 }],
+      } satisfies ServerProviderUsageLimits;
+      const older = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 10 }],
+      } satisfies ServerProviderUsageLimits;
+      const harness = yield* makeHarness({ probeUsage: Effect.succeed(newer) });
+      const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* published;
+      yield* harness.provider.snapshot.publishUsageProbe!(older);
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(newer);
+    }),
+  );
+
+  it.effect.each([
+    { name: "hangs", read: Effect.never },
+    { name: "dies", read: Effect.die("unreadable") },
+  ])("starts without the saved account when reading it $name", ({ read }) =>
+    Effect.gen(function* () {
+      const starting = yield* makeHarness({ readAccountEmail: read }).pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      const harness = yield* Fiber.join(starting);
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBeUndefined();
+    }),
+  );
+
   it.effect("keeps a read when the account email changes only in case", () =>
     Effect.gen(function* () {
       const emailReads = yield* Ref.make(0);
