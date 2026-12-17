@@ -1514,6 +1514,18 @@ const program = Effect.gen(function* () {
           },
           {
             sessionUpdate: "tool_call_update",
+            toolCallId: "content-shell",
+            title: "Run false",
+            kind: "execute",
+            status: "failed",
+            rawInput: { command: "false" },
+            rawOutput: { exit_code: 1 },
+            content: [
+              { type: "content", content: { type: "text", text: "boom: permission denied" } },
+            ],
+          },
+          {
+            sessionUpdate: "tool_call_update",
             toolCallId: "antigravity-web-search",
             title: "Web search",
             kind: "search",
