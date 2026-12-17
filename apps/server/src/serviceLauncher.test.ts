@@ -52,9 +52,23 @@ const spawnHook = vi.hoisted(() => ({
   current: undefined as ((child: NodeChildProcess.ChildProcess) => void) | undefined,
 }));
 
-vi.mock("node:fs/promises", async (importOriginal) => ({
-  ...(await importOriginal<typeof NodeFSP>()),
+const slowRm = vi.hoisted(() => ({
+  path: undefined as string | undefined,
+  started: undefined as (() => void) | undefined,
+  wait: undefined as Promise<void> | undefined,
 }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFSP>();
+  const rm: typeof actual.rm = async (path, options) => {
+    if (path === slowRm.path) {
+      slowRm.started?.();
+      await slowRm.wait;
+    }
+    return actual.rm(path, options);
+  };
+  return { ...actual, rm };
+});
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeChildProcess>();
@@ -1206,7 +1220,8 @@ let answered = false;
 process.on("message", (message) => {
   if (message.type !== "committed" || answered) return;
   answered = true;
-  process.send({ type: "confirms", backupPresent: existsSync(${JSON.stringify(backupPath)}) });
+  const backup = ${JSON.stringify(backupPath)};
+  process.send({ type: "confirms", backupPresent: existsSync(backup) || existsSync(backup + ".staging") });
 });
 setTimeout(() => {
   if (!answered) process.send({ type: "confirms", backupPresent: null });
@@ -1242,7 +1257,7 @@ setInterval(() => {}, 1_000);
       const confirmed = Promise.withResolvers<boolean | null>();
       yield* Effect.acquireRelease(
         Effect.sync(() => {
-          slowRm.path = backupPath;
+          slowRm.path = `${backupPath}.staging`;
           slowRm.started = () => discardStarted.resolve();
           slowRm.wait = releaseDiscard.promise;
           spawnHook.current = (child) =>
@@ -1317,14 +1332,17 @@ setInterval(() => {}, 1_000);
         ),
         (spy) => Effect.sync(() => spy.mockRestore()),
       );
+      const rename = NodeFSP.rename;
       yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          failRm.path = path.join(root, "runtime", "db-backup", "update-1");
-        }),
-        () =>
-          Effect.sync(() => {
-            failRm.path = undefined;
+        Effect.sync(() =>
+          vi.spyOn(NodeFSP, "rename").mockImplementation(async (from, to) => {
+            if (from === path.join(root, "runtime", "db-backup", "update-1")) {
+              throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+            }
+            return rename(from, to);
           }),
+        ),
+        (spy) => Effect.sync(() => spy.mockRestore()),
       );
       const launcher = new Launcher(root, yield* Effect.promise(() => readServiceState(statePath)));
       const running = launcher.run();
