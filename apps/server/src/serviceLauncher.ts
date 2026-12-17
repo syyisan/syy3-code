@@ -7,7 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { APP_NAME, APP_SERVICE_NAME } from "@t3tools/shared/appIdentity";
+import { APP_CLI_COMMAND, APP_NAME, APP_SERVICE_NAME } from "@t3tools/shared/appIdentity";
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./cloud/userManagerOom.ts";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
@@ -917,6 +917,18 @@ async function restoreDatabaseBackup(
     throw error;
   }
   for (const directory of directories) await syncDirectory(directory);
+}
+
+// Windows refuses to delete a sidecar another process has open, which stops the restore. The
+// launcher's log gets only the message, so it has to say what to do.
+function explainBlockedRestore(cause: unknown, dbPath: string): never {
+  const code = (cause as NodeJS.ErrnoException).code;
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
+  if (process.platform !== "win32" || (code !== "EBUSY" && code !== "EPERM")) throw cause;
+  throw new Error(
+    `The rollback is waiting because another process (a database tool, or a leftover \`${APP_CLI_COMMAND}\` command) has ${dbPath} open. Close it and the rollback resumes at the next start. The pre-update backup is kept. (${(cause as Error).message})`,
+    { cause },
+  );
 }
 
 async function discardDatabaseBackup(baseDir: string, updateId: string): Promise<void> {
@@ -1925,7 +1937,9 @@ export class Launcher {
       .catch(() => undefined);
     if (await this.#deferForDiskSpace(() => this.#returnToPrevious(pending, status, reason)))
       return;
-    await restoreDatabaseBackup(this.#baseDir, pending);
+    await restoreDatabaseBackup(this.#baseDir, pending).catch((cause: unknown) =>
+      explainBlockedRestore(cause, pending.dbPath),
+    );
     const outcome = terminalUpdate({ pending, status, reason });
     const next: ServiceState = {
       ...this.#state,

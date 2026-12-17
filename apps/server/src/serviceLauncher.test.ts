@@ -2600,7 +2600,11 @@ process.exit(0);
           Effect.ensuring(Effect.sync(() => bystander.close())),
         );
 
-        assert.include(["EBUSY", "EPERM"], (refused as NodeJS.ErrnoException).code);
+        // The launcher writes this message to its log.
+        assert.include(refused.message, "another process");
+        assert.include(refused.message, "resumes at the next start");
+        assert.include(refused.message, dbPath);
+        assert.include(["EBUSY", "EPERM"], (refused.cause as NodeJS.ErrnoException).code);
         assert.isTrue(
           yield* fs.exists(path.join(root, "runtime", "db-backup", "update-1", "database")),
         );

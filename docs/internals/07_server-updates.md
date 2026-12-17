@@ -36,10 +36,11 @@ restarts never depend on npm cache eviction or a moving tag.
    without the lock only when nothing shows another process: SQLite cannot lock the file at all
    (a full disk, not a database), or on Windows, where the lock is untested. Windows also keeps
    `-wal` beside the path SQLite opened rather than a symlink's target, and refuses to delete a
-   sidecar another process has open: the restore then fails and resumes at the next launcher start. Keep that snapshot
-   through service restarts in case the old version cannot open the restore. Mark it `.retained`
-   only after recording the outcome.
-   The next valid update request reclaims it even if a reinstall cleared the update record.
+   sidecar another process has open: the restore then fails and resumes at the next launcher start.
+   A connection that has not read yet has no sidecar open and does not stop the restore. Keep that
+   snapshot through service restarts in case the old version cannot open the restore. Mark it
+   `.retained` only after recording the outcome. The next valid update request reclaims it even if
+   a reinstall cleared the update record.
 
 ## Client acknowledgement
 
