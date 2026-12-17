@@ -328,49 +328,44 @@ it.layer(NodeServices.layer)("writeFileStringAtomically", (it) => {
     }),
   );
 
-  // EIO means the rename may not survive a crash; ENOTSUP means directories cannot sync at all.
-  it.effect.each(
-    HostProcess.Platform.defaultValue() === "win32"
-      ? []
-      : [
-          { code: "EIO", fails: true },
-          { code: "ENOTSUP", fails: false },
-        ],
-  )("handles a directory sync failing with $code after the rename", ({ code, fails }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-atomic-write-" });
-      const filePath = path.join(root, "settings.json");
-      const syncFailure = PlatformError.systemError({
-        _tag: "Unknown",
-        module: "FileSystem",
-        method: "sync",
-        pathOrDescriptor: root,
-        cause: Object.assign(new Error(`${code}, fsync`), { code }),
-      });
-      const failingDirectorySync = FileSystem.make({
-        ...fs,
-        open: (openedPath, options) =>
-          fs
-            .open(openedPath, options)
-            .pipe(
-              Effect.map((file): FileSystem.File =>
-                openedPath === root
-                  ? Object.create(file, { sync: { value: Effect.fail(syncFailure) } })
-                  : file,
+  // The file is already replaced, so callers must not be told the write failed.
+  it.effect.each(HostProcess.Platform.defaultValue() === "win32" ? [] : ["EIO", "ENOTSUP"])(
+    "saves when the directory sync fails with %s after the rename",
+    (code) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-atomic-write-" });
+        const filePath = path.join(root, "settings.json");
+        const syncFailure = PlatformError.systemError({
+          _tag: "Unknown",
+          module: "FileSystem",
+          method: "sync",
+          pathOrDescriptor: root,
+          cause: Object.assign(new Error(`${code}, fsync`), { code }),
+        });
+        const failingDirectorySync = FileSystem.make({
+          ...fs,
+          open: (openedPath, options) =>
+            fs
+              .open(openedPath, options)
+              .pipe(
+                Effect.map((file): FileSystem.File =>
+                  openedPath === root
+                    ? Object.create(file, { sync: { value: Effect.fail(syncFailure) } })
+                    : file,
+                ),
               ),
-            ),
-      });
+        });
 
-      const exit = yield* writeFileStringAtomically({ filePath, contents: "after" }).pipe(
-        Effect.provideService(FileSystem.FileSystem, failingDirectorySync),
-        Effect.exit,
-      );
+        const exit = yield* writeFileStringAtomically({ filePath, contents: "after" }).pipe(
+          Effect.provideService(FileSystem.FileSystem, failingDirectorySync),
+          Effect.exit,
+        );
 
-      assert.deepStrictEqual(exit, fails ? Exit.fail(syncFailure) : Exit.void);
-      assert.strictEqual(yield* fs.readFileString(filePath), "after");
-    }),
+        assert.deepStrictEqual(exit, Exit.void);
+        assert.strictEqual(yield* fs.readFileString(filePath), "after");
+      }),
   );
 
   // Injected because root ignores a chmod that drops read access.

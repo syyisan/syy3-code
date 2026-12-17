@@ -1,6 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off - a stalled HTTP remote and a hook FIFO need Node APIs.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeHttp from "node:http";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import type * as NodeNet from "node:net";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import {
   type ManagedPolicyDocument,
@@ -706,6 +712,50 @@ it.live("keeps a checkout that gained work while its folder's remove command wai
   ),
 );
 
+it.live("keeps a worktree while another project's folder lies inside it", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const remove = (target: string) =>
+        taskFolders.removeWorktree({
+          cwd: api,
+          path: target,
+          force: true,
+          projectCommands: "permitted",
+        });
+
+      // A project added through a symbolic link into a plain worktree.
+      const plain = path.join(tmp, "plain");
+      yield* run(api, "worktree", "add", "-q", "-b", "plain", plain);
+      const link = path.join(tmp, "link");
+      yield* fileSystem.symlink(plain, link);
+      state.otherProjectRoots = [link];
+      assert.include((yield* remove(plain).pipe(Effect.flip)).message, "still used");
+      assert.isTrue(yield* fileSystem.exists(plain));
+
+      // Removing a task folder's project folder takes its repositories' worktrees with it.
+      const { taskFolder } = yield* create("feature", [{ path: api }]);
+      state.otherProjectRoots = [taskFolder.repositories[0]!.worktreePath];
+      assert.include(
+        (yield* remove(taskFolder.projectPath).pipe(Effect.flip)).message,
+        "still used",
+      );
+      assert.isTrue(yield* fileSystem.exists(taskFolder.root));
+
+      state.otherProjectRoots = [];
+      yield* remove(plain);
+      yield* remove(taskFolder.projectPath);
+      assert.isFalse(yield* fileSystem.exists(plain));
+      assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+    }),
+  ),
+);
+
 it.live("leaves a project's layout commands out for a request that may not run them", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -751,13 +801,12 @@ it.live("leaves a project's layout commands out for a request that may not run t
           run(checkout.repositoryPath, "worktree", "add", "-q", checkout.worktreePath, "feature"),
       });
       assert.equal(yield* worktreeCount(api), 2);
-      assert.isTrue(
-        yield* taskFolders.removeIfTaskFolder({
-          path: taskFolder.root,
-          force: true,
-          projectCommands: "request-not-permitted",
-        }),
-      );
+      yield* taskFolders.removeWorktree({
+        cwd: api,
+        path: taskFolder.root,
+        force: true,
+        projectCommands: "request-not-permitted",
+      });
       assert.equal(yield* fileSystem.readFileString(ran), "create\n");
       assert.isFalse(yield* fileSystem.exists(taskFolder.root));
     }),
@@ -1041,6 +1090,140 @@ it.live("removes what it created when one repository fails", () =>
       assert.deepEqual(yield* fileSystem.readDirectory(path.join(config.worktreesDir, "shop")), []);
       assert.deepEqual(yield* (yield* TaskFolderStore.TaskFolderStore).list, []);
       assert.isTrue(yield* fileSystem.exists(path.join(tmp, "shop", "AGENTS.md")));
+    }),
+  ),
+);
+
+it.live("keeps a branch another process made while a cancelled checkout waited", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { tmp, path, run, repository } = yield* fixture;
+      const api = yield* repository("shop/api");
+      const app = yield* repository("shop/app");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(api, app);
+      const waiting = yield* Deferred.make<void>();
+      state.onCreateWorktree = (cwd) =>
+        cwd === app
+          ? Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never))
+          : Effect.void;
+
+      const fiber = yield* create("feature", [{ path: api }, { path: app }]).pipe(Effect.forkChild);
+      yield* Deferred.await(waiting);
+      yield* run(app, "branch", "feature", "HEAD");
+      yield* Fiber.interrupt(fiber);
+
+      assert.equal(
+        yield* run(app, "branch", "--list", "feature", "--format=%(refname:short)"),
+        "feature",
+      );
+    }),
+  ),
+);
+
+// Windows has no FIFO for the hook to signal through.
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "deletes the branch it made when cancelled during a checkout hook",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, tmp, path, run, repository, worktreeCount } = yield* fixture;
+        const api = yield* repository("shop/api");
+        const app = yield* repository("shop/app");
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(api, app);
+        // Unlocked, the registration no longer carries createWorktree's reason, so it cannot be
+        // released and the branch cannot be deleted while the checkout still holds it.
+        const started = path.join(tmp, "hook-started");
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve, reject) =>
+              NodeChildProcess.execFile("mkfifo", [started], (error) =>
+                error ? reject(error) : resolve(),
+              ),
+            ),
+        );
+        const hook = path.join(app, ".git", "hooks", "post-checkout");
+        yield* fileSystem.writeFileString(
+          hook,
+          `#!/bin/sh\ngit worktree unlock "$PWD"\necho started > "${started}"\nsleep 2\n`,
+        );
+        yield* fileSystem.chmod(hook, 0o755);
+
+        const fiber = yield* create("feature", [{ path: api }, { path: app }]).pipe(
+          Effect.forkChild,
+        );
+        yield* Effect.promise(() => NodeFSP.readFile(started, "utf8"));
+        yield* Fiber.interrupt(fiber);
+
+        assert.equal(yield* run(app, "branch", "--list", "feature"), "");
+        assert.equal(yield* worktreeCount(app), 1);
+      }),
+    ),
+);
+
+it.live("stops a multi-repository folder when interrupted while a submodule clones", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+      // A remote that accepts the clone's request and never answers, like a very large one.
+      let markRequested = () => {};
+      const requested = new Promise<void>((resolve) => {
+        markRequested = resolve;
+      });
+      const sockets = new Set<NodeNet.Socket>();
+      const server = NodeHttp.createServer(() => markRequested());
+      server.on("connection", (socket) => sockets.add(socket));
+      yield* Effect.acquireRelease(
+        Effect.callback<number>((resume) => {
+          server.listen(0, "127.0.0.1", () =>
+            resume(Effect.succeed((server.address() as NodeNet.AddressInfo).port)),
+          );
+        }),
+        () =>
+          Effect.sync(() => {
+            for (const socket of sockets) socket.destroy();
+            server.close();
+          }),
+      ).pipe(
+        Effect.tap((port) =>
+          Effect.gen(function* () {
+            const api = yield* repository("shop/api");
+            const app = yield* repository("shop/app");
+            yield* fileSystem.writeFileString(
+              path.join(app, ".gitmodules"),
+              `[submodule "big"]\n\tpath = vendor/big\n\turl = http://127.0.0.1:${port}/big.git\n`,
+            );
+            const head = yield* run(app, "rev-parse", "HEAD");
+            yield* run(app, "update-index", "--add", "--cacheinfo", `160000,${head},vendor/big`);
+            yield* run(app, "add", ".gitmodules");
+            yield* run(app, "commit", "-m", "big submodule");
+            state.workspaceRoot = path.join(tmp, "shop");
+            state.trackedFolders = tracked(api, app);
+          }),
+        ),
+      );
+
+      const fiber = yield* create("feature", [
+        { path: path.join(tmp, "shop", "api") },
+        { path: path.join(tmp, "shop", "app") },
+      ]).pipe(Effect.forkChild);
+      yield* Effect.promise(() => requested);
+
+      const stopped = yield* Fiber.interrupt(fiber).pipe(
+        Effect.timeoutOption("5 seconds"),
+        Effect.map(Option.isSome),
+      );
+      // Let the clone fail so the fiber can end either way.
+      for (const socket of sockets) socket.destroy();
+      server.close();
+      yield* Fiber.await(fiber);
+
+      assert.isTrue(stopped, "the clone kept the interrupt waiting");
+      for (const name of ["api", "app"]) {
+        assert.equal(yield* worktreeCount(path.join(tmp, "shop", name)), 1);
+      }
+      assert.deepEqual(yield* (yield* TaskFolderStore.TaskFolderStore).list, []);
     }),
   ),
 );
@@ -1481,13 +1664,12 @@ it.live("removes and restores a thread folder without layout commands nobody app
       assert.equal(yield* run(kept!.worktree.path, "symbolic-ref", "--short", "HEAD"), "kept");
 
       // The folder goes, its checkouts with it, and the project's teardown stays unrun.
-      assert.isTrue(
-        yield* taskFolders.removeIfTaskFolder({
-          path: gone!.worktree.path,
-          force: true,
-          projectCommands: "permitted",
-        }),
-      );
+      yield* taskFolders.removeWorktree({
+        cwd: project,
+        path: gone!.worktree.path,
+        force: true,
+        projectCommands: "permitted",
+      });
       assert.isFalse(yield* ran("remove-1"));
       assert.isFalse(yield* ran("remove-2"));
       assert.isFalse(yield* fileSystem.exists(gone!.worktree.path));
@@ -1745,4 +1927,23 @@ it.live("leaves an approved layout command unrun when policy turns layout comman
       limits: { worktreeLayoutCommands: false },
     },
   ),
+);
+
+it.live("finds a thread that stores a symlink alias of the worktree", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const tmp = yield* fileSystem.makeTempDirectoryScoped();
+    const worktree = path.join(tmp, "feature");
+    const alias = path.join(tmp, "feature-alias");
+    yield* fileSystem.makeDirectory(worktree);
+    yield* fileSystem.symlink(worktree, alias);
+
+    const threadIds = yield* TaskFolders.findWorktreeThreadIds(
+      [{ threadId, worktreePath: alias }],
+      worktree,
+    );
+
+    assert.deepEqual(threadIds, [threadId]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
