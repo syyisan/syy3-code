@@ -3,7 +3,11 @@ import {
   managedUpdatesMessage,
   type ManagedPolicyDocument,
 } from "@t3tools/contracts";
-import type { CliReleaseChannel } from "@t3tools/shared/cliRelease";
+import {
+  cliReleaseChannelOf,
+  cliUpdateChannelOf,
+  type CliReleaseChannel,
+} from "@t3tools/shared/cliRelease";
 
 /**
  * The update mirror the policy sends updates to, or `undefined` for the public releases. It wins
@@ -32,4 +36,16 @@ export function managedUpdateRefusal(
     return managedNightlyDeniedMessage(document.organization);
   }
   return undefined;
+}
+
+/** The channel a build follows when none is named. A policy without Nightly leaves a release
+ * candidate on Stable instead of refusing it. */
+export function managedDefaultUpdateChannel(
+  document: ManagedPolicyDocument | undefined,
+  version: string,
+): CliReleaseChannel {
+  const channel = cliUpdateChannelOf(version);
+  return managedUpdateRefusal(document, channel) === undefined
+    ? channel
+    : cliReleaseChannelOf(version);
 }
