@@ -354,3 +354,13 @@ it("restores an edited element's inline !important style when the annotation is 
   expect(element.style.getPropertyValue("color")).toBe("red");
   element.remove();
 });
+
+it("switches tools by physical key on a non-Latin layout, but not for punctuation", () => {
+  startAnnotation();
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "KeyE" }));
+  expect(document.documentElement.getAttribute("data-t3code-annotation-tool")).toBe("select");
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "в", code: "KeyD" }));
+
+  expect(document.documentElement.getAttribute("data-t3code-annotation-tool")).toBe("draw");
+});
