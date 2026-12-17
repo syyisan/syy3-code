@@ -83,6 +83,7 @@ import { Tool } from "effect/ai";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 
@@ -17012,7 +17013,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  it.effect.skipIf(process.getuid === undefined)(
+  it.effect.skipIf(!symlinksSupported)(
     "tails foreground Bash output under the physical cwd the query launched in",
     () =>
       Effect.gen(function* () {
@@ -17028,7 +17029,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         // The session opens in /workspace; a relative TMPDIR puts Claude's
         // task files under whichever cwd the CLI was launched in. Linux,
         // because Claude Code's macOS build ignores TMPDIR.
-        const harness = yield* makeWakeHarnessWithOptions({ environment: { TMPDIR: "../tmp" } });
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment: { TMPDIR: "../tmp", TEMP: "../tmp" },
+        });
         const now = yield* DateTime.now;
         const toolUseId = "toolu_foreground_bash";
         const taskId = "foreground-bash-task";
@@ -17036,7 +17039,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           root,
           "real",
           "tmp",
-          `claude-${process.getuid?.()}`,
+          // Windows has no uid and one shared folder.
+          process.getuid === undefined ? "claude" : `claude-${process.getuid()}`,
           "project",
           WAKE_NATIVE_SESSION,
           "tasks",
@@ -17113,7 +17117,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
         assert.deepEqual(chunks, ["line 1\n"]);
       }).pipe(
-        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(
+          HostProcess.Platform,
+          process.getuid === undefined ? "win32" : "linux",
+        ),
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
