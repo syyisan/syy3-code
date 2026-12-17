@@ -11664,6 +11664,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* options.testHooks?.onDeferredFinalizeScheduled?.(debounce) ?? Effect.void;
         });
 
+        // agy can answer a steer in one reply, with no step boundary that releases it.
+        const pendingPromptSteersSent = (context: ActiveAcpTurn) =>
+          context.pendingPromptSteers.every(
+            (steer) =>
+              steer.attemptDispatched !== null && Deferred.isDoneUnsafe(steer.attemptDispatched),
+          );
+
         const retireFinishedSilentPrompt = Effect.fn("AcpAdapterV2.retireFinishedSilentPrompt")(
           function* (
             context: ActiveAcpTurn,
@@ -11683,7 +11690,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   context.unsettledReplyVerifyGeneration === verifyGeneration &&
                   promptActivitySeq === activitySeq &&
                   context.promptDispatched === dispatched &&
-                  context.pendingPromptSteers.length === 0;
+                  pendingPromptSteersSent(context);
                 if (!stillCurrent()) return false;
                 if ((yield* Ref.get(activeTurn)) !== context) return false;
                 if (!(yield* Deferred.isDone(context.promptDispatched))) return false;
@@ -11754,7 +11761,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             context.finalized ||
             context.interrupted ||
             context.replyOpen ||
-            context.pendingPromptSteers.length > 0 ||
+            !pendingPromptSteersSent(context) ||
             context.inactivityOutcomeCheck === undefined
           ) {
             return;
