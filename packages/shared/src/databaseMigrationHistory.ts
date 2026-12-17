@@ -146,6 +146,7 @@ export const migrationManifest = [
   [166, "LiveRunForkIndex"],
   [167, "PendingMergeBackTransferIndex"],
   [168, "ProviderTurnUsageIndex"],
+  [169, "WebhookTaskDueIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -189,7 +190,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // A home_widgets table nothing here reads, and a flag on the turn items that filled it.
   [148, "HomeWidgets"],
   [149, "HomeWidgetInlineWorkOutput"],
-  [151, "WebhookTaskDueIndex"],
   [152, "GuestShareLookupIndex"],
   [153, "RunUpdatedEventIndex"],
   [154, "WorkflowRunsByWorkflowIndex"],

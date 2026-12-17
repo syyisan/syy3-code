@@ -172,6 +172,7 @@ import Migration165 from "./Migrations/165_LegacyCommandReceiptsIndex.ts";
 import Migration166 from "./Migrations/166_LiveRunForkIndex.ts";
 import Migration167 from "./Migrations/167_PendingMergeBackTransferIndex.ts";
 import Migration168 from "./Migrations/168_ProviderTurnUsageIndex.ts";
+import Migration169 from "./Migrations/169_WebhookTaskDueIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -325,6 +326,7 @@ const migrationEntries = [
   [166, "LiveRunForkIndex", Migration166],
   [167, "PendingMergeBackTransferIndex", Migration167],
   [168, "ProviderTurnUsageIndex", Migration168],
+  [169, "WebhookTaskDueIndex", Migration169],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
