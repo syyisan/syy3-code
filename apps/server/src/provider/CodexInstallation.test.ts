@@ -178,28 +178,31 @@ it.effect.each(["0.156.0", "0.156.1", "0.156.2", "0.157.0"])(
       expect((yield* h.installation.state).source).toBe("local");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
-it.effect("probes an installed Codex without the server's AppImage runtime", () =>
-  Effect.gen(function* () {
-    const nodeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const probeEnvs: Array<ChildProcess.CommandOptions["env"]> = [];
-    const spawner = ChildProcessSpawner.make((command) => {
-      if (command._tag === "StandardCommand") probeEnvs.push(command.options.env);
-      return nodeSpawner.spawn(command);
-    });
-    const appDir = "/tmp/.mount_T3-CodXXXX";
-    const h = yield* makeHarness({
-      local: { version: "0.156.1" },
-      spawner,
-      environment: { APPIMAGE: "/home/ada/T3-Code.AppImage", APPDIR: appDir },
-    });
-    expect((yield* h.installation.resolve()).source).toBe("local");
-    expect(probeEnvs).toHaveLength(2);
-    // The spawn extends process.env, so only an explicit undefined keeps these out of the child.
-    for (const env of probeEnvs) {
-      expect(env).toHaveProperty("APPIMAGE", undefined);
-      expect(env).toHaveProperty("APPDIR", undefined);
-    }
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+// The fake Codex is a shell script.
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "probes an installed Codex without the server's AppImage runtime",
+  () =>
+    Effect.gen(function* () {
+      const nodeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const probeEnvs: Array<ChildProcess.CommandOptions["env"]> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag === "StandardCommand") probeEnvs.push(command.options.env);
+        return nodeSpawner.spawn(command);
+      });
+      const appDir = "/tmp/.mount_T3-CodXXXX";
+      const h = yield* makeHarness({
+        local: { version: "0.156.1" },
+        spawner,
+        environment: { APPIMAGE: "/home/ada/T3-Code.AppImage", APPDIR: appDir },
+      });
+      expect((yield* h.installation.resolve()).source).toBe("local");
+      expect(probeEnvs).toHaveLength(2);
+      // The spawn extends process.env, so only an explicit undefined keeps these out of the child.
+      for (const env of probeEnvs) {
+        expect(env).toHaveProperty("APPIMAGE", undefined);
+        expect(env).toHaveProperty("APPDIR", undefined);
+      }
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 it.effect.each([
   { version: "0.128.9" },

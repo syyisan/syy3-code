@@ -62,115 +62,118 @@ const makeClient = (host: FakeLauncherProcess, currentVersion: string) =>
   );
 
 // regression: #34502 a remote update never replaces the launcher, so an installed one stays protocol 3
-it.effect.each([
+for (const { protocol, launcherHome } of [
   { protocol: 3, launcherHome: "service spelling" },
   { protocol: 3, launcherHome: "symlink to the service home" },
   { protocol: SERVICE_LAUNCHER_PROTOCOL, launcherHome: "service spelling" },
-])(
-  "waits for a protocol-$protocol launcher to commit, then moves owned launchers using a $launcherHome",
-  ({ protocol, launcherHome }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-trial-" });
-      const baseDir = path.join(root, ".t3");
-      const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
-      const installed = path.join(root, ".local/bin/t3");
-      const recordedLauncher = path.join(root, "custom/bin/t3");
-      for (const version of ["1.0.0", "1.1.0"]) {
-        const file = exe(version);
-        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-        yield* fs.writeFileString(file, `#!/bin/sh\necho '${version}'\n`, { mode: 0o755 });
-      }
-      yield* fs.makeDirectory(path.dirname(installed), { recursive: true });
-      yield* fs.symlink(exe("1.0.0"), installed);
-      yield* fs.makeDirectory(path.dirname(recordedLauncher), { recursive: true });
-      const alias = path.join(root, "t3-home");
-      yield* fs.symlink(baseDir, alias);
-      const launcherTarget =
-        launcherHome === "service spelling"
-          ? exe("1.0.0")
-          : path.join(alias, "runtime/versions/1.0.0/t3");
-      yield* fs.writeFileString(recordedLauncher, posixLauncherScript(launcherTarget), {
-        mode: 0o755,
-      });
-      yield* fs.writeFileString(path.join(baseDir, "runtime/launchers"), `${recordedLauncher}\n`);
+]) {
+  // The fake systemctl is a shell script.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    `waits for a protocol-${protocol} launcher to commit, then moves owned launchers using a ${launcherHome}`,
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-trial-" });
+        const baseDir = path.join(root, ".t3");
+        const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
+        const installed = path.join(root, ".local/bin/t3");
+        const recordedLauncher = path.join(root, "custom/bin/t3");
+        for (const version of ["1.0.0", "1.1.0"]) {
+          const file = exe(version);
+          yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+          yield* fs.writeFileString(file, `#!/bin/sh\necho '${version}'\n`, { mode: 0o755 });
+        }
+        yield* fs.makeDirectory(path.dirname(installed), { recursive: true });
+        yield* fs.symlink(exe("1.0.0"), installed);
+        yield* fs.makeDirectory(path.dirname(recordedLauncher), { recursive: true });
+        const alias = path.join(root, "t3-home");
+        yield* fs.symlink(baseDir, alias);
+        const launcherTarget =
+          launcherHome === "service spelling"
+            ? exe("1.0.0")
+            : path.join(alias, "runtime/versions/1.0.0/t3");
+        yield* fs.writeFileString(recordedLauncher, posixLauncherScript(launcherTarget), {
+          mode: 0o755,
+        });
+        yield* fs.writeFileString(path.join(baseDir, "runtime/launchers"), `${recordedLauncher}\n`);
 
-      const pending = {
-        id: "update-1",
-        fromVersion: "1.0.0",
-        targetVersion: "1.1.0",
-        dbPath: "/tmp/state.sqlite",
-        status: "pending" as const,
-      };
-      const host = new FakeLauncherProcess({ protocol, childVersion: "1.1.0", update: pending });
-      host.env["HOME"] = root;
-      // The launcher reloads the user manager after commit, so oomd's watch must already be mirrored.
-      const bin = path.join(root, "bin");
-      const calls = path.join(root, "systemctl-calls");
-      yield* fs.makeDirectory(bin);
-      yield* fs.writeFileString(
-        path.join(bin, "systemctl"),
-        [
-          "#!/bin/sh",
-          `echo "$*" >>'${calls}'`,
-          'case "$*" in',
-          "  *ControlGroup*) echo /user.slice/user-1000.slice/user@1000.service ;;",
-          "  *ManagedOOMMemoryPressureLimit*) echo 0 ;;",
-          "  *ManagedOOMMemoryPressure\\ *) echo kill ;;",
-          "esac",
-          "",
-        ].join("\n"),
-      );
-      yield* fs.chmod(path.join(bin, "systemctl"), 0o755);
-      host.env["PATH"] = `${bin}:/usr/bin:/bin`;
-      const sentPrepared = yield* Deferred.make<void>();
-      const send = host.send;
-      host.send = (message, callback) => {
-        Deferred.doneUnsafe(sentPrepared, Effect.void);
-        return send(message, callback);
-      };
-      const client = yield* makeClient(host, "1.1.0").pipe(
-        Effect.provideService(HostProcess.Platform, "linux"),
-      );
-      const prepared = yield* Effect.forkChild(client.prepareTrial({ baseDir }), {
-        startImmediately: true,
-      });
-      yield* Deferred.await(sentPrepared);
-      // Nothing runs systemctl after "prepared", so the log is what ran before it.
-      expect(yield* fs.readFileString(calls)).toContain(
-        "--user set-property --runtime -- -.slice ManagedOOMMemoryPressure=kill",
-      );
-      expect(host.sent).toEqual([{ type: "prepared", updateId: "update-1" }]);
-      assert.equal(yield* fs.readLink(installed), exe("1.0.0"));
+        const pending = {
+          id: "update-1",
+          fromVersion: "1.0.0",
+          targetVersion: "1.1.0",
+          dbPath: "/tmp/state.sqlite",
+          status: "pending" as const,
+        };
+        const host = new FakeLauncherProcess({ protocol, childVersion: "1.1.0", update: pending });
+        host.env["HOME"] = root;
+        // The launcher reloads the user manager after commit, so oomd's watch must already be mirrored.
+        const bin = path.join(root, "bin");
+        const calls = path.join(root, "systemctl-calls");
+        yield* fs.makeDirectory(bin);
+        yield* fs.writeFileString(
+          path.join(bin, "systemctl"),
+          [
+            "#!/bin/sh",
+            `echo "$*" >>'${calls}'`,
+            'case "$*" in',
+            "  *ControlGroup*) echo /user.slice/user-1000.slice/user@1000.service ;;",
+            "  *ManagedOOMMemoryPressureLimit*) echo 0 ;;",
+            "  *ManagedOOMMemoryPressure\\ *) echo kill ;;",
+            "esac",
+            "",
+          ].join("\n"),
+        );
+        yield* fs.chmod(path.join(bin, "systemctl"), 0o755);
+        host.env["PATH"] = `${bin}:/usr/bin:/bin`;
+        const sentPrepared = yield* Deferred.make<void>();
+        const send = host.send;
+        host.send = (message, callback) => {
+          Deferred.doneUnsafe(sentPrepared, Effect.void);
+          return send(message, callback);
+        };
+        const client = yield* makeClient(host, "1.1.0").pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+        );
+        const prepared = yield* Effect.forkChild(client.prepareTrial({ baseDir }), {
+          startImmediately: true,
+        });
+        yield* Deferred.await(sentPrepared);
+        // Nothing runs systemctl after "prepared", so the log is what ran before it.
+        expect(yield* fs.readFileString(calls)).toContain(
+          "--user set-property --runtime -- -.slice ManagedOOMMemoryPressure=kill",
+        );
+        expect(host.sent).toEqual([{ type: "prepared", updateId: "update-1" }]);
+        assert.equal(yield* fs.readLink(installed), exe("1.0.0"));
 
-      const committed = {
-        id: pending.id,
-        fromVersion: pending.fromVersion,
-        targetVersion: pending.targetVersion,
-        status: "committed" as const,
-      };
-      host.emit({ type: "committed", updateId: committed.id });
-      expect(yield* Fiber.join(prepared)).toEqual(committed);
-      assert.equal(yield* fs.readFileString(installed), posixLauncherScript(exe("1.1.0")));
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const version = yield* spawner.string(ChildProcess.make(recordedLauncher, ["--version"]));
-      expect(version.trim()).toBe("1.1.0");
+        const committed = {
+          id: pending.id,
+          fromVersion: pending.fromVersion,
+          targetVersion: pending.targetVersion,
+          status: "committed" as const,
+        };
+        host.emit({ type: "committed", updateId: committed.id });
+        expect(yield* Fiber.join(prepared)).toEqual(committed);
+        assert.equal(yield* fs.readFileString(installed), posixLauncherScript(exe("1.1.0")));
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const version = yield* spawner.string(ChildProcess.make(recordedLauncher, ["--version"]));
+        expect(version.trim()).toBe("1.1.0");
 
-      // A later start replays the stored outcome; user pins made since then stay put.
-      yield* fs.remove(installed);
-      yield* fs.symlink(exe("1.0.0"), installed);
-      const restarted = new FakeLauncherProcess({
-        protocol,
-        childVersion: "1.1.0",
-        update: committed,
-      });
-      restarted.env["HOME"] = root;
-      const restartedClient = yield* makeClient(restarted, "1.1.0");
-      expect(yield* restartedClient.prepareTrial({ baseDir })).toEqual(committed);
-      assert.equal(yield* fs.readLink(installed), exe("1.0.0"));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+        // A later start replays the stored outcome; user pins made since then stay put.
+        yield* fs.remove(installed);
+        yield* fs.symlink(exe("1.0.0"), installed);
+        const restarted = new FakeLauncherProcess({
+          protocol,
+          childVersion: "1.1.0",
+          update: committed,
+        });
+        restarted.env["HOME"] = root;
+        const restartedClient = yield* makeClient(restarted, "1.1.0");
+        expect(yield* restartedClient.prepareTrial({ baseDir })).toEqual(committed);
+        assert.equal(yield* fs.readLink(installed), exe("1.0.0"));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+}
 
 it.effect("returns the launcher-generated ID only after update acceptance", () =>
   Effect.gen(function* () {
