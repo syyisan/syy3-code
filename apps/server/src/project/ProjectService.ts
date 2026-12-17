@@ -25,6 +25,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -240,6 +241,8 @@ export const make = Effect.gen(function* () {
   // Clients read `trackedFolders` off the project, so the stored list is brought back in step
   // with the disk when a project is read, at most this often. Server work reads the disk itself.
   const folderSyncDue = new Map<ProjectId, number>();
+  // Listing forks one sync per project: unbounded, a large catalog starves every other request.
+  const folderScans = yield* Semaphore.make(1);
   const syncFolders = Effect.fn("ProjectService.syncFolders")(function* (
     row: ProjectStore.ProjectRow,
   ) {
@@ -249,6 +252,7 @@ export const make = Effect.gen(function* () {
     const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+      folderScans.withPermits(1),
     );
     if (sameProjectFolders(mergeProjectFolders(discovered, row.trackedFolders), row.trackedFolders))
       return;

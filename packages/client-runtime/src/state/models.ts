@@ -58,13 +58,13 @@ export type ThreadStructureVisibleTurnItem = Omit<
 };
 
 /**
- * A thread projection without the fields that move while a reply streams, so a
- * reader of the quiet thread cannot depend on them and go stale. A full
+ * A thread projection without the fields that move while a reply streams or when the thread
+ * is opened, so a reader of the quiet thread cannot depend on them and go stale. A full
  * projection is assignable to it.
  */
 export type ThreadStructureThread = Omit<
   OrchestrationV2ThreadProjection["thread"],
-  "updatedAt" | "lastVisitedAt"
+  "updatedAt" | "lastVisitedAt" | "opens"
 >;
 
 export type ThreadStructure = Omit<
@@ -459,6 +459,12 @@ export function resolveThreadWorkingStartedAt(input: {
     return valid(run.startedAt) ?? valid(run.requestedAt);
   }
   return null;
+}
+
+/** The elapsed time the label shows: whole seconds under a minute, whole minutes after. */
+export function workingDurationShownMs(elapsedMs: number): number {
+  const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
+  return (seconds < 60 ? seconds : seconds - (seconds % 60)) * 1000;
 }
 
 export function formatWorkingDurationLabel(
