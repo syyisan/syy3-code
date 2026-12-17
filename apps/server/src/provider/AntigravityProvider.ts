@@ -40,6 +40,7 @@ import {
   makeManualOnlyProviderMaintenanceCapabilities,
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
+import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import {
   buildServerProvider,
   isCommandMissingCause,
@@ -343,13 +344,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     | undefined
   >();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
+  const publishLate =
+    yield* Deferred.make<NonNullable<ManagedServerProvider["publishUsageProbe"]>>();
   const scope = yield* Effect.scope;
   let lastUsageReadAt: number | undefined;
-  const publishUsage = Deferred.await(republish).pipe(
-    Effect.flatten,
-    Effect.provideService(PublishingUsage, true),
-    Effect.ignoreCause({ log: true }),
-  );
   const startUsageRead = Effect.fn("AntigravityProvider.startUsageRead")(function* (
     publishInBackground: boolean,
   ) {
@@ -396,7 +394,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             };
           });
           if (publishInBackground) {
-            yield* publishUsage.pipe(Effect.forkIn(scope));
+            yield* Deferred.await(republish).pipe(
+              Effect.flatten,
+              Effect.provideService(PublishingUsage, true),
+              Effect.ignoreCause({ log: true }),
+              Effect.forkIn(scope),
+            );
           }
           return { usageLimits: probed, ...(email ? { auth: { email } } : {}) };
         }),
@@ -411,7 +414,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       // The read outlives a disconnected caller, so publish its result when it lands.
       Effect.onInterrupt(() =>
         Fiber.await(fiber).pipe(
-          Effect.flatMap((late) => (Exit.isSuccess(late) ? publishUsage : Effect.void)),
+          Effect.flatMap((late) => {
+            const value = Exit.isSuccess(late) ? late.value : undefined;
+            if (!value) return Effect.void;
+            return Deferred.await(publishLate).pipe(Effect.flatMap((publish) => publish(value)));
+          }),
           Effect.forkIn(scope),
         ),
       ),
@@ -528,6 +535,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       ),
   });
   yield* Deferred.succeed(republish, managed.refresh);
+  yield* Deferred.succeed(publishLate, managed.publishUsageProbe ?? (() => Effect.void));
 
   const onSessionStarted = Effect.fn("AntigravityProvider.onSessionStarted")(function* (
     started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
