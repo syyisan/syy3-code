@@ -139,7 +139,7 @@ const useHeldSendStore = create<{ readonly targetKeys: Readonly<Record<string, t
 }));
 let preparedImagesJoiningDraft = false;
 
-function invalidatePendingSubmit(targetKey: string) {
+export function invalidatePendingSubmit(targetKey: string) {
   cancelGenerations.set(targetKey, (cancelGenerations.get(targetKey) ?? 0) + 1);
   heldSends.get(targetKey)?.({ status: "cancelled" });
 }
