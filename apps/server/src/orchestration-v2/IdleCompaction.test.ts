@@ -278,6 +278,60 @@ describe("idleCompactionWindow", () => {
   });
 });
 
+function completedRunRuntime(
+  data: IdleCompactionRecords,
+  input: {
+    readonly hasUnsettledCheckpointCapture: () => Effect.Effect<boolean>;
+    readonly onDispatch: () => void;
+  },
+) {
+  return Layer.mergeAll(
+    Layer.mock(Orchestrator.OrchestratorV2)({
+      streamReactorEvents: EventSink.reactorEventsOf(() =>
+        Stream.make({
+          id: EventId.make("run-completed"),
+          type: "run.updated",
+          threadId,
+          runId,
+          occurredAt: at(),
+          payload: data.runs[0]!,
+        }),
+      ),
+      dispatch: () =>
+        Effect.sync(() => {
+          input.onDispatch();
+          return { sequence: 1, storedEvents: [] };
+        }),
+      hasUnsettledCheckpointCapture: input.hasUnsettledCheckpointCapture,
+    }),
+    Layer.mock(ProjectionStore.ProjectionStoreV2)({
+      getThread: () => Effect.succeed(data.thread),
+      getThreadRecords: () =>
+        Effect.succeed({
+          ...data,
+          attempts: [],
+          nodes: [],
+          subagents: [],
+          providerSessions: [],
+          plans: [],
+          checkpointScopes: [],
+          checkpoints: [],
+          contextHandoffs: [],
+          visibleTurnItems: [],
+          updatedAt: at(),
+        }),
+      getMessagesById: () => Effect.succeed(new Map()),
+    }),
+    Layer.mock(ServerSettings.ServerSettingsService)({
+      getSettings: Effect.succeed({
+        ...DEFAULT_SERVER_SETTINGS,
+        idleCompaction: "beforeCacheExpires",
+      }),
+    }),
+    noScheduledTasks,
+  );
+}
+
 describe("IdleCompactionService", () => {
   it.effect.each([
     { mode: "onReturn", reads: 0 },
@@ -367,6 +421,7 @@ describe("IdleCompactionService", () => {
                 dispatches++;
                 return { sequence: 1, storedEvents: [] };
               }),
+            hasUnsettledCheckpointCapture: () => Effect.succeed(false),
           }),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(data.thread),
@@ -476,6 +531,7 @@ describe("IdleCompactionService", () => {
               dispatched.push(command.commandId);
               return { sequence: 1, storedEvents: [] };
             }),
+          hasUnsettledCheckpointCapture: () => Effect.succeed(false),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThread: () => Effect.succeed(data.thread),
@@ -505,6 +561,28 @@ describe("IdleCompactionService", () => {
         yield* TestClock.adjust(9 * MINUTE_MS);
       }).pipe(Effect.provide(dependencies));
       expect(dispatched).toEqual(["server:idle-compact:idle-thread:run-2"]);
+    }),
+  );
+
+  it.effect("waits for the turn-end checkpoint before compacting inside the lead window", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      let captureChecks = 0;
+      let dispatches = 0;
+      // The run completed with under two minutes of warm cache left, so the deadline is now.
+      const dependencies = completedRunRuntime(records({ cacheExpiresInMs: MINUTE_MS }), {
+        hasUnsettledCheckpointCapture: () => Effect.sync(() => ++captureChecks > 0),
+        onDispatch: () => dispatches++,
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* IdleCompactionService.make;
+        yield* service.start();
+        yield* TestClock.adjust(0);
+      }).pipe(Effect.provide(dependencies));
+      // Dispatching now spends the run's one idempotent command id while dispatch still treats
+      // the run as busy, so the compaction never starts once the checkpoint lands.
+      expect(captureChecks).toBe(1);
+      expect(dispatches).toBe(0);
     }),
   );
 
