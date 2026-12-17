@@ -1,3 +1,4 @@
+import { APP_NAME } from "./appIdentity.ts";
 import { THEME_COLOR_ROLES } from "./themePalettes.ts";
 
 const FETCHES_BY_STRING = /image-set\(|\bsrc\(/i;
@@ -154,7 +155,7 @@ export const THEME_CSS_HOOKS = [
 
 /** What an agent needs to restyle the app. `t3_theme_read` returns it. */
 export const THEME_GUIDE = [
-  "Themes restyle M3 Code on web and desktop. Mobile does not use them.",
+  `Themes restyle ${APP_NAME} on web and desktop. Mobile does not use them.`,
   "",
   "Colors: `canvas` and `accent` (hex) derive a full palette. `colors` overrides single roles, and `variants.light` or `variants.dark` does that for the other appearance. Prefer colors over CSS.",
   `Roles: ${THEME_COLOR_ROLES.join(", ")}.`,
@@ -171,5 +172,5 @@ export const THEME_GUIDE = [
   ...THEME_CSS_HOOKS.map((hook) => `- ${hook.selector}: ${hook.styles}`),
   "",
   "You cannot see the result. Make small changes, then ask the user how it looks.",
-  "To undo, set `t3-code`, the stock M3 Code theme, or another built-in theme. An empty `current` means the stock theme or no environment theme.",
+  `To undo, set \`t3-code\`, the stock ${APP_NAME} theme, or another built-in theme. An empty \`current\` means the stock theme or no environment theme.`,
 ].join("\n");

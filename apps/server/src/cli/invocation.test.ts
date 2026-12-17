@@ -10,10 +10,28 @@ import packageJson from "../../package.json" with { type: "json" };
 import { posixLauncherScript } from "../cloud/pinnedRuntime.ts";
 import {
   hostShellWord,
+  resolveCliCommand,
   resolveHostCliCommand,
   resolveRootCliCommand,
   resolveServerInstallation,
 } from "./invocation.ts";
+
+it.layer(NodeServices.layer)("CLI invocation", (it) => {
+  it.effect("reports the launcher or package runner used for triage", () =>
+    Effect.gen(function* () {
+      const command = (entry: string) =>
+        resolveCliCommand("triage").pipe(
+          Effect.provideService(HostProcess.Arguments, ["node", entry]),
+          Effect.provideService(HostProcess.IsExecutable, false),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+      expect(yield* command("/opt/syy3code/bin.mjs")).toBe(`${APP_CLI_COMMAND} triage`);
+      expect(yield* command("/tmp/_npx/123/node_modules/t3/bin.mjs")).toBe("npx t3 triage");
+      expect(yield* command("/tmp/pnpm/dlx/123/bin.mjs")).toBe("pnpm dlx t3 triage");
+      expect(yield* command("/tmp/bunx-123/bin.mjs")).toBe("bunx t3 triage");
+    }),
+  );
+});
 
 it.layer(NodeServices.layer)("root CLI commands", (it) => {
   const rootCommand = (input: {

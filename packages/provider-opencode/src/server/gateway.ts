@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import type { ProviderInstanceId } from "@t3tools/contracts";
 import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
@@ -145,9 +146,9 @@ export function openCodeGatewayStatusNote(
 ): string | undefined {
   if (resolution === undefined) return undefined;
   if (externalServer) {
-    return "M3 Code manages the linked inference server only for OpenCode servers it starts; clear the server URL to use it.";
+    return `${APP_NAME} manages the linked inference server only for OpenCode servers it starts; clear the server URL to use it.`;
   }
   if (!resolution.managed) return `${resolution.reason} OpenCode runs unmanaged.`;
   const { serverId, models } = resolution.server;
-  return `M3 Code manages ${openCodeGatewayProviderId(serverId)} with ${models.length} model${models.length === 1 ? "" : "s"}.`;
+  return `${APP_NAME} manages ${openCodeGatewayProviderId(serverId)} with ${models.length} model${models.length === 1 ? "" : "s"}.`;
 }

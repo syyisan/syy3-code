@@ -13,6 +13,8 @@ import {
   PreviewAutomationUnavailableError,
   ThreadId,
 } from "@t3tools/contracts";
+import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { harnessPrompt } from "./harness-metrics.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 
 import {
@@ -705,7 +707,7 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
     `Main prompt.\n - Primary working directory: /home/user/app\n\n${t3SystemAppend("claude-sonnet-5-5")}`,
   ]);
   // The eval offers the device tools, so Claude's append carries the device block.
-  assert.include(t3SystemAppend("claude-sonnet-5-5"), "## M3 Code devices");
+  assert.include(t3SystemAppend("claude-sonnet-5-5"), "## syy3code devices");
   assert.equal(base.environment.cwd, "/home/user/app");
   assert.include(system[2], "model named Sonnet 5.5. The exact model ID is claude-sonnet-5-5.");
   const deferred = system[2]?.split("Load them first:\n")[1]?.split("\n\n")[0]?.split("\n") ?? [];
@@ -1736,6 +1738,18 @@ it.effect("saves a pasted value with no card where request_secret takes one", ()
   }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 
+it("detects the current orchestration instructions in the harness report", () => {
+  const prompt = t3SystemAppend("claude-sonnet-5-5");
+  assert.isTrue(
+    harnessPrompt("chat-completions", { messages: [{ role: "system", content: prompt }] })
+      .t3InstructionsPresent,
+  );
+  assert.isFalse(
+    harnessPrompt("chat-completions", { messages: [{ role: "system", content: "unrelated" }] })
+      .t3InstructionsPresent,
+  );
+});
+
 it.effect("fails preview calls with T3's errors when browser access is off or a mock is one", () =>
   Effect.gen(function* () {
     const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
@@ -1765,7 +1779,8 @@ it.effect("fails preview calls with T3's errors when browser access is off or a 
         is_error: true,
         content: off,
       });
-    assert.notInclude(t3SystemAppend("claude-sonnet-5-5", true, false), "## T3 Code browser");
+    const browserHeading = T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim().split("\n")[0]!;
+    assert.notInclude(t3SystemAppend("claude-sonnet-5-5", true, false), browserHeading);
     const unsupported = "br-guard-preview-open-unsupported";
     assert.deepInclude(yield* answer(unsupported, "preview_open"), {
       is_error: true,

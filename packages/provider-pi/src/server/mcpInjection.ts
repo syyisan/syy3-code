@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -127,7 +128,7 @@ export function resolvePiLaunchArgs(launchArgs: string): PiLaunchArgsResolution 
     if (reserved !== undefined) {
       return {
         ok: false,
-        message: `Pi launch argument '${reserved}' is controlled by M3 Code and cannot be overridden.`,
+        message: `Pi launch argument '${reserved}' is controlled by ${APP_NAME} and cannot be overridden.`,
       };
     }
     if (arg === "--") {
@@ -161,7 +162,7 @@ export function resolvePiLaunchArgs(launchArgs: string): PiLaunchArgsResolution 
       continue;
     }
     if (arg.startsWith("-")) {
-      return { ok: false, message: `Pi launch argument '${arg}' is not supported by M3 Code.` };
+      return { ok: false, message: `Pi launch argument '${arg}' is not supported by ${APP_NAME}.` };
     }
     return {
       ok: false,

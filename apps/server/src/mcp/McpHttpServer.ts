@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -141,7 +142,7 @@ const unauthorized = (input: {
   return HttpServerResponse.jsonUnsafe(
     {
       error: "invalid_mcp_credential",
-      message: "A valid M3 Code MCP credential is required.",
+      message: `A valid ${APP_NAME} MCP credential is required.`,
     },
     {
       status: 401,
@@ -1422,8 +1423,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
   yield* server.addTool({
     tool: new McpSchema.Tool({
       name: McpToolExposure.TOOL_CALL,
-      description:
-        "Invoke any T3 Code MCP tool by exact name (find schemas with tool_search first).",
+      description: `Invoke any ${APP_NAME} MCP tool by exact name (find schemas with tool_search first).`,
       inputSchema: {
         type: "object",
         properties: {

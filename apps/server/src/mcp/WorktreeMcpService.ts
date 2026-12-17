@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import {
   CommandId,
   type GitCommandError,
@@ -89,7 +90,7 @@ const make = Effect.gen(function* () {
       ? Effect.fail(
           failure(
             "thread_credential_required",
-            "Worktree handoff and status act as the calling T3 thread, so they need an agent running inside M3 Code.",
+            `Worktree handoff and status act as the calling T3 thread, so they need an agent running inside ${APP_NAME}.`,
           ),
         )
       : Effect.succeed(scope as McpThreadInvocationScope);

@@ -1151,8 +1151,8 @@ describe("CursorAdapterV2", () => {
         ).length;
         const sent = sentMessages.at(-1)!;
         return {
-          orchestration: sent.includes("## M3 Code orchestration"),
-          devices: sent.includes("## M3 Code devices"),
+          orchestration: sent.includes("## syy3code orchestration"),
+          devices: sent.includes("## syy3code devices"),
           runtime: sent.includes("<runtime_info>"),
         };
       });

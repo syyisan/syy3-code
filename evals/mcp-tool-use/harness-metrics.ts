@@ -3,6 +3,7 @@
  * Per-sample measurements beside the pass rate: whether tool calls were well formed, what each
  * model call cost in prompt tokens and time to first token, and how the harnesses' prompts differ.
  */
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as NodeCrypto from "node:crypto";
 
 import { inferenceStaticPrefix } from "../../apps/server/src/inference/InferenceGateway.ts";
@@ -142,7 +143,7 @@ export const harnessPrompt = (protocol: "chat-completions" | "responses", body: 
     toolJsonChars: JSON.stringify(body.tools ?? []).length,
     t3DirectTools: t3Direct.length,
     t3NameExample: t3Direct.find((tool) => tool.endsWith("delegate_task")) ?? t3Direct[0] ?? "-",
-    t3InstructionsPresent: systemText.includes("T3 Code orchestration"),
+    t3InstructionsPresent: systemText.includes(`## ${APP_NAME} orchestration`),
     reasoning:
       protocol === "responses"
         ? isRecord(body.reasoning)

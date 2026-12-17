@@ -1,10 +1,11 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { ProviderDriverKind, TextGenerationError } from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import {
   brokenVersionDetail,
@@ -59,7 +60,7 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
             : null;
         const broken =
           version === null
-            ? `M3 Code could not determine the ${flavor.displayName} version. Update ${flavor.displayName} and try again.`
+            ? `${APP_NAME} could not determine the ${flavor.displayName} version. Update ${flavor.displayName} and try again.`
             : brokenVersionDetail({
                 name: flavor.displayName,
                 version,
