@@ -603,7 +603,7 @@ const make = Effect.gen(function* () {
     scratchRoot: string | null,
     trigger: StorageCleanupReport["trigger"],
   ) {
-    // Matches orchestration_v2_projection_threads_worktree_path_idx (migration 089).
+    // Matches orchestration_v2_projection_threads_worktree_path_idx (migration 111).
     const rows = yield* sql<{ worktreePath: string }>`
       SELECT DISTINCT
         CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END

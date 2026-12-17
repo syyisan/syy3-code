@@ -635,7 +635,11 @@ it.effect.each([
         const metadataQueries = spawnedArgs.filter((args) => args.includes("--git-common-dir"));
         assert.deepStrictEqual(
           metadataQueries,
-          Array.from({ length: 2 }, () => ["rev-parse", "--git-common-dir"]),
+          // One shared lookup; the lock, unlock and invalidation each retry one that failed.
+          Array.from({ length: commonDirFailure === "none" ? 1 : 3 }, () => [
+            "rev-parse",
+            "--git-common-dir",
+          ]),
         );
         assert.isFalse(spawnedArgs.some((args) => args.includes("symbolic-ref")));
         invalidationFailure = "none";
@@ -749,7 +753,7 @@ it.effect.each(["branch", "detached", "nested", "aliased-root", "aliased-nested"
           return;
         }
         assert.isTrue(Result.isSuccess(created));
-        assert.equal(spawnedArgs.filter((args) => args.includes("--git-common-dir")).length, 2);
+        assert.equal(spawnedArgs.filter((args) => args.includes("--git-common-dir")).length, 1);
         assert.isFalse(spawnedArgs.some((args) => args.includes("--show-toplevel")));
         assert.isFalse(spawnedArgs.some((args) => args.includes("symbolic-ref")));
         spawnedArgs.length = 0;
@@ -811,10 +815,7 @@ it.effect.each(["bare", "unborn"] as const)(
           assert.equal(result.failure.operation, "GitVcsDriver.createWorktree.createBranch");
           assert.equal(result.failure.detail, "git branch failed");
         }
-        assert.equal(
-          spawnedArgs.filter((args) => args.includes("--git-common-dir")).length,
-          state === "bare" ? 2 : 1,
-        );
+        assert.equal(spawnedArgs.filter((args) => args.includes("--git-common-dir")).length, 1);
         assert.isFalse(spawnedArgs.some((args) => args[0] === "symbolic-ref"));
         spawnedArgs.length = 0;
         const refs = yield* driver.listRefs({ cwd });
@@ -1481,23 +1482,23 @@ it.effect("invalidates cached metadata after interrupted worktree creation", () 
       const cwd = yield* makeTmpDir();
       yield* initRepoWithCommit(cwd);
       const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const discoveryComplete = yield* Deferred.make<void>();
-      const releaseDiscovery = yield* Deferred.make<void>();
-      let holdDiscovery = false;
+      const unlockReached = yield* Deferred.make<void>();
+      const releaseUnlock = yield* Deferred.make<void>();
+      let holdUnlock = false;
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.gen(function* () {
           const handle = yield* delegate.spawn(command);
           if (
-            !holdDiscovery ||
+            !holdUnlock ||
             !ChildProcess.isStandardCommand(command) ||
-            !command.args.includes("--git-common-dir")
+            !command.args.includes("unlock")
           )
             return handle;
-          holdDiscovery = false;
+          holdUnlock = false;
           const output = yield* Stream.runCollect(handle.stdout);
           yield* handle.exitCode;
-          yield* Deferred.succeed(discoveryComplete, undefined);
-          yield* Deferred.await(releaseDiscovery);
+          yield* Deferred.succeed(unlockReached, undefined);
+          yield* Deferred.await(releaseUnlock);
           return ChildProcessSpawner.makeHandle({ ...handle, stdout: Stream.fromIterable(output) });
         }),
       );
@@ -1509,7 +1510,7 @@ it.effect("invalidates cached metadata after interrupted worktree creation", () 
       yield* git(cwd, ["checkout", "-b", "creator-current"]);
       const path = yield* Path.Path;
       const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "interrupted");
-      holdDiscovery = true;
+      holdUnlock = true;
       const creation = yield* driver
         .createWorktree({
           cwd,
@@ -1519,9 +1520,9 @@ it.effect("invalidates cached metadata after interrupted worktree creation", () 
         })
         .pipe(Effect.forkChild({ startImmediately: true }));
       const cancellation = yield* Effect.gen(function* () {
-        yield* Deferred.await(discoveryComplete);
+        yield* Deferred.await(unlockReached);
         return yield* Fiber.interrupt(creation).pipe(Effect.forkChild({ startImmediately: true }));
-      }).pipe(Effect.ensuring(Deferred.succeed(releaseDiscovery, undefined)));
+      }).pipe(Effect.ensuring(Deferred.succeed(releaseUnlock, undefined)));
       yield* Fiber.join(cancellation);
       const exit = yield* Fiber.await(creation);
       assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
