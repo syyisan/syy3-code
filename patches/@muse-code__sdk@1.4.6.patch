@@ -1,26 +1,30 @@
 diff --git a/dist/src/connection/spawn.d.ts b/dist/src/connection/spawn.d.ts
-index b67e690eae07748e6aee2c8ee59bbfef13b2eea8..ca3aaf88b6fafd92d495e3ba652aa85afbe343fd 100644
+index b67e690eae07748e6aee2c8ee59bbfef13b2eea8..ee0ef5ca027082cfd453a3664b75424026045fba 100644
 --- a/dist/src/connection/spawn.d.ts
 +++ b/dist/src/connection/spawn.d.ts
-@@ -20,6 +20,8 @@ export interface SpawnMspConnectionOptions {
+@@ -20,6 +20,10 @@ export interface SpawnMspConnectionOptions {
      readonly onStderr?: (chunk: string) => void;
      /** See {@link MuseServeChildOptions.shutdownTimeoutMs}. */
      readonly shutdownTimeoutMs?: number;
 +    /** Raw process exit, before inherited stdio drains and `exited` settles. */
 +    readonly onProcessExit?: (exit: ProcessExit) => void;
++    /** The host's pid, as soon as it is spawned. */
++    readonly onProcessSpawn?: (pid: number) => void;
  }
  /**
   * How the host process ended: its exit code, or the signal that ended it.
-@@ -74,6 +76,8 @@ export interface MuseServeChildOptions {
+@@ -74,6 +78,10 @@ export interface MuseServeChildOptions {
       * `0..2147483647`; anything else throws `RangeError` at spawn.
       */
      readonly shutdownTimeoutMs?: number;
 +    /** Raw process exit, before inherited stdio drains and `exited` settles. */
 +    readonly onProcessExit?: (exit: ProcessExit) => void;
++    /** The host's pid, as soon as it is spawned. */
++    readonly onProcessSpawn?: (pid: number) => void;
      /**
       * Deterministic-test seam; production always uses `child_process.spawn`.
       * A stub here observes the exact options the call site passes, so a
-@@ -153,6 +157,8 @@ export declare class MuseServeChild {
+@@ -153,6 +161,8 @@ export declare class MuseServeChild {
      readonly exit: Promise<ExitClassification>;
      private constructor();
      static spawn(options: MuseServeChildOptions): MuseServeChild;
@@ -30,10 +34,10 @@ index b67e690eae07748e6aee2c8ee59bbfef13b2eea8..ca3aaf88b6fafd92d495e3ba652aa85a
      /** Module-private friend seam used by the handshake machine for this child. */
      [ownedTransport](): ChildStdioTransport;
 diff --git a/dist/src/connection/spawn.js b/dist/src/connection/spawn.js
-index 28aeb6246ba937c5321f1393dc120eface0707f3..f5a739b3ae77833fcf2f4c4d37d1a93c3ade2359 100644
+index 28aeb6246ba937c5321f1393dc120eface0707f3..b0b81b5de87e400bfab07baaf82286536bb51f36 100644
 --- a/dist/src/connection/spawn.js
 +++ b/dist/src/connection/spawn.js
-@@ -390,7 +390,14 @@ export class MuseServeChild {
+@@ -390,7 +390,16 @@ export class MuseServeChild {
              detached: ownsProcessGroup,
          });
          const spawnChild = options.spawnFn ?? spawn;
@@ -41,6 +45,8 @@ index 28aeb6246ba937c5321f1393dc120eface0707f3..f5a739b3ae77833fcf2f4c4d37d1a93c
 +        const child = spawnChild(options.museBin, [...(options.args ?? [])], spawnOptions);
 +        if (options.onProcessExit !== undefined)
 +            child.once("exit", (code, signal) => options.onProcessExit({ code, signal }));
++        if (options.onProcessSpawn !== undefined && child.pid !== undefined)
++            options.onProcessSpawn(child.pid);
 +        return new MuseServeChild(child, options.onStderr, options.shutdownTimeoutMs, ownsProcessGroup);
 +    }
 +    /** OS process id of the host; undefined when the spawn failed. */
@@ -49,11 +55,12 @@ index 28aeb6246ba937c5321f1393dc120eface0707f3..f5a739b3ae77833fcf2f4c4d37d1a93c
      }
      get stderrTail() {
          return this.#tail.lines();
-@@ -414,6 +421,7 @@ export class MspHandshake {
+@@ -414,6 +423,8 @@ export class MspHandshake {
      constructor(options) {
          this.child = MuseServeChild.spawn({
              museBin: options.command,
 +            ...(options.onProcessExit === undefined ? {} : { onProcessExit: options.onProcessExit }),
++            ...(options.onProcessSpawn === undefined ? {} : { onProcessSpawn: options.onProcessSpawn }),
              ...(options.args === undefined ? {} : { args: options.args }),
              ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
              ...(options.env === undefined ? {} : { env: options.env }),

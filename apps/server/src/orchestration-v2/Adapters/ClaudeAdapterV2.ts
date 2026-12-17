@@ -1943,6 +1943,13 @@ export const layerQueryRunner: Layer.Layer<
           child.once("exit", release);
           child.once("error", release);
           child.once("close", release);
+          if (unit !== undefined && stopScope !== undefined) {
+            // The job holds what the CLI starts, including work whose shell has exited.
+            const hold = (pid: number) => runFork(agentScope.hold(unit, pid));
+            if (child.pid !== undefined) hold(child.pid);
+            else child.once("spawn", () => child.pid !== undefined && hold(child.pid));
+            child.once("exit", stopScope);
+          }
           child.stderr.setEncoding("utf8").on("data", (chunk: string) => options.stderr?.(chunk));
           return child;
         });
@@ -4283,6 +4290,7 @@ const CLAUDE_KNOWN_TOOL_CLASSIFICATIONS: Record<
   monitor: { itemType: "dynamic_tool", requestKind: "command" },
   multiedit: { itemType: "file_change", requestKind: "file-change" },
   notebookedit: { itemType: "file_change", requestKind: "file-change" },
+  powershell: { itemType: "command_execution", requestKind: "command" },
   read: { itemType: "dynamic_tool", requestKind: "file-read" },
   sendmessage: { itemType: "dynamic_tool", requestKind: "command" },
   task: { itemType: "dynamic_tool", requestKind: "command" },

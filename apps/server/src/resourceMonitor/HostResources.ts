@@ -21,14 +21,17 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Config from "../config.ts";
 import * as NativeMonitorClient from "./NativeMonitorClient.ts";
+import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
 
 export class HostResources extends Context.Service<
   HostResources,
@@ -834,9 +837,8 @@ export function parseDarwinMounts(
 
 const windowsDriveLetter = (path: string) => /^([A-Za-z]):/.exec(path.trim())?.[1]?.toUpperCase();
 
-/** Local fixed drives from PowerShell `[System.IO.DriveInfo]::GetDrives()` TSV output. */
-function parseWindowsDrives(
-  output: string,
+function buildWindowsMounts(
+  drives: ReadonlyArray<WindowsFixedDrive>,
   t3Dirs: ReadonlyArray<string>,
 ): ReadonlyArray<DiscoveredMount> {
   const t3Letters = new Set<string>();
@@ -845,11 +847,9 @@ function parseWindowsDrives(
     if (letter) t3Letters.add(letter);
   }
   const kept = new Map<string, DiscoveredMount>();
-  for (const rawLine of output.split(/\r?\n/)) {
-    if (!rawLine.trim()) continue;
-    const tab = rawLine.indexOf("\t");
-    const rawMount = (tab === -1 ? rawLine : rawLine.slice(0, tab)).trim();
-    const rawLabel = tab === -1 ? "" : rawLine.slice(tab + 1).trim();
+  for (const drive of drives) {
+    const rawMount = drive.mount.trim();
+    const rawLabel = drive.label.trim();
     if (!/^[A-Za-z]:\\?$/.test(rawMount)) continue;
     const letter = rawMount[0]!.toUpperCase();
     if (kept.has(letter)) continue;
@@ -860,6 +860,22 @@ function parseWindowsDrives(
     });
   }
   return [...kept.values()];
+}
+
+/** Local fixed drives from PowerShell `[System.IO.DriveInfo]::GetDrives()` TSV output. */
+function parseWindowsDrives(
+  output: string,
+  t3Dirs: ReadonlyArray<string>,
+): ReadonlyArray<DiscoveredMount> {
+  const drives: Array<WindowsFixedDrive> = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    if (!rawLine.trim()) continue;
+    const tab = rawLine.indexOf("\t");
+    const mount = (tab === -1 ? rawLine : rawLine.slice(0, tab)).trim();
+    const label = tab === -1 ? "" : rawLine.slice(tab + 1).trim();
+    drives.push({ mount, label });
+  }
+  return buildWindowsMounts(drives, t3Dirs);
 }
 
 function cgroupNumber(text: string, pattern: RegExp): number | null {
@@ -875,6 +891,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeMonitorClient.NativeMonitorClient;
   const config = yield* Config.ServerConfig;
+  const scope = yield* Scope.Scope;
   const levels = yield* Ref.make(CALM);
   const severeSince = yield* Ref.make<HostPressureSevereSince>({});
   const lastSampledAt = yield* Ref.make<number | null>(null);
@@ -1091,6 +1108,10 @@ const make = Effect.fn("makeHostResources")(function* () {
       return parseDarwinMounts(output, resolvedDirs);
     }
     if (platform === "win32") {
+      const nativeDrives = yield* readWindowsFixedDrivesNative();
+      if (nativeDrives !== null) {
+        return buildWindowsMounts(nativeDrives, resolvedDirs);
+      }
       const output = yield* spawner
         .string(
           ChildProcess.make(
@@ -1105,7 +1126,8 @@ const make = Effect.fn("makeHostResources")(function* () {
           ),
         )
         .pipe(
-          Effect.timeout("1500 millis"),
+          // Windows PowerShell often needs several seconds to cold-start.
+          Effect.timeout("15 seconds"),
           Effect.orElseSucceed(() => ""),
         );
       return parseWindowsDrives(output, resolvedDirs);
@@ -1131,7 +1153,10 @@ const make = Effect.fn("makeHostResources")(function* () {
       const resolvedDirs = yield* Effect.forEach(t3DiskDirs, resolveStorageDir, { concurrency: 1 });
       return parseLinuxMounts(yield* readFile("/proc/self/mountinfo"), resolvedDirs);
     }
-    return yield* Cache.get(subprocessMountCache, "mounts");
+    // Await from a scope-owned fiber: the sample deadline would otherwise interrupt the lookup, so a
+    // slow PowerShell start would never be cached and Windows would never list its other drives.
+    const lookup = yield* Cache.get(subprocessMountCache, "mounts").pipe(Effect.forkIn(scope));
+    return yield* Fiber.join(lookup);
   });
 
   const sampleDisks = Effect.gen(function* () {

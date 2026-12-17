@@ -27,6 +27,8 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ProcessLauncher from "../process/ProcessLauncher.ts";
+import * as WindowsProcessEnvironment from "../process/windowsProcessEnvironment.ts";
+import * as WindowsProcessNames from "../process/windowsProcessNames.ts";
 import * as WindowsTcpListeners from "../process/windowsTcpListeners.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
@@ -459,6 +461,23 @@ const parsePsEnvironmentThreads = (
   return threads;
 };
 
+const windowsAgentListeners = (
+  processes: ReadonlyMap<number, WindowsProcessEnvironment.WindowsProcessEnvironment>,
+  serverPid: number,
+  launcherPid?: number,
+): ReadonlyMap<number, AgentListener | null> =>
+  new Map(
+    [...processes].map(([pid, { parentPid, value, commandLine }]) => [
+      pid,
+      value && !DEVTOOLS_PORT_ARGUMENT.test(commandLine)
+        ? {
+            threadId: ThreadId.make(value),
+            isAgentCli: isServerSpawnedChild(parentPid, serverPid, launcherPid),
+          }
+        : null,
+    ]),
+  );
+
 const parsePsCommandLines = (raw: string): ReadonlyMap<number, string> => {
   const lines = new Map<number, string>();
   for (const line of raw.split("\n")) {
@@ -585,7 +604,8 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const fileSystem = yield* FileSystem.FileSystem;
   const hostPlatform = yield* HostProcess.Platform;
-  const listenerDiscovery = (yield* HostProcess.Environment)[PORT_DISCOVERY_ENV] !== "0";
+  const hostEnvironment = yield* HostProcess.Environment;
+  const listenerDiscovery = hostEnvironment[PORT_DISCOVERY_ENV] !== "0";
   const httpClient = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const processLauncher = yield* ProcessLauncher.ProcessLauncher;
@@ -640,27 +660,45 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
         { threadId, isAgentCli: isServerSpawnedChild(parent, process.pid, launcherPid) },
       ] as const;
     });
+    const readWindowsListeners = WindowsProcessEnvironment.queryWindowsProcessEnvironments(
+      processRunner,
+      hostEnvironment,
+      unread,
+      AGENT_THREAD_ENV,
+    ).pipe(
+      Effect.map((processes) =>
+        processes === null ? null : windowsAgentListeners(processes, process.pid, launcherPid),
+      ),
+      Effect.orElseSucceed(() => null),
+      Effect.map((listeners) => {
+        if (listeners !== null) return listeners;
+        agentScanPending = true;
+        return new Map<number, AgentListener | null>();
+      }),
+    );
     const read: ReadonlyMap<number, AgentListener | null> =
       unread.length === 0
         ? new Map()
         : hostPlatform === "linux"
           ? new Map(yield* Effect.forEach(unread, readProcListener, { concurrency: 16 }))
-          : yield* processRunner
-              .run({
-                command: "ps",
-                args: ["-E", "-ww", "-o", "pid=,ppid=,command=", "-p", unread.join(",")],
-                timeout: Duration.millis(PS_TIMEOUT_MS),
-                maxOutputBytes: PS_MAX_OUTPUT_BYTES,
-              })
-              .pipe(
-                Effect.map((result) =>
-                  parsePsEnvironmentThreads(result.stdout, process.pid, launcherPid),
-                ),
-                Effect.orElseSucceed(() => {
-                  agentScanPending = true;
-                  return new Map();
-                }),
-              );
+          : hostPlatform === "win32"
+            ? yield* readWindowsListeners
+            : yield* processRunner
+                .run({
+                  command: "ps",
+                  args: ["-E", "-ww", "-o", "pid=,ppid=,command=", "-p", unread.join(",")],
+                  timeout: Duration.millis(PS_TIMEOUT_MS),
+                  maxOutputBytes: PS_MAX_OUTPUT_BYTES,
+                })
+                .pipe(
+                  Effect.map((result) =>
+                    parsePsEnvironmentThreads(result.stdout, process.pid, launcherPid),
+                  ),
+                  Effect.orElseSucceed(() => {
+                    agentScanPending = true;
+                    return new Map();
+                  }),
+                );
     const next = new Map<number, AgentListener | null>();
     for (const pid of pids) {
       const listener = cached.has(pid) ? cached.get(pid) : read.get(pid);
@@ -890,7 +928,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     return { discovered: servers.filter(isOwned), configured } satisfies WebProbeSnapshot;
   });
 
-  // tasklist costs 200-300ms per PID; query visible servers with bounded concurrency and cache names.
+  // Query visible server process names via FFI, falling back to tasklist for inaccessible PIDs.
   const withWindowsProcessNames = Effect.fn("PortDiscovery.withWindowsProcessNames")(function* (
     snapshot: WebProbeSnapshot,
   ) {
@@ -902,9 +940,11 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     );
     const cachedPids = new Set(cached.map(([pid]) => pid));
     const expiresAtMillis = nowMillis + WINDOWS_PROCESS_NAME_TTL_MS;
+    const missingPids = [...pids].filter((pid) => !cachedPids.has(pid));
+    const nativeNames = yield* WindowsProcessNames.readWindowsProcessNamesNative(missingPids);
     const tasklist = windowsSystem32Path(yield* HostProcess.Environment, "tasklist.exe");
     const fetched = yield* Effect.forEach(
-      [...pids].filter((pid) => !cachedPids.has(pid)),
+      missingPids.filter((pid) => !nativeNames.has(pid)),
       (pid) =>
         processRunner
           .run({
@@ -928,7 +968,8 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
           ),
       { concurrency: WINDOWS_PROCESS_NAME_CONCURRENCY },
     );
-    const names = new Map([...cached, ...fetched.flat()]);
+    const native = [...nativeNames].map(([pid, name]) => [pid, { name, expiresAtMillis }] as const);
+    const names = new Map([...cached, ...native, ...fetched.flat()]);
     yield* Ref.set(windowsProcessNamesRef, names);
     const withName = (server: DiscoveredLocalServer): DiscoveredLocalServer =>
       server.pid === null || server.processName !== null
@@ -1058,18 +1099,33 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
   const hasAgentServerForThreads: PortDiscovery["Service"]["hasAgentServerForThreads"] = Effect.fn(
     "PortDiscovery.hasAgentServerForThreads",
   )(function* (threadIds) {
-    if (threadIds.size === 0 || !listenerDiscovery || hostPlatform === "win32") return false;
+    if (threadIds.size === 0 || !listenerDiscovery) return false;
     return yield* scanSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const state = yield* Ref.get(stateRef);
         const terminalOwners = terminalOwnersOf(state);
+        const resolveOwners = (pids: ReadonlyArray<number>) =>
+          withAgentOwners(terminalOwners, pids);
         // Re-read ownership even while retained: a PID reused between polls must not pin a session.
         yield* clearOwnerCaches;
         // Inspect per-PID owners before presentation port deduplication so two listeners sharing
         // a port (e.g. IPv4 vs IPv6 or an unowned sibling) never mask a live agent server.
-        const { owners } = yield* scanUnixListeners((pids) =>
-          withAgentOwners(terminalOwners, pids),
-        );
+        const owners =
+          hostPlatform === "win32"
+            ? yield* WindowsTcpListeners.queryWindowsTcpListeners(
+                processRunner,
+                "netstat.exe",
+              ).pipe(
+                Effect.orElseSucceed(() => null),
+                Effect.flatMap((listeners) =>
+                  listeners === null
+                    ? Effect.succeed(new Map<number, ServerOwner>())
+                    : resolveOwners([
+                        ...new Set(listeners.flatMap(({ pid }) => (pid === null ? [] : [pid]))),
+                      ]),
+                ),
+              )
+            : (yield* scanUnixListeners(resolveOwners)).owners;
         return [...owners.values()].some(
           (owner) =>
             owner.terminal === null && owner.agent != null && threadIds.has(owner.agent.threadId),

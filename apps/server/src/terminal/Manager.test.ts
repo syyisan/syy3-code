@@ -23,6 +23,7 @@ import {
   TerminalProviderInstanceNotFoundError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as FfiRs from "ffi-rs";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as NodePtyAdapter from "./NodePtyAdapter.ts";
 import * as Clock from "effect/Clock";
@@ -51,6 +52,7 @@ import { expect, vi } from "vite-plus/test";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as WindowsProcessTable from "../process/windowsProcessTable.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -159,8 +161,9 @@ class FakePtyAdapter {
   private nextPid = 9000;
   exitOnSubscribe: PtyAdapter.PtyExitEvent | undefined;
 
-  constructor(mode: "sync" | "async" = "sync") {
+  constructor(mode: "sync" | "async" = "sync", initialPid = 9000) {
     this.mode = mode;
+    this.nextPid = initialPid;
   }
 
   spawn(
@@ -498,6 +501,15 @@ it("restores bounded history across append compaction, clears and split Unicode"
   history.append("z".repeat(maxBytes * 3));
   flush();
   expect(persisted).toBe("z".repeat(maxBytes));
+});
+
+it("resends a stripped query without the controls history already ran", () => {
+  const omitted: string[] = [];
+  expect(TerminalManager.sanitizeTerminalHistoryChunk("", "a\u001b[6\nnb", omitted)).toEqual({
+    visibleText: "a\nb",
+    pendingControlSequence: "",
+  });
+  expect(omitted).toEqual(["\u001b[6n"]);
 });
 
 it("stops holding a control sequence that outgrows its limit", () => {
@@ -1750,6 +1762,24 @@ it.layer(
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("keeps a nested PowerShell running when its thread settles", () =>
+    Effect.gen(function* () {
+      const { manager } = yield* createManager(5, {
+        shellResolver: () => "powershell.exe",
+        processTable: Effect.succeed([
+          { pid: 9000, ppid: 1, name: "powershell.exe" },
+          { pid: 100, ppid: 9000, name: "powershell.exe" },
+        ]),
+      }).pipe(Effect.provide(layerWithHostPlatform("win32")));
+      const input = openInput();
+      yield* manager.open(input);
+
+      yield* manager.closeOnSettle({ threadId: input.threadId });
+
+      expect((yield* manager.listMetadata).map((terminal) => terminal.status)).toEqual(["running"]);
+    }),
+  );
+
   it.effect("backs off polling a steady command and still sees it exit within five seconds", () =>
     Effect.gen(function* () {
       const shell = { pid: 9000, ppid: 1, name: "zsh" };
@@ -1830,6 +1860,7 @@ it.layer(
   ) =>
     createManager(5, { subprocessPollIntervalMs: 1_000, processKillGraceMs: 0 }).pipe(
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
+      Effect.provideService(WindowsProcessTable.NativeBinding, null),
       Effect.provide(layerWithHostPlatform(platform)),
     );
 
@@ -1904,6 +1935,104 @@ it.layer(
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  const nativeWindowsHost =
+    HostProcess.Platform.defaultValue() === "win32" &&
+    ["x64", "arm64"].includes(HostProcess.Architecture.defaultValue());
+
+  it.effect.skipIf(!nativeWindowsHost)(
+    "reads the Windows process table via FFI without spawning PowerShell",
+    () =>
+      Effect.gen(function* () {
+        const processes = yield* WindowsProcessTable.readWindowsProcessTableNative();
+        expect(processes).not.toBeNull();
+        const self = processes!.find((entry) => entry.pid === process.pid);
+        expect(self).toBeDefined();
+        expect(self?.ppid).toBe(process.ppid);
+        expect(self?.name.toLowerCase()).toBe(process.execPath.split(/[\\/]/).pop()!.toLowerCase());
+
+        let runnerCalls = 0;
+        const { manager } = yield* createManager(5, {
+          ptyAdapter: new FakePtyAdapter("sync", process.ppid),
+          subprocessPollIntervalMs: 60_000,
+        }).pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: () =>
+              Effect.sync(() => {
+                runnerCalls += 1;
+                throw new Error("native FFI is available; PowerShell must not run");
+              }),
+          }),
+          Effect.provide(layerWithHostPlatform("win32")),
+        );
+        yield* manager.open(openInput());
+        // `process.pid` is a live child of `process.ppid`, so native enumeration must detect it.
+        expect(yield* manager.hasActiveSubprocess({ threadId: "thread-1" })).toBe(true);
+        expect(runnerCalls).toBe(0);
+        yield* manager.close({ threadId: "thread-1" });
+      }),
+  );
+
+  it.effect("falls back to PowerShell when the native Windows process walk fails midway", () =>
+    Effect.gen(function* () {
+      // The walk yields the shell, then fails with ERROR_ACCESS_DENIED before reaching its child.
+      const binding = {
+        DataType: FfiRs.DataType,
+        load: (call: {
+          readonly funcName: string;
+          readonly paramsValue: Array<unknown>;
+          readonly errno?: boolean;
+        }) => {
+          const result = (value: number, errnoCode: number) =>
+            call.errno ? { value, errnoCode } : value;
+          if (call.funcName === "CreateToolhelp32Snapshot") return 1n;
+          if (call.funcName === "Process32FirstW") {
+            const entry = call.paramsValue[1] as Buffer;
+            entry.writeUInt32LE(9000, 8);
+            entry.writeUInt32LE(1, 32);
+            entry.write("pwsh.exe\0", 44, "utf16le");
+            return result(1, 0);
+          }
+          if (call.funcName === "Process32NextW") return result(0, 5);
+          return 1;
+        },
+      } as unknown as typeof FfiRs;
+      let runnerCalls = 0;
+      const { manager } = yield* createManager(5, {
+        subprocessPollIntervalMs: 60_000,
+      }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, {
+          run: () =>
+            Effect.sync(() => {
+              runnerCalls += 1;
+              return {
+                stdout: "100|9000|node.exe\n",
+                stderr: "",
+                code: ChildProcessSpawner.ExitCode(0),
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        }),
+        Effect.provide(layerWithHostPlatform("win32")),
+      );
+      yield* manager.open(openInput());
+      // The process table is read in the caller's context, as in production.
+      const busy = yield* manager
+        .hasActiveSubprocess({ threadId: "thread-1" })
+        .pipe(
+          Effect.provideService(WindowsProcessTable.NativeBinding, binding),
+          Effect.provideService(HostProcess.Architecture, "x64"),
+          Effect.provide(layerWithHostPlatform("win32")),
+        );
+      expect(busy).toBe(true);
+      expect(runnerCalls).toBe(1);
+      yield* manager.close({ threadId: "thread-1" });
+    }),
+  );
+
   it.effect.each([
     ["linux", 1_000],
     ["win32", 1_500],
@@ -1934,7 +2063,11 @@ it.layer(
         expect(ptyAdapter.processes[0]!.resizeCalls).toEqual([{ cols: 80, rows: 30 }]);
         expect(ptyAdapter.processes[0]!.killed).toBe(false);
         yield* manager.close({ threadId: "thread-1" });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }).pipe(
+        // closeIdle runs in this fiber, so a Windows host would otherwise read its real process table.
+        Effect.provideService(WindowsProcessTable.NativeBinding, null),
+        Effect.provide(TestClock.layer()),
+      ),
   );
 
   it.effect("keeps terminals that get input or output while closeIdle checks them", () =>
@@ -4759,5 +4892,243 @@ it.layer(
         const reopened = yield* manager.open(openInput());
         expect(reopened.history).toBe("NEW");
       }),
+  );
+
+  // Native mobile terminals answer queries with ordinary writes, not marked replies.
+  it.effect("does not resend a query another viewer answered with an unmarked write", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      const input = openInput();
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+      const query = "\u001b]11;?\u001b\\";
+      const emitAndWait = Effect.fnUntraced(function* (data: string) {
+        const seen = yield* Deferred.make<void>();
+        const stop = yield* manager.subscribe((event) =>
+          event.type === "output" && event.data === data
+            ? Deferred.succeed(seen, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+        );
+        process.emitData(data);
+        yield* Deferred.await(seen).pipe(Effect.ensuring(Effect.sync(stop)));
+      });
+      const pullUntil = Effect.fnUntraced(function* <E>(
+        pull: Effect.Effect<ReadonlyArray<TerminalAttachStreamEvent>, E>,
+        done: (event: TerminalAttachStreamEvent) => boolean,
+      ) {
+        const events: TerminalAttachStreamEvent[] = [];
+        while (!events.some(done)) events.push(...(yield* pull));
+        return events;
+      });
+      const output = (text: string) => (event: TerminalAttachStreamEvent) =>
+        event.type === "output" && event.data.includes(text);
+
+      const mobile = yield* Stream.toPull(manager.attachOutputStream(input, "mobile"));
+      const web = yield* Stream.toPull(
+        manager.attachOutputStream({ ...input, maxHistoryBytes: 1024 }, "web"),
+      );
+      const snapshot = (event: TerminalAttachStreamEvent) => event.type === "snapshot";
+      yield* pullUntil(mobile, snapshot);
+      yield* pullUntil(web, snapshot);
+      yield* emitAndWait("hello\n");
+      yield* pullUntil(mobile, output("hello"));
+      yield* pullUntil(web, output("hello"));
+
+      yield* emitAndWait(query);
+      yield* pullUntil(mobile, output(query));
+      yield* manager.write(
+        {
+          threadId: input.threadId,
+          terminalId: input.terminalId,
+          data: "\u001b]11;rgb:0/0/0\u001b\\",
+        },
+        "mobile",
+      );
+      const flood = "x".repeat(1024 * 1024);
+      for (let chunk = 0; chunk < 9; chunk += 1) yield* emitAndWait(`${chunk}${flood}`);
+
+      const recovered = yield* pullUntil(web, snapshot);
+      yield* emitAndWait("done");
+      recovered.push(...(yield* pullUntil(web, output("done"))));
+      expect(recovered.some(output(query))).toBe(false);
+    }),
+  );
+
+  it.effect("resends a query a stalled viewer lost once it catches up", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      const input = openInput();
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+      const query = "\u001b]11;?\u001b\\";
+      const emitAndWait = Effect.fnUntraced(function* (data: string) {
+        const seen = yield* Deferred.make<void>();
+        const stop = yield* manager.subscribe((event) =>
+          event.type === "output" && event.data === data
+            ? Deferred.succeed(seen, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+        );
+        process.emitData(data);
+        yield* Deferred.await(seen).pipe(Effect.ensuring(Effect.sync(stop)));
+      });
+      const viewer = yield* Stream.toPull(
+        manager.attachOutputStream({ ...input, maxHistoryBytes: 1024 }, "web"),
+      );
+      const events: TerminalAttachStreamEvent[] = [];
+      const pullUntil = Effect.fnUntraced(function* (
+        done: (event: TerminalAttachStreamEvent) => boolean,
+      ) {
+        while (!events.some(done)) events.push(...(yield* viewer));
+      });
+      yield* pullUntil((event) => event.type === "snapshot");
+      yield* emitAndWait("hello\n");
+      yield* pullUntil((event) => event.type === "output");
+      events.length = 0;
+
+      yield* emitAndWait(query);
+      const flood = "x".repeat(1024 * 1024);
+      for (let chunk = 0; chunk < 9; chunk += 1) yield* emitAndWait(`${chunk}${flood}`);
+
+      yield* pullUntil((event) => event.type === "output" && event.data === query);
+      expect(events.map((event) => event.type)).toContain("snapshot");
+    }),
+  );
+
+  // A viewer that has seen some output, then stalls; `query` is emitted and lost with the overflow.
+  const stalledViewer = Effect.fnUntraced(function* () {
+    const { manager, ptyAdapter } = yield* createManager();
+    const input = openInput();
+    yield* manager.open(input);
+    const waitFor = Effect.fnUntraced(function* (
+      matches: (event: TerminalEvent) => boolean,
+      trigger: () => void,
+    ) {
+      const seen = yield* Deferred.make<void>();
+      const stop = yield* manager.subscribe((event) =>
+        matches(event) ? Deferred.succeed(seen, undefined).pipe(Effect.asVoid) : Effect.void,
+      );
+      trigger();
+      yield* Deferred.await(seen).pipe(Effect.ensuring(Effect.sync(stop)));
+    });
+    const emitAndWait = (process: FakePtyProcess, data: string) =>
+      waitFor(
+        (event) => event.type === "output" && event.data === data,
+        () => process.emitData(data),
+      );
+    const viewer = yield* Stream.toPull(
+      manager.attachOutputStream({ ...input, maxHistoryBytes: 1024 }, "web"),
+    );
+    const events: TerminalAttachStreamEvent[] = [];
+    const pullUntil = Effect.fnUntraced(function* (
+      done: (event: TerminalAttachStreamEvent) => boolean,
+    ) {
+      while (!events.some(done)) events.push(...(yield* viewer));
+    });
+    const process = ptyAdapter.processes[0]!;
+    yield* pullUntil((event) => event.type === "snapshot");
+    for (const data of ["one\n", "two\n", "three\n"]) {
+      yield* emitAndWait(process, data);
+      yield* pullUntil((event) => event.type === "output" && event.data === data);
+    }
+    events.length = 0;
+    const query = "\u001b]11;?\u001b\\";
+    const overflow = Effect.fnUntraced(function* () {
+      const flood = "x".repeat(1024 * 1024);
+      for (let chunk = 0; chunk < 9; chunk += 1) yield* emitAndWait(process, `${chunk}${flood}`);
+    });
+    const isQuery = (event: TerminalAttachStreamEvent) =>
+      event.type === "output" && event.data === query;
+    return {
+      manager,
+      ptyAdapter,
+      input,
+      process,
+      query,
+      events,
+      isQuery,
+      waitFor,
+      emitAndWait,
+      overflow,
+      pullUntil,
+    };
+  });
+
+  it.effect.each(["clear", "restart", "exit"] as const)(
+    "does not resend a query from before the %s",
+    (reset) =>
+      Effect.gen(function* () {
+        const stalled = yield* stalledViewer();
+        const { manager, ptyAdapter, input, process } = stalled;
+        yield* stalled.emitAndWait(process, stalled.query);
+        yield* stalled.overflow();
+
+        if (reset === "clear") yield* manager.clear(input);
+        if (reset === "restart") yield* manager.open(openInput({ env: { RESTARTED: "1" } }));
+        if (reset === "exit") {
+          yield* stalled.waitFor(
+            (event) => event.type === "exited",
+            () => process.emitExit({ exitCode: 0, signal: 0 }),
+          );
+        }
+
+        // A resent query shares the recovery snapshot's batch.
+        yield* stalled.pullUntil((event) => event.type === "snapshot");
+        expect(stalled.events.some(stalled.isQuery)).toBe(false);
+        expect(ptyAdapter.processes).toHaveLength(reset === "restart" ? 2 : 1);
+      }),
+  );
+
+  it.effect("resends a new session's query to a viewer that missed the close", () =>
+    Effect.gen(function* () {
+      const stalled = yield* stalledViewer();
+      const { manager, ptyAdapter, input } = stalled;
+      yield* stalled.overflow();
+      yield* manager.close(input);
+      yield* manager.open(input);
+      yield* stalled.emitAndWait(ptyAdapter.processes[1]!, stalled.query);
+      // Its position in the closed session must not retire the new session's query.
+      yield* manager.write({ ...input, data: "ls\r" }, "web");
+
+      yield* stalled.pullUntil(stalled.isQuery);
+      expect(stalled.events.map((event) => event.type)).toEqual(["snapshot", "output"]);
+    }),
+  );
+
+  it.effect("does not resend queries a viewer missed while detached", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      const input = openInput();
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+      const emitAndWait = Effect.fnUntraced(function* (data: string) {
+        const seen = yield* Deferred.make<void>();
+        const stop = yield* manager.subscribe((event) =>
+          event.type === "output" && event.data === data
+            ? Deferred.succeed(seen, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+        );
+        process.emitData(data);
+        yield* Deferred.await(seen).pipe(Effect.ensuring(Effect.sync(stop)));
+      });
+      const attach = Effect.fnUntraced(function* () {
+        const events: TerminalAttachStreamEvent[] = [];
+        const stop = yield* manager.attachStream(
+          input,
+          (event) => Effect.sync(() => events.push(event)),
+          undefined,
+          "viewer",
+        );
+        stop();
+        return events;
+      });
+
+      yield* emitAndWait("hello\n");
+      const [first] = yield* attach();
+      expect(first?.type).toBe("snapshot");
+      yield* emitAndWait("\u001b]11;?\u001b\\$ prompt");
+
+      const events = yield* attach();
+      expect(events.map((event) => event.type)).toEqual(["snapshot"]);
+    }),
   );
 });

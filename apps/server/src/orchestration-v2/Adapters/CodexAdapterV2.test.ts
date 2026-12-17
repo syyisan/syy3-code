@@ -1202,6 +1202,7 @@ describe("CodexAdapterV2 process exit", () => {
         Effect.succeed({ command, args, unit: "t3code-codex-test.scope" }),
       oomKilled: () => Effect.succeed(false),
       stop: (unit) => Effect.sync(() => void stoppedUnits.push(unit)),
+      hold: () => Effect.void,
       kill: () => Effect.succeed(false),
       controlGroups: Effect.undefined,
       clear: () => Effect.void,
@@ -1914,6 +1915,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
     models?: CodexAdapterV2.CodexAdapterV2Options["models"],
+    windowsShellThreads?: Effect.Effect<ReadonlyArray<string>>,
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1949,6 +1951,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   (client) =>
                     ({
                       ...client,
+                      ...(windowsShellThreads === undefined ? {} : { windowsShellThreads }),
                       request: (method, params) =>
                         onRequest(method, params).pipe(
                           Effect.andThen(client.request(method, params)),
@@ -2060,6 +2063,48 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         awaitTerminal: (count: number) => changes.until(() => terminalEvents().length >= count),
       };
     });
+
+  it.effect("keeps the shared Windows job alive only while a thread's shell worker remains", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "native-windows-worker-thread";
+      const workers = yield* Ref.make<ReadonlyArray<string>>([]);
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-windows-shell-workers",
+          entries: codexReplayPreamble({
+            nativeThreadId,
+            nativeTurnId: "turn-windows-worker",
+            prompt: "start a worker",
+          }),
+        }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        Ref.get(workers),
+      );
+      yield* Ref.set(workers, ["another-runtime"]);
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      yield* Ref.set(workers, [nativeThreadId]);
+      assert.isTrue(yield* harness.hasPendingBackgroundWork);
+      yield* Ref.set(workers, []);
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
 
   it.effect.each([
     { serverName: "t3-code", asked: true, expected: { own: true } },
@@ -13067,6 +13112,82 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
         ),
       ),
+  );
+
+  it.effect("keeps the shared Windows job alive for a finished sub-agent's shell worker", () =>
+    Effect.gen(function* () {
+      const workers = yield* Ref.make<ReadonlyArray<string>>([]);
+      const completed = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-windows-subagent-worker",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId: RESUME_NATIVE_THREAD,
+              nativeTurnId: RESUME_NATIVE_TURN,
+              prompt: RESUME_PROMPT,
+            }),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "item/completed",
+                params: {
+                  item: {
+                    type: "collabAgentToolCall",
+                    id: "call-codex-worker-spawn",
+                    tool: "spawnAgent",
+                    status: "completed",
+                    senderThreadId: RESUME_NATIVE_THREAD,
+                    receiverThreadIds: [RESUME_CHILD_THREAD],
+                    agentsStates: {
+                      [RESUME_CHILD_THREAD]: { status: "completed", message: "finished" },
+                    },
+                  },
+                  threadId: RESUME_NATIVE_THREAD,
+                  turnId: RESUME_NATIVE_TURN,
+                  completedAtMs: 1782622441000,
+                },
+              },
+            },
+          ],
+        }),
+        (event) =>
+          event.type === "subagent.updated" && event.subagent.status === "completed"
+            ? Deferred.succeed(completed, undefined)
+            : Effect.void,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        Ref.get(workers),
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-worker-subagent"),
+          text: RESUME_PROMPT,
+        }),
+      );
+      yield* Deferred.await(completed);
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      yield* Ref.set(workers, [RESUME_CHILD_THREAD]);
+      assert.isTrue(yield* harness.hasPendingBackgroundWork);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
   );
 
   it.effect.each(["activity", "spawn", "activity then spawn"] as const)(

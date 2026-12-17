@@ -182,6 +182,11 @@ it.each([
   expect(unsafe).toEqual([]);
 });
 
+// Systemd units and these plist assertions need POSIX paths, which a Windows host cannot provide.
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+const installPlatforms = windowsHost ? (["darwin"] as const) : (["linux", "darwin"] as const);
+const onPosixHost = <const T>(cases: ReadonlyArray<T>) => (windowsHost ? [] : cases);
+
 const macInstallerPath =
   "/opt/homebrew/bin:/Users/theo/.npm-global/bin:/Users/theo/.nvm/versions/node/v22.16.0/bin:/usr/bin:/bin";
 
@@ -443,7 +448,9 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
 });
 
 it.layer(NodeServices.layer)("boot service install", (it) => {
-  it.effect(
+  const posixOnly = it.effect.skipIf(windowsHost);
+
+  posixOnly(
     "marks immediate and deferred service restarts without blocking on a marker error",
     () =>
       Effect.gen(function* () {
@@ -480,7 +487,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
-  it.effect(
+  posixOnly(
     "fails before installing files or validating a runtime when lingering needs an administrator",
     () =>
       Effect.gen(function* () {
@@ -510,7 +517,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
-  it.effect(
+  posixOnly(
     "detects a partial install and preserves the running service when repair lacks permission",
     () =>
       Effect.gen(function* () {
@@ -535,7 +542,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
-  it.effect("enables lingering before installing and repairs stopped or disabled services", () =>
+  posixOnly("enables lingering before installing and repairs stopped or disabled services", () =>
     Effect.gen(function* () {
       const { service, commands, control } = yield* makeHarness();
       control.linger = "no";
@@ -557,25 +564,25 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
   );
 
   // regression: #29881
-  it.effect.each([
-    { logind: "has lingering disabled", linger: "no" },
-    { logind: "does not know the user", linger: undefined },
-  ])(
-    "enables lingering to bring up an unreachable user manager when logind $logind",
-    ({ linger }) =>
-      Effect.gen(function* () {
-        const { service, commands, control } = yield* makeHarness();
-        control.linger = linger;
-        control.managerReachable = false;
+  it.effect.each(
+    onPosixHost([
+      { logind: "has lingering disabled", linger: "no" },
+      { logind: "does not know the user", linger: undefined },
+    ]),
+  )("enables lingering to bring up an unreachable user manager when logind $logind", ({ linger }) =>
+    Effect.gen(function* () {
+      const { service, commands, control } = yield* makeHarness();
+      control.linger = linger;
+      control.managerReachable = false;
 
-        yield* service.install();
+      yield* service.install();
 
-        expect(commands).toContain("loginctl enable-linger --no-ask-password 501");
-        expect((yield* service.status).current).toBe(true);
-      }),
+      expect(commands).toContain("loginctl enable-linger --no-ask-password 501");
+      expect((yield* service.status).current).toBe(true);
+    }),
   );
 
-  it.effect("does not reach a running root user manager under sudo", () =>
+  posixOnly("does not reach a running root user manager under sudo", () =>
     Effect.gen(function* () {
       const { makeService, commands, control } = yield* makeHarness();
       control.busNeedsRuntimeDir = true;
@@ -589,7 +596,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  it.effect("does not enable lingering for root under sudo", () =>
+  posixOnly("does not enable lingering for root under sudo", () =>
     Effect.gen(function* () {
       const { makeService, commands, control } = yield* makeHarness();
       control.linger = undefined;
@@ -605,7 +612,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
   );
 
   // regression: #29881
-  it.effect("installs into the unit directory of the user manager that lingering starts", () =>
+  posixOnly("installs into the unit directory of the user manager that lingering starts", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const fs = yield* FileSystem.FileSystem;
@@ -629,10 +636,12 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
   );
 
   // regression: #29881
-  it.effect.each([
-    { manager: "starts after three probes", upAfterPauses: 3, pauses: 3 },
-    { manager: "never starts", upAfterPauses: undefined, pauses: 10 },
-  ])(
+  it.effect.each(
+    onPosixHost([
+      { manager: "starts after three probes", upAfterPauses: 3, pauses: 3 },
+      { manager: "never starts", upAfterPauses: undefined, pauses: 10 },
+    ]),
+  )(
     "waits a bounded time for the user manager lingering starts when it $manager",
     ({ upAfterPauses, pauses }) =>
       Effect.gen(function* () {
@@ -671,7 +680,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
   );
 
   // regression: #29881
-  it.effect("points systemd user commands at the user's runtime directory when none is set", () =>
+  posixOnly("points systemd user commands at the user's runtime directory when none is set", () =>
     Effect.gen(function* () {
       const { service, invocations, makeService } = yield* makeHarness();
       yield* service.install();
@@ -690,10 +699,15 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  it.effect.each([
-    { command: "systemctl --user show-environment", problem: "user-manager-unavailable" },
-    { command: "loginctl show-user 501 --property=Linger --value", problem: "linger-unavailable" },
-  ])("reports failed prerequisite probes without installing: $command", ({ command, problem }) =>
+  it.effect.each(
+    onPosixHost([
+      { command: "systemctl --user show-environment", problem: "user-manager-unavailable" },
+      {
+        command: "loginctl show-user 501 --property=Linger --value",
+        problem: "linger-unavailable",
+      },
+    ]),
+  )("reports failed prerequisite probes without installing: $command", ({ command, problem }) =>
     Effect.gen(function* () {
       const { service, fs, statePath, control } = yield* makeHarness();
       control.failCommand = command;
@@ -705,7 +719,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  it.effect.each(["linux", "darwin"] as const)(
+  it.effect.each(installPlatforms)(
     "preserves the custom install bin directory in the installed service on %s",
     (platform) =>
       Effect.gen(function* () {
@@ -768,15 +782,17 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
-  it.effect.each([
-    "unset",
-    "empty",
-    "relative",
-    "relocated",
-    "shell-only",
-    "manager-only",
-    "manager-unavailable",
-  ] as const)("installs, discovers, restarts, and uninstalls with $XDG_CONFIG_HOME %s", (setting) =>
+  it.effect.each(
+    onPosixHost([
+      "unset",
+      "empty",
+      "relative",
+      "relocated",
+      "shell-only",
+      "manager-only",
+      "manager-unavailable",
+    ] as const),
+  )("installs, discovers, restarts, and uninstalls with $XDG_CONFIG_HOME %s", (setting) =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const fs = yield* FileSystem.FileSystem;
@@ -857,7 +873,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  it.effect.each(["linux", "darwin"] as const)(
+  it.effect.each(installPlatforms)(
     "reports the installed version across launcher protocols on %s",
     (platform) =>
       Effect.gen(function* () {
@@ -883,7 +899,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
   );
 
   // regression: #5302 prevent accidental service downgrades
-  it.effect("reports an unknown version for invalid service state", () =>
+  posixOnly("reports an unknown version for invalid service state", () =>
     Effect.gen(function* () {
       const { service, fs, statePath } = yield* makeHarness();
       yield* service.install();
@@ -924,7 +940,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }).pipe(Effect.provide(NodePath.layerPosix)),
   );
 
-  it.effect.each(["linux", "darwin"] as const)(
+  it.effect.each(installPlatforms)(
     "preserves a newer version that finishes updating during stop on %s",
     (platform) =>
       Effect.gen(function* () {
@@ -965,7 +981,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
   );
 
   // regression: #5302 prevent accidental service downgrades
-  it.effect("allows an explicit downgrade", () =>
+  posixOnly("allows an explicit downgrade", () =>
     Effect.gen(function* () {
       const { service, fs, statePath } = yield* makeHarness();
       yield* service.install();
@@ -981,7 +997,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  it.effect("repairs versions with equal SemVer precedence without an override", () =>
+  posixOnly("repairs versions with equal SemVer precedence without an override", () =>
     Effect.gen(function* () {
       const { service, fs, statePath } = yield* makeHarness();
       yield* service.install();
@@ -996,7 +1012,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  it.effect.each(["linux", "darwin"] as const)(
+  it.effect.each(onPosixHost(["linux", "darwin"] as const))(
     "install with start=false rewrites files, preserves service.env, and marks a restart pending on %s",
     (platform) =>
       Effect.gen(function* () {
@@ -1052,7 +1068,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
-  it.effect(
+  posixOnly(
     "serializes a local install with another process reconciling an older unit snapshot",
     () =>
       Effect.gen(function* () {
@@ -1202,7 +1218,7 @@ process.disconnect();
       }),
   );
 
-  it.effect("install with start=false keeps the marker when a later write fails", () =>
+  posixOnly("install with start=false keeps the marker when a later write fails", () =>
     Effect.gen(function* () {
       const { service, fs, statePath, makeService } = yield* makeHarness();
       const path = yield* Path.Path;
@@ -1221,7 +1237,7 @@ process.disconnect();
     }),
   );
 
-  it.effect("install with start=false refuses while a remote update is pending", () =>
+  posixOnly("install with start=false refuses while a remote update is pending", () =>
     Effect.gen(function* () {
       const { service, fs, statePath } = yield* makeHarness();
       yield* service.install();
@@ -1249,7 +1265,7 @@ process.disconnect();
     }),
   );
 
-  it.effect("pauses only this home's running service for maintenance, even when it fails", () =>
+  posixOnly("pauses only this home's running service for maintenance, even when it fails", () =>
     Effect.gen(function* () {
       const { service, commands, control, makeService, markersAtStop } = yield* makeHarness();
       yield* service.install();
@@ -1311,7 +1327,7 @@ process.disconnect();
     }),
   );
 
-  it.effect("restart and install leave a service that serves another T3 home alone", () =>
+  posixOnly("restart and install leave a service that serves another T3 home alone", () =>
     Effect.gen(function* () {
       const { service, fs, baseDir, commands, makeService } = yield* makeHarness();
       const plan = yield* service.install();
@@ -1340,7 +1356,7 @@ process.disconnect();
     }),
   );
 
-  it.effect("treats a symlinked T3 home path as the same home", () =>
+  posixOnly("treats a symlinked T3 home path as the same home", () =>
     Effect.gen(function* () {
       const { service, fs, baseDir, commands, makeService } = yield* makeHarness();
       yield* service.install();
@@ -1362,7 +1378,7 @@ process.disconnect();
     }),
   );
 
-  it.effect("hands the whole install to systemd without changing the running service", () =>
+  posixOnly("hands the whole install to systemd without changing the running service", () =>
     Effect.gen(function* () {
       const { fs, commands, invocations, control, makeService } = yield* makeHarness();
       const path = yield* Path.Path;
@@ -1411,7 +1427,7 @@ process.disconnect();
     }),
   );
 
-  it.effect(
+  posixOnly(
     "queues an in-service restart without stopping the caller, even on handoff failure",
     () =>
       Effect.gen(function* () {
@@ -1476,7 +1492,7 @@ process.disconnect();
   );
 
   // regression: #36319
-  it.effect("starts a service whose systemd start limit tripped after repairing it", () =>
+  posixOnly("starts a service whose systemd start limit tripped after repairing it", () =>
     Effect.gen(function* () {
       const { service, control, makeService } = yield* makeHarness();
       yield* service.install();
@@ -1494,7 +1510,7 @@ process.disconnect();
     }),
   );
 
-  it.effect("restarts an installed service when repair fails", () =>
+  posixOnly("restarts an installed service when repair fails", () =>
     Effect.gen(function* () {
       const { service, commands, control } = yield* makeHarness();
       yield* service.install();
@@ -1516,7 +1532,7 @@ process.disconnect();
     }),
   );
 
-  it.effect("restarts without overwriting a pending remote update", () =>
+  posixOnly("restarts without overwriting a pending remote update", () =>
     Effect.gen(function* () {
       const { service, fs, statePath, commands } = yield* makeHarness();
       yield* service.install();
@@ -1831,7 +1847,7 @@ process.disconnect();
     }),
   );
 
-  it.effect("leaves the enclosing project off the launch agent PATH from a subdirectory", () =>
+  posixOnly("leaves the enclosing project off the launch agent PATH from a subdirectory", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
