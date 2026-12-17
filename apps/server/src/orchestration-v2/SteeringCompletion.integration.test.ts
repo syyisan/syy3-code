@@ -2924,6 +2924,49 @@ it.effect("a linked agent's queued message only holds back its own later sends",
   }),
 );
 
+it.effect("agent auto sends stop overtaking a turn queued for too long", () =>
+  Effect.gen(function* () {
+    const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness("queued-fairness");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const targetRunId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+      const send = (text: string, sender: string, mode: "auto" | "steer" | "queue") =>
+        orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(text),
+            threadId,
+            messageId: MessageId.make(`message:${text}`),
+            text,
+            attachments: [],
+            ...(mode === "queue"
+              ? { dispatchMode: { type: "queue_after_active" }, explicitQueue: true }
+              : { dispatchMode: { type: "steer_active", targetRunId }, deliveryIntent: mode }),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make(sender),
+          })
+          .pipe(Effect.andThen(worker.drain()));
+      yield* send("next task", "thread:lead", "queue");
+      yield* send("lead fix", "thread:lead", "auto");
+      yield* send("worker ping", "thread:worker", "auto");
+      assert.lengthOf(steered, 2);
+
+      yield* TestClock.adjust("5 minutes");
+      yield* send("late ping", "thread:worker", "auto");
+      yield* send("explicit steer", "thread:worker", "steer");
+      assert.lengthOf(steered, 3);
+      assert.match(steered[2]!, /explicit steer$/);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
+        ["running", "queued", "queued"],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 // regression: #39404 a later agent message steers ahead of one queued behind /compact
 it.effect("delivers agent messages queued behind /compact before a later one steers", () =>
   Effect.gen(function* () {
