@@ -46,7 +46,7 @@ it.effect.each(["openai", "xai"] as const)("sends only to %s using its own saved
           ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
           speechLanguage: "en",
           speechCustomWords: ["syy3code", ...words].map((term) => ({ term, aliases: [] })),
-          speechHints: ["Server"],
+          speechHints: ["Server", "syy3code"],
         })
         .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
     yield* service.setKey(provider === "openai" ? "xai" : "openai", Redacted.make("other"));
