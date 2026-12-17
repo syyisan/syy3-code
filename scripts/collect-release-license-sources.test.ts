@@ -78,6 +78,16 @@ describe("collect-release-license-sources", () => {
       Buffer.from("Xrig-source-tarball-content"),
     );
     expect(() => verifyDscDirectory(dir)).toThrow(/SHA-256 mismatch/);
+
+    for (const unsafeName of [".", "..", "sub/file", "sub\\file"]) {
+      const unsafeDir = makeTempDir("t3-dsc-unsafe-");
+      NodeFS.writeFileSync(
+        NodePath.join(unsafeDir, "x.dsc"),
+        `Checksums-Sha256:\n ${origSha} 1 ${unsafeName}\n`,
+        "utf8",
+      );
+      expect(() => verifyDscDirectory(unsafeDir)).toThrow(/Unsafe file name/);
+    }
   });
 
   it("downloads the exact Ubuntu source version from Launchpad and rejects a mismatched .dsc", async () => {
@@ -104,13 +114,18 @@ describe("collect-release-license-sources", () => {
       );
     const base =
       "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-14/14.2.0-4ubuntu2~24.04.1";
-    const fetcherFor = (dscBytes: Buffer) => {
+    const requests: Array<string> = [];
+    const fetcherFor = (dscBytes: Buffer, flakyUrl?: string) => {
       const files = new Map([
         [`${base}/gcc-14_14.2.0-4ubuntu2~24.04.1.dsc`, dscBytes],
         [`${base}/gcc-14_14.2.0.orig.tar.gz`, origBytes],
         [`${base}/gcc-14_14.2.0-4ubuntu2~24.04.1.debian.tar.xz`, debianBytes],
       ]);
       return (async (url: string | URL | Request) => {
+        requests.push(String(url));
+        if (String(url) === flakyUrl && requests.filter((r) => r === flakyUrl).length === 1) {
+          return new Response(null, { status: 503 });
+        }
         const bytes = files.get(String(url));
         return bytes
           ? new Response(new Uint8Array(bytes), { status: 200 })
@@ -119,7 +134,15 @@ describe("collect-release-license-sources", () => {
     };
 
     const dir = makeTempDir("t3-launchpad-src-");
-    await downloadUbuntuSourcePackage("gcc-14", version, dir, fetcherFor(dscFor(version)));
+    const origUrl = `${base}/gcc-14_14.2.0.orig.tar.gz`;
+    await downloadUbuntuSourcePackage(
+      "gcc-14",
+      version,
+      dir,
+      fetcherFor(dscFor(version), origUrl),
+      0,
+    );
+    expect(requests.filter((url) => url === origUrl)).toHaveLength(2);
     expect(verifyDscDirectory(dir).files).toEqual([
       "gcc-14_14.2.0-4ubuntu2~24.04.1.dsc",
       "gcc-14_14.2.0.orig.tar.gz",
@@ -132,6 +155,7 @@ describe("collect-release-license-sources", () => {
         version,
         makeTempDir("t3-launchpad-src-"),
         fetcherFor(dscFor("14.2.0-4ubuntu2~24.04.2")),
+        0,
       ),
     ).rejects.toThrow(/expected gcc-14 14\.2\.0-4ubuntu2~24\.04\.1/);
     await expect(
@@ -140,8 +164,10 @@ describe("collect-release-license-sources", () => {
         "14.2.0-4ubuntu2~24.04.2",
         makeTempDir("t3-launchpad-src-"),
         fetcherFor(dscFor(version)),
+        0,
       ),
     ).rejects.toThrow(/HTTP 404/);
+    expect(requests.filter((url) => url.endsWith("~24.04.2.dsc"))).toHaveLength(1);
   });
 
   it("downloads and verifies pinned archives and rejects SHA-256 mismatches", async () => {

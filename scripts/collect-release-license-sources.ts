@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
@@ -98,7 +99,13 @@ export function parseDscSha256Checksums(dscContent: string): ReadonlyArray<DscCh
 }
 
 function assertSafeDscFileName(fileName: string): void {
-  if (fileName.includes("/") || fileName.includes("\\") || fileName === "..") {
+  if (
+    fileName === "" ||
+    fileName === "." ||
+    fileName === ".." ||
+    fileName.includes("\\") ||
+    NodePath.basename(fileName) !== fileName
+  ) {
     throw new Error(`Unsafe file name in .dsc Checksums-Sha256: ${fileName}`);
   }
 }
@@ -165,12 +172,34 @@ export async function downloadAndVerifyArchive(
   return { fileName: archive.fileName, sha256: actualSha };
 }
 
-async function fetchBytes(url: string, fetcher: typeof fetch): Promise<Buffer> {
-  const response = await fetcher(url, { redirect: "follow" });
-  if (!response.ok) {
-    throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
+const FETCH_ATTEMPTS = 3;
+const FETCH_TIMEOUT_MS = 5 * 60_000;
+
+// Launchpad's librarian returns occasional transient 5xx responses, so those and network errors retry.
+async function fetchBytes(
+  url: string,
+  fetcher: typeof fetch,
+  retryDelayMs: number,
+): Promise<Buffer> {
+  for (let attempt = 1; ; attempt += 1) {
+    const result = await fetcher(url, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    })
+      .then(async (response) =>
+        response.ok ? Buffer.from(await response.arrayBuffer()) : response.status,
+      )
+      .catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+    if (Buffer.isBuffer(result)) {
+      return result;
+    }
+    const reason = typeof result === "number" ? `HTTP ${result}` : result.message;
+    if ((typeof result === "number" && result < 500) || attempt >= FETCH_ATTEMPTS) {
+      throw new Error(`Failed to download ${url}: ${reason}`);
+    }
+    console.warn(`[license-sources] ${url}: ${reason}; retrying (${attempt}/${FETCH_ATTEMPTS}).`);
+    await NodeTimersPromises.setTimeout(retryDelayMs * 2 ** (attempt - 1));
   }
-  return Buffer.from(await response.arrayBuffer());
 }
 
 export function launchpadSourceFileUrl(
@@ -191,12 +220,14 @@ export async function downloadUbuntuSourcePackage(
   sourceVersion: string,
   dir: string,
   fetcher: typeof fetch = fetch,
+  retryDelayMs = 2_000,
 ): Promise<void> {
   // Debian source file names omit the epoch.
   const dscFileName = `${sourcePackage}_${sourceVersion.replace(/^\d+:/, "")}.dsc`;
   const dscBytes = await fetchBytes(
     launchpadSourceFileUrl(sourcePackage, sourceVersion, dscFileName),
     fetcher,
+    retryDelayMs,
   );
   const dsc = dscBytes.toString("utf8");
   const source = /^Source: (\S+)\r?$/m.exec(dsc)?.[1];
@@ -212,6 +243,7 @@ export async function downloadUbuntuSourcePackage(
     const bytes = await fetchBytes(
       launchpadSourceFileUrl(sourcePackage, sourceVersion, entry.fileName),
       fetcher,
+      retryDelayMs,
     );
     NodeFS.writeFileSync(NodePath.join(dir, entry.fileName), bytes);
   }
