@@ -182,7 +182,6 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   if (profileMcpNames.size === 0) return runtime;
   return {
     ...runtime,
-    newSession: (options) => runtime.newSession(options && withoutProfileMcp(options)),
     loadSession: (sessionId, options) =>
       runtime.loadSession(sessionId, options && withoutProfileMcp(options)),
     resumeSession: (sessionId, options) =>
