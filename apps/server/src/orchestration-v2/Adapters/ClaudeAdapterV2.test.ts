@@ -69,6 +69,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
@@ -3845,6 +3846,21 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       for (let tick = 0; tick < ticks; tick++) yield* Effect.yieldNow;
     });
 
+  // A process that exits between turns publishes no milestone of its own; the
+  // stream failure warning is the last step of handling that exit.
+  const makeQueryExitSignal = Effect.gen(function* () {
+    const exited = yield* Deferred.make<void>();
+    const logger = Logger.make(({ message }) => {
+      if (Array.isArray(message) && message[0] === "orchestration-v2.claude-query-stream-failed") {
+        Deferred.doneUnsafe(exited, Effect.void);
+      }
+    });
+    return {
+      await: Deferred.await(exited),
+      capture: Effect.provide(Logger.layer([logger], { mergeWithExisting: true })),
+    };
+  });
+
   const makeWakeHarnessWithOptions = (options?: {
     readonly close?: (sdkMessages: Queue.Queue<SDKMessage>) => Effect.Effect<void>;
     readonly interrupt?: Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
@@ -4448,7 +4464,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           attachments: [],
           providerTurnOrdinal: 1,
         });
-        yield* harness.runtime.startTurn(input);
+        const queryExit = yield* makeQueryExitSignal;
+        yield* harness.runtime.startTurn(input).pipe(queryExit.capture);
         if (adopted) {
           yield* harness.offerAndWait(
             claudeSdkFrame({
@@ -4471,7 +4488,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }
         if (exitedBeforeResume) {
           yield* Queue.shutdown(harness.processQueues[0]!);
-          for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
+          yield* queryExit.await;
         }
         const { message, ...turn } = input;
         yield* harness.runtime.resumeTurn!({
@@ -15345,9 +15362,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     "matches background waits, pending-work checks, wakes, and restarts after init adopts a new session id",
     () =>
       Effect.gen(function* () {
+        let processClosed = false;
         const harness = yield* makeWakeHarnessWithOptions({
           freshQueueOnReopen: true,
-          close: (queue) => Queue.shutdown(queue),
+          close: (queue) =>
+            Effect.sync(() => {
+              processClosed = true;
+            }).pipe(Effect.andThen(Queue.shutdown(queue))),
         });
         const now = yield* DateTime.now;
         const awaitBackgroundTasks = harness.runtime.awaitBackgroundTasks;
@@ -15487,13 +15508,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         )?.providerThread;
         assert.isFalse(yield* harness.runtime.hasPendingBackgroundWorkForThread!(afterWakeThread!));
 
+        assert.isFalse(processClosed);
         // Requesting a runtime restart must actually close the live process for the adopted id.
         yield* harness.runtime.interruptTurn({
           providerThread: afterWakeThread!,
           providerTurnId: lastProviderTurn(harness.events).id,
           requestRuntimeRestart: true,
         });
-        assert.equal(harness.runtime.providerSession.startupPhase, undefined);
+        assert.isTrue(processClosed);
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -15606,17 +15628,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             }),
         });
         const now = yield* DateTime.now;
-        yield* harness.runtime.startTurn(
-          makeClaudeTestTurnInput({
-            threadId: harness.threadId,
-            providerThread: harness.providerThread,
-            now,
-            attemptId: RunAttemptId.make("attempt-adopted-partial-wake-1"),
-            text: "Run tests in the background.",
-            attachments: [],
-            providerTurnOrdinal: 1,
-          }),
-        );
+        const queryExit = yield* makeQueryExitSignal;
+        yield* harness.runtime
+          .startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make("attempt-adopted-partial-wake-1"),
+              text: "Run tests in the background.",
+              attachments: [],
+              providerTurnOrdinal: 1,
+            }),
+          )
+          .pipe(queryExit.capture);
         yield* harness.offerAndWait(
           claudeSdkFrame({
             type: "system",
@@ -15650,7 +15675,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
         yield* Queue.take(harness.continuationReceipts);
         yield* Queue.shutdown(harness.processQueues[0]!);
-        for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
+        yield* queryExit.await;
 
         yield* harness.runtime.startTurn(
           makeClaudeTestTurnInput({

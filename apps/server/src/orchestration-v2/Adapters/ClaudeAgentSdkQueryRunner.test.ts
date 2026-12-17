@@ -1000,12 +1000,17 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       const leftoverStopped = new Promise<void>((resolve) => alive.once("close", () => resolve()));
       alive.resume();
       let listings = 0;
+      const listingEnvironments: Array<object> = [];
       const countingSpawner = Layer.effect(
         ChildProcessSpawner.ChildProcessSpawner,
         Effect.gen(function* () {
           const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
           return ChildProcessSpawner.make((command) => {
-            if (command._tag === "StandardCommand" && command.command === "ps") listings += 1;
+            if (command._tag === "StandardCommand" && command.command === "ps") {
+              listings += 1;
+              const { env, extendEnv } = command.options;
+              listingEnvironments.push({ env, extendEnv });
+            }
             return spawner.spawn(command);
           });
         }),
@@ -1045,6 +1050,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       yield* Effect.promise(() => NodeFS.promises.writeFile(NodePath.join(dir, "exit"), "\n"));
       yield* Effect.promise(() => leftoverStopped);
       assert.equal(listings, listingsAtTurnEnd + 1);
+      // lstart must parse in any host locale, and `ps` still needs the host's PATH.
+      assert.deepStrictEqual(listingEnvironments[0], { env: { LC_ALL: "C" }, extendEnv: true });
     }),
   );
 
