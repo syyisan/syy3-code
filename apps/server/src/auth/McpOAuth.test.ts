@@ -966,7 +966,7 @@ it.live("one-click approves only access the browser session holds the scopes for
   ),
 );
 
-it.effect("stops an app linking once Linked environments is turned off", () => {
+it.live("stops an app linking once Linked environments is turned off", () => {
   let enabled = true;
   const layerSettings = Layer.mock(ServerSettings.ServerSettingsService)({
     getSettings: Effect.sync(() => ({
@@ -975,7 +975,7 @@ it.effect("stops an app linking once Linked environments is turned off", () => {
     })),
   });
   return withRoutes(
-    (handler) =>
+    (handler, auth) =>
       Effect.gen(function* () {
         const peer = yield* handler(
           at("/oauth/mcp/register", {
@@ -988,7 +988,38 @@ it.effect("stops an app linking once Linked environments is turned off", () => {
             }),
           }),
         ).pipe(Effect.flatMap(json<{ client_id: string }>));
+        const params = authorizeParams(peer.client_id, REDIRECT);
+        const approve = Effect.gen(function* () {
+          const pairing = yield* auth.issuePairingCredential();
+          return yield* decide(handler, params, {
+            _tag: "pairing-code",
+            access: "auto",
+            code: pairing.credential,
+          });
+        });
+        const issued = yield* approve;
+        expect(issued.status).toBe(200);
         enabled = false;
+
+        // A code approved while links were on no longer becomes a token.
+        const exchanged = yield* handler(
+          at(
+            "/oauth/mcp/token",
+            form({
+              grant_type: "authorization_code",
+              code: new URL(issued.redirectTo!).searchParams.get("code")!,
+              redirect_uri: params.redirect_uri,
+              client_id: peer.client_id,
+              code_verifier: verifier,
+              resource: `${ORIGIN}/mcp`,
+            }),
+          ),
+        );
+        expect(exchanged.status).toBe(400);
+        expect(yield* json<unknown>(exchanged)).toMatchObject({ error: "invalid_grant" });
+        const refused = yield* approve;
+        expect(refused.status).toBe(400);
+        expect(refused.message).toContain("Linked environments is off");
         const response = yield* handler(
           at(`/oauth/mcp/authorize?${new URLSearchParams(authorizeParams(peer.client_id))}`),
         );
