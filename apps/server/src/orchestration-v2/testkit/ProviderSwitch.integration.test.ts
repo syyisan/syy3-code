@@ -747,7 +747,8 @@ describe("orchestration v2 provider switching", () => {
             before.runs.map((run) => run.status),
             ["failed", "completed", "completed"],
           );
-          assert.isNull(before.runs[0]!.checkpointId);
+          // A failed turn keeps its checkpoint; a session that never opened has none.
+          assert.equal(before.runs[0]!.checkpointId === null, scenario.failOpenSession);
           assert.equal(
             before.providerTurns.some(
               (turn) => turn.providerThreadId === before.runs[0]!.providerThreadId,
@@ -757,13 +758,18 @@ describe("orchestration v2 provider switching", () => {
           const [handoff] = before.contextHandoffs;
           assert.equal(handoff?.targetRunId, before.runs[1]!.id);
           assert.equal(handoff?.delivery?.status, "inline");
-          const checkpoint = before.checkpoints.find(
-            (record) => record.appRunOrdinal === null && record.ordinalWithinScope === 1,
+          // The failed turn's own checkpoint is the rewind boundary. Without one, the next run
+          // records a conversation-only baseline there instead.
+          const checkpoint = before.checkpoints.find((record) =>
+            scenario.failOpenSession
+              ? record.appRunOrdinal === null && record.ordinalWithinScope === 1
+              : record.appRunOrdinal === 1,
           )!;
-          assert.isTrue(
+          assert.equal(
             projectThreadProjectionForWire(before).checkpoints.find(
               (record) => record.id === checkpoint.id,
-            )?.conversationOnly,
+            )?.conversationOnly === true,
+            scenario.failOpenSession,
           );
           const rollback = (restoreFiles: boolean) =>
             orchestrator.dispatch({
@@ -777,8 +783,10 @@ describe("orchestration v2 provider switching", () => {
           const fs = yield* FileSystem.FileSystem;
           const file = (yield* Path.Path).join(cwd, "README.md");
           yield* fs.writeFileString(file, "keep workspace edits");
-          const denied = yield* Effect.flip(rollback(true));
-          assert.include(userFacingDispatchErrorMessage(denied), "no file checkpoint");
+          if (scenario.failOpenSession) {
+            const denied = yield* Effect.flip(rollback(true));
+            assert.include(userFacingDispatchErrorMessage(denied), "no file checkpoint");
+          }
           yield* rollback(false);
           yield* orchestrator.streamStoredEvents.pipe(
             Stream.filter(
@@ -3168,6 +3176,7 @@ describe("orchestration v2 provider switching", () => {
           const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
           const failResumeOnce = yield* Ref.make(false);
           const nativeThreadGeneration = yield* Ref.make(0);
+          const runtimeStarts = yield* Ref.make<ReadonlyArray<string>>([]);
           const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
             makeTestAdapter({
               instanceId: scenario.instanceId,
@@ -3180,6 +3189,7 @@ describe("orchestration v2 provider switching", () => {
               failResumeOnce,
               nativeThreadGeneration,
               rollback: scenario.rollback,
+              runtimeStarts,
             }),
           ]);
           yield* Effect.gen(function* () {
@@ -3351,6 +3361,11 @@ describe("orchestration v2 provider switching", () => {
               assert.notInclude(delivered, withheld, "the session holds it or it was rewound");
             }
             if (scenario.name === "an ACP rollback that starts a fresh agent session") {
+              assert.notInclude(
+                yield* Ref.get(runtimeStarts),
+                "replacement",
+                "the rollback already opened an empty session, so the next turn reuses it",
+              );
               const recoveries = (projection: OrchestrationV2ThreadProjection) =>
                 projection.contextHandoffs.filter(
                   (handoff) => handoff.strategy === "full_thread_summary",
