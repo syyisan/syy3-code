@@ -115,6 +115,26 @@ function headline(
       return resolve(msg("{host} runs an older {appName}", { appName: APP_NAME, host }));
     case "clock_skew":
       return resolve(msg("This device's clock is off"));
+    case "session_expired":
+      return resolve(msg("This device's session on {host} expired", { host }));
+    case "session_revoked":
+      return resolve(msg("This device's access to {host} was revoked", { host }));
+    case "missing_credential":
+      return resolve(
+        msg("{appName} on {host} did not receive this device's sign-in", {
+          appName: APP_NAME,
+          host,
+        }),
+      );
+    case "dpop_proof_rejected":
+      return located.hop === "relay"
+        ? resolve(msg("Remote Connect rejected this device's sign-in proof"))
+        : resolve(
+            msg("{appName} on {host} rejected this device's sign-in proof", {
+              appName: APP_NAME,
+              host,
+            }),
+          );
     case "not_linked":
       return resolve(msg("{host} is not linked to your Remote Connect account", { host }));
     case "relay_error":
@@ -161,7 +181,10 @@ function headline(
         ? resolve(msg("This device can't reach {host}'s tunnel", { host }))
         : resolve(msg("Remote Connect could not reach {host}'s tunnel", { host }));
     case "server":
-      return failure?.reason === "authentication" || failure?.reason === "permission"
+      if (failure?.reason === "permission") {
+        return resolve(msg("This device does not have permission to access {host}", { host }));
+      }
+      return failure?.reason === "authentication"
         ? resolve(
             msg("{appName} on {host} did not accept this device", { appName: APP_NAME, host }),
           )
@@ -173,6 +196,7 @@ function steps(
   host: string,
   located: Located,
   failure: ConnectionAttemptError | null,
+  relayPath: boolean,
   resolve: MFunctionType,
 ): string[] {
   const checkHost = resolve(msg("On {host}, check Settings > Sharing & access.", { host }));
@@ -228,6 +252,64 @@ function steps(
             host,
           }),
         ),
+      ];
+    case "session_expired":
+      return [
+        relayPath
+          ? resolve(
+              msg(
+                "This device's session on {host} expired. Retry, or sign out of Remote Connect and sign in again.",
+                { host },
+              ),
+            )
+          : resolve(
+              msg(
+                "This device's session on {host} expired. Pair it again with a new pairing link from {host}.",
+                { host },
+              ),
+            ),
+      ];
+    case "session_revoked":
+      return [
+        relayPath
+          ? resolve(
+              msg(
+                "This device's access to {host} was revoked. Retry, or approve this device again on {host}.",
+                { host },
+              ),
+            )
+          : resolve(
+              msg(
+                "This device's access to {host} was revoked. Pair it again with a new pairing link from {host}.",
+                { host },
+              ),
+            ),
+      ];
+    case "missing_credential":
+      return [
+        relayPath
+          ? resolve(
+              msg("Retry. If it keeps failing, sign out of Remote Connect and sign in again."),
+            )
+          : resolve(
+              msg(
+                "Check whether a reverse proxy in front of {host} is stripping the Authorization header, or pair this device again with a new pairing link from {host}.",
+                { host },
+              ),
+            ),
+      ];
+    case "dpop_proof_rejected":
+      return [
+        relayPath
+          ? resolve(
+              msg("Retry. If it keeps failing, sign out of Remote Connect and sign in again."),
+            )
+          : resolve(
+              msg(
+                "Retry. If it keeps failing, check any proxy between this device and {host}, or pair this device again.",
+                { host },
+              ),
+            ),
       ];
     case "not_linked":
       return [
@@ -314,14 +396,38 @@ function steps(
           ]
         : [resolve(msg("Make sure {host} is awake and online.", { host })), checkHost];
     case "server":
+      if (failure?.reason === "permission") {
+        return [
+          relayPath
+            ? resolve(
+                msg(
+                  "This device's sign-in to {host} does not grant the required access. Retry, or sign out of Remote Connect and sign in again.",
+                  { host },
+                ),
+              )
+            : resolve(
+                msg(
+                  "This device's sign-in to {host} does not grant the required access. Pair it again with a pairing link from {host} that grants the needed permissions.",
+                  { host },
+                ),
+              ),
+        ];
+      }
       return failure?.reason === "authentication"
         ? [
-            resolve(
-              msg(
-                "This device's sign-in to {host} expired or was revoked. Pair it again with a new pairing link from {host}.",
-                { host },
-              ),
-            ),
+            relayPath
+              ? resolve(
+                  msg(
+                    "{appName} on {host} did not accept this device's sign-in. Retry, or sign out of Remote Connect and sign in again.",
+                    { appName: APP_NAME, host },
+                  ),
+                )
+              : resolve(
+                  msg(
+                    "This device's sign-in to {host} expired or was revoked. Pair it again with a new pairing link from {host}.",
+                    { host },
+                  ),
+                ),
           ]
         : [
             resolve(msg("Make sure {appName} is running on {host}.", { appName: APP_NAME, host })),
@@ -343,6 +449,10 @@ function helpSection(
       return "the-clock-is-off";
     case "session_pending":
     case "approval_pending":
+    case "session_expired":
+    case "session_revoked":
+    case "missing_credential":
+    case "dpop_proof_rejected":
     case "not_linked":
     case "tunnel_not_enabled":
       return "sign-in-account-or-link-problems";
@@ -467,7 +577,7 @@ export function presentConnectionDiagnosis(
   return {
     headline: headline(host, located, failure, resolve),
     hops,
-    steps: steps(host, located, failure, resolve),
+    steps: steps(host, located, failure, relayPath, resolve),
     facts,
     moreInfoUrl:
       relayPath || located.cause === "session_pending"

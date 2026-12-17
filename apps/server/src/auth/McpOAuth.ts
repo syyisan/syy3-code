@@ -18,6 +18,7 @@ import {
   parseMcpApprovalCode,
   type RuntimeMode,
 } from "@t3tools/contracts";
+import { APP_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import * as Clock from "effect/Clock";
@@ -135,10 +136,11 @@ export const redirectMatches = (registered: string, presented: string): boolean 
 
 const sameResource = (urls: McpOAuthUrls, presented: string | undefined): boolean => {
   if (presented === undefined) return true;
-  // URL.hash misses empty fragments, which RFC 8707 §2 also forbids.
-  if (presented.includes("#")) return false;
+  // URL.hash and URL.search miss empty fragments/queries; RFC 8707 §2 forbids fragments and our resource URI has no query or userinfo.
+  if (presented.includes("#") || presented.includes("?")) return false;
   try {
     const url = new URL(presented);
+    if (url.search !== "" || url.username !== "" || url.password !== "") return false;
     return `${url.origin}${url.pathname.replace(/\/+$/u, "")}` === urls.resource;
   } catch {
     return false;
@@ -261,6 +263,8 @@ export const redirectForError = (error: McpOAuthRedirectError, issuer: string) =
     iss: issuer,
   });
 
+const LINKS_OFF = `Linked environments is off on that machine. Turn it on in its Settings → Labs, or without a desktop, set "linkedEnvironmentsEnabled": true in userdata/settings.json in its data folder (~/${APP_HOME_DIR_NAME} by default).`;
+
 const make = Effect.gen(function* () {
   const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -352,8 +356,7 @@ const make = Effect.gen(function* () {
       if (peerLink && !(yield* linksEnabled)) {
         return yield* new AuthMcpRegistrationError({
           error: "invalid_client_metadata",
-          error_description:
-            'Linked environments is off on that machine. Turn it on in its Settings → Labs, or without a desktop, set "linkedEnvironmentsEnabled": true in userdata/settings.json in its T3 home (~/.t3 by default).',
+          error_description: LINKS_OFF,
         });
       }
       const clientId = yield* signClientId(name, redirectUris, peerLink);
@@ -383,6 +386,9 @@ const make = Effect.gen(function* () {
       return yield* new McpOAuthPageError({
         description: "This sign-in link names an unknown app. Start the sign-in again from it.",
       });
+    }
+    if (client.peerLink && !(yield* linksEnabled)) {
+      return yield* new McpOAuthPageError({ description: LINKS_OFF });
     }
     const redirectUri = request.redirect_uri;
     if (
@@ -469,6 +475,9 @@ const make = Effect.gen(function* () {
   });
 
   const approve: McpOAuth["Service"]["approve"] = Effect.fn("McpOAuth.approve")(function* (input) {
+    if (input.authorization.client.peerLink && !(yield* linksEnabled)) {
+      return yield* new McpOAuthPageError({ description: LINKS_OFF });
+    }
     const { decision } = input;
     // Read before the approver is checked: "revoke all others" then ends this sign-in whether
     // it lands before the check or after the code is handed out.
@@ -563,7 +572,8 @@ const make = Effect.gen(function* () {
         pending.redirectUri !== redirectUri ||
         pending.resource !== urls.resource ||
         !sameResource(urls, token.resource) ||
-        !(yield* pkceVerifies(verifier, pending.codeChallenge))
+        !(yield* pkceVerifies(verifier, pending.codeChallenge)) ||
+        (pending.peerLink && !(yield* linksEnabled))
       ) {
         return yield* fail("invalid_grant", "The authorization code is invalid or expired.");
       }
