@@ -5507,7 +5507,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           needsUser =
             kind !== "auth_refresh" ||
             (yield* projectionStore
-              .getThreadRecords(child.id, ["runtimeRequests"])
+              .getThreadRecords(child.id, ["runtimeRequests"], {
+                runtimeRequestStatuses: ["pending"],
+              })
               .pipe(mapDispatchError(command))).runtimeRequests.some(
               (request) => request.status === "pending" && request.kind !== "auth_refresh",
             );
