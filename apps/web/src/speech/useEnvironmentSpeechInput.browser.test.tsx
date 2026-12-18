@@ -1,9 +1,10 @@
-import { useLayoutEffect } from "react";
+import { Profiler, useLayoutEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type { Atom } from "effect/reactivity";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { getEnvironmentSpeechModels } from "@t3tools/client-runtime/voice-input";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 
 import { act, render, stubGlobal } from "../../test/render";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { AppRouteModal } from "../components/AppRouteModal";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
@@ -58,6 +60,7 @@ const mocks = vi.hoisted(() => ({
   cleanupOptions: [] as SpeechPostProcessingOptions[],
   recordingOptions: [] as SpeechTranscriptionOptions[],
   projectWords: {} as Record<string, SpeechCustomWords>,
+  pinnedPresentation: null as Atom.Writable<unknown> | null,
   transcripts: [] as Array<string | Error>,
   committed: vi.fn(),
   draft: "",
@@ -90,6 +93,7 @@ vi.mock("../state/presentation", async () => {
   return {
     environmentPresentations: {
       presentationAtom: (environmentId: string) =>
+        (environmentId === THREAD_ENV ? mocks.pinnedPresentation : null) ??
         Atom.make(
           mocks.connected.has(environmentId)
             ? {
@@ -264,6 +268,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.cleanupOptions = [];
   mocks.recordingOptions = [];
   mocks.projectWords = {};
+  mocks.pinnedPresentation = null;
   mocks.transcripts = [];
   mocks.committed.mockClear();
   mocks.draft = "";
@@ -938,6 +943,41 @@ it.each([
     expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
   },
 );
+
+it("skips renders when only unrelated environment presentation fields change", async () => {
+  setup({ destination: "env-a" });
+  const { Atom } = await import("effect/reactivity");
+  const presentation = (voice: boolean, unrelated: number) => ({
+    entry: { target: { label: THREAD_ENV } },
+    unrelated,
+    serverConfig: {
+      environment: { capabilities: { voiceTranscription: voice, cloudVoiceTranscription: false } },
+    },
+  });
+  const pinned = Atom.make<unknown>(presentation(true, 0));
+  mocks.pinnedPresentation = pinned as Atom.Writable<unknown>;
+  mocks.connected.add(THREAD_ENV);
+  let commits = 0;
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Profiler id="probe" onRender={() => commits++}>
+        <Probe />
+      </Profiler>
+    </AppAtomRegistryProvider>,
+  );
+  const before = commits;
+  await act(async () => {
+    appAtomRegistry.set(pinned as Atom.Writable<unknown>, presentation(true, 1));
+  });
+  await act(async () => {
+    appAtomRegistry.set(pinned as Atom.Writable<unknown>, presentation(true, 2));
+  });
+  expect(commits).toBe(before);
+  await act(async () => {
+    appAtomRegistry.set(pinned as Atom.Writable<unknown>, presentation(false, 2));
+  });
+  expect(commits).toBeGreaterThan(before);
+});
 
 it("reads vocabulary when recording starts, without re-rendering on settings changes", async () => {
   setup({ destination: "env-a" });
