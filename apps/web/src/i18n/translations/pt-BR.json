@@ -13708,5 +13708,15 @@
   "1f4db8b2e77d8b0a": "O webhook respondeu com um erro.",
   "f3ff19f919faf4da": "O webhook respondeu com HTTP {status}.",
   "9e5c864cd0354e9c": "O servidor não conseguiu enviar. Tente novamente.",
-  "f88d7e6966a84608": "Enviar teste"
+  "f88d7e6966a84608": "Enviar teste",
+  "5dd9a426b6af4fc3": "Largura de painel compartilhada",
+  "302953e0c6e1da31": "direito lateral painel diff alterações navegador redimensionar tamanho cada todas threads",
+  "58bb48988d5d5c9c": "Usa uma única largura do painel direito em todas as threads. Quando desativado, cada thread mantém sua própria largura.",
+  "692c57ea47ecfac8": "Redefinir a largura de painel compartilhada para o padrão",
+  "b910f8e02f202295": "Usar a mesma largura do painel direito em todas as threads",
+  "381ceed77cb8b2b3": "Parar {name}",
+  "5b9fda36b610d25c": "Parar",
+  "1d372f6d555dde3c": "Parar todos os dispositivos",
+  "7fa955edb7c10801": "{count, plural, one {Parar {count} dispositivo em execução?} other {Parar {count} dispositivos em execução?}}",
+  "149aca39883c5249": "Isso os desliga, incluindo os que outras threads estão usando."
 }

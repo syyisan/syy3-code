@@ -13704,5 +13704,15 @@
   "1f4db8b2e77d8b0a": "El webhook respondió con un error.",
   "f3ff19f919faf4da": "El webhook respondió con HTTP {status}.",
   "9e5c864cd0354e9c": "El servidor no pudo enviarla. Inténtalo de nuevo.",
-  "f88d7e6966a84608": "Enviar prueba"
+  "f88d7e6966a84608": "Enviar prueba",
+  "5dd9a426b6af4fc3": "Ancho de panel compartido",
+  "302953e0c6e1da31": "derecho lateral panel diff cambios navegador redimensionar tamaño cada todos hilos",
+  "58bb48988d5d5c9c": "Usa un mismo ancho para el panel derecho en todos los hilos. Si está desactivado, cada hilo conserva su propio ancho.",
+  "692c57ea47ecfac8": "Restablecer el ancho de panel compartido al valor predeterminado",
+  "b910f8e02f202295": "Usar el mismo ancho del panel derecho en todos los hilos",
+  "381ceed77cb8b2b3": "Detener {name}",
+  "5b9fda36b610d25c": "Detener",
+  "1d372f6d555dde3c": "Detener todos los dispositivos",
+  "7fa955edb7c10801": "{count, plural, one {¿Detener {count} dispositivo en ejecución?} other {¿Detener {count} dispositivos en ejecución?}}",
+  "149aca39883c5249": "Esto los apaga, incluidos los que usan otros hilos."
 }

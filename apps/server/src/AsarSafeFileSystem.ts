@@ -20,6 +20,7 @@ const errorTag = (code: unknown): PlatformError.SystemErrorTag => {
       return "BadResource";
     case "EBUSY":
       return "Busy";
+    // ENOTEMPTY stays Unknown: restore "DirectoryNotEmpty" once the fork's effect has that tag.
     default:
       return "Unknown";
   }

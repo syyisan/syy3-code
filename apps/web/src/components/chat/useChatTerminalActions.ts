@@ -284,9 +284,9 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
 
     const writeResult = await terminalActions.writeToTerminal(
       targetTerminalId,
-      options?.shellHistory === "preserve"
-        ? `${script.command}\r`
-        : projectScriptTerminalInput(script.command),
+      projectScriptTerminalInput(script.command, {
+        preserveHistory: options?.shellHistory === "preserve",
+      }),
     );
     if (!writeResult) return;
     if (writeResult._tag === "Failure") {

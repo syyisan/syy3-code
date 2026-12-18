@@ -13707,5 +13707,15 @@
   "1f4db8b2e77d8b0a": "Der Webhook hat mit einem Fehler geantwortet.",
   "f3ff19f919faf4da": "Der Webhook hat mit HTTP {status} geantwortet.",
   "9e5c864cd0354e9c": "Der Server konnte sie nicht senden. Versuche es erneut.",
-  "f88d7e6966a84608": "Test senden"
+  "f88d7e6966a84608": "Test senden",
+  "5dd9a426b6af4fc3": "Gemeinsame Panelbreite",
+  "302953e0c6e1da31": "rechts Seite Panel Diff Änderungen Browser Größe anpassen alle jeder Threads",
+  "58bb48988d5d5c9c": "In jedem Thread dieselbe Breite für das rechte Panel verwenden. Wenn deaktiviert, behält jeder Thread seine eigene Breite.",
+  "692c57ea47ecfac8": "Gemeinsame Panelbreite auf Standard zurücksetzen",
+  "b910f8e02f202295": "In jedem Thread dieselbe Breite für das rechte Panel verwenden",
+  "381ceed77cb8b2b3": "{name} stoppen",
+  "5b9fda36b610d25c": "Stoppen",
+  "1d372f6d555dde3c": "Alle Geräte stoppen",
+  "7fa955edb7c10801": "{count, plural, one {{count} laufendes Gerät stoppen?} other {{count} laufende Geräte stoppen?}}",
+  "149aca39883c5249": "Dadurch werden sie ausgeschaltet, auch solche, die andere Threads verwenden."
 }

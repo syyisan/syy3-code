@@ -13708,5 +13708,15 @@
   "1f4db8b2e77d8b0a": "Le webhook a répondu par une erreur.",
   "f3ff19f919faf4da": "Le webhook a répondu avec HTTP {status}.",
   "9e5c864cd0354e9c": "Le serveur n’a pas pu l’envoyer. Réessayez.",
-  "f88d7e6966a84608": "Envoyer un test"
+  "f88d7e6966a84608": "Envoyer un test",
+  "5dd9a426b6af4fc3": "Largeur de panneau partagée",
+  "302953e0c6e1da31": "droite latéral panneau diff modifications navigateur redimensionner taille chaque tous fils",
+  "58bb48988d5d5c9c": "Utilise la même largeur de panneau de droite dans chaque fil. Si désactivé, chaque fil conserve sa propre largeur.",
+  "692c57ea47ecfac8": "Réinitialiser la largeur de panneau partagée à la valeur par défaut",
+  "b910f8e02f202295": "Utiliser la même largeur de panneau de droite dans chaque fil",
+  "381ceed77cb8b2b3": "Arrêter {name}",
+  "5b9fda36b610d25c": "Arrêter",
+  "1d372f6d555dde3c": "Arrêter tous les appareils",
+  "7fa955edb7c10801": "{count, plural, one {Arrêter {count} appareil en cours d'exécution ?} other {Arrêter {count} appareils en cours d'exécution ?}}",
+  "149aca39883c5249": "Cela les éteint, y compris ceux qu'utilisent d'autres fils."
 }

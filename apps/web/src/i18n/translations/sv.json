@@ -13716,5 +13716,15 @@
   "1f4db8b2e77d8b0a": "Webhooken svarade med ett fel.",
   "f3ff19f919faf4da": "Webhooken svarade med HTTP {status}.",
   "9e5c864cd0354e9c": "Servern kunde inte skicka den. Försök igen.",
-  "f88d7e6966a84608": "Skicka test"
+  "f88d7e6966a84608": "Skicka test",
+  "5dd9a426b6af4fc3": "Delad panelbredd",
+  "302953e0c6e1da31": "höger sida panel diff ändringar webbläsare ändra storlek storlek varje alla trådar",
+  "58bb48988d5d5c9c": "Använd samma bredd för högerpanelen i varje tråd. När avstängt behåller varje tråd sin egen bredd.",
+  "692c57ea47ecfac8": "Återställ delad panelbredd till standard",
+  "b910f8e02f202295": "Använd samma bredd för högerpanelen i varje tråd",
+  "381ceed77cb8b2b3": "Stoppa {name}",
+  "5b9fda36b610d25c": "Stoppa",
+  "1d372f6d555dde3c": "Stoppa alla enheter",
+  "7fa955edb7c10801": "{count, plural, one {Stoppa {count} enhet som körs?} other {Stoppa {count} enheter som körs?}}",
+  "149aca39883c5249": "Detta stänger av dem, även de som andra trådar använder."
 }

@@ -1388,6 +1388,28 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
         );
       }),
     );
+
+    it.effect("warns once per entry that a shared file stays local without symlinks", () => {
+      const warnings: string[] = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") warnings.push(String(message));
+      });
+      return Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+        const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
+        const shadowHome = path.join(shadowRoot, "shadow");
+        yield* writeTextFile(path.join(sharedHome, "config.toml"), 'model = "gpt-5-codex"\n');
+        const layout = yield* resolveCodexHomeLayout(
+          decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
+        );
+
+        yield* onWindowsWithoutSymlinks(materializeCodexShadowHome(layout, {}));
+        yield* onWindowsWithoutSymlinks(materializeCodexShadowHome(layout, {}));
+
+        expect(warnings.filter((message) => message.includes("is not shared"))).toHaveLength(1);
+      }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+    });
   });
 
   describe("SQLite routing", () => {
