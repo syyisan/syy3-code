@@ -128,6 +128,15 @@ it("validates symlinked configs from their original directory so relative includ
   expect((await NodeFSP.readdir(active)).sort()).toEqual(["config.kdl", "keys.kdl"]);
   expect((await NodeFSP.lstat(link)).isSymbolicLink()).toBe(true);
 });
+it("applies a config selected through a symlink to its directory", async () => {
+  const alias = NodePath.join(directory, "config-directory");
+  await NodeFSP.symlink(directory, alias);
+  const selected = { ...target(), path: NodePath.join(alias, "config.kdl") };
+  const preview = await setup.preview(selected, install);
+  await setup.apply(preview.id, "niri");
+  expect(await NodeFSP.readFile(path, "utf8")).toBe(preview.after);
+  expect(tools.validateNiri).toHaveBeenCalledOnce();
+});
 it("does not apply invalid Niri configs", async () => {
   const preview = await setup.preview(target(), install);
   tools.validateNiri.mockRejectedValue(new Error("Invalid config"));
@@ -229,6 +238,14 @@ it("detects conflicts in included Niri configs without changing either file", as
   await NodeFSP.writeFile(NodePath.join(directory, "keys.kdl"), "binds { Shift+Ctrl+2 { quit; } }");
   await expect(setup.preview(target(), install)).rejects.toThrow("already used");
   expect((await NodeFSP.readdir(directory)).sort()).toEqual(["config.kdl", "keys.kdl"]);
+});
+it("ignores slash-dashed Niri include paths and checks the active one", async () => {
+  await NodeFSP.appendFile(path, 'include /-"old.kdl" "actual.kdl"\n');
+  const actual = NodePath.join(directory, "actual.kdl");
+  await NodeFSP.writeFile(actual, "layout { gaps 12; }\n");
+  expect((await setup.preview(target(), install)).after).toContain("Ctrl+Shift+2");
+  await NodeFSP.writeFile(actual, "binds { Shift+Ctrl+2 { quit; } }");
+  await expect(setup.preview(target(), install)).rejects.toThrow("already used");
 });
 it("does not edit Omarchy's shipped defaults", async () => {
   const defaults = NodePath.join(directory, "omarchy", "default", "hypr");
