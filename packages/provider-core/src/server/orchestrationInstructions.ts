@@ -134,6 +134,11 @@ const T3_RUNTIME_INSTRUCTIONS = new RegExp(
   `^\\s*<runtime_info>In case you're asked: you are running in ${APP_NAME.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
 );
 
+/** Whether text opens like T3's prompt envelope, before its end has been seen. */
+export function startsWithT3PromptInstructions(text: string): boolean {
+  return /^<t3_code(?:_orchestration)?_instructions>/.test(text);
+}
+
 /** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
 export function stripT3PromptInstructions(text: string): string {
   if (T3_RUNTIME_INSTRUCTIONS.test(text)) return "";
