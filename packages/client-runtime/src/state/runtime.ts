@@ -1026,6 +1026,28 @@ export function createEnvironmentCommand<R, ER, Input, A, E>(
   });
 }
 
+/** For a command built from other operations: each RPC it sends is checked as it goes out. */
+export function createGuardedEnvironmentCommand<R, ER, Input, A, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
+  options: EnvironmentCommandAtomOptions<
+    Input,
+    A,
+    E,
+    EnvironmentSupervisor.EnvironmentSupervisor | EnvironmentRegistry.EnvironmentRegistry | R
+  >,
+) {
+  return createEnvironmentCommand(runtime, {
+    ...options,
+    execute: (input, registry, environmentId) =>
+      options.execute(input, registry, environmentId).pipe(
+        Effect.provideService(RpcPermissionGuard, {
+          authorize: (id, method, payload) =>
+            createCommandPermissions(runtime, method).authorize(registry, id, payload),
+        }),
+      ),
+  });
+}
+
 export function createEnvironmentRpcQueryAtomFamily<
   R,
   ER,
