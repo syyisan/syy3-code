@@ -47,8 +47,9 @@ const isScript = (file: string) => {
     return false;
   }
 };
-const hostSpawner = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
-  windowsSh === undefined
+const hostSpawner = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) => {
+  const sh = windowsSh;
+  return sh === undefined
     ? spawner
     : ChildProcessSpawner.make((command) => {
         if (command._tag !== "StandardCommand") return spawner.spawn(command);
@@ -60,13 +61,14 @@ const hostSpawner = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
         if (!isScript(command.command)) return spawner.spawn(command);
         return spawner.spawn(
           ChildProcess.make(
-            windowsSh,
+            sh,
             // sh would read a drive-less path as one inside its own root.
             [NodePath.resolve(command.command).replaceAll("\\", "/"), ...command.args],
             command.options,
           ),
         );
       });
+};
 const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   input: {
     options?: Partial<CodexInstallation.CodexInstallationOptions>;
