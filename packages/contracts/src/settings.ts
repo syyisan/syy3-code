@@ -1447,7 +1447,7 @@ export const WebhookNotificationSettings = Schema.Struct({
   notifyOnCompletion: NotifyOn(false),
   notifyOnApproval: NotifyOn(true),
   notifyOnInput: NotifyOn(true),
-  notifyOnFailure: NotifyOn(false),
+  notifyOnFailure: NotifyOn(true),
   notifyOnAgent: NotifyOn(true),
 });
 export type WebhookNotificationSettings = typeof WebhookNotificationSettings.Type;
@@ -1473,9 +1473,37 @@ export const WEBHOOK_NOTIFICATION_PRESETS: Record<
   ReadonlyArray<WebhookNotificationEvent>
 > = {
   all: ["completion", "approval", "input", "failure", "agent"],
-  important: ["approval", "input", "agent"],
+  important: ["approval", "input", "failure", "agent"],
   none: [],
 };
+
+/** The preset whose events match the switches exactly, or null for a custom choice. */
+export function webhookNotificationPresetOf(
+  settings: Pick<WebhookNotificationSettings, WebhookNotificationSwitch>,
+): WebhookNotificationPreset | null {
+  const events = Object.keys(WEBHOOK_NOTIFICATION_SWITCHES) as WebhookNotificationEvent[];
+  return (
+    WebhookNotificationPreset.literals.find((preset) =>
+      events.every(
+        (event) =>
+          settings[WEBHOOK_NOTIFICATION_SWITCHES[event]] ===
+          WEBHOOK_NOTIFICATION_PRESETS[preset].includes(event),
+      ),
+    ) ?? null
+  );
+}
+
+export function webhookNotificationPresetSwitches(
+  preset: WebhookNotificationPreset,
+): Record<WebhookNotificationSwitch, boolean> {
+  const entries = Object.entries(WEBHOOK_NOTIFICATION_SWITCHES) as [
+    WebhookNotificationEvent,
+    WebhookNotificationSwitch,
+  ][];
+  return Object.fromEntries(
+    entries.map(([event, key]) => [key, WEBHOOK_NOTIFICATION_PRESETS[preset].includes(event)]),
+  ) as Record<WebhookNotificationSwitch, boolean>;
+}
 
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.

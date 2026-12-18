@@ -24,6 +24,7 @@ import {
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+import { WebhookNotificationSettings } from "./WebhookNotificationSettings";
 
 const WINDOW_CLOSE_BEHAVIOR_LABELS: Record<WindowCloseBehavior, string> = {
   ask: msg("Ask", { $context: "window close behavior setting" }),
@@ -194,6 +195,7 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
           </div>
         </SettingsSection>
       )}
+      <WebhookNotificationSettings />
     </SettingsPageContainer>
   );
 }

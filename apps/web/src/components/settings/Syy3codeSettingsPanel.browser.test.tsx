@@ -14,7 +14,12 @@ import type { EnvironmentPresentation } from "../../state/environments";
 import type { Project } from "../../types";
 
 const decodeServerConfig = Schema.decodeSync(ServerConfig);
-const makeConfig = (environmentId: EnvironmentId, label: string, settings: object = {}) =>
+const makeConfig = (
+  environmentId: EnvironmentId,
+  label: string,
+  settings: object = {},
+  capabilities: object = { webhookNotifications: true },
+) =>
   decodeServerConfig({
     environment: {
       environmentId,
@@ -22,7 +27,7 @@ const makeConfig = (environmentId: EnvironmentId, label: string, settings: objec
       platform: { os: "linux", arch: "x64" },
       serverVersion: "1.0.0",
       orchestrationProtocolVersion: 2,
-      capabilities: {},
+      capabilities,
     },
     auth: {
       policy: "loopback-browser",
@@ -54,7 +59,7 @@ const awayId = EnvironmentId.make("away");
 const makeEnvironment = (
   environmentId: EnvironmentId,
   label: string,
-  options: { settings?: object; connected?: boolean } = {},
+  options: { settings?: object; connected?: boolean; capabilities?: object } = {},
 ): EnvironmentPresentation => ({
   environmentId,
   label,
@@ -77,12 +82,17 @@ const makeEnvironment = (
   },
   refusedRouteIds: [],
   serverConfig:
-    options.connected === false ? null : makeConfig(environmentId, label, options.settings),
+    options.connected === false
+      ? null
+      : makeConfig(environmentId, label, options.settings, options.capabilities),
 });
 const environments = [
   makeEnvironment(deskId, "Desk"),
   makeEnvironment(labId, "Lab"),
-  makeEnvironment(quietId, "Quiet", { settings: { deleteOneTimeTasksAfterSuccess: false } }),
+  makeEnvironment(quietId, "Quiet", {
+    settings: { deleteOneTimeTasksAfterSuccess: false },
+    capabilities: {},
+  }),
   makeEnvironment(awayId, "Away", { connected: false }),
 ];
 const projects: Project[] = [
@@ -293,4 +303,80 @@ it("shows a desktop notice instead of controls on web", async () => {
   await expect
     .element(screen.getByText("These settings are only available in the desktop app."))
     .toBeVisible();
+});
+
+it("applies a notification preset to the selected environment", async () => {
+  await using screen = await renderPanel({ machine: labId });
+
+  await expect.element(screen.getByRole("switch", { name: "Turn finished" })).not.toBeChecked();
+  await userEvent.click(screen.getByRole("combobox", { name: "Notify me about" }));
+  await userEvent.click(screen.getByRole("option", { name: "Everything" }));
+
+  await expect.poll(() => saved.requests.length).toBe(1);
+  expect(saved.requests[0]).toEqual({
+    environmentId: labId,
+    patch: {
+      webhookNotifications: {
+        notifyOnCompletion: true,
+        notifyOnApproval: true,
+        notifyOnInput: true,
+        notifyOnFailure: true,
+        notifyOnAgent: true,
+      },
+    },
+  });
+});
+
+it("saves only an https webhook URL", async () => {
+  await using screen = await renderPanel({ machine: labId });
+  const input = screen.getByLabelText("Webhook URL");
+
+  await userEvent.fill(input, "http://hooks.example.test/notify");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByText("Enter a public https:// address.")).toBeVisible();
+  expect(saved.requests).toEqual([]);
+
+  await userEvent.fill(input, "https://hooks.example.test/notify");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => saved.requests.length).toBe(1);
+  expect(saved.requests[0]).toEqual({
+    environmentId: labId,
+    patch: { webhookNotifications: { url: "https://hooks.example.test/notify" } },
+  });
+});
+
+it("asks for one environment before taking a webhook URL", async () => {
+  const quiet = environments[2]!;
+  environments[2] = makeEnvironment(quietId, "Quiet");
+  try {
+    await using screen = await renderPanel({});
+
+    await expect
+      .element(screen.getByText(/Select one environment to set its webhook/))
+      .toBeVisible();
+    await expect.element(screen.getByLabelText("Webhook URL")).not.toBeInTheDocument();
+  } finally {
+    environments[2] = quiet;
+  }
+});
+
+it("tells the user to update a server without webhook notifications", async () => {
+  await using screen = await renderPanel({ machine: quietId });
+
+  await expect
+    .element(screen.getByText("Update Quiet to use webhook notifications."))
+    .toBeVisible();
+  await expect.element(screen.getByLabelText("Webhook URL")).not.toBeInTheDocument();
+});
+
+it("shows notification settings on web too", async () => {
+  await using screen = await render(
+    <SettingsScopeProvider search={{ machine: labId }} onChange={() => {}}>
+      <Syy3codeSettingsPanel desktop={false} />
+    </SettingsScopeProvider>,
+    { router: "/settings/syy3code" },
+  );
+
+  await expect.element(screen.getByLabelText("Webhook URL")).toBeVisible();
+  await expect.element(screen.getByRole("switch", { name: "Approval needed" })).toBeChecked();
 });

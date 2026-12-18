@@ -152,17 +152,17 @@ it.effect("sends nothing for an answered request, a switched-off event, or a chi
       kind: "approval",
       resolution: "resolved",
     });
-    // "Important only" leaves turn ends off.
+    // "Important only" leaves finished turns off.
     yield* notifications.handle(settled("completed"));
     yield* notifications.handle(
       settled("failed", { parentThreadId: ThreadId.make("parent"), id: MilestoneId.make("c") }),
     );
     assert.strictEqual(
       yield* notifications.notify({
-        event: "failure",
-        level: "error",
-        title: "Deploy failed",
-        message: "The deploy failed.",
+        event: "completion",
+        level: "info",
+        title: "Deploy finished",
+        message: "The deploy finished.",
         threadId,
       }),
       "disabled",
