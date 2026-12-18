@@ -62,7 +62,6 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import { resolveProviderCompatibility } from "../providerCompatibility.ts";
-import { writeProviderStatusCache } from "../providerStatusCache.ts";
 import { AntigravityDriver, isAntigravityOfficialStandalonePath } from "./AntigravityDriver.ts";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
@@ -955,7 +954,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
-    "a disabled instance does not pair the remembered PATH version with the managed runtime's update (#59214)",
+    "a disabled instance does not pair the remembered PATH version with the managed runtime's update",
     () =>
       Effect.gen(function* () {
         const config = yield* ServerConfig.ServerConfig;
