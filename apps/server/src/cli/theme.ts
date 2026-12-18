@@ -371,7 +371,15 @@ const publishThemeFile = Effect.fn(function* (input: {
         NodeFS.renameSync(destinationPath, rollbackPath);
         // Windows lets a directory replace that file, so check what moved and put a directory back.
         if (NodeFS.lstatSync(rollbackPath).isDirectory()) {
-          NodeFS.renameSync(rollbackPath, destinationPath);
+          try {
+            NodeFS.renameSync(rollbackPath, destinationPath);
+          } catch (restoreError) {
+            // The directory stays at rollbackPath, so say where the user can find it.
+            throw new Error(
+              `Could not put the directory back at ${destinationPath}; it is at ${rollbackPath}`,
+              { cause: restoreError },
+            );
+          }
           throw new ThemeDestinationDirectoryError({ themeId, destinationPath });
         }
         saved = true;

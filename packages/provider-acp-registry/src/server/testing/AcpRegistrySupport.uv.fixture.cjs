@@ -14,10 +14,20 @@ fs.appendFileSync(
   `tool-dir=${env.UV_TOOL_DIR || ""} bin-dir=${env.UV_TOOL_BIN_DIR || ""}\n`,
 );
 
+// Windows has no execute bit; elsewhere a listed tool must be runnable, as with the real uv.
+const isExecutable = (file) => {
+  try {
+    fs.accessSync(file, windows ? fs.constants.F_OK : fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 if (args[0] === "tool" && args[1] === "dir" && args[2] === "--bin") {
   console.log(toolBin);
 } else if (args[0] === "tool" && args[1] === "list") {
-  if (fs.existsSync(executable)) console.log("fast-agent-acp v0.10.1\n- fast-agent");
+  if (isExecutable(executable)) console.log("fast-agent-acp v0.10.1\n- fast-agent");
 } else if (args[0] === "tool" && args[1] === "install" && args[2] === "--force") {
   fs.mkdirSync(toolBin, { recursive: true });
   fs.writeFileSync(executable, windows ? "@echo off\r\n" : "#!/bin/sh\n");

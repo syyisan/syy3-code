@@ -20,6 +20,8 @@ import * as Option from "effect/Option";
 import * as NodePath from "effect/Path";
 import * as NodeFS from "effect/FileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as PlatformError from "effect/PlatformError";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   buildPiRpcLaunch,
   materializePiT3McpExtension,
@@ -344,5 +346,40 @@ describe("materializePiT3McpExtension", () => {
       yield* Fiber.interrupt(reader);
       expect(anomalies).toEqual([]);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.each([
+    { platform: "linux", renames: 1 },
+    { platform: "win32", renames: 101 },
+  ] as const)(
+    "attempts a permission-denied rename $renames time(s) on $platform",
+    ({ platform, renames }) =>
+      Effect.gen(function* () {
+        const fs = yield* NodeFS.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pi-lock-" });
+        let attempts = 0;
+        const locked = {
+          ...fs,
+          rename: () =>
+            Effect.suspend(() => {
+              attempts += 1;
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "rename",
+                  cause: Object.assign(new Error("denied"), { code: "EACCES" }),
+                }),
+              );
+            }),
+        } as typeof fs;
+        const exit = yield* materializePiT3McpExtension(directory).pipe(
+          Effect.provideService(NodeFS.FileSystem, locked),
+          Effect.provideService(HostProcess.Platform, platform),
+          Effect.exit,
+        );
+        assert.isTrue(exit._tag === "Failure");
+        assert.equal(attempts, renames);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
