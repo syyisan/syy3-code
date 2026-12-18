@@ -978,9 +978,9 @@ function useChatMarkdownState(
   };
   const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
     if (!threadRef) return;
-    // The panel reads relative paths from the thread's folder. A pull request body's `cwd` is the
-    // checkout of its repository, which can be another folder.
-    const shell = readThreadShell(threadRef);
+    // The panel reads relative paths from its host thread's folder. A pull request body's `cwd` is
+    // the checkout of its repository, and a side chat's can be its own folder.
+    const shell = readThreadShell(rightPanelHostRef(threadRef));
     const panelRoot =
       shell?.worktreePath ??
       projects.find(
