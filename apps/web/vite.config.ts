@@ -163,6 +163,12 @@ const browserTestProject = {
         pointerUp: async ({ page }) => {
           await page.mouse.up();
         },
+        // A test that sets a media feature through its own CDP session and then clears it also drops
+        // the override above, which leaves the host's setting for the rest of the run. This sends
+        // the context's values again; test/browserSetup.ts calls it before each test.
+        resetMedia: async ({ page }) => {
+          await page.emulateMedia({});
+        },
       },
     },
   },

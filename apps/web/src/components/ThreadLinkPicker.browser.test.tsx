@@ -25,13 +25,7 @@ vi.mock("~/state/queries", () => ({ useThreadSearch: () => undefined }));
 
 async function emulateForcedColors() {
   const emulate = (value: "active" | "none") =>
-    // The list replaces every emulated feature, so keep the baseline motion setting from vite.config.ts.
-    cdp().send("Emulation.setEmulatedMedia", {
-      features: [
-        { name: "forced-colors", value },
-        { name: "prefers-reduced-motion", value: "no-preference" },
-      ],
-    });
+    cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value }] });
   await emulate("active");
   return { [Symbol.asyncDispose]: async () => void (await emulate("none")) };
 }
