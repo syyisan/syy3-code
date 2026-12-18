@@ -195,9 +195,12 @@ every enabled instance of that provider using its own configuration. Connected
 clients receive the refreshed catalogs automatically. Provider update checks
 must be enabled to download the latest syy3code model catalog.
 
-Provider updates do not restart running chats. An existing session can keep
-using the previous CLI until it ends. If discovery fails, check the provider
-status and refresh it again.
+Provider updates do not interrupt running chats. Before the update command runs,
+syy3code closes the provider's idle sessions, and their next message reopens
+them on the updated CLI. A session that is still working keeps using the previous
+CLI until it ends. On Windows it can also stop the update from replacing the CLI;
+update again once it finishes. If discovery fails, check the provider status and
+refresh it again.
 
 ## Mobile updates
 
