@@ -149,6 +149,9 @@ function ThreadGroupDialog({ request }: { request: Request }) {
   const [pendingThreads, setPendingThreads] = useState(
     request.kind === "add" ? request.threads : [],
   );
+  // A new group that some threads already joined keeps its id on retry, even before the picker
+  // lists it, so the retry cannot split it into two groups.
+  const [startedGroup, setStartedGroup] = useState<ThreadGroup | null>(null);
   const setGroups = useSetThreadGroups();
   const removing = request.kind === "dissolve";
   // Match only offered groups so typing a name cannot silently reopen a settled group.
@@ -170,6 +173,7 @@ function ThreadGroupDialog({ request }: { request: Request }) {
       return;
     }
     setPendingThreads(failed.map((change) => change.thread));
+    if (request.kind === "add" && target !== null) setStartedGroup(target);
     setBusy(false);
   };
 
@@ -186,7 +190,10 @@ function ThreadGroupDialog({ request }: { request: Request }) {
     void apply(
       request.kind === "rename"
         ? { id: request.group.id, name: name.trim(), ...(icon ? { icon } : {}) }
-        : (namedGroup ?? { id: randomUUID(), name: name.trim() }),
+        : (namedGroup ??
+            (startedGroup?.name.toLowerCase() === name.trim().toLowerCase()
+              ? startedGroup
+              : { id: randomUUID(), name: name.trim() })),
     );
   };
   return (
