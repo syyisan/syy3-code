@@ -12008,6 +12008,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           continuationRequests !== undefined &&
           (flavor.followAgentWorkState === true || Boolean(flavor.enablePostSettleContinuation));
         const sessionHasPendingBackgroundWork = Effect.gen(function* () {
+          const active = yield* Ref.get(activeTurn);
+          const activeForegroundTurn = active !== null && !active.finalized;
+          // Releasing the session cancels unanswered approvals and questions.
+          if (activeForegroundTurn && (yield* Ref.get(pendingRuntimeRequests)).size > 0)
+            return true;
+          if (
+            active !== null &&
+            [...active.subagents.values()].some(acpSubagentHasPendingBackgroundWork)
+          ) {
+            return true;
+          }
           if (!postSettleContinuationEnabled && !followsAgentWorkState) return false;
           const rootSessionId = yield* Ref.get(activeSessionId);
           if (
@@ -12018,7 +12029,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             return true;
           if (
             followsAgentWorkState &&
-            (agentWork?.state === "running" ||
+            ((agentWork?.state === "running" && !activeForegroundTurn) ||
               agentWork?.state === "requires_action" ||
               agentRequests.size > 0)
           )
@@ -12027,13 +12038,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if ((yield* Ref.get(midTurnUnreportedCompletedTaskIds)).size > 0) return true;
           if (yield* Ref.get(continuationRequested)) return true;
           if ((yield* Ref.get(runningBackgroundTaskIds)).size > 0) return true;
-          const active = yield* Ref.get(activeTurn);
-          if (
-            active !== null &&
-            [...active.subagents.values()].some(acpSubagentHasPendingBackgroundWork)
-          ) {
-            return true;
-          }
           const carryover = yield* Ref.get(carryoverSubagents);
           if (carryover !== null && carryover.subagents.some(acpSubagentHasPendingBackgroundWork)) {
             return true;

@@ -536,6 +536,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     turn: ProviderAdapter.ProviderAdapterV2SteerInput,
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = () => Effect.void,
   extraAdapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]> = [],
+  switchesRuntimeModeInSession = true,
 ) {
   const driver = ProviderDriverKind.make(nativeGoals === undefined ? "codex" : "opencode");
   const cwd = yield* checkpointWorkspace(name);
@@ -546,6 +547,10 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   const interrupted: ProviderTurnId[] = [];
   const capabilities = {
     ...CodexProviderCapabilitiesV2,
+    sessions: {
+      ...CodexProviderCapabilitiesV2.sessions,
+      supportsRuntimeModeSwitchInSession: switchesRuntimeModeInSession,
+    },
     turns: {
       ...CodexProviderCapabilitiesV2.turns,
       supportsActiveSteering: canSteer,
@@ -2695,6 +2700,40 @@ it.effect("queues a steer until the turn ends when the provider cannot steer it"
       assert.equal(started.length, 2);
       assert.equal(started[1]?.runId, queued?.id);
       assert.equal(started[1]?.message.text, "follow up");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("refuses a runtime mode change that would end the running turn", () =>
+  Effect.gen(function* () {
+    const { layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "runtime-mode-active-turn",
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      () => Effect.void,
+      [],
+      false,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* startFirstTurn;
+      const refused = yield* orchestrator
+        .dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("lower-active"),
+          threadId,
+          runtimeMode: "approval-required",
+        })
+        .pipe(Effect.flip);
+      assert.ok(refused._tag === "OrchestratorDispatchError");
+      assert.include(String(refused.cause), "Stop the current turn to change the runtime mode.");
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.thread.runtimeMode, "full-access");
+      assert.equal(after.runs[0]?.status, "running");
+      assert.notEqual(after.providerSessions[0]?.status, "stopped");
     }).pipe(Effect.provide(layer));
   }),
 );
