@@ -183,7 +183,6 @@ const removeStaleProfileMcpLogs = Effect.fn("AntigravityAdapterV2.removeStalePro
       yield* fileSystem.remove(candidate).pipe(Effect.ignore);
     }
   },
-  Effect.ignore,
 );
 
 interface AntigravityFlavorServices {
@@ -224,6 +223,7 @@ export function makeAntigravityAcpAdapterFlavor(
           options.fileSystem.remove(profileMcpLogFile, { force: true }).pipe(Effect.ignore),
         );
         yield* removeStaleProfileMcpLogs(profileMcpLogFile, profileMcpLogFile).pipe(
+          Effect.ignore,
           Effect.provideService(FileSystem.FileSystem, options.fileSystem),
           Effect.provideService(Path.Path, options.path),
         );

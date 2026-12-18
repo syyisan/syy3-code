@@ -511,7 +511,7 @@ describe("AntigravityAdapterV2 profile MCP log cleanup", () => {
       for (const file of [oldLog, freshLog, unrelated]) {
         yield* fileSystem.writeFileString(file, "x");
       }
-      const longAgo = new Date(0);
+      const longAgo = DateTime.toDate(DateTime.makeUnsafe(0));
       yield* fileSystem.utimes(oldLog, longAgo, longAgo);
       yield* fileSystem.utimes(unrelated, longAgo, longAgo);
 
