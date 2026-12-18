@@ -196,11 +196,16 @@ function CommandCollection({ ...props }: React.ComponentProps<typeof Autocomplet
 }
 
 // Pass active to override primitive hover/keyboard highlights when the palette tracks its own row.
+// activeTone="muted" keeps the fainter highlight that rows without active use.
 function CommandItem({
   className,
   active,
+  activeTone = "accent",
   ...props
-}: React.ComponentProps<typeof AutocompleteItem> & { active?: boolean }) {
+}: React.ComponentProps<typeof AutocompleteItem> & {
+  active?: boolean;
+  activeTone?: "accent" | "muted";
+}) {
   return (
     <AutocompleteItem
       className={cn(
@@ -209,7 +214,10 @@ function CommandItem({
           "forced-colors:bg-[Highlight]! forced-colors:text-[HighlightText]! forced-colors:forced-color-adjust-none forced-colors:[&_*]:text-[HighlightText]! forced-colors:[&_[data-slot=kbd]]:bg-transparent!",
         active !== undefined &&
           "cursor-pointer hover:bg-transparent hover:text-inherit data-highlighted:bg-transparent data-highlighted:text-inherit data-selected:bg-transparent data-selected:text-inherit [&[data-highlighted][data-selected]]:bg-transparent [&[data-highlighted][data-selected]]:text-inherit",
-        active && "bg-accent! text-accent-foreground!",
+        active &&
+          (activeTone === "muted"
+            ? "bg-foreground/[0.09]! text-foreground!"
+            : "bg-accent! text-accent-foreground!"),
         className,
       )}
       data-active={active || undefined}
