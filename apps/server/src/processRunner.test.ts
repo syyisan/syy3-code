@@ -29,6 +29,8 @@ type ChildProcessCommand = {
   readonly args: ReadonlyArray<string>;
   readonly options: {
     readonly shell?: boolean | string;
+    readonly detached?: boolean;
+    readonly windowsHide?: boolean;
   };
 };
 
@@ -129,6 +131,36 @@ describe("runProcess", () => {
       }),
     );
   });
+
+  it.effect.each([
+    { args: ["rev-parse", "--show-toplevel"], hidden: true },
+    { args: ["status", "--porcelain"], hidden: false },
+  ])(
+    "spawns Git for Windows $args without a console only for console-free reads",
+    ({ args, hidden }) => {
+      const git = "C:\\Program Files\\Git\\mingw64\\bin\\git.exe";
+      const spawner = makeSpawner((command) =>
+        Effect.sync(() => {
+          expect(command.command).toBe(git);
+          expect(command.options.detached).toBe(hidden ? true : undefined);
+          expect(command.options.windowsHide).toBe(hidden ? true : undefined);
+          return makeHandle({ stdout: "ok" });
+        }),
+      );
+
+      return runWith(spawner)({ command: "git", args }).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(HostProcess.Environment, {
+          PATH: "C:\\Program Files\\Git\\mingw64\\bin",
+          PATHEXT: ".COM;.EXE;.BAT;.CMD",
+        }),
+        Effect.provideService(SpawnExecutableResolution, () => git),
+        Effect.map((result) => {
+          expect(result.stdout).toBe("ok");
+        }),
+      );
+    },
+  );
 
   it.effect("types spawn failures that the platform spawner throws synchronously", () =>
     Effect.gen(function* () {
