@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { clearDraftGroup } from "../lib/draftThreadGroup";
 import { randomUUID } from "../lib/utils";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -169,6 +170,7 @@ function ThreadGroupDialog({ request }: { request: Request }) {
         : readThreadShells().filter((thread) => thread.group?.id === request.group.id);
     const failed = await setGroups(targets.map((thread) => ({ thread, group: target })));
     if (failed.length === 0) {
+      if (request.kind === "dissolve") clearDraftGroup(request.group.id);
       close();
       return;
     }

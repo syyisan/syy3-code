@@ -1,15 +1,12 @@
 import type { EnvironmentId, ThreadGroup } from "@t3tools/contracts";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
-import {
-  readEnvironmentShellLive,
-  readEnvironmentThreadGroupsEnabled,
-  readThreadShells,
-} from "../state/entities";
+import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
+import { readEnvironmentThreadGroupsEnabled, readThreadShells } from "../state/entities";
 
 /**
  * The group a group draft's first send starts its thread in, under the group's current name.
- * Undefined when the draft has no group, the machine it sends to has Thread groups off, or the
- * group was dissolved while the draft was open.
+ * Undefined when the draft has no group or the machine it sends to has Thread groups off.
  */
 export function draftSendGroup(
   group: ThreadGroup | undefined,
@@ -19,9 +16,21 @@ export function draftSendGroup(
   const copies = readThreadShells().flatMap((thread) =>
     thread.group?.id === group.id ? [thread.group] : [],
   );
-  const current = copies.find((copy) => copy.icon) ?? copies[0];
-  if (current) return current;
-  // With the machine's threads live, no member means the group was dissolved; sending its id
-  // would recreate it.
-  return readEnvironmentShellLive(environmentId) ? undefined : group;
+  // Loaded threads can miss members (older settled pages, machines still loading), so a group
+  // with none loaded is kept; a dissolve here clears it from drafts instead.
+  return copies.find((copy) => copy.icon) ?? copies[0] ?? group;
+}
+
+/** Turns this client's open drafts for a group it just dissolved into ordinary drafts. */
+export function clearDraftGroup(groupId: string): void {
+  const store = useComposerDraftStore.getState();
+  for (const [draftId, draft] of Object.entries(store.draftThreadsByThreadKey)) {
+    if (draft.group?.id !== groupId || draft.promotedTo != null) continue;
+    store.setLogicalProjectDraftThreadId(
+      draft.logicalProjectKey,
+      scopeProjectRef(draft.environmentId, draft.projectId),
+      draftId as DraftId,
+      { group: null },
+    );
+  }
 }

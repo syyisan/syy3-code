@@ -7,6 +7,9 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import { render } from "../../test/render";
 import { makeThreadFixture } from "../test-fixtures";
+import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { ProjectId } from "@t3tools/contracts";
 import { openThreadGroupDialog, ThreadGroupDialogHost } from "./ThreadGroupDialog";
 
 const sent = vi.hoisted(() => [] as Array<{ environmentId: string; group: ThreadGroup | null }>);
@@ -82,4 +85,32 @@ it("retries a partly created group under the same id", async () => {
   expect(sent[2]?.environmentId).toBe("box");
   expect(sent[2]?.group?.id).toBe(sent[0]?.group?.id);
   await expect.element(dialog).not.toBeInTheDocument();
+});
+
+it("starts this client's open drafts for a dissolved group outside any group", async () => {
+  const release = { id: "release", name: "Release" };
+  const draftId = "dissolved-group-draft" as DraftId;
+  useComposerDraftStore
+    .getState()
+    .setLogicalProjectDraftThreadId(
+      "laptop:project",
+      scopeProjectRef(EnvironmentId.make("laptop"), ProjectId.make("project")),
+      draftId,
+      { group: release },
+    );
+
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <ThreadGroupDialogHost />
+    </AppAtomRegistryProvider>,
+  );
+  openThreadGroupDialog({ kind: "dissolve", threads: [], group: release });
+  const dialog = page.getByRole("dialog");
+  const ungroup = dialog.getByRole("button", { name: "Ungroup threads" });
+  await expect.element(ungroup).toBeEnabled();
+  // The dialog's opening overlay can intercept pointer events; a DOM click submits the form.
+  (ungroup.element() as HTMLButtonElement).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(useComposerDraftStore.getState().getDraftSession(draftId)?.group).toBeUndefined();
+  expect(useComposerDraftStore.getState().getDraftSession(draftId)).not.toBeNull();
 });
