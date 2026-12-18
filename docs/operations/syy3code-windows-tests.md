@@ -6,11 +6,9 @@ fork は主に Windows で使うので、テストは Linux に加えて Windows
 
 `Windows PR tests`（[windows-pr-tests.yml](../../.github/workflows/windows-pr-tests.yml)）が、変更の影響を受けるパッケージのテストを走らせる。対象の選び方は `ci.yml` と同じ。結果は `Windows tests` という 1 つのチェックにまとまる。同じ PR へ push すると、実行中の分は取り消す。
 
-今は必須チェックではない。main が Windows で通るようになったら、次のように必須にする。
+PR では必須チェックにしない。必須なのはリリース時で、[リリースのワークフロー](../../.github/workflows/windows-release.yml)が強制する。リリースするコミットについて、手動で起動した（`workflow_dispatch`）このワークフローが成功していなければ、ビルドの前に止まる。手動で起動すると全パッケージを走らせる。手順は [syy3code-release.md](syy3code-release.md) を見る。
 
-Settings → Rules → Rulesets → `main は PR 経由` → Require status checks to pass に `Windows tests` を追加する（発行元は GitHub Actions）。`Windows test server 1` などの個別のジョブは追加しない。
-
-全パッケージを確かめるときは手で起動する。
+手で起動するには次のようにする。
 
 ```sh
 gh workflow run windows-pr-tests.yml --ref <branch>
