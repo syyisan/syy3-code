@@ -7061,10 +7061,47 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     }
     // Like `rev-parse --verify`, for-each-ref resolves a symref chain and skips a dangling one.
-    const originHead = /^refs\/remotes\/origin\/HEAD\t[^\t]*\t([^\t\n]+)/m.exec(refsResult.stdout);
-    const originDefaultBranch = originHead
-      ? parseDefaultBranchFromRemoteHeadRef(originHead[1]!, "origin")
-      : null;
+    // Compare the whole ref field on LF-split rows; a ref name may hold U+2028, which a multiline
+    // regex treats as a line break.
+    const originHeadRef = "refs/remotes/origin/HEAD";
+    let originHeadTarget: string | undefined;
+    let originHeadCaseVariant = false;
+    for (const row of refsResult.stdout.split("\n")) {
+      const [refName, , symref] = row.split("\t");
+      if (refName === originHeadRef) {
+        originHeadTarget = symref;
+        break;
+      }
+      if (refName?.toLowerCase() === originHeadRef.toLowerCase()) originHeadCaseVariant = true;
+    }
+    // On a case-insensitive filesystem Git resolves a loose `origin/head` file as origin/HEAD,
+    // but the snapshot lists it under the stored case. Ask Git only in that case.
+    const originDefaultBranch =
+      originHeadTarget !== undefined
+        ? originHeadTarget.length > 0
+          ? parseDefaultBranchFromRemoteHeadRef(originHeadTarget, "origin")
+          : null
+        : originHeadCaseVariant
+          ? yield* executeGit(
+              "GitVcsDriver.listRefs.defaultRef",
+              fetchCwd,
+              [
+                ...gitDirArgs,
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--symbolic-full-name",
+                originHeadRef,
+              ],
+              { timeoutMs: 5_000, allowNonZeroExit: true },
+            ).pipe(
+              Effect.map((result) =>
+                result.exitCode === 0
+                  ? parseDefaultBranchFromRemoteHeadRef(result.stdout, "origin")
+                  : null,
+              ),
+            )
+          : null;
     // Same fallback as resolvePrimaryDefaultBranchName: without an origin, the first remote is primary.
     const [firstRemoteName] = remoteNamesInGitOrder;
     const fallbackRemoteName =

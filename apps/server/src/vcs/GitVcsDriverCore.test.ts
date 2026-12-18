@@ -725,6 +725,62 @@ it.effect("marks the default branch of a primary remote that is not named origin
   ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("marks the default branch when origin/HEAD is stored in a different letter case", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+      const remote = yield* makeTmpDir("git-remote-");
+      yield* git(remote, ["init", "--bare"]);
+      yield* git(cwd, ["branch", "-M", "main"]);
+      yield* git(cwd, ["remote", "add", "origin", remote]);
+      yield* git(cwd, ["push", "origin", "main"]);
+      const headFile = NodeFS.realpathSync.native(cwd) + "/.git/refs/remotes/origin/HEAD";
+      const lowerFile = headFile.slice(0, -"HEAD".length) + "head";
+      NodeFS.writeFileSync(lowerFile, "ref: refs/remotes/origin/main\n");
+      // Only a case-insensitive filesystem resolves the lowercase file as origin/HEAD.
+      if (!NodeFS.existsSync(headFile)) return;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+
+      const refs = (yield* driver.listRefs({ cwd, refresh: true, includeMatchingRemoteRefs: true }))
+        .refs;
+      assert.isTrue(refs.find((ref) => ref.name === "main")?.isDefault);
+      assert.isTrue(refs.find((ref) => ref.name === "origin/main")?.isDefault);
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("ignores a symbolic ref whose name embeds a line separator before origin/HEAD", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+      const remote = yield* makeTmpDir("git-remote-");
+      yield* git(remote, ["init", "--bare"]);
+      yield* git(cwd, ["branch", "-M", "main"]);
+      yield* git(cwd, ["remote", "add", "origin", remote]);
+      yield* git(cwd, ["push", "origin", "main"]);
+      yield* git(cwd, ["branch", "other"]);
+      yield* git(cwd, ["push", "origin", "other"]);
+      yield* git(cwd, ["remote", "set-head", "origin", "main"]);
+      // "evil" sorts ahead of "origin", so a multiline regex would read this row first.
+      yield* git(cwd, [
+        "symbolic-ref",
+        "refs/remotes/evil\u2028refs/remotes/origin/HEAD",
+        "refs/remotes/origin/other",
+      ]);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+
+      const refs = (yield* driver.listRefs({ cwd, refresh: true, includeMatchingRemoteRefs: true }))
+        .refs;
+      assert.isTrue(refs.find((ref) => ref.name === "main")?.isDefault);
+      assert.isTrue(refs.find((ref) => ref.name === "origin/main")?.isDefault);
+      assert.isFalse(refs.find((ref) => ref.name === "other")?.isDefault);
+      assert.isFalse(refs.find((ref) => ref.name === "origin/other")?.isDefault);
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(["branch", "detached", "nested", "aliased-root", "aliased-nested"] as const)(
   "refuses worktrees from folders the repository does not track, checked from %s",
   (location) =>
