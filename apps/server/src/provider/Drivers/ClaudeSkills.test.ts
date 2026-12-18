@@ -89,6 +89,64 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
     }),
   );
 
+  it.effect("finds synced org skills from the token and account in Claude settings env", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+      const configDir = path.join(tempDir, "claude-home");
+      const org = "11111111-1111-4111-8111-111111111111";
+      const account = "22222222-2222-4222-8222-222222222222";
+      const synced = path.join(configDir, "skills", "synced");
+      yield* writeSkill(path.join(synced, `${org}_${account}`), "pdf", "# PDFs");
+      yield* fs.writeFileString(path.join(synced, `.bucket-${org}_${account}`), "");
+      yield* fs.writeFileString(
+        path.join(configDir, "settings.json"),
+        JSON.stringify({
+          env: {
+            CLAUDE_CODE_OAUTH_TOKEN: "token",
+            CLAUDE_CODE_ACCOUNT_UUID: account,
+            CLAUDE_CODE_ORGANIZATION_UUID: org,
+          },
+        }),
+      );
+      assert.deepEqual(
+        (yield* discoverClaudeSkills({ homePath: configDir })).map((skill) => skill.name),
+        ["anthropic-skills:pdf"],
+      );
+    }),
+  );
+
+  it.effect("does not read .claude.json when nothing is synced", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+      const configDir = path.join(tempDir, "claude-home");
+      yield* writeSkill(path.join(configDir, "skills"), "local", "# Local");
+      yield* fs.writeFileString(path.join(configDir, ".claude.json"), "{}");
+      const reads: string[] = [];
+      const watchedFs: FileSystem.FileSystem = {
+        ...fs,
+        readFileString: (file, encoding) => {
+          reads.push(file);
+          return fs.readFileString(file, encoding);
+        },
+      };
+      const skills = yield* discoverClaudeSkills({ homePath: configDir }).pipe(
+        Effect.provideService(FileSystem.FileSystem, watchedFs),
+      );
+      assert.deepEqual(
+        skills.map((skill) => skill.name),
+        ["local"],
+      );
+      assert.deepEqual(
+        reads.filter((file) => file.endsWith(".claude.json")),
+        [],
+      );
+    }),
+  );
+
   it.effect("picks the session org's synced bucket and reserves its namespace", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
