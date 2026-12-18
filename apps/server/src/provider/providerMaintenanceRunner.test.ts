@@ -30,6 +30,7 @@ import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -65,6 +66,11 @@ const encoder = new TextEncoder();
 
 // Pin Linux so raw command/args assertions bypass Windows shim resolution.
 const layerNonWindowsPlatform = Layer.succeed(HostProcess.Platform, "linux");
+
+const layerProviderSessions = (
+  releaseIdleInstances: ProviderSessionManager.ProviderSessionManagerV2["Service"]["releaseIdleInstances"],
+) => Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ releaseIdleInstances });
+const layerNoOpenSessions = layerProviderSessions(() => Effect.succeed(0));
 
 function lifecycleFor(provider: ProviderDriverKind): ProviderMaintenanceCapabilities {
   if (provider === NATIVE_CLI_DRIVER) {
@@ -266,6 +272,7 @@ const makeTestRunner = (
     })),
   },
   latestVersions: Layer.Layer<ProviderLatestVersions.ProviderLatestVersions> = ProviderLatestVersions.layer,
+  providerSessions: Layer.Layer<ProviderSessionManager.ProviderSessionManagerV2> = layerNoOpenSessions,
 ) => {
   const readManifest = Effect.sync(() => (typeof manifest === "function" ? manifest() : manifest));
   return Layer.build(
@@ -281,6 +288,7 @@ const makeTestRunner = (
             refreshInBackground: Effect.void,
           }),
           latestVersions,
+          providerSessions,
           // Layers memoize by reference, so a test that provides the gate shares it.
           ProviderInstallationGate.layer,
         ),
@@ -1544,6 +1552,97 @@ describe("providerMaintenanceRunner", () => {
       ),
     );
   });
+
+  it.effect(
+    "releases idle sessions of every instance sharing the installation before the command",
+    () => {
+      const CODEX_WORK_INSTANCE_ID = ProviderInstanceId.make("codex_work");
+      const log: Array<string> = [];
+      return Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(
+          [baseProvider, { ...baseProvider, instanceId: CODEX_WORK_INSTANCE_ID }],
+          { installedVersionAfterUpdate: "1.0.0" },
+        );
+        const updater = yield* makeTestRunner(
+          registry,
+          undefined,
+          undefined,
+          layerProviderSessions((instanceIds) =>
+            Effect.sync(() => {
+              log.push(`released idle ${[...instanceIds].sort().join(",")}`);
+              return 0;
+            }),
+          ),
+        );
+        const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+        const finishOpen = yield* Deferred.make<void>();
+        const opening = yield* gate
+          .execute(
+            CODEX_WORK_INSTANCE_ID,
+            Deferred.await(finishOpen).pipe(
+              Effect.andThen(Effect.sync(() => log.push("session opened"))),
+            ),
+          )
+          .pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+
+        const update = yield* updater.updateProvider(CODEX_DRIVER).pipe(Effect.forkScoped);
+        yield* TestClock.adjust("1 second");
+        // A session still opening would miss the release, so it waits for the drain.
+        assert.deepStrictEqual(log, []);
+        yield* Deferred.succeed(finishOpen, undefined);
+        yield* Fiber.join(opening);
+        const result = yield* Fiber.join(update);
+
+        assert.deepStrictEqual(log, [
+          "session opened",
+          "released idle codex,codex_work",
+          "update command ran",
+        ]);
+        assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ProviderInstallationGate.layer,
+            layerNonWindowsPlatform,
+            layerLatestVersionHttpClient("1.0.0"),
+            layerMockSpawner(() => {
+              log.push("update command ran");
+              return {};
+            }),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect("says sessions still working can block a failed update", () =>
+    Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseProvider);
+      const updater = yield* makeTestRunner(
+        registry,
+        undefined,
+        undefined,
+        layerProviderSessions(() => Effect.succeed(1)),
+      );
+
+      const result = yield* updater.updateProvider(CODEX_DRIVER);
+
+      const state = result.providers[0]?.updateState;
+      assert.strictEqual(state?.status, "failed");
+      assert.include(state?.message ?? "", "EBUSY");
+      assert.include(state?.message ?? "", "Try again after they finish.");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ProviderInstallationGate.layer,
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => ({ code: 1, stderr: "EBUSY: resource busy or locked" })),
+        ),
+      ),
+    ),
+  );
 
   it.effect("finishes a queued update whose caller is interrupted", () =>
     Effect.gen(function* () {

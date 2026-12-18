@@ -1251,6 +1251,119 @@ it.effect("ProviderSessionManagerV2 closes every live session for a provider ins
   }),
 );
 
+const openIdleAndBusySessions = Effect.gen(function* () {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+  const now = yield* DateTime.now;
+  const idleThreadId = ThreadId.make("thread-provider-session-manager-update-idle");
+  const busyThreadId = ThreadId.make("thread-provider-session-manager-update-busy");
+  const idleProviderSessionId = yield* idAllocator.allocate.providerSession({
+    providerInstanceId: modelSelection.instanceId,
+    threadId: idleThreadId,
+  });
+  const busyProviderSessionId = yield* idAllocator.allocate.providerSession({
+    providerInstanceId: modelSelection.instanceId,
+    threadId: busyThreadId,
+  });
+  yield* eventSink.write({
+    events: [
+      yield* makeThreadCreatedEvent({ idAllocator, threadId: idleThreadId, now }),
+      yield* makeThreadCreatedEvent({ idAllocator, threadId: busyThreadId, now }),
+    ],
+  });
+  yield* manager.open({
+    threadId: idleThreadId,
+    providerSessionId: idleProviderSessionId,
+    modelSelection,
+    runtimePolicy,
+  });
+  const busyRuntime = yield* manager.open({
+    threadId: busyThreadId,
+    providerSessionId: busyProviderSessionId,
+    modelSelection,
+    runtimePolicy,
+  });
+  const runId = idAllocator.derive.run({ threadId: busyThreadId, ordinal: 1 });
+  yield* busyRuntime.startTurn({
+    appThread: (yield* projectionStore.getThreadProjection(busyThreadId)).thread,
+    threadId: busyThreadId,
+    runId,
+    runOrdinal: 1,
+    providerTurnOrdinal: 1,
+    attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+    rootNodeId: idAllocator.derive.rootNode({ runId }),
+    providerThread: makeProviderThread({
+      idAllocator,
+      threadId: busyThreadId,
+      providerSessionId: busyProviderSessionId,
+      now,
+      nativeThreadId: `native-${busyThreadId}`,
+    }),
+    message: {
+      createdBy: "user",
+      creationSource: "web",
+      messageId: yield* idAllocator.allocate.message({ threadId: busyThreadId, ordinal: 1 }),
+      text: "turn",
+      attachments: [],
+    },
+    modelSelection,
+    runtimePolicy,
+  });
+  return { manager, idleProviderSessionId, busyProviderSessionId };
+});
+
+it.effect(
+  "ProviderSessionManagerV2 releases an instance's idle sessions and leaves running turns alone",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { manager, idleProviderSessionId, busyProviderSessionId } =
+          yield* openIdleAndBusySessions;
+
+        assert.equal(
+          yield* manager.releaseIdleInstances([ProviderInstanceId.make("other_instance")]),
+          0,
+        );
+        assert.isTrue(yield* manager.isLive(idleProviderSessionId));
+
+        assert.equal(yield* manager.releaseIdleInstances([modelSelection.instanceId]), 1);
+
+        assert.isFalse(yield* manager.isLive(idleProviderSessionId));
+        assert.isTrue(yield* manager.isLive(busyProviderSessionId));
+        const { closeCount, interruptCount } = yield* Ref.get(state);
+        assert.equal(closeCount, 1);
+        assert.equal(interruptCount, 0);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 keeps an idle session with background work open for an update",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { manager, idleProviderSessionId } = yield* openIdleAndBusySessions;
+
+        assert.equal(yield* manager.releaseIdleInstances([modelSelection.instanceId]), 2);
+
+        assert.isTrue(yield* manager.isLive(idleProviderSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            hasPendingBackgroundWork: Effect.succeed(true),
+          }),
+        ),
+      );
+    }),
+);
+
 it.effect("ProviderSessionManagerV2 opens provider sessions inside the installation gate", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
