@@ -196,22 +196,12 @@ function navGroupsWithout(hidden: ReadonlyArray<SettingsPath>): ReadonlyArray<Se
 }
 
 const SETTINGS_NAV_GROUPS_WITHOUT_SECRETS = navGroupsWithout(["/settings/secrets"]);
-const WEB_SETTINGS_NAV_GROUPS = navGroupsWithout(["/settings/syy3code"]);
-const WEB_SETTINGS_NAV_GROUPS_WITHOUT_SECRETS = navGroupsWithout([
-  "/settings/secrets",
-  "/settings/syy3code",
-]);
 
-/** Sidebar groups; Secrets shows only when some environment's server enables secret providers, syy3code only on desktop. */
-export function settingsNavGroups(hasSecretProvidersEnvironment: boolean, desktop = isElectron) {
-  if (desktop) {
-    return hasSecretProvidersEnvironment
-      ? ALL_SETTINGS_NAV_GROUPS
-      : SETTINGS_NAV_GROUPS_WITHOUT_SECRETS;
-  }
+/** Sidebar groups; Secrets shows only when some environment's server enables secret providers. */
+export function settingsNavGroups(hasSecretProvidersEnvironment: boolean) {
   return hasSecretProvidersEnvironment
-    ? WEB_SETTINGS_NAV_GROUPS
-    : WEB_SETTINGS_NAV_GROUPS_WITHOUT_SECRETS;
+    ? ALL_SETTINGS_NAV_GROUPS
+    : SETTINGS_NAV_GROUPS_WITHOUT_SECRETS;
 }
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
