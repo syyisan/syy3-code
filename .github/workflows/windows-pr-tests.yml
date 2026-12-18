@@ -115,6 +115,8 @@ jobs:
         uses: ./.github/actions/setup-windows-tests
         with:
           chromium: apps/web
+          # The web tests build no colon-separated PATH, and two browser tests failed only with this on.
+          temp-on-workspace-drive: "false"
 
       - name: Test web
         env:
