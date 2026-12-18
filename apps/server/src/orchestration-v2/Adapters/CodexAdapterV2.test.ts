@@ -16026,11 +16026,17 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
     );
 
-    it.effect("keeps every path of a completed multi-file patch", () =>
+    it.effect("keeps every path of completed multi-file patches and single-file renames", () =>
       Effect.gen(function* () {
+        const renameWithEdits: FileUpdateChange = {
+          ...renameC,
+          diff: "@@ -1 +1 @@\n-before\n+after\n",
+        };
         const { harness } = yield* startApprovalTurn("file-change-multi-path", [
           fileChange("started", nativeTurnId, "patch-a", [renameC, deleteE, addA]),
           fileChange("completed", nativeTurnId, "patch-a", [renameC, deleteE, addA]),
+          fileChange("started", nativeTurnId, "patch-rename", [renameWithEdits]),
+          fileChange("completed", nativeTurnId, "patch-rename", [renameWithEdits]),
           turnCompleted(nativeTurnId),
         ]);
         yield* harness.firstTerminal;
@@ -16040,7 +16046,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ? [event.turnItem]
             : [],
         );
-        assert.lengthOf(fileChanges, 1);
+        assert.lengthOf(fileChanges, 2);
         assert.equal(fileChanges[0]?.fileName, "/w/c.ts");
         assert.deepEqual(fileChanges[0]?.changes, [
           { operation: "update", path: "/w/d.ts", oldPath: "/w/c.ts" },
@@ -16051,6 +16057,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           fileChanges[0]?.diffStr,
           [
             'diff --git "a//w/c.ts" "b//w/d.ts"',
+            "similarity index 0%",
+            "rename from /w/c.ts",
+            "rename to /w/d.ts",
             '--- "a//w/c.ts"',
             '+++ "b//w/d.ts"',
             "@@",
@@ -16066,6 +16075,21 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             "@@ -0,0 +1,1 @@",
             "+export {};",
             "\\ No newline at end of file",
+            "",
+          ].join("\n"),
+        );
+        assert.equal(
+          fileChanges[1]?.diffStr,
+          [
+            'diff --git "a//w/c.ts" "b//w/d.ts"',
+            "similarity index 0%",
+            "rename from /w/c.ts",
+            "rename to /w/d.ts",
+            '--- "a//w/c.ts"',
+            '+++ "b//w/d.ts"',
+            "@@ -1 +1 @@",
+            "-before",
+            "+after",
             "",
           ].join("\n"),
         );
@@ -16194,6 +16218,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.deepEqual(diffStrs, [
           [
             'diff --git "a//w/c.ts" "b//w/d.ts"',
+            "similarity index 0%",
+            "rename from /w/c.ts",
+            "rename to /w/d.ts",
             '--- "a//w/c.ts"',
             '+++ "b//w/d.ts"',
             "@@",

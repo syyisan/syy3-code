@@ -397,11 +397,14 @@ describe("acpToolCallDiffPatch", () => {
         { type: "diff", path: "/repo/same.ts", oldText: "x\n", newText: "x\n" },
       ]),
       [
+        "diff --git a//repo/new.txt b//repo/new.txt",
+        "new file mode 100644",
         "--- /dev/null",
         "+++ /repo/new.txt",
         "@@ -0,0 +1,1 @@",
         "+hello",
         "",
+        'diff --git "a//repo/a.ts" "b//repo/a.ts"',
         "--- /repo/a.ts",
         "+++ /repo/a.ts",
         "@@ -1,3 +1,3 @@",
@@ -462,7 +465,8 @@ describe("acpToolCallDiffPatch", () => {
         },
       ]),
       [
-        'diff --git "a//repo/new.txt" "b//repo/new.txt"',
+        "diff --git a//repo/new.txt b//repo/new.txt",
+        "new file mode 100644",
         "--- /dev/null",
         "+++ /repo/new.txt",
         "@@ -0,0 +1,1 @@",
@@ -476,6 +480,16 @@ describe("acpToolCallDiffPatch", () => {
         "+A",
         "",
       ].join("\n"),
+    );
+  });
+
+  it("keeps an empty ACP creation and omits an unchanged empty file", () => {
+    assert.equal(
+      acpToolCallDiffPatch([
+        { type: "diff", path: "/repo/.keep", newText: "" },
+        { type: "diff", path: "/repo/existing.txt", oldText: "", newText: "" },
+      ]),
+      "diff --git a//repo/.keep b//repo/.keep\nnew file mode 100644\n",
     );
   });
 });
