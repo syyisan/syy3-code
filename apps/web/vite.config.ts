@@ -146,7 +146,8 @@ const browserTestProject = {
     browser: {
       enabled: true,
       headless: true,
-      provider: playwright(),
+      // The host's own motion setting would otherwise decide whether tests see animations.
+      provider: playwright({ contextOptions: { reducedMotion: "no-preference" } }),
       instances: [{ browser: "chromium" }],
       screenshotFailures: false,
       commands: {
