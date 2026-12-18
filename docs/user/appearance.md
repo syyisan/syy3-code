@@ -52,6 +52,13 @@ The main sidebar, right panel, and terminal drawer open and close immediately by
 in your operating system. Moving between threads always snaps to the selected thread's panel state
 without replaying its transitions.
 
+## Right panel width
+
+Each thread remembers its own right panel width. Turn on **Shared panel width** in
+**Settings → Appearance** to use one width in every thread instead; resizing the panel in one
+thread then resizes it in the others. The preference applies to the web and desktop clients and
+is saved separately on each device.
+
 ## Custom themes
 
 On web and desktop, choose **Create theme** to adjust a palette, or import a syy3code or VS Code

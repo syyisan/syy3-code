@@ -13669,5 +13669,15 @@
   "1a6b9a352e22522d": "Reactivar grupo",
   "4f6d4b853f5e7adc": "Posponer grupo",
   "69d1141bccec3edb": "Editar grupo",
-  "67f766e89d72d0c8": "Desagrupar hilos"
+  "67f766e89d72d0c8": "Desagrupar hilos",
+  "5dd9a426b6af4fc3": "Ancho de panel compartido",
+  "302953e0c6e1da31": "derecho lateral panel diff cambios navegador redimensionar tamaño cada todos hilos",
+  "58bb48988d5d5c9c": "Usa un mismo ancho para el panel derecho en todos los hilos. Si está desactivado, cada hilo conserva su propio ancho.",
+  "692c57ea47ecfac8": "Restablecer el ancho de panel compartido al valor predeterminado",
+  "b910f8e02f202295": "Usar el mismo ancho del panel derecho en todos los hilos",
+  "381ceed77cb8b2b3": "Detener {name}",
+  "5b9fda36b610d25c": "Detener",
+  "1d372f6d555dde3c": "Detener todos los dispositivos",
+  "7fa955edb7c10801": "{count, plural, one {¿Detener {count} dispositivo en ejecución?} other {¿Detener {count} dispositivos en ejecución?}}",
+  "149aca39883c5249": "Esto los apaga, incluidos los que usan otros hilos."
 }

@@ -13672,5 +13672,15 @@
   "1a6b9a352e22522d": "Gruppe aufwecken",
   "4f6d4b853f5e7adc": "Gruppe zurückstellen",
   "69d1141bccec3edb": "Gruppe bearbeiten",
-  "67f766e89d72d0c8": "Gruppierung der Threads aufheben"
+  "67f766e89d72d0c8": "Gruppierung der Threads aufheben",
+  "5dd9a426b6af4fc3": "Gemeinsame Panelbreite",
+  "302953e0c6e1da31": "rechts Seite Panel Diff Änderungen Browser Größe anpassen alle jeder Threads",
+  "58bb48988d5d5c9c": "In jedem Thread dieselbe Breite für das rechte Panel verwenden. Wenn deaktiviert, behält jeder Thread seine eigene Breite.",
+  "692c57ea47ecfac8": "Gemeinsame Panelbreite auf Standard zurücksetzen",
+  "b910f8e02f202295": "In jedem Thread dieselbe Breite für das rechte Panel verwenden",
+  "381ceed77cb8b2b3": "{name} stoppen",
+  "5b9fda36b610d25c": "Stoppen",
+  "1d372f6d555dde3c": "Alle Geräte stoppen",
+  "7fa955edb7c10801": "{count, plural, one {{count} laufendes Gerät stoppen?} other {{count} laufende Geräte stoppen?}}",
+  "149aca39883c5249": "Dadurch werden sie ausgeschaltet, auch solche, die andere Threads verwenden."
 }

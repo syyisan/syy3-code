@@ -13683,5 +13683,15 @@
   "1a6b9a352e22522d": "Wake group",
   "4f6d4b853f5e7adc": "Snooze group",
   "69d1141bccec3edb": "Edit group",
-  "67f766e89d72d0c8": "Ungroup threads"
+  "67f766e89d72d0c8": "Ungroup threads",
+  "58bb48988d5d5c9c": "Use one right panel width in every thread. When off, each thread keeps its own width.",
+  "692c57ea47ecfac8": "Reset shared panel width to default",
+  "b910f8e02f202295": "Use the same right panel width in every thread",
+  "5dd9a426b6af4fc3": "Shared panel width",
+  "302953e0c6e1da31": "right side panel diff changes browser resize size every all threads",
+  "381ceed77cb8b2b3": "Stop {name}",
+  "5b9fda36b610d25c": "Stop",
+  "1d372f6d555dde3c": "Stop all devices",
+  "7fa955edb7c10801": "{count, plural, one {Stop {count} running device?} other {Stop {count} running devices?}}",
+  "149aca39883c5249": "This powers them off, including any that other threads are using."
 }
