@@ -55,6 +55,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import type * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
@@ -155,6 +156,7 @@ interface HarnessOptions {
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly getLaunchSettings?: ServerSettings.ServerSettingsService["Service"]["getSettings"];
   readonly providers?: ReadonlyArray<ServerProvider>;
+  readonly rescanWorkspace?: ProviderRegistry.ProviderRegistry["Service"]["rescanWorkspace"];
   readonly git?: Partial<GitWorkflow.GitWorkflowService["Service"]>;
   readonly dispatch?: (
     command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
@@ -261,7 +263,7 @@ function makeHarness(options: HarnessOptions = {}) {
       generateBranchName,
     }),
     layerServerSettings,
-    ProviderRegistryMock.layer(options.providers),
+    ProviderRegistryMock.layer(options.providers, options.rescanWorkspace),
     options.taskFolders ??
       Layer.mock(TaskFolders.TaskFolders)({ plan: () => Effect.succeed(null) }),
     options.managedFolders ??
@@ -4168,6 +4170,48 @@ it.effect("shows an async setup as done while the agent still waits for its bran
       assert.isNotNull(setupStage?.endedAt ?? null);
       assert.notEqual(stages.find((stage) => stage.id === "agent")?.status, "done");
       yield* Deferred.succeed(allowBranchName, undefined);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("rescans the worktree's skills once its setup script has finished", () =>
+  Effect.gen(function* () {
+    const rescanned: Array<string> = [];
+    const harness = makeHarness({
+      rescanWorkspace: (cwd) => Effect.sync(() => void rescanned.push(cwd)),
+      runSetup: () =>
+        Effect.succeed({
+          status: "started" as const,
+          async: true,
+          scriptId: "setup",
+          scriptName: "Setup",
+          scriptCommand: "ln -s ../skills .claude/skills",
+          terminalId: "setup",
+          cwd: "/repo-worktrees/feature",
+          completion: Effect.succeed({ exitCode: 0, durationMs: 1 }),
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "launch:setup-rescan",
+          thread: "thread:setup-rescan",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main" },
+        }),
+      );
+      yield* tracker.stream(launched.threadId).pipe(
+        Stream.filter(
+          (current) =>
+            current?.stages.some(
+              (stage) => stage.id === "setup-script" && stage.status === "done",
+            ) === true,
+        ),
+        Stream.runHead,
+      );
+      assert.deepEqual(rescanned, ["/repo-worktrees/feature"]);
     }).pipe(Effect.provide(harness.layer));
   }),
 );
