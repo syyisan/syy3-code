@@ -27,6 +27,7 @@ export function ThreadLinkPicker({
   const threads = useVisibleThreadShells();
   const projects = useProjects();
   const [query, setQuery] = useState("");
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   // Mounts older settled threads matching the query, which shells may leave out.
   useThreadSearch([environmentId], query, { titlesOnly: true });
   const projectNames = new Map(
@@ -44,7 +45,13 @@ export function ThreadLinkPicker({
     )
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return (
-    <Command mode="none" value={query} onValueChange={setQuery} aria-label={gt("Choose a thread")}>
+    <Command
+      mode="none"
+      value={query}
+      onValueChange={setQuery}
+      onItemHighlighted={(value) => setHighlightedId(typeof value === "string" ? value : null)}
+      aria-label={gt("Choose a thread")}
+    >
       <CommandInput placeholder={gt("Search threads or projects...")} disabled={pending} />
       <CommandList className="max-h-80 overflow-y-auto">
         {candidates.length === 0 ? (
@@ -58,6 +65,9 @@ export function ThreadLinkPicker({
               <CommandItem
                 key={thread.id}
                 value={thread.id}
+                active={thread.id === highlightedId}
+                activeTone="muted"
+                className="cursor-default"
                 disabled={pending || linked}
                 onClick={() => onSelect(thread.id)}
               >
