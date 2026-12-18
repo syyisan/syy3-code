@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import { limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -704,9 +705,11 @@ it.effect("reads long handoff histories in bounded pages, oldest first", () =>
         contextHandoffId: null,
       },
     });
-    // Over 1,024 rows, and several over the 4 MiB page budget once their outputs add up.
-    const count = 1_100;
-    const output = (index: number) => `${index}:`.padEnd(index % 100 === 0 ? 1_500_000 : 40, "x");
+    // The small rows fill a page to its 1,024-row limit; the large ones then reach the 4 MiB limit.
+    const smallRows = 1_100;
+    const count = smallRows + 4;
+    const output = (index: number) => `${index}:`.padEnd(index < smallRows ? 40 : 1_500_000, "x");
+    const expectedPages = [1_024, smallRows - 1_024 + 2, 2];
     for (let index = 0; index < count; index++) {
       yield* store.apply({
         id: EventId.make(`event:item:paged-history:${index}`),
@@ -738,13 +741,44 @@ it.effect("reads long handoff histories in bounded pages, oldest first", () =>
     const expectedInputs = Array.from({ length: count }, (_, index) => `echo ${index}`);
     const inputs = (items: ReadonlyArray<{ readonly type: string; readonly input?: unknown }>) =>
       items.map((item) => (item.type === "command_execution" ? item.input : null));
-    assert.deepEqual(inputs(yield* store.getTurnStartHistory(threadId)), expectedInputs);
-    assert.deepEqual(inputs(yield* store.getTurnStartHistory(threadId, [runId])), expectedInputs);
-    assert.deepEqual(inputs(yield* store.getHandoffItems(threadId)), expectedInputs);
-    assert.deepEqual(inputs(yield* store.getHandoffItems(threadId, [runId, null])), expectedInputs);
+    const expectPaged = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+      Effect.gen(function* () {
+        const pages: number[] = [];
+        const result = yield* read.pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            const [query, params] = statement.compile();
+            if (query.includes("payload_json") && query.includes("turn_items")) {
+              // Any other payload read counts as one page holding every row.
+              pages.push(
+                query.includes("WHERE rowid IN") && typeof params[0] === "string"
+                  ? (JSON.parse(params[0]) as ReadonlyArray<unknown>).length
+                  : query.includes("octet_length(payload_json)")
+                    ? 0
+                    : count,
+              );
+            }
+            return Effect.succeed(statement);
+          }),
+        );
+        assert.deepEqual(
+          pages.filter((size) => size > 0),
+          expectedPages,
+        );
+        return result;
+      });
+    for (const read of [
+      store.getTurnStartHistory(threadId),
+      store.getTurnStartHistory(threadId, [runId]),
+      store.getHandoffItems(threadId),
+      store.getHandoffItems(threadId, [runId, null]),
+    ]) {
+      assert.deepEqual(inputs(yield* expectPaged(read)), expectedInputs);
+    }
     assert.equal(
-      yield* store.sumTurnStartHistory(threadId, (item) =>
-        item.type === "command_execution" ? (item.output?.length ?? 0) : 0,
+      yield* expectPaged(
+        store.sumTurnStartHistory(threadId, (item) =>
+          item.type === "command_execution" ? (item.output?.length ?? 0) : 0,
+        ),
       ),
       Array.from({ length: count }, (_, index) => output(index).length).reduce((a, b) => a + b, 0),
     );

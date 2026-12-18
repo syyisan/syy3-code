@@ -191,6 +191,68 @@ it.layer(layerTest)("ContextHandoffService token cap", (it) => {
   );
 });
 
+it.effect("hands off only the tail of long command output in every handoff kind", () =>
+  Effect.gen(function* () {
+    const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+    const createdAt = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
+    const threadId = ThreadId.make("thread:legacy-context");
+    const command: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("turn-item:command"),
+      threadId,
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      title: null,
+      startedAt: createdAt,
+      completedAt: createdAt,
+      updatedAt: createdAt,
+      type: "command_execution",
+      input: "vp test",
+      output: `${"x".repeat(8_000)}passed`,
+      exitCode: 0,
+    };
+    const target = {
+      targetRunId: RunId.make("run:handoff"),
+      toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+      toProviderInstanceId: ProviderInstanceId.make("claude"),
+      createdAt,
+    };
+    const source = {
+      transferId: null,
+      fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+      fromProviderInstanceId: ProviderInstanceId.make("codex"),
+      coveredRunOrdinals: { from: 1, to: 1 },
+    };
+    const handoffs = [
+      yield* service.prepareLegacyImport({ ...target, threadId, items: [command] }),
+      yield* service.prepareForkDelta({
+        ...target,
+        ...source,
+        sourceThreadId: threadId,
+        targetThreadId: ThreadId.make("thread:target"),
+        deltaItems: [command],
+      }),
+      yield* service.prepareProviderHandoff({
+        ...target,
+        ...source,
+        threadId,
+        strategy: "full_thread_summary",
+        items: [command],
+      }),
+    ];
+    const text = `Command: vp test\nExit code: 0\n[truncated]\n${"x".repeat(1_994)}passed`;
+    assert.deepEqual(
+      handoffs.map((handoff) => handoff.history?.messages.map((message) => message.text)),
+      [[text], [text], [text]],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("caps the side chat context block without summarizing discarded parent history", () =>
   Effect.gen(function* () {
     const parentThreadId = ThreadId.make("thread:side-chat-parent");
