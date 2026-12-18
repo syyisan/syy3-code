@@ -1,7 +1,7 @@
 import type * as DateTime from "effect/DateTime";
 import { msg } from "gt-react";
 import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
-import { resolveSideChatRowStatus } from "@t3tools/client-runtime/state/threadRelationships";
+import { resolveSideChatRowStatus } from "@t3tools/client-runtime/state/thread-relationships";
 import { isLiveSubagentShell } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import type {
