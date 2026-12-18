@@ -4,6 +4,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
 import { PullRequestMarkdown, PullRequestMarkdownContext } from "./PullRequestMarkdown";
+import { pullRequestMarkdownExtensions } from "./pullRequestMarkdown.logic";
 
 const requested = vi.hoisted(() => [] as Array<AssetResource | null>);
 vi.mock(import("~/assets/assetUrls"), async (original) => ({
@@ -86,4 +87,27 @@ it("loads the body's host media in the pull request's repository, not the checko
       ]),
     ),
   );
+});
+
+it("links a bare reference the app cannot place as the issue URL, which the host sends on to a pull request", async () => {
+  const context = {
+    extensions: pullRequestMarkdownExtensions({
+      provider: "github",
+      url: "https://github.com/owner/repo/pull/8",
+    }),
+    lineBreaks: false,
+    threadRef: null,
+    repository: null,
+  };
+  await using screen = await render(
+    <PullRequestMarkdownContext value={context}>
+      <PullRequestMarkdown
+        text="Fixes #12"
+        cwd="/repo"
+        environmentId={EnvironmentId.make("local")}
+      />
+    </PullRequestMarkdownContext>,
+  );
+  const link = screen.getByRole("link", { name: "#12" });
+  await expect.element(link).toHaveAttribute("href", "https://github.com/owner/repo/issues/12");
 });

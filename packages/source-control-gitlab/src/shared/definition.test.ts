@@ -5,6 +5,17 @@ import { definition } from "./definition.ts";
 
 const parse = (url: string) => definition.parseChangeRequestUrl(new URL(url));
 
+describe("GitLab reference autolinks", () => {
+  const candidate = (url: string) => definition.changeRequestUrlFromReferenceAutolink(new URL(url));
+
+  it("keeps `#12` an issue and lets `!12` open the merge request", () => {
+    expect(candidate("https://gitlab.com/team/web/-/issues/12")).toBeNull();
+    expect(candidate("https://gitlab.com/team/web/-/merge_requests/12")).toBe(
+      "https://gitlab.com/team/web/-/merge_requests/12",
+    );
+  });
+});
+
 describe("GitLab change request URLs", () => {
   it("reads a merge request on any host, nested groups and all", () => {
     expect(parse("https://gitlab.com/t3tools/platform/t3code/-/merge_requests/42")).toEqual({
