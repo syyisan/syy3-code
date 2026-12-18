@@ -31,17 +31,6 @@ describe("forwardWheelToTimeline", () => {
   it("glides mouse wheel notches and accumulates them", () => {
     using timeline = mountTimeline();
     using _timers = fakeTimers();
-    const probe = wheel(100, -120);
-    console.warn(
-      "DBG",
-      JSON.stringify({
-        reduce: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-        wd: (probe as unknown as { wheelDeltaY: number }).wheelDeltaY,
-        mode: probe.deltaMode,
-        dy: probe.deltaY,
-        ua: navigator.userAgent,
-      }),
-    );
     forwardWheelToTimeline(wheel(100, -120), timeline);
     forwardWheelToTimeline(wheel(100, -120), timeline);
     expect(timeline.scrollTop).toBe(0);

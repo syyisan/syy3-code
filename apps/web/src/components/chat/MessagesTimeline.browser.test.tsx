@@ -1303,7 +1303,10 @@ describe("MessagesTimeline messages", () => {
         });
       }
     } finally {
-      await session.send("Emulation.setEmulatedMedia", { features: [] });
+      // Back to the project's baseline (vite.config.ts); an empty list would fall back to the host's own setting.
+      await session.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+      });
     }
   });
 
