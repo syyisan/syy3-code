@@ -2331,6 +2331,10 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
     payload: { ...deleted, deletedAt: now },
   });
 
+  const sql = yield* SqlClient.SqlClient;
+  yield* create("thread:corrupt", { worktreePath: "/worktrees/corrupt" });
+  yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = 'not json' WHERE thread_id = 'thread:corrupt'`;
+
   assert.deepEqual(yield* store.getThreadWorktreePaths(), [
     { threadId: ThreadId.make("thread:active"), worktreePath: "/worktrees/active" },
   ]);
@@ -2338,6 +2342,8 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
     { threadId: ThreadId.make("thread:active"), worktreePath: "/worktrees/active" },
     { threadId: ThreadId.make("thread:archived"), worktreePath: "/worktrees/archived" },
   ]);
+  // The database is shared with later tests, so the corrupt row must not outlive this one.
+  yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'thread:corrupt'`;
   assert.deepEqual(
     yield* store.getThreadLinkMetadata([
       deleted.id,
