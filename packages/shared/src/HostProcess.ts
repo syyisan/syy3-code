@@ -141,6 +141,13 @@ export const Addresses = Context.Reference<Effect.Effect<ReadonlySet<string>>>(
   },
 );
 
+export const TotalMemoryBytes = Context.Reference<() => number>(
+  "@t3tools/shared/HostProcess/TotalMemoryBytes",
+  {
+    defaultValue: () => NodeOS.totalmem,
+  },
+);
+
 export const UserId = Context.Reference<number | undefined>("@t3tools/shared/HostProcess/UserId", {
   defaultValue: () => process.getuid?.(),
 });
