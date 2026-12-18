@@ -6,8 +6,12 @@ import {
 } from "@t3tools/client-runtime/state/terminal";
 import { synchronizeTerminalSession } from "../../components/ThreadTerminalDrawer";
 
-import { extractTerminalLinks } from "../../terminal-links";
-import { GhosttyTerminalCore, type GhosttyCell, type GhosttyRow } from "./core";
+import { extractTerminalLinks } from "@t3tools/terminal-ghostty/links";
+import {
+  GhosttyTerminalCore,
+  type GhosttyCell,
+  type GhosttyRow,
+} from "@t3tools/terminal-ghostty/core";
 import {
   advanceTerminalSelectionClickSequence,
   applyTerminalCopyEvent,
@@ -22,16 +26,18 @@ import {
   terminalWheelDeltaRows,
   GhosttyTerminalSurface,
   type GhosttyTerminalSurfaceOptions,
-} from "./surface";
+} from "@t3tools/terminal-ghostty/surface";
+import { webGhosttyHost } from "./host";
+import { setBroadcastMask } from "../../broadcastMask";
 
-vi.mock("./vendor/ghostty-vt.wasm?url", async () => ({
-  default: (await import("./vendor/ghostty-vt.wasm?inline")).default,
+vi.mock("@t3tools/terminal-ghostty/vendor/ghostty-vt.wasm?url", async () => ({
+  default: (await import("@t3tools/terminal-ghostty/vendor/ghostty-vt.wasm?inline")).default,
 }));
-vi.mock("./vendor/ghostty-write-pty.wasm?url&no-inline", async () => ({
-  default: (await import("./vendor/ghostty-write-pty.wasm?inline")).default,
+vi.mock("@t3tools/terminal-ghostty/vendor/ghostty-write-pty.wasm?url&no-inline", async () => ({
+  default: (await import("@t3tools/terminal-ghostty/vendor/ghostty-write-pty.wasm?inline")).default,
 }));
-vi.mock("../../terminal-links", async (importOriginal) => {
-  const links = await importOriginal<typeof import("../../terminal-links")>();
+vi.mock("@t3tools/terminal-ghostty/links", async (importOriginal) => {
+  const links = await importOriginal<typeof import("@t3tools/terminal-ghostty/links")>();
   return { ...links, extractTerminalLinks: vi.fn(links.extractTerminalLinks) };
 });
 
@@ -322,6 +328,7 @@ describe("GhosttyTerminalSurface visibility", () => {
       },
       async create(options: Partial<GhosttyTerminalSurfaceOptions> = {}) {
         const surface = await GhosttyTerminalSurface.create(mount as unknown as HTMLElement, {
+          host: webGhosttyHost,
           theme: {
             foreground: { r: 255, g: 255, b: 255 },
             background: { r: 0, g: 0, b: 0 },
@@ -364,6 +371,31 @@ describe("GhosttyTerminalSurface visibility", () => {
     surface.resetAndWrite(wrapped);
     harness.flushFrame();
     expect(output?.textContent).toBe(wrapped);
+  });
+
+  it("covers private text while broadcast mode is on, and draws again when it changes", async () => {
+    const harness = createHarness();
+    const surface = await harness.create();
+    using _mask = { [Symbol.dispose]: () => setBroadcastMask(false) };
+    const drawn = () =>
+      harness.paint.mock.calls
+        .filter(([name]) => name === "fillText")
+        .map(([, args]) => args[0])
+        .join("");
+    surface.write("hi me@example.com");
+    harness.flushFrame();
+    expect(drawn()).toContain("me@example.com");
+
+    harness.paint.mockClear();
+    setBroadcastMask(true);
+    harness.flushFrame();
+    expect(drawn()).toContain("hi");
+    expect(drawn()).not.toContain("example");
+
+    harness.paint.mockClear();
+    setBroadcastMask(false);
+    harness.flushFrame();
+    expect(drawn()).toContain("me@example.com");
   });
 
   it("holds the cursor's line and caret in the focused input, but never while text arrives in it", async () => {
