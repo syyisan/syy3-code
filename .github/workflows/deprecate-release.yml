@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Final release or rc without the leading v, for example 1.1.101-rc.2"
+        description: "Final release or rc without the leading v, for example 1.2.0-rc.4"
         required: true
         type: string
       action:

@@ -42,7 +42,7 @@ PR の作り方は [CONTRIBUTING.md](../../CONTRIBUTING.md#pr-flow)、CI の動�
 
 ## マイルストーン
 
-- rc ごとに、タグと同名の GitHub Milestone を作る（例: `v1.1.100-rc.4`）。
+- rc ごとに、タグと同名の GitHub Milestone を作る（例: `v1.2.0-rc.4`）。
 - その版に入れる予定の issue と、その PR を入れる。
 - タグを打つ前に、未完了の issue と未マージの PR を次の版の Milestone へ移す。
 - リリース後に Milestone を close する。
