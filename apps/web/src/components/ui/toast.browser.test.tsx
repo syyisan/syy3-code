@@ -32,6 +32,29 @@ describe("toastManager", () => {
     expect(anchoredViewport).toHaveAttribute("aria-live", "polite");
   });
 
+  it("lets a long error toast expand and collapse", async () => {
+    await using _screen = await render(<ToastProvider>{null}</ToastProvider>);
+    const description = "The peer refused the link. ".repeat(12).trim();
+    const toastId = toastManager.add({
+      type: "error",
+      title: "Could not link",
+      description,
+      timeout: 0,
+    });
+    using _cleanup = {
+      [Symbol.dispose]() {
+        toastManager.close(toastId);
+      },
+    };
+
+    const showMore = page.getByRole("button", { name: "Show more" });
+    await expect.element(showMore).toHaveAttribute("aria-expanded", "false");
+    await showMore.click();
+    await expect
+      .element(page.getByRole("button", { name: "Show less" }))
+      .toHaveAttribute("aria-expanded", "true");
+  });
+
   it("consumes Escape when dismissing a focused toast", async () => {
     await using _screen = await render(<ToastProvider>{null}</ToastProvider>);
     const toastId = toastManager.add({ type: "info", title: "Escape toast", timeout: 0 });

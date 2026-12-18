@@ -5,10 +5,10 @@ import { EditProvider, File, Virtualizer } from "@pierre/diffs/react";
 import { type EnvironmentId, type WorkflowDefinitionProblem } from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
-  squashAtomCommandFailure,
+  atomCommandFailureMessage,
 } from "@t3tools/client-runtime/state/runtime";
 import { useBlocker } from "@tanstack/react-router";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { FileCode2Icon, PlusIcon } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
@@ -115,6 +115,7 @@ function Surface({
 }) {
   const { resolvedTheme } = useTheme();
   const gt = useGT();
+  const m = useMessages();
   const canSave = useAtomValue(
     serverEnvironment.saveWorkflowDefinition.permissionAtom(environmentId),
   );
@@ -176,7 +177,9 @@ function Surface({
     const result = await save({ environmentId, input: { name, source: edited } });
     setSavingText(null);
     if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) setFailure(String(squashAtomCommandFailure(result)));
+      if (!isAtomCommandInterrupted(result)) {
+        setFailure(atomCommandFailureMessage(result, m));
+      }
       return;
     }
     setProblems(result.value.problems);
@@ -366,6 +369,7 @@ export default function WorkflowDefinitionEditor({
     label: "workflow definition delete",
   });
   const gt = useGT();
+  const m = useMessages();
   const [naming, setNaming] = useState<string | null>(null);
   // What the last delete said, on the page it belongs to: the file, or the list once it is gone.
   const [refusal, setRefusal] = useState<{
@@ -418,7 +422,7 @@ export default function WorkflowDefinitionEditor({
       if (!isAtomCommandInterrupted(result)) {
         setRefusal({
           at: target,
-          problems: [{ message: String(squashAtomCommandFailure(result)) }],
+          problems: [{ message: atomCommandFailureMessage(result, m) }],
           deleted: false,
         });
       }

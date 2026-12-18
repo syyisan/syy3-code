@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
-  squashAtomCommandFailure,
+  atomCommandFailureMessage,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -91,13 +91,17 @@ const revealOnMount = (element: HTMLElement | null) => {
   element?.scrollIntoView({ block: "nearest" });
 };
 
-function reportFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
+function reportFailure(
+  title: string,
+  result: AtomCommandResult<unknown, unknown>,
+  resolve: ReturnType<typeof useMessages>,
+) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
   toastManager.add(
     stackedThreadToast({
       type: "error",
       title,
-      description: String(squashAtomCommandFailure(result)),
+      description: atomCommandFailureMessage(result, resolve),
     }),
   );
 }
@@ -217,6 +221,7 @@ export function WorkflowRunFeed({
 }) {
   const { run } = node;
   const gt = useGT();
+  const m = useMessages();
   const clockMs = useRunNowMs(node.run.endedAt === null);
   // An ended run's last step can still read as running for a moment; it ran until the run ended.
   const nowMs = node.run.endedAt === null ? clockMs : Date.parse(node.run.endedAt);
@@ -249,7 +254,7 @@ export function WorkflowRunFeed({
     setBusy(true);
     const result = await resume(target);
     setBusy(false);
-    reportFailure(gt("Could not resume the run"), result);
+    reportFailure(gt("Could not resume the run"), result, m);
   };
   const cancelRun = async () => {
     if (busy) return;
@@ -262,7 +267,7 @@ export function WorkflowRunFeed({
     if (!confirmed) return setBusy(false);
     const result = await cancel(target);
     setBusy(false);
-    reportFailure(gt("Could not cancel the run"), result);
+    reportFailure(gt("Could not cancel the run"), result, m);
   };
   const ended = run.endedAt !== null;
   const ranMs = ended
@@ -1811,6 +1816,7 @@ function WorkflowQuestionCard({
   readonly inline?: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const view = readWorkflowQuestion(question);
   const drafts = useContext(AnswerDrafts);
   const [ownReason, setOwnReason] = useState<string | null>(null);
@@ -1845,7 +1851,7 @@ function WorkflowQuestionCard({
       },
     });
     setBusy(false);
-    reportFailure(gt("Could not answer the question"), result);
+    reportFailure(gt("Could not answer the question"), result, m);
   };
   return (
     <FeedCard tone="ask" label={view.title} reveal>
