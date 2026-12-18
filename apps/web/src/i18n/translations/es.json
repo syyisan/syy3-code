@@ -13677,5 +13677,7 @@
   "b910f8e02f202295": "Usar el mismo ancho del panel derecho en todos los hilos",
   "381ceed77cb8b2b3": "Detener {name}",
   "5b9fda36b610d25c": "Detener",
-  "1d372f6d555dde3c": "Detener todos los dispositivos"
+  "1d372f6d555dde3c": "Detener todos los dispositivos",
+  "7fa955edb7c10801": "{count, plural, one {¿Detener {count} dispositivo en ejecución?} other {¿Detener {count} dispositivos en ejecución?}}",
+  "149aca39883c5249": "Esto los apaga, incluidos los que usan otros hilos."
 }

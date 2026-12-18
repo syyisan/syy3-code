@@ -6,7 +6,7 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { ArrowUpRight, CircleAlert, Play, Smartphone, Square, X } from "lucide-react";
-import { useAtomMount } from "@effect/atom-react";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { T, useGT, Var } from "gt-react";
 import { type ReactNode, useState } from "react";
 
@@ -23,6 +23,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { WizardPopup } from "~/components/ui/wizard";
 import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { ensureLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";
 import { focusPanelTerminalAfterClose } from "~/lib/terminalFocus";
 import {
@@ -60,6 +61,7 @@ export function DevicePanel(props: {
   const open = useAtomCommand(deviceEnvironment.open);
   const close = useAtomCommand(deviceEnvironment.close);
   const shutdown = useAtomCommand(deviceEnvironment.shutdown, { reportFailure: false });
+  const mayStop = useAtomValue(deviceEnvironment.shutdown.permissionAtom(environmentId));
   // The panel stays mounted across thread switches, so an in-flight open or
   // power-off is tagged with the thread it belongs to and only shown there.
   const scope = `${environmentId}\u0000${threadId}`;
@@ -111,7 +113,9 @@ export function DevicePanel(props: {
     : undefined;
 
   const grouped = groupDevices(state);
-  const stoppable = state.devices.filter((device) => device.booted && !device.physical);
+  const stoppable = mayStop
+    ? state.devices.filter((device) => device.booted && !device.physical)
+    : [];
 
   const startOperation = (pending: DeviceSummary | null) => {
     const started = { scope, pending, error: null };
@@ -168,6 +172,25 @@ export function DevicePanel(props: {
     );
     const failure = results.find((result) => result._tag === "Failure");
     if (failure?._tag === "Failure") setStopError(formatEnvironmentQueryError(failure.cause));
+  };
+
+  // Other threads may be watching these devices, so the count is confirmed before any power-off.
+  const stopAllDevices = async () => {
+    const devices = stoppable.filter((device) => !isStopping(device));
+    if (devices.length === 0) return;
+    const confirmed = await ensureLocalApi().dialogs.confirm(
+      [
+        gt(
+          "{count, plural, one {Stop {count} running device?} other {Stop {count} running devices?}}",
+          {
+            count: devices.length,
+          },
+        ),
+        gt("This powers them off, including any that other threads are using."),
+      ].join("\n"),
+      { variant: "destructive" },
+    );
+    if (confirmed) await stopDevices(devices);
   };
 
   const floatActive = () => {
@@ -380,7 +403,7 @@ export function DevicePanel(props: {
                                   {`${state.hosts.find((host) => host.id === device.hostId)?.label} · ${device.version} · ${device.booted ? gt("Running", { $context: "device state" }) : gt("Stopped", { $context: "device state" })}`}
                                 </span>
                               </div>
-                              {device.booted && !device.physical ? (
+                              {mayStop && device.booted && !device.physical ? (
                                 <Tooltip>
                                   <TooltipTrigger
                                     render={
@@ -462,9 +485,7 @@ export function DevicePanel(props: {
                         variant="outline"
                         size="sm"
                         disabled={stoppable.every(isStopping)}
-                        onClick={() =>
-                          void stopDevices(stoppable.filter((device) => !isStopping(device)))
-                        }
+                        onClick={() => void stopAllDevices()}
                       >
                         <T>Stop all devices</T>
                       </Button>

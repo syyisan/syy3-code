@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   list: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   shutdown: vi.fn<(request: unknown) => Promise<CommandResult>>(),
+  confirm: vi.fn<(message: string, options?: unknown) => Promise<boolean>>(),
+  permission: { stop: true },
   openDevice: vi.fn(),
   closeSurface: vi.fn(),
 }));
@@ -67,8 +69,17 @@ let currentState = deviceState;
 vi.mock("~/state/device", async () => {
   const Effect = await import("effect/Effect");
   const { AsyncResult, Atom } = await import("effect/reactivity");
+  const mayStop = Atom.make(true);
+  const mayNotStop = Atom.make(false);
   return {
-    deviceEnvironment: { list: "list", open: "open", close: "close", shutdown: "shutdown" },
+    deviceEnvironment: {
+      list: "list",
+      open: "open",
+      close: "close",
+      shutdown: {
+        permissionAtom: () => (mocks.permission.stop ? mayStop : mayNotStop),
+      },
+    },
     deviceHostProbeAtom: Atom.family((environmentId: string) =>
       Atom.make(() => Effect.promise(() => mocks.list({ environmentId, input: {} }))),
     ),
@@ -77,16 +88,19 @@ vi.mock("~/state/device", async () => {
   };
 });
 vi.mock("~/state/use-atom-command", () => ({
-  useAtomCommand: (command: string) =>
+  useAtomCommand: (command: string | object) =>
     command === "open"
       ? mocks.open
       : command === "close"
         ? mocks.close
         : command === "list"
           ? mocks.list
-          : command === "shutdown"
+          : typeof command === "object"
             ? mocks.shutdown
             : () => Promise.resolve({ _tag: "Success", value: {} }),
+}));
+vi.mock("~/localApi", () => ({
+  ensureLocalApi: () => ({ dialogs: { confirm: mocks.confirm } }),
 }));
 vi.mock("~/state/query", () => ({ formatEnvironmentQueryError: () => "Device failed" }));
 vi.mock("~/rightPanelStore", () => ({
@@ -157,6 +171,8 @@ const errors = () => container.querySelectorAll('[role="alert"]');
 function setup() {
   vi.resetAllMocks();
   mocks.list.mockResolvedValue({ _tag: "Success", value: { hostId: "local", deviceId: "" } });
+  mocks.permission.stop = true;
+  mocks.confirm.mockResolvedValue(true);
   currentState = deviceState;
   container = document.createElement("div");
   container.style.width = "480px";
@@ -272,6 +288,40 @@ describe("DevicePanel stopping devices", () => {
     await vi.waitFor(() =>
       expect(mocks.shutdown.mock.calls).toEqual([shutdownOf(runningPhone), shutdownOf(tablet)]),
     );
+  });
+
+  it("confirms the number of devices before stop all and stops nothing when declined", async () => {
+    setup();
+    const runningPhone = { ...phone, booted: true };
+    currentState = { ...deviceState, devices: [runningPhone, tablet, usbPhone] };
+    mocks.shutdown.mockResolvedValue(opened);
+    mocks.confirm.mockResolvedValue(false);
+    await using screen = await render(devicePanel(threadA), { container });
+
+    await screen.getByRole("button", { name: "Stop all devices" }).click();
+    await vi.waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    expect(mocks.confirm.mock.calls[0]?.[0]).toContain("2");
+    expect(mocks.confirm.mock.calls[0]?.[1]).toEqual({ variant: "destructive" });
+    expect(mocks.shutdown).not.toHaveBeenCalled();
+
+    mocks.confirm.mockResolvedValue(true);
+    await screen.getByRole("button", { name: "Stop all devices" }).click();
+    await vi.waitFor(() => expect(mocks.shutdown).toHaveBeenCalledTimes(2));
+  });
+
+  it("offers no stop controls without permission to operate the environment", async () => {
+    setup();
+    mocks.permission.stop = false;
+    currentState = { ...deviceState, devices: [{ ...phone, booted: true }, tablet] };
+    await using screen = await render(devicePanel(threadA), { container });
+
+    await expect.element(screen.getByText("Tablet")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Stop Tablet" }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "Stop all devices" }))
+      .not.toBeInTheDocument();
   });
 
   it("hides stop all when nothing is running and reports a failed stop", async () => {

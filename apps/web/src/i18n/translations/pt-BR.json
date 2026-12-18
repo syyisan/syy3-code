@@ -13681,5 +13681,7 @@
   "b910f8e02f202295": "Usar a mesma largura do painel direito em todas as threads",
   "381ceed77cb8b2b3": "Parar {name}",
   "5b9fda36b610d25c": "Parar",
-  "1d372f6d555dde3c": "Parar todos os dispositivos"
+  "1d372f6d555dde3c": "Parar todos os dispositivos",
+  "7fa955edb7c10801": "{count, plural, one {Parar {count} dispositivo em execução?} other {Parar {count} dispositivos em execução?}}",
+  "149aca39883c5249": "Isso os desliga, incluindo os que outras threads estão usando."
 }

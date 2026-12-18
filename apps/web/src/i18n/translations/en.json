@@ -13691,5 +13691,7 @@
   "302953e0c6e1da31": "right side panel diff changes browser resize size every all threads",
   "381ceed77cb8b2b3": "Stop {name}",
   "5b9fda36b610d25c": "Stop",
-  "1d372f6d555dde3c": "Stop all devices"
+  "1d372f6d555dde3c": "Stop all devices",
+  "7fa955edb7c10801": "{count, plural, one {Stop {count} running device?} other {Stop {count} running devices?}}",
+  "149aca39883c5249": "This powers them off, including any that other threads are using."
 }

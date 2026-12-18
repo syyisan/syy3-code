@@ -16,7 +16,9 @@ installed, the setup screen says so and reuses it.
 Choose a running device to watch it, or choose **Start** next to a stopped
 device to boot it. Choose the stop button next to a running simulator or emulator
 to power it off without opening it, or **Stop all devices** to power off every one
-listed. Physical devices cannot be stopped from the panel. The panel shows when you or an agent starts a device.
+listed after confirming how many will stop; that includes devices other threads are using.
+Physical devices cannot be stopped from the panel, and sessions without permission to operate
+the environment do not see the stop buttons. The panel shows when you or an agent starts a device.
 Each device opens in its own tab. Use **+ → Device** to open another, and
 double-click a tab name or choose **Rename** from its context menu to rename it.
 Only the visible tab streams video; switching tabs keeps both devices running.

@@ -13680,5 +13680,7 @@
   "b910f8e02f202295": "In jedem Thread dieselbe Breite für das rechte Panel verwenden",
   "381ceed77cb8b2b3": "{name} stoppen",
   "5b9fda36b610d25c": "Stoppen",
-  "1d372f6d555dde3c": "Alle Geräte stoppen"
+  "1d372f6d555dde3c": "Alle Geräte stoppen",
+  "7fa955edb7c10801": "{count, plural, one {{count} laufendes Gerät stoppen?} other {{count} laufende Geräte stoppen?}}",
+  "149aca39883c5249": "Dadurch werden sie ausgeschaltet, auch solche, die andere Threads verwenden."
 }
