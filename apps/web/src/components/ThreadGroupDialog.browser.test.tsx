@@ -1,16 +1,32 @@
 import { EnvironmentId, ThreadId, type ThreadGroup } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, type Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import { render } from "../../test/render";
 import { makeThreadFixture } from "../test-fixtures";
 import { openThreadGroupDialog, ThreadGroupDialogHost } from "./ThreadGroupDialog";
 
 const sent = vi.hoisted(() => [] as Array<{ environmentId: string; group: ThreadGroup | null }>);
 const failOnce = vi.hoisted(() => new Set<string>());
+const listed = vi.hoisted(() => ({ groups: null as unknown }));
+
+// The picker's groups, so a test can show another environment's group as it reconnects.
+vi.mock(import("../state/threads"), async (importOriginal) => {
+  const original = await importOriginal();
+  const { Atom } = await import("effect/reactivity");
+  const groups = Atom.make<ThreadGroup[]>([]);
+  listed.groups = groups;
+  return {
+    ...original,
+    environmentThreadShells: {
+      ...original.environmentThreadShells,
+      listedThreadGroupsAtom: groups,
+    },
+  };
+});
 
 vi.mock(import("../state/use-orchestration-command"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -57,6 +73,10 @@ it("retries a partly created group under the same id", async () => {
 
   // Only the failed thread is retried, and it joins the group the other thread already joined.
   await expect.element(dialog.getByRole("button", { name: "Create group" })).toBeEnabled();
+  // A reconnecting environment offers an unrelated group of the same name meanwhile.
+  appAtomRegistry.set(listed.groups as Atom.Writable<ThreadGroup[]>, [
+    { id: "elsewhere", name: "release" },
+  ]);
   await userEvent.type(input, "{Enter}");
   await expect.poll(() => sent.length).toBe(3);
   expect(sent[2]?.environmentId).toBe("box");

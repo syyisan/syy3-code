@@ -150,7 +150,7 @@ function ThreadGroupDialog({ request }: { request: Request }) {
     request.kind === "add" ? request.threads : [],
   );
   // A new group that some threads already joined keeps its id on retry, even before the picker
-  // lists it, so the retry cannot split it into two groups.
+  // lists it or lists another group of that name, so the retry cannot split it into two groups.
   const [startedGroup, setStartedGroup] = useState<ThreadGroup | null>(null);
   const setGroups = useSetThreadGroups();
   const removing = request.kind === "dissolve";
@@ -190,10 +190,9 @@ function ThreadGroupDialog({ request }: { request: Request }) {
     void apply(
       request.kind === "rename"
         ? { id: request.group.id, name: name.trim(), ...(icon ? { icon } : {}) }
-        : (namedGroup ??
-            (startedGroup?.name.toLowerCase() === name.trim().toLowerCase()
-              ? startedGroup
-              : { id: randomUUID(), name: name.trim() })),
+        : startedGroup?.name.toLowerCase() === name.trim().toLowerCase()
+          ? startedGroup
+          : (namedGroup ?? { id: randomUUID(), name: name.trim() }),
     );
   };
   return (
