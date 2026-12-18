@@ -22,7 +22,7 @@ The URL must be a public `https://` address. Addresses on your own network, `loc
 
 Then turn single events on or off below. A hand-picked mix shows as **Custom**.
 
-Notifications from the same thread that arrive within a few seconds go out together as one post, led by the most urgent. An approval or question you answer before it is sent is dropped. When a subagent needs your approval, you hear about it under its main thread's name. Side chats don't send notifications.
+Notifications from the same thread that arrive within a few seconds go out together as one post, led by the most urgent. An approval or question you answer before it is sent is dropped. When a subagent needs your approval, you hear about it under its main thread's name. A side chat's finished turns and questions don't send notifications.
 
 ## Ask an agent to notify you
 
