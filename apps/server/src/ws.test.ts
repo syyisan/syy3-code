@@ -50,6 +50,10 @@ import {
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerProvider,
+  AuthAccessWriteScope,
+  AuthSettingsWriteScope,
+  WebhookNotificationError,
+  WsServerUpdateSettingsRpc,
 } from "@t3tools/contracts";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@t3tools/shared/socketFrameParts";
 import * as Deferred from "effect/Deferred";
@@ -3484,6 +3488,56 @@ it.effect("preparing an ACP Registry agent follows the policy's allowed provider
     yield* unmanaged[WS_METHODS.serverPrepareAcpRegistryAgent]({ agentId: "example-agent" });
     assert.deepEqual(calls, ["prepare:example-agent", "prepare:example-agent"]);
   }).pipe(Effect.provide(layerWorkflowRpcTest)),
+);
+
+it.effect("a webhook address a send would refuse is never saved", () =>
+  Effect.gen(function* () {
+    const scopes = [AuthSettingsWriteScope, AuthAccessWriteScope];
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(WebhookNotifications.WebhookNotifications)({
+        checkUrl: (url) =>
+          url === "https://internal.example.test/hook"
+            ? Effect.fail(new WebhookNotificationError({ reason: "private-address" }))
+            : Effect.void,
+      }),
+    );
+    const client = yield* RpcTest.makeClient(RpcGroup.make(WsServerUpdateSettingsRpc)).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("webhook-test"),
+            subject: "webhook-test",
+            method: "browser-session-cookie",
+            scopes,
+          },
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+      ),
+    );
+    const save = (url: string) =>
+      client[WS_METHODS.serverUpdateSettings]({ patch: { webhookNotifications: { url } } });
+    const stored = (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
+      Effect.map((settings) => settings.webhookNotifications.url),
+    );
+
+    const refused = yield* Effect.flip(save("https://internal.example.test/hook"));
+    assert.deepInclude(refused, { _tag: "WebhookNotificationError", reason: "private-address" });
+    assert.strictEqual(yield* stored, "");
+    yield* save("https://hooks.example.test/hook");
+    assert.strictEqual(yield* stored, "https://hooks.example.test/hook");
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
 it.effect("workflow RPCs read a run and pass an answer, a resume and a cancel to the service", () =>

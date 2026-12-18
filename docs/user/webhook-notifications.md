@@ -10,7 +10,7 @@ syy3code can tell you when an agent needs you by posting to a webhook you choose
 
 Only a connection that can manage access to the environment, such as the desktop app on the machine itself, can set or change the URL. Paired devices that can change settings can still choose which events to send.
 
-The URL must be a public `https://` address. Addresses on your own network, `localhost`, and Tailscale addresses are refused.
+The URL must be a public `https://` address. Addresses on your own network, `localhost`, and Tailscale addresses are refused when you save and again at each send.
 
 ## Choose what you hear about
 
@@ -22,13 +22,13 @@ The URL must be a public `https://` address. Addresses on your own network, `loc
 
 Then turn single events on or off below. A hand-picked mix shows as **Custom**.
 
-Notifications from the same thread that arrive within a few seconds go out together as one post, led by the most urgent. An approval or question you answer before it is sent is dropped. Subagents and side chats don't notify you on their own; their parent thread does.
+Notifications from the same thread that arrive within a few seconds go out together as one post, led by the most urgent. An approval or question you answer before it is sent is dropped. When a subagent needs your approval, you hear about it under its main thread's name. Side chats don't send notifications.
 
 ## Ask an agent to notify you
 
 Agents in the environment can send a notification themselves. Ask for it in plain words, such as "ping me when the deploy is done" or "let me know if the nightly run fails". Scheduled tasks can do the same. Agents send these only when you asked or when an unattended task finds something you need to act on. They don't use it for progress updates.
 
-If **Messages from agents** is off, or no webhook is set, the agent is told so and doesn't retry.
+If **Messages from agents** is off, or no webhook is set, the agent is told so and doesn't retry. The same goes for an agent that sends too many in a short time.
 
 ## Use it with IFTTT
 

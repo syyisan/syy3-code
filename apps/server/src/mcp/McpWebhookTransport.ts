@@ -138,19 +138,22 @@ export class WebhookTransport extends Context.Service<
   }
 >()("t3/mcp/McpWebhookTransport/WebhookTransport") {}
 
+const layerFor = (hosts: ReadonlyArray<string>) => {
+  const transport = make(hosts);
+  return Layer.merge(
+    Layer.succeed(WebhookTransport, {
+      check: transport.check,
+      allowsPlaintext: transport.allowsPlaintext,
+    }),
+    transport.layerClient,
+  );
+};
+
 /**
- * Webhooks reach public addresses only, through a client pinned to the address it checked. MCP
- * event subscriptions and webhook notifications both send through it.
+ * For MCP event subscriptions: public addresses and `ALLOWED_HOSTS_ENV`, through a client pinned
+ * to the address it checked.
  */
-export const layer = Layer.unwrap(
-  Effect.gen(function* () {
-    const transport = make(yield* allowedHosts);
-    return Layer.merge(
-      Layer.succeed(WebhookTransport, {
-        check: transport.check,
-        allowsPlaintext: transport.allowsPlaintext,
-      }),
-      transport.layerClient,
-    );
-  }).pipe(Effect.orDie),
-);
+export const layer = Layer.unwrap(allowedHosts.pipe(Effect.map(layerFor), Effect.orDie));
+
+/** Public addresses only, whatever `ALLOWED_HOSTS_ENV` says: it is there to test MCP receivers. */
+export const layerPublicOnly = layerFor([]);

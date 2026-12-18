@@ -852,7 +852,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
   WebhookNotifications.layer.pipe(
-    Layer.provide(McpWebhookTransport.layer),
+    Layer.provide(McpWebhookTransport.layerPublicOnly),
     Layer.provide(ProjectionStoreV2.layer),
   ),
   ProviderUsageLimitsIngestion.layer,

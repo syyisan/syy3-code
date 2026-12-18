@@ -73,6 +73,11 @@ it.effect("sends as the calling thread and tells the agent not to retry when swi
         status: "not_configured",
         note: expect.stringContaining("Do not retry"),
       });
+      outcome = "rate-limited";
+      expect(yield* call({ title: "Deploy finished", message: "All green." })).toMatchObject({
+        status: "rate_limited",
+        note: expect.stringContaining("Do not retry"),
+      });
     }).pipe(
       Effect.provide(
         McpToolAccess.HandlersLayer.layer(NotifyHandlers.layer).pipe(
