@@ -546,6 +546,8 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
     yield* fileSystem.writeFileString(path.join(candidate, owner), "");
     for (let attempt = 0; attempt < INSTALL_LOCK_RETRY_COUNT; attempt += 1) {
       // Windows renames a directory over a file, which would take a legacy lock file's lock.
+      // A legacy installer can still create its lock file between this stat and the rename below.
+      // The window is narrow and Windows-only, and costs one install a lost lock at worst.
       const heldByFile = yield* fileSystem.stat(lockPath).pipe(
         Effect.map((info) => info.type === "File"),
         Effect.orElseSucceed(() => false),

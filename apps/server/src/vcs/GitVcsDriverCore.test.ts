@@ -210,15 +210,26 @@ it.effect("runs background Git in its own lane so user commands never queue behi
   Effect.gen(function* () {
     const gate = yield* Deferred.make<void>();
     const starts = yield* Queue.unbounded<string>();
+    let backgroundRunning = 0;
+    let backgroundPeak = 0;
     const spawner = ChildProcessSpawner.make((command) =>
       Effect.gen(function* () {
-        yield* Queue.offer(
-          starts,
-          ChildProcess.isStandardCommand(command) ? String(command.args[0]) : "",
-        );
+        const name = ChildProcess.isStandardCommand(command) ? String(command.args[0]) : "";
+        if (name === "background") {
+          backgroundRunning += 1;
+          backgroundPeak = Math.max(backgroundPeak, backgroundRunning);
+        }
+        yield* Queue.offer(starts, name);
         return ChildProcessSpawner.makeHandle({
           ...makeSuccessfulHandle("ok"),
-          exitCode: Deferred.await(gate).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+          exitCode: Deferred.await(gate).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (name === "background") backgroundRunning -= 1;
+              }),
+            ),
+            Effect.as(ChildProcessSpawner.ExitCode(0)),
+          ),
         });
       }),
     );
@@ -243,6 +254,8 @@ it.effect("runs background Git in its own lane so user commands never queue behi
     const started = yield* Queue.takeN(starts, 6);
     yield* TestClock.adjust("2 seconds");
     assert.equal(yield* Queue.size(starts), 0);
+    // A regression in the lane's width would show as more background commands running at once.
+    assert.isAtMost(backgroundPeak, 2);
     assert.deepStrictEqual([...started].toSorted(), [
       "background",
       "background",

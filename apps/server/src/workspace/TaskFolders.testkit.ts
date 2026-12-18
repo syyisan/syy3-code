@@ -210,11 +210,19 @@ export const revokeCreateCommand = Effect.flatMap(
 // one is handed to the sh that Git for Windows ships.
 // One file per script: a command is approved by its exact text.
 const shellFiles = new Map<string, string>();
+const tempDirectories: string[] = [];
+process.once("exit", () => {
+  for (const directory of tempDirectories) {
+    NodeFS.rmSync(directory, { recursive: true, force: true });
+  }
+});
 export const inSh = (script: string) => {
   if (windowsSh === undefined) return script;
   let file = shellFiles.get(script);
   if (file === undefined) {
-    file = `${NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/t3-layout-`)}/layout.sh`;
+    const directory = NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/t3-layout-`);
+    file = `${directory}/layout.sh`;
+    tempDirectories.push(directory);
     NodeFS.writeFileSync(file, script);
     shellFiles.set(script, file);
   }

@@ -1,6 +1,7 @@
 import { isWindowsRenameLock } from "@t3tools/shared/atomicWrite";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schedule from "effect/Schedule";
@@ -255,6 +256,7 @@ export const materializePiT3McpExtension = Effect.fn("materializePiT3McpExtensio
   cacheDir: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
   yield* fs.makeDirectory(cacheDir, { recursive: true });
   const dest = piT3McpExtensionDestPath(cacheDir);
   const existing = yield* fs.readFileString(dest).pipe(Effect.orElseSucceed(() => ""));
@@ -266,12 +268,13 @@ export const materializePiT3McpExtension = Effect.fn("materializePiT3McpExtensio
         const stagingDir = yield* fs.makeTempDirectoryScoped({ directory: cacheDir });
         const staging = `${stagingDir.replace(/\\/g, "/")}/${PI_T3_MCP_EXTENSION_FILENAME}`;
         yield* fs.writeFileString(staging, PI_T3_MCP_EXTENSION_SOURCE);
-        // Windows refuses to replace a file while another process has it open.
+        // Windows refuses to replace a file while another process has it open. Elsewhere
+        // EACCES/EPERM is permanent, so waiting would only delay the failure.
         yield* fs.rename(staging, dest).pipe(
           Effect.retry({
             schedule: Schedule.spaced("20 millis"),
             times: 100,
-            while: isWindowsRenameLock,
+            while: (error) => platform === "win32" && isWindowsRenameLock(error),
           }),
           // A concurrent launch can land the same source first, which serves this one too.
           Effect.catch((error) =>
