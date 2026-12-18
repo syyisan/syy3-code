@@ -1,5 +1,5 @@
 import { beforeEach } from "vite-plus/test";
-import { commands } from "vite-plus/test/browser";
+import { commands, userEvent } from "vite-plus/test/browser";
 
 import { initializeI18n } from "../src/i18n/initializeI18n";
 
@@ -25,6 +25,8 @@ sessionStorage.clear();
 // running and can move the mouse after its own afterEach.
 beforeEach(async () => {
   await commands.resetPointer();
+  // Releases keys a previous test pressed and never released; the keyboard state outlives the test.
+  await userEvent.cleanup();
 });
 
 // The app initializes GT at startup; components using its hooks need the same here.
