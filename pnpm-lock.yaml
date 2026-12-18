@@ -321,10 +321,10 @@ overrides:
   '@vercel/config>zod': 4.6.7
   cross-spawn@^7: 7.1.2
   dbus-next>xml2js: 0.6.2
-  ws@^7: 7.5.15
   semver@^5: 5.7.3
   semver@^6: 6.3.2
   semver@^7: 7.8.6
+  ws@^7: 7.5.15
   terser@^5: 5.51.4
   tar@^7: 7.5.24
   micromark-extension-llm-math>katex: 0.18.10
@@ -818,7 +818,7 @@ importers:
         specifier: ^4.0.2
         version: 4.0.2
       dompurify:
-        specifier: ^3.5.0
+        specifier: 3.5.0
         version: 3.5.0
       effect:
         specifier: 4.1.5
