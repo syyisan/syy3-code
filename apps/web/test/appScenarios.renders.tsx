@@ -458,6 +458,7 @@ it("app-server-settings-updates", async () => {
   expect(counted.components.SidebarThreadRow).toBeUndefined();
   // Links read the config when clicked, so finished replies hold still.
   expect(counted.components.AssistantTimelineRow).toBeUndefined();
+  expect(counted.components.UserTimelineRow).toBeUndefined();
   expect(counted.components.EventRouter).toBeUndefined();
   await report("app-server-settings-updates", [counted]);
 });
