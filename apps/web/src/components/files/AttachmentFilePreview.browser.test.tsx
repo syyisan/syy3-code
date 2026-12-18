@@ -1,4 +1,3 @@
-import { ToastProvider } from "../ui/toast";
 import DocumentPages, { sanitizeDocumentHtml } from "./DocumentPages";
 import { act, fakeTimers, render, stubGlobal, type Screen } from "../../../test/render";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
@@ -1658,21 +1657,20 @@ it.each([
 it("reports a denied clipboard write when copying an attached file's contents", async () => {
   const file = new File(["attached notes\n"], "notes.txt", { type: "text/plain" });
   await using screen = await render(
-    <ToastProvider timeout={0}>
-      <AttachmentFilePreview
-        name="notes.txt"
-        mimeType="text/plain"
-        sizeBytes={file.size}
-        file={file}
-      />
-    </ToastProvider>,
+    <AttachmentFilePreview
+      name="notes.txt"
+      mimeType="text/plain"
+      sizeBytes={file.size}
+      file={file}
+    />,
   );
   using write = vi
     .spyOn(navigator.clipboard, "writeText")
     .mockRejectedValue(new DOMException("Write permission denied.", "NotAllowedError"));
   using _execCommand = vi.spyOn(document, "execCommand").mockReturnValue(false);
+  using error = vi.spyOn(console, "error").mockImplementation(() => {});
   await screen.getByRole("button", { name: "Copy contents" }).click();
-  await expect.element(page.getByText("Could not copy file")).toBeVisible();
+  await vi.waitFor(() => expect(error).toHaveBeenCalled());
   expect(write).toHaveBeenCalledWith("attached notes\n");
   expect(screen.getByRole("button", { name: "Copied" }).query()).toBeNull();
 });

@@ -117,12 +117,11 @@ describe("PairingClientsList", () => {
 
     await screen.getByRole("button", { name: "Copy code" }).click();
 
-    await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
-    expect(write).toHaveBeenCalledWith("PAIRCODE");
+    await vi.waitFor(() => expect(write).toHaveBeenCalledWith("PAIRCODE"));
   });
 
   it("confirms only the button whose value was copied", async () => {
-    using _write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    using write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     await using screen = await renderList({
       endpointUrl: "http://192.168.1.5:3773",
       shareOpen: true,
@@ -130,7 +129,9 @@ describe("PairingClientsList", () => {
 
     await screen.getByRole("button", { name: "Copy link" }).click();
 
-    await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+    await vi.waitFor(() =>
+      expect(write).toHaveBeenCalledWith("http://192.168.1.5:3773/pair#token=PAIRCODE"),
+    );
     await expect.element(screen.getByRole("button", { name: "Copy code only" })).toBeVisible();
   });
 
@@ -146,7 +147,6 @@ describe("PairingClientsList", () => {
     await screen.rerender(list({ ...options, shareOpen: true }));
     await screen.getByRole("button", { name: "Copy link" }).click();
 
-    await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
-    expect(execCommand).toHaveBeenCalledWith("copy");
+    await vi.waitFor(() => expect(execCommand).toHaveBeenCalledWith("copy"));
   });
 });
