@@ -64,6 +64,10 @@ import {
   normalizeAntigravityToolCall,
   parseAntigravityPermissionRequest,
 } from "../../provider/acp/AntigravityProtocol.ts";
+import {
+  antigravityPromptFailure,
+  diagnoseAntigravityExit,
+} from "../../provider/acp/AntigravityPromptFailure.ts";
 import { isAntigravitySignInRequiredError } from "../../provider/antigravityAuthSupport.ts";
 import {
   AcpProviderCapabilitiesV2,
@@ -306,7 +310,14 @@ export function makeAntigravityAcpAdapterFlavor(
             profileMcpChecked = true;
           }
           reads.reset();
-          return yield* runtime.prompt(payload, promptOptions);
+          return yield* runtime.prompt(payload, promptOptions).pipe(
+            Effect.catchTags({
+              AcpProcessExitedError: (error) =>
+                diagnoseAntigravityExit(error, profileMcpLogFile).pipe(
+                  Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+                ),
+            }),
+          );
         }),
         cancel: Effect.suspend(() =>
           stopProfileMcpWait === undefined
@@ -432,6 +443,7 @@ export function makeAntigravityAcpAdapterFlavor(
     supportsImagePrompts: true,
     compactViaAdvertisedCommand: true,
     requiresSignIn: isAntigravitySignInRequiredError,
+    promptFailure: antigravityPromptFailure,
     checksVersionAtHandshake: true,
     // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
     promptInactivityTimeout: "15 minutes",
