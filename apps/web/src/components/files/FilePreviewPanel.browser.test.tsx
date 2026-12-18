@@ -1737,3 +1737,22 @@ describe("binary file previews", () => {
     await expect.element(showSource).toBeVisible();
   });
 });
+
+it("selects only the rendered Markdown file on Cmd/Ctrl+A with a non-Latin layout", async () => {
+  using _settings = setup();
+  await using screen = await render(
+    <>
+      <p>Transcript text from the chat thread.</p>
+      {markdownPreview(false, "Rendered file body.\n")}
+    </>,
+  );
+  await expect.element(screen.getByText("Rendered file body.")).toBeVisible();
+  const body = screen.getByText("Rendered file body.").element();
+  const mod = isMacPlatform(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
+  const init = { bubbles: true, cancelable: true, code: "KeyA", ...mod };
+  // On AZERTY this physical key types Q and must not select the file.
+  expect(body.dispatchEvent(new KeyboardEvent("keydown", { ...init, key: "q" }))).toBe(true);
+  expect(body.dispatchEvent(new KeyboardEvent("keydown", { ...init, key: "ф" }))).toBe(false);
+  expect(window.getSelection()?.toString()).toContain("Rendered file body.");
+  expect(window.getSelection()?.toString()).not.toContain("Transcript text");
+});

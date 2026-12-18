@@ -1,5 +1,7 @@
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 
+import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
+
 import { T, useGT } from "gt-react";
 import { Spinner } from "~/components/ui/spinner";
 import { Button } from "~/components/ui/button";
@@ -158,10 +160,10 @@ export function isScopedSelectAllEvent(event: ReactKeyboardEvent<HTMLElement>) {
   const mac = isMacPlatform(navigator.platform);
   // React bubbles keys from portaled children (the image dialog) through this surface.
   return (
-    event.key.toLowerCase() === "a" &&
     (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
     !event.shiftKey &&
     !event.altKey &&
+    resolveEventKeys(event).has("a") &&
     event.target instanceof Node &&
     event.currentTarget.contains(event.target)
   );
