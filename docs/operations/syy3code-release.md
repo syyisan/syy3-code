@@ -2,9 +2,9 @@
 
 Pushing a version tag to `syyisan/syy3-code` runs the **Desktop release** workflow
 ([windows-release.yml](../../.github/workflows/windows-release.yml)). It builds an unsigned Windows
-x64 installer and Linux x64 AppImage and publishes both as one GitHub Release. Final releases and
-release candidates also publish signed manifests to the
-[update feed](#update-feed-github-releases) for installed apps.
+x64 installer, a Linux x64 AppImage and a Linux x64 CLI archive and publishes them as
+[one GitHub Release](#what-a-release-holds). Final releases and release candidates also publish
+signed manifests to the [update feed](#update-feed-github-releases) for installed apps.
 
 - [First-time setup](#first-time-setup): repository settings, update feed, build runner.
 - [Every release](#every-release): milestone, CI, tag, verify, close.
@@ -128,14 +128,25 @@ gh run watch -R syyisan/syy3-code
 gh release view v1.2.0-rc.2 -R syyisan/syy3-code
 ```
 
-- The GitHub Release lists the installer, its blockmap, and the AppImage, and its **Pre-release**
-  mark matches the version.
+- The GitHub Release lists every file in [What a release holds](#what-a-release-holds), and its
+  **Pre-release** mark matches the version.
+- The CLI archive matches `SHA256SUMS`. In Git Bash or a Linux shell, in an empty folder:
+
+  ```bash
+  gh release download v1.2.0-rc.2 -R syyisan/syy3-code -p SHA256SUMS -p 't3-*-linux-x64.tar.gz'
+  sha256sum --check --strict SHA256SUMS  # t3-1.2.0-rc.2-linux-x64.tar.gz: OK
+  ```
+
 - For an rc, `nightly.yml` and `nightly-linux.yml` in the `update-feed` Release name the new
   version. For a final release, those and `latest.yml` and `latest-linux.yml` name it, except where
   a manifest already points to a newer version. See [Verify the update feed](#verify-the-update-feed)
   for the signature check.
 - Use an install of an earlier release that reads this feed, on Windows and on Linux, to verify that
   Nightly offers the new rc and Stable continues to offer only final releases.
+- On a Linux x64 machine with systemd user services that has an earlier release with a CLI archive,
+  run `syy3code update 1.2.0-rc.2`, then `syy3code service status`. For a first install, follow
+  [Install on a Linux server](../user/install.md#linux-without-the-desktop-app) and run
+  `syy3code service install`.
 
 ### 5. Close the milestone
 
@@ -225,10 +236,11 @@ If CI fails because of the code, fix it on `main` and release a new version.
 
 ### One platform fails to build
 
-The **GitHub Release** job needs both the Windows and the Linux job, so nothing is released or
-announced for only one of them. Fix a passing problem and click **Re-run failed jobs**. The other
-job's files are kept for a day; after that, use **Re-run all jobs**. If the code is at fault, fix it
-on `main` and release a new version.
+The **GitHub Release** job needs the JS bundle and CLI archive, the Windows and the Linux job, so
+nothing is released or announced without one of their files. It also stops before creating the
+release if the archive does not match `SHA256SUMS`. Fix a passing problem and click **Re-run failed
+jobs**. The other jobs' files are kept for a day; after that, use **Re-run all jobs**. If the code is
+at fault, fix it on `main` and release a new version.
 
 ### Install exits with code 9
 
@@ -327,9 +339,25 @@ Install steps and what syy3code shares with T3 Code / M3 Code are in the
   `T3CODE_DISABLE_AUTO_UPDATE` and a managed policy that turns updates off stop the checks. A
   managed policy's feed URL replaces the feed and is read without the signature check. Before each
   check of the signed feed, the app reads the [deprecation list](#deprecating-a-release).
-- **Remote environments:** SSH remote environments are not supported because no remote server archive
-  feed is published. WSL works out of the box because the Linux WSL server runtime is bundled inside
-  the Windows installer.
+- **Remote environments:** SSH remote environments need a Linux x64 host, which downloads the
+  release's CLI archive. WSL works out of the box because the same archive is bundled inside the
+  Windows installer.
+
+### What a release holds
+
+| File                                               | For                                          |
+| -------------------------------------------------- | -------------------------------------------- |
+| Windows installer (`.exe`) and its `.blockmap`     | Windows installs and app updates             |
+| `syy3code-x86_64.AppImage`                         | Linux desktop installs and app updates       |
+| `t3-<version>-linux-x64.tar.gz`                    | The standalone server and `syy3code` command |
+| `SHA256SUMS`                                       | The checksum of the CLI archive              |
+| `rc.yml` or `latest.yml`, and their `-linux` files | What the update feed job signs               |
+| `source-*.tar.gz` and `source-SHA256SUMS.txt`      | LGPL and GPL sources                         |
+
+`syy3code update`, `syy3code service install`, **Update server** and SSH hosts download the archive
+and `SHA256SUMS` from `releases/download/v<version>/`
+([cliRelease.ts](../../packages/shared/src/cliRelease.ts)), so keep both names. Linux x64 is the only
+CLI archive: on Windows, macOS and arm64 those commands still fail at the download step.
 
 ### What the update feed holds
 

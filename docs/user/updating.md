@@ -117,10 +117,9 @@ The offered action depends on how the server runs:
 | **Copy relaunch command**  | Stop the command-line server on its host and relaunch with the copied command, keeping your usual subcommand and options. This does not update an installed `syy3code` command.                 |
 
 On the host, run the following. `syy3code update` downloads the server runtime for that
-version, which the public releases do not include, so it works only with a
-runtime you host yourself
-([details](./background-service.md#before-you-install-the-service)). To update a
-public build, update the desktop app instead.
+version, which releases carry for x64 Linux only
+([details](./background-service.md#before-you-install-the-service)). Where the host
+runs the desktop app, update the app instead.
 
 ```sh
 syy3code update <client-version>
