@@ -20,6 +20,8 @@ export const makeProcessProbe = Effect.gen(function* () {
         }
       }
     });
+    // Killing the child resets its connection on Windows; the close event below is what counts.
+    socket.on("error", () => {});
     socket.on("close", () => {
       sockets.delete(socket);
       Deferred.doneUnsafe(exited, Effect.void);
