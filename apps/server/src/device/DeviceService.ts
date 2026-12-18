@@ -975,19 +975,36 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     },
   );
 
-  // Sessions retire before the power-off, while their agent-device sessions can still close the app;
-  // agent-device keeps a claim whose app close fails.
+  // Like closing with a power-off: agent-device sessions end while the device is still on, and the
+  // session records stay until the power-off succeeds, so a failure leaves every thread connected.
   const shutdown: DeviceService["Service"]["shutdown"] = Effect.fn("DeviceService.shutdown")(
     function* (input) {
       const host = yield* resolveHost(input.hostId);
-      yield* publish((current) => ({
-        ...current,
-        sessions: current.sessions.filter(
-          (session) => !(session.hostId === host.id && session.deviceId === input.deviceId),
-        ),
-      }));
       const ready = yield* readiness(host.id);
-      yield* shutdownDevice(ready, input.deviceId, input.platform);
+      yield* lifecycleLock.withPermit(
+        Effect.gen(function* () {
+          const { state } = yield* SynchronizedRef.get(stateRef);
+          const ending = state.sessions.filter(
+            (session) => session.hostId === host.id && session.deviceId === input.deviceId,
+          );
+          if (ready.releaseAgentSession) {
+            for (const session of ending) {
+              const name = yield* agentDeviceSession(
+                session.threadId,
+                session.hostId,
+                session.deviceId,
+              ).pipe(Effect.provideService(Digest.Digest, digest));
+              yield* ready.releaseAgentSession(name, session.deviceId);
+            }
+          }
+          yield* releaseLaunchers(ending);
+          yield* shutdownDevice(ready, input.deviceId, input.platform);
+          yield* publish((current) => ({
+            ...current,
+            sessions: current.sessions.filter((session) => !ending.includes(session)),
+          }));
+        }),
+      );
       yield* refreshAfterShutdown(ready);
     },
   );

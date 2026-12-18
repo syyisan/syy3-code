@@ -1379,9 +1379,8 @@ it.effect.each(["shutdown", "close"] as const)(
       );
       yield* Deferred.await(pauseBind.entered);
       const updates = yield* service.subscribe;
-      const retiring = yield* Effect.forkChild(
-        operation === "shutdown" ? service.shutdown(input) : service.close({ threadId }),
-      );
+      // A power-off retires sessions only after it succeeds, so this retirement is a plain close.
+      const retiring = yield* Effect.forkChild(service.close({ threadId }));
       expect((yield* PubSub.take(updates)).sessions).toEqual([]);
       yield* service.refreshHosts;
       expect((yield* service.state).sessions).toEqual([]);
@@ -1593,6 +1592,47 @@ it.effect.each([
       }
     }).pipe(Effect.provide(ServerSettings.layerTest({ enableDeviceSupport: true }))),
 );
+
+describe("Android shutdown", () => {
+  const openEmulator = Effect.fn("openEmulator")(function* () {
+    const harness = yield* fixture();
+    yield* harness.service.configure({ enabled: true });
+    const threadId = ThreadId.make("android-shutdown");
+    const session = yield* harness.service.open({
+      threadId,
+      deviceId: "Pixel_API_35",
+      platform: "android",
+    });
+    yield* harness.service.open({
+      threadId: ThreadId.make("android-shutdown-other"),
+      deviceId: session.deviceId,
+      platform: "android",
+    });
+    return { ...harness, session };
+  });
+
+  it.effect("keeps every thread's session when the power-off fails", () =>
+    Effect.gen(function* () {
+      const { service, connection, session } = yield* openEmulator();
+      expect((yield* service.state).sessions).toHaveLength(2);
+      connection.failShutdown = true;
+      const exit = yield* Effect.exit(
+        service.shutdown({ deviceId: session.deviceId, platform: "android" }),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect((yield* service.state).sessions).toHaveLength(2);
+    }),
+  );
+
+  it.effect("retires every thread's session once the power-off succeeds", () =>
+    Effect.gen(function* () {
+      const { service, session } = yield* openEmulator();
+      yield* service.shutdown({ deviceId: session.deviceId, platform: "android" });
+      const state = yield* service.state;
+      expect(state.sessions).toEqual([]);
+    }),
+  );
+});
 
 describe("Android close with shutdown", () => {
   const openEmulator = Effect.fn("openEmulator")(function* () {
