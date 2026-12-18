@@ -133,11 +133,14 @@ interface StubbedDesktop {
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
   readonly activationStarted?: Deferred.Deferred<void>;
+  readonly quitClosedWindows?: Ref.Ref<boolean>;
+  readonly onRelaunch?: (options: unknown) => Effect.Effect<void>;
 }
 
 const runStubbedDesktop = (stub: StubbedDesktop) =>
   Effect.gen(function* () {
     const quitting = yield* Ref.make(false);
+    const quitClosedWindows = stub.quitClosedWindows ?? (yield* Ref.make(false));
     const baseLayers = Layer.mergeAll(
       NodeCrypto.layer,
       Path.layer,
@@ -147,6 +150,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         setPath: () => Effect.void,
         requestSingleInstanceLock: Effect.succeed(stub.singleInstanceLock ?? true),
         quit: stub.record("quit"),
+        relaunch: (options: unknown) => stub.onRelaunch?.(options) ?? Effect.void,
         setAsDefaultProtocolClient: (scheme: string) =>
           Effect.sync(() => {
             stub.protocolRegistrations?.push(scheme);
@@ -242,6 +246,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         } as DesktopSnapShot.DesktopSnapShot["Service"]),
         Effect.provideService(DesktopState.DesktopState, {
           quitting,
+          quitClosedWindows,
         } as DesktopState.DesktopState["Service"]),
         Effect.provide(DesktopActiveWork.layerTest()),
         Effect.provideService(DesktopWindow.DesktopWindow, {
@@ -641,6 +646,57 @@ it.effect("registers syy3code protocol on Windows and forwards second-instance l
     appListeners.get("second-instance")?.({}, ["syy3code.exe"]);
     yield* Deferred.await(windowActivated);
     assert.deepEqual(activatedWindows, ["activate"]);
+
+    yield* (yield* DesktopShutdown.DesktopShutdown).request;
+    yield* Fiber.join(app);
+  }).pipe(Effect.provide(Layer.mergeAll(DesktopShutdown.layer, NodeServices.layer))),
+);
+
+it.effect("reopens a launch that arrives after quit has closed every window", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "syy3-relaunch-" });
+    const windowStarted = yield* Deferred.make<void>();
+    const launchLinkReceived = yield* Deferred.make<void>();
+    const relaunched = yield* Deferred.make<void>();
+    const quitClosedWindows = yield* Ref.make(false);
+    const appListeners = new Map<string, (...args: ReadonlyArray<unknown>) => void>();
+    const relaunches: unknown[] = [];
+    const activatedWindows: string[] = [];
+    const app = yield* runStubbedDesktop({
+      localEnvironmentEnabled: false,
+      environment: {
+        path,
+        baseDir,
+        serverRoot: path.join(baseDir, "resources", "app.asar"),
+        appImagePath: Option.some("/apps/syy3code.AppImage"),
+        platform: "linux",
+        isPackaged: true,
+        isDevelopment: false,
+      },
+      fileSystem: Layer.succeed(FileSystem.FileSystem, fs),
+      record: () => Effect.void,
+      windowStarted,
+      args: ["syy3code", "syy3code://new?prompt=launch"],
+      // Delivered by preReadyInstance.configure, which also installs the handler under test.
+      onWebLink: () => Deferred.succeed(launchLinkReceived, undefined).pipe(Effect.asVoid),
+      registerLinuxUrlHandler: Effect.void,
+      appListeners,
+      activatedWindows,
+      quitClosedWindows,
+      onRelaunch: (options) =>
+        Effect.sync(() => {
+          relaunches.push(options);
+        }).pipe(Effect.andThen(Deferred.succeed(relaunched, undefined))),
+    });
+    yield* Deferred.await(launchLinkReceived);
+    yield* Ref.set(quitClosedWindows, true);
+    appListeners.get("second-instance")?.({}, ["syy3code", "--flag"]);
+    appListeners.get("second-instance")?.({}, ["syy3code", "--again"]);
+    yield* Deferred.await(relaunched);
+    assert.deepEqual(relaunches, [{ execPath: "/apps/syy3code.AppImage", args: ["--flag"] }]);
+    assert.deepEqual(activatedWindows, []);
 
     yield* (yield* DesktopShutdown.DesktopShutdown).request;
     yield* Fiber.join(app);
