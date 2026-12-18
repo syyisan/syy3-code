@@ -279,6 +279,7 @@ export function ArchivedThreadsPanel() {
         description={
           <span className={hasMultipleEnvironments ? "block truncate" : undefined}>
             {hasMultipleEnvironments ? `${thread.environmentLabel} · ` : null}
+            {thread.lineage.sideChat === true ? `${gt("Side chat")} · ` : null}
             <T>
               Archived <RelativeTime timestamp={thread.archivedAt ?? thread.createdAt} />
               {" \u00b7 Created "}

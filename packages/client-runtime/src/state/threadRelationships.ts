@@ -170,6 +170,36 @@ export function threadRelationshipRowStatus(
   return thread?.activityRunStatus ?? thread?.status ?? null;
 }
 
+// A side chat is a conversation that stays open, so a finished turn says nothing about it.
+const SIDE_CHAT_ROW_STATUSES: ReadonlySet<string> = new Set([
+  "preparing",
+  "starting",
+  "running",
+  "in_progress",
+  "pending",
+  "queued",
+  "waiting",
+  "blocked",
+  "failed",
+  "error",
+  "cancelled",
+  "interrupted",
+]);
+
+/**
+ * A side chat row's status comes from the thread alone, never from its edge: the context
+ * transfer edge between it and its parent stays "completed" while the side chat runs.
+ * Idle and answered side chats have none.
+ */
+export function sideChatRowStatus(
+  graph: ThreadRelationshipGraph,
+  threadId: ThreadId,
+): string | null {
+  const thread = graph.nodes.get(threadId)?.thread;
+  const status = thread?.activityRunStatus ?? thread?.status ?? null;
+  return status !== null && SIDE_CHAT_ROW_STATUSES.has(status) ? status : null;
+}
+
 function threadCreatedAtMillis(node: ThreadRelationshipNode | undefined): number | null {
   const createdAt: unknown = node?.thread?.createdAt;
   if (!DateTime.isDateTime(createdAt)) return null;
