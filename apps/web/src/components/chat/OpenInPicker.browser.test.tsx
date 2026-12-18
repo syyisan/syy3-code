@@ -2,9 +2,11 @@ import { AuthOrchestrationOperateScope, EnvironmentId, type EditorId } from "@t3
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { Cause } from "effect";
 import { AsyncResult } from "effect/reactivity";
+import { Profiler } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { act, fakeTimers, render as renderUi } from "../../../test/render";
 import type { RemoteOpenState } from "../../remoteOpen";
 
@@ -18,6 +20,7 @@ const state = vi.hoisted(() => ({
   markHintSeen: vi.fn(),
   listeners: new Set<() => void>(),
   hostOs: "windows",
+  catalogAtom: null as never as import("effect/reactivity").Atom.Writable<any>,
 }));
 
 vi.mock(import("../../state/session"), async (importOriginal) => {
@@ -61,10 +64,22 @@ vi.mock(import("../../state/server"), async (importOriginal) => {
     },
   };
 });
-vi.mock(import("../../state/environments"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  useEnvironment: (() => ({ label: "Test host" })) as never,
-}));
+vi.mock(import("../../connection/catalog"), async (importOriginal) => {
+  const { Atom } = await import("effect/reactivity");
+  const actual = await importOriginal();
+  const catalogValueAtom = Atom.make({
+    isReady: true,
+    entries: new Map([[EnvironmentId.make("selected"), { target: { label: "Test host" } }]]),
+  });
+  state.catalogAtom = catalogValueAtom;
+  return {
+    ...actual,
+    environmentCatalog: {
+      ...actual.environmentCatalog,
+      catalogValueAtom: catalogValueAtom as never,
+    },
+  };
+});
 vi.mock(import("../../editorPreferences"), async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -142,7 +157,7 @@ async function setup() {
         <>
           <OpenInPicker
             environmentId={selected}
-            keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+            openFavoriteEditorShortcutLabel={null}
             availableEditors={availableEditors}
             openInCwd={openInCwd}
             fileManagerAction={fileManagerAction}
@@ -449,5 +464,45 @@ describe("open in editor announcement", () => {
     expect(await spoken()).toBe("");
     await pressOpenFavorite();
     expect(await spoken()).toBe("Opened in VS Code");
+  });
+});
+
+describe("render isolation", () => {
+  it("re-renders only when the selected environment's label changes", async () => {
+    await using fixture = await setup();
+    const { screen } = fixture;
+    state.allowed.add(selected);
+    let commits = 0;
+    await act(async () => {
+      await screen.rerender(
+        <AppAtomRegistryProvider>
+          <Profiler id="picker" onRender={() => commits++}>
+            <OpenInPicker
+              environmentId={selected}
+              openFavoriteEditorShortcutLabel={null}
+              availableEditors={editors}
+              openInCwd="/work/project"
+            />
+          </Profiler>
+        </AppAtomRegistryProvider>,
+      );
+    });
+    const label = (value: string, other: string) =>
+      new Map([
+        [selected, { target: { label: value } }],
+        [EnvironmentId.make("other"), { target: { label: other } }],
+      ]);
+    const before = commits;
+    await act(async () => {
+      appAtomRegistry.set(state.catalogAtom, { isReady: true, entries: label("Test host", "a") });
+    });
+    await act(async () => {
+      appAtomRegistry.set(state.catalogAtom, { isReady: true, entries: label("Test host", "b") });
+    });
+    expect(commits).toBe(before);
+    await act(async () => {
+      appAtomRegistry.set(state.catalogAtom, { isReady: true, entries: label("Renamed", "b") });
+    });
+    expect(commits).toBeGreaterThan(before);
   });
 });

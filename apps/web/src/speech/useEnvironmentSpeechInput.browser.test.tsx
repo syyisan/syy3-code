@@ -1,9 +1,10 @@
-import { useLayoutEffect } from "react";
+import { Profiler, useLayoutEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type { Atom } from "effect/reactivity";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { getEnvironmentSpeechModels } from "@t3tools/client-runtime/voice-input";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 
 import { act, render, stubGlobal } from "../../test/render";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { AppRouteModal } from "../components/AppRouteModal";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
@@ -58,6 +60,7 @@ const mocks = vi.hoisted(() => ({
   cleanupOptions: [] as SpeechPostProcessingOptions[],
   recordingOptions: [] as SpeechTranscriptionOptions[],
   projectWords: {} as Record<string, SpeechCustomWords>,
+  pinnedPresentation: null as Atom.Writable<unknown> | null,
   transcripts: [] as Array<string | Error>,
   committed: vi.fn(),
   draft: "",
@@ -83,20 +86,32 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/environments", () => ({
   usePrimaryEnvironmentId: () => mocks.primaryEnvironmentId,
   useEnvironment: (environmentId: string | null) =>
-    environmentId && mocks.connected.has(environmentId)
-      ? {
-          environmentId,
-          serverConfig: {
-            environment: {
-              capabilities: {
-                voiceTranscription: mocks.voiceCapable.has(environmentId),
-                cloudVoiceTranscription: mocks.cloudVoiceCapable.has(environmentId),
-              },
-            },
-          },
-        }
-      : null,
+    environmentId && mocks.connected.has(environmentId) ? { environmentId } : null,
 }));
+vi.mock("../state/presentation", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentPresentations: {
+      presentationAtom: (environmentId: string) =>
+        (environmentId === THREAD_ENV ? mocks.pinnedPresentation : null) ??
+        Atom.make(
+          mocks.connected.has(environmentId)
+            ? {
+                entry: { target: { label: environmentId } },
+                serverConfig: {
+                  environment: {
+                    capabilities: {
+                      voiceTranscription: mocks.voiceCapable.has(environmentId),
+                      cloudVoiceTranscription: mocks.cloudVoiceCapable.has(environmentId),
+                    },
+                  },
+                },
+              }
+            : null,
+        ),
+    },
+  };
+});
 vi.mock("../hooks/useSettings", () => ({
   updateClientSettings: vi.fn(),
   getClientSettings: () => ({ ...DEFAULT_CLIENT_SETTINGS, ...mocks.settings }),
@@ -106,18 +121,16 @@ vi.mock("../hooks/useSettings", () => ({
     const settings = { ...DEFAULT_CLIENT_SETTINGS, ...mocks.settings };
     return selector ? selector(settings) : settings;
   },
-  useEnvironmentSettings: (
-    environmentId: string,
-    selector: (settings: Record<string, unknown>) => unknown,
-  ) =>
-    selector({
-      ...DEFAULT_SERVER_SETTINGS,
-      projectSettingsOverrides: Object.fromEntries(
-        Object.entries(environmentId === THREAD_ENV ? mocks.projectWords : {}).map(
-          ([projectId, words]) => [projectId, { speechProjectCustomWords: words }],
-        ),
+  readEnvironmentSettings: (environmentId: string) => ({
+    ...DEFAULT_CLIENT_SETTINGS,
+    ...mocks.settings,
+    ...DEFAULT_SERVER_SETTINGS,
+    projectSettingsOverrides: Object.fromEntries(
+      Object.entries(environmentId === THREAD_ENV ? mocks.projectWords : {}).map(
+        ([projectId, words]) => [projectId, { speechProjectCustomWords: words }],
       ),
-    }),
+    ),
+  }),
 }));
 vi.mock("./runEnvironmentSpeech", () => ({ runEnvironmentSpeech: Effect.runPromise }));
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: vi.fn() } }));
@@ -255,6 +268,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.cleanupOptions = [];
   mocks.recordingOptions = [];
   mocks.projectWords = {};
+  mocks.pinnedPresentation = null;
   mocks.transcripts = [];
   mocks.committed.mockClear();
   mocks.draft = "";
@@ -929,6 +943,54 @@ it.each([
     expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
   },
 );
+
+it("skips renders when only unrelated environment presentation fields change", async () => {
+  setup({ destination: "env-a" });
+  const { Atom } = await import("effect/reactivity");
+  const presentation = (voice: boolean, unrelated: number) => ({
+    entry: { target: { label: THREAD_ENV } },
+    unrelated,
+    serverConfig: {
+      environment: { capabilities: { voiceTranscription: voice, cloudVoiceTranscription: false } },
+    },
+  });
+  const pinned = Atom.make<unknown>(presentation(true, 0));
+  mocks.pinnedPresentation = pinned as Atom.Writable<unknown>;
+  mocks.connected.add(THREAD_ENV);
+  let commits = 0;
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Profiler id="probe" onRender={() => commits++}>
+        <Probe />
+      </Profiler>
+    </AppAtomRegistryProvider>,
+  );
+  const before = commits;
+  await act(async () => {
+    appAtomRegistry.set(pinned as Atom.Writable<unknown>, presentation(true, 1));
+  });
+  await act(async () => {
+    appAtomRegistry.set(pinned as Atom.Writable<unknown>, presentation(true, 2));
+  });
+  expect(commits).toBe(before);
+  await act(async () => {
+    appAtomRegistry.set(pinned as Atom.Writable<unknown>, presentation(false, 2));
+  });
+  expect(commits).toBeGreaterThan(before);
+});
+
+it("reads vocabulary when recording starts, without re-rendering on settings changes", async () => {
+  setup({ destination: "env-a" });
+  mocks.projectWords = { "proj-1": [{ term: "old", aliases: [] }] };
+  await using _screen = await render(<Probe projectId="proj-1" />);
+  // No render happens between this change and the start: only a read at start time sees it.
+  mocks.projectWords = { "proj-1": [{ term: "fresh", aliases: ["fresh one"] }] };
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.recordingOptions.at(-1)?.speechCustomWords).toEqual([
+    { term: "fresh", aliases: ["fresh one"] },
+  ]);
+});
 
 it("sends the project's vocabulary and name as hints, and the cue only with cleanup on", async () => {
   setup({ destination: "env-a" });
