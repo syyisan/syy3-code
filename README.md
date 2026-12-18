@@ -13,7 +13,7 @@ Personal Windows / Linux fork of [M3 Code](https://github.com/MiaAI-Lab/m3code) 
 
 ## T3 Code・M3 Code との主な違い
 
-サイドチャットのモデル指定と通常スレッドへの昇格、利用枠の確認と予約タスクの再試行、リモートのエディタで開くときの SSH 案内、Windows の負荷警告などを追加・拡張しています。T3 Connect は使いません。詳しくは [T3 Code・M3 Code との違い](./docs/user/syy3code-differences.md) を参照してください。
+サイドチャットのモデル指定と通常スレッドへの昇格、利用枠の確認と予約タスクの再試行、リモートのエディタで開くときの SSH 案内、Webhook 通知、Windows の負荷警告などを追加・拡張しています。T3 Connect は使いません。詳しくは [T3 Code・M3 Code との違い](./docs/user/syy3code-differences.md) を参照してください。
 
 ## T3 Code / M3 Code との共存と内部識別子
 
@@ -32,7 +32,7 @@ Personal Windows / Linux fork of [M3 Code](https://github.com/MiaAI-Lab/m3code) 
 - **推奨リモート接続（Tailscale）:** 外出先や別端末からの接続には Tailscale を推奨します。デスクトップアプリの **Settings → Sharing & access → Tailscale HTTPS** を有効にしてペアリングしてください。手順の詳細は [docs/user/remote-access.md](./docs/user/remote-access.md#tailscale-https) を参照してください。
 - **公式 T3 Code モバイルアプリとの接続:** ペアリングリンクのスキームは `t3code://` を維持しているため、公式 T3 Code モバイルアプリからそのままペアリングして利用できます。
 - **モバイルアプリはこのリポジトリの対象外:** このリポジトリにはモバイルアプリのソースを含めていません。公式モバイルアプリから接続できるよう、サーバー側の互換性（ペアリング、認証、通信プロトコル、`packages/contracts`、`packages/client-runtime`）は保ちます。
-- **モバイル通知の制限:** T3 Connect を無効化しているため、公式モバイルアプリのプッシュ通知および iOS の Live Activity / ウィジェットは利用できません。
+- **モバイル通知の制限:** T3 Connect を無効化しているため、公式モバイルアプリのプッシュ通知および iOS の Live Activity / ウィジェットは利用できません。スマートフォンへの通知には [Webhook 通知](./docs/user/webhook-notifications.md)（IFTTT など）を使えます。
 
 ## 開発・ビルド・リリース
 
