@@ -13681,5 +13681,10 @@
   "1a6b9a352e22522d": "Väck gruppen",
   "4f6d4b853f5e7adc": "Snooza gruppen",
   "69d1141bccec3edb": "Redigera grupp",
-  "67f766e89d72d0c8": "Avgruppera trådar"
+  "67f766e89d72d0c8": "Avgruppera trådar",
+  "5dd9a426b6af4fc3": "Delad panelbredd",
+  "302953e0c6e1da31": "höger sida panel diff ändringar webbläsare ändra storlek storlek varje alla trådar",
+  "58bb48988d5d5c9c": "Använd samma bredd för högerpanelen i varje tråd. När avstängt behåller varje tråd sin egen bredd.",
+  "692c57ea47ecfac8": "Återställ delad panelbredd till standard",
+  "b910f8e02f202295": "Använd samma bredd för högerpanelen i varje tråd"
 }

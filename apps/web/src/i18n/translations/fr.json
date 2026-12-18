@@ -13673,5 +13673,10 @@
   "1a6b9a352e22522d": "Réveiller le groupe",
   "4f6d4b853f5e7adc": "Reporter le groupe",
   "69d1141bccec3edb": "Modifier le groupe",
-  "67f766e89d72d0c8": "Dégrouper les fils"
+  "67f766e89d72d0c8": "Dégrouper les fils",
+  "5dd9a426b6af4fc3": "Largeur de panneau partagée",
+  "302953e0c6e1da31": "droite latéral panneau diff modifications navigateur redimensionner taille chaque tous fils",
+  "58bb48988d5d5c9c": "Utilise la même largeur de panneau de droite dans chaque fil. Si désactivé, chaque fil conserve sa propre largeur.",
+  "692c57ea47ecfac8": "Réinitialiser la largeur de panneau partagée à la valeur par défaut",
+  "b910f8e02f202295": "Utiliser la même largeur de panneau de droite dans chaque fil"
 }
