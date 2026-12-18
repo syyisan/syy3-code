@@ -1,10 +1,15 @@
 import type { EnvironmentId, ThreadGroup } from "@t3tools/contracts";
 
-import { readEnvironmentThreadGroupsEnabled, readThreadShells } from "../state/entities";
+import {
+  readEnvironmentShellLive,
+  readEnvironmentThreadGroupsEnabled,
+  readThreadShells,
+} from "../state/entities";
 
 /**
  * The group a group draft's first send starts its thread in, under the group's current name.
- * Undefined when the draft has no group or the machine it sends to has Thread groups off.
+ * Undefined when the draft has no group, the machine it sends to has Thread groups off, or the
+ * group was dissolved while the draft was open.
  */
 export function draftSendGroup(
   group: ThreadGroup | undefined,
@@ -14,5 +19,9 @@ export function draftSendGroup(
   const copies = readThreadShells().flatMap((thread) =>
     thread.group?.id === group.id ? [thread.group] : [],
   );
-  return copies.find((copy) => copy.icon) ?? copies[0] ?? group;
+  const current = copies.find((copy) => copy.icon) ?? copies[0];
+  if (current) return current;
+  // With the machine's threads live, no member means the group was dissolved; sending its id
+  // would recreate it.
+  return readEnvironmentShellLive(environmentId) ? undefined : group;
 }

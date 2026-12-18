@@ -39,6 +39,7 @@ import { environmentServerConfigsAtom } from "./server";
 import {
   allEnvironmentProjectSnapshotsReadyAtom,
   allEnvironmentShellsBootstrappedAtom,
+  environmentShell,
 } from "./shell";
 import { environmentThreadDetails, environmentThreadShells } from "./threads";
 import { waitForAtomValue } from "./waitForAtomValue";
@@ -393,6 +394,11 @@ export function readEnvironmentThreadGroupsEnabled(environmentId: EnvironmentId)
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings
       .threadGroupsEnabled === true
   );
+}
+
+/** Whether the environment's threads reflect the server now, not a cache or a resync in flight. */
+export function readEnvironmentShellLive(environmentId: EnvironmentId): boolean {
+  return appAtomRegistry.get(environmentShell.statusAtom(environmentId)) === "live";
 }
 
 export function readEnvironmentThreadRefs(
