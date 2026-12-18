@@ -107,7 +107,9 @@ not supported.
 **Test connection**, in the host's menu, checks SSH, Node, npm, and platform tools without installing
 anything, with a result for each selected environment. Targets that resolve to
 the environment’s own machine are skipped, since its devices are already local.
-The first device listing installs pinned device tools on the host.
+The first device listing installs pinned device tools on the host, under `~/.syy3code/device`,
+so T3 Code and M3 Code can use the same host without sharing those files. Tools
+already installed under `~/.t3/device` are not reused or removed; the next listing installs again.
 SSH device hosts currently need macOS or Linux. To use devices on a Windows
 machine, run syy3code on that machine and connect to its environment.
 Node 22.12 or newer and npm must be available to non-interactive SSH commands.
