@@ -1,5 +1,6 @@
 import { NodeHttpServer } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -63,4 +64,33 @@ it.effect("refuses private callbacks unless allowlisted, and the client never re
       "localhost is not a public address",
     );
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps the MCP receiver allowlist out of the public-only transport", () =>
+  Effect.gen(function* () {
+    const local = new URL("http://127.0.0.1/hook");
+    const allowsLocal = (layer: typeof McpWebhookTransport.layer) =>
+      Effect.gen(function* () {
+        const transport = Context.get(
+          yield* Layer.build(layer),
+          McpWebhookTransport.WebhookTransport,
+        );
+        const checked = yield* transport.check(local).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        return [checked, transport.allowsPlaintext(local)];
+      });
+    expect(yield* allowsLocal(McpWebhookTransport.layer)).toEqual([true, true]);
+    expect(yield* allowsLocal(McpWebhookTransport.layerPublicOnly)).toEqual([false, false]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromEnv({
+          env: { [McpWebhookTransport.ALLOWED_HOSTS_ENV]: "127.0.0.1" },
+        }),
+      ),
+    ),
+  ),
 );

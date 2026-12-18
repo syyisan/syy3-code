@@ -73,6 +73,8 @@ import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import * as ProviderUsageService from "../provider/ProviderUsageService.ts";
+import * as NotifyHandlers from "./toolkits/notify/handlers.ts";
+import { NotifyToolkit } from "./toolkits/notify/tools.ts";
 import * as UsageHandlers from "./toolkits/usage/handlers.ts";
 import { UsageToolkit } from "./toolkits/usage/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -1295,6 +1297,8 @@ export const layerUsageRegistration = toolkitRegistration(UsageToolkit, UsageHan
   Layer.provide(ProviderUsageService.layer),
 );
 
+const layerNotifyRegistration = toolkitRegistration(NotifyToolkit, NotifyHandlers.layer);
+
 export const layerProjectRegistration = toolkitRegistration(ProjectToolkit, ProjectHandlers.layer);
 
 export const layerAttachmentToolkit = toolkitRegistration(
@@ -1361,6 +1365,7 @@ export const layerTools = Layer.mergeAll(
   layerWorkflowToolkit,
   layerAttachmentToolkit,
   layerUsageRegistration,
+  layerNotifyRegistration,
   layerProjectRegistration,
   layerEnvironmentToolkit,
   layerThemeToolkit,
@@ -1615,22 +1620,17 @@ const webhookPrincipal = Effect.serviceOption(McpInvocationContext.McpInvocation
 );
 
 /** Webhooks reach public addresses only, through a client pinned to the address it checked. */
-const layerWebhookTransport = Layer.unwrap(
-  Effect.gen(function* () {
-    const transport = McpWebhookTransport.make(yield* McpWebhookTransport.allowedHosts);
-    return Layer.merge(
-      Layer.succeed(McpServer.CallbackGuard, {
-        allowsPlaintext: transport.allowsPlaintext,
-        check: Effect.fn("McpHttpServer.webhookCallbackCheck")(function* (url: URL) {
-          return yield* transport
-            .check(url)
-            .pipe(Effect.mapError((error) => new McpServer.CallbackRejected(error)));
-        }),
-      }),
-      transport.layerClient,
-    );
-  }).pipe(Effect.orDie),
-);
+const layerWebhookTransport = Layer.effect(
+  McpServer.CallbackGuard,
+  Effect.map(McpWebhookTransport.WebhookTransport, (transport) => ({
+    allowsPlaintext: transport.allowsPlaintext,
+    check: Effect.fn("McpHttpServer.webhookCallbackCheck")(function* (url: URL) {
+      return yield* transport
+        .check(url)
+        .pipe(Effect.mapError((error) => new McpServer.CallbackRejected(error)));
+    }),
+  })),
+).pipe(Layer.provideMerge(McpWebhookTransport.layer));
 
 /**
  * Milestones as MCP events (SEP-3415) for outside clients to poll, stream or receive by webhook.

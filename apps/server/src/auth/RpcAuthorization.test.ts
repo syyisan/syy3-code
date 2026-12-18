@@ -576,6 +576,12 @@ describe("settings mutation authorization", () => {
             patch: { requireConnectDeviceApproval: false },
           }).pipe(Effect.flip),
         ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+        // The webhook receives thread titles, so choosing it hands threads out.
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: { webhookNotifications: { url: "https://hooks.example.test/notify" } },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
         // A reference names any secret the store holds, and the host entry names where it goes.
         expect(
           yield* client[WS_METHODS.serverUpdateSettings]({
