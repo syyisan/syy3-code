@@ -206,7 +206,15 @@ function ThreadGroupDialog({ request }: { request: Request }) {
       return;
     }
     setPendingThreads(failed.map((change) => change.thread));
-    if (request.kind === "add" && target !== null) setStartedGroup(target);
+    // Only a group some thread joined exists; a later failure keeps the first one recorded.
+    if (
+      request.kind === "add" &&
+      target !== null &&
+      startedGroup === null &&
+      failed.length < targets.length
+    ) {
+      setStartedGroup(target);
+    }
     setBusy(false);
   };
 

@@ -107,6 +107,47 @@ it("retries a partly created group under the same id", async () => {
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
+it("joins a same-name group that appears after every first write failed", async () => {
+  const thread = (id: string, environment: string) =>
+    makeThreadFixture({
+      environmentId: EnvironmentId.make(environment),
+      id: ThreadId.make(id),
+      title: id,
+    });
+  failOnce.add("laptop");
+  failOnce.add("box");
+  const before = sent.length;
+
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <ThreadGroupDialogHost />
+    </AppAtomRegistryProvider>,
+  );
+  openThreadGroupDialog({
+    kind: "add",
+    threads: [thread("first-laptop", "laptop"), thread("first-box", "box")],
+  });
+
+  const dialog = page.getByRole("dialog");
+  const input = dialog.getByRole("textbox", { name: "Group name" });
+  await userEvent.fill(input, "Release");
+  await userEvent.type(input, "{Enter}");
+  await expect.poll(() => sent.length).toBe(before + 2);
+
+  // No thread joined the new group, so the retry joins the existing one instead of a duplicate.
+  await expect.element(dialog.getByRole("button", { name: "Create group" })).toBeEnabled();
+  appAtomRegistry.set(listed.groups as Atom.Writable<ThreadGroup[]>, [
+    { id: "existing-release", name: "Release" },
+  ]);
+  await userEvent.type(input, "{Enter}");
+  await expect.poll(() => sent.length).toBe(before + 4);
+  expect(sent.slice(before + 2).map((change) => change.group?.id)).toEqual([
+    "existing-release",
+    "existing-release",
+  ]);
+  await expect.element(dialog).not.toBeInTheDocument();
+});
+
 it("locks group changes once operate access is revoked while the dialog is open", async () => {
   const before = sent.length;
   await using _screen = await render(
