@@ -56,6 +56,19 @@ jobs:
             exit 1
           fi
 
+      # A manual run tests every package; a pull request run tests only the affected ones.
+      - name: Require a successful Windows test run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow windows-pr-tests.yml --commit "$GITHUB_SHA" \
+            --event workflow_dispatch --status success --limit 1 --json databaseId --jq length)
+          if [[ "$passed" -eq 0 ]]; then
+            echo "::error title=No successful Windows test run::The Windows tests have not passed for $GITHUB_SHA. Run them on this branch or tag (gh workflow run windows-pr-tests.yml --ref $GITHUB_REF_NAME), wait for success, then use 'Re-run failed jobs'. See docs/operations/syy3code-release.md."
+            exit 1
+          fi
+
       - name: Resolve version
         id: resolve
         env:
