@@ -271,10 +271,10 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   const layerFileSystem = FileSystem.layerNoop({
     readFileString: (path) => {
       const normalizedPath = path.replaceAll("\\", "/");
-      const installRecord = isInstallRecord(path)
-        ? (installRecords.get(path) ?? previousInstallRecord)
-        : undefined;
-      if (installRecord !== undefined) return Effect.succeed(installRecord);
+      const stored =
+        updateMarkerContents.get(path) ??
+        (isInstallRecord(path) ? (installRecords.get(path) ?? previousInstallRecord) : undefined);
+      if (stored !== undefined) return Effect.succeed(stored);
       if (
         normalizedPath === "/missing/resources/app-update.yml" &&
         options.appUpdateYml !== undefined

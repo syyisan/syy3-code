@@ -164,4 +164,32 @@ describe("AppRouteModal", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(usage).not.toBeInTheDocument();
   });
+
+  it("stays open when an IME cancels composition with Esc", async () => {
+    await using _screen = await render(
+      <AppRouteModal label="Settings">
+        <CommitOnBlurField onCommit={() => undefined} />
+      </AppRouteModal>,
+      { router: "/settings/general" },
+    );
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const field = page.getByRole("textbox", { name: "Instructions" });
+    (field.element() as HTMLElement).focus();
+
+    await act(() =>
+      field.element().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+          // Some IMEs report keyCode 229 for the Esc that cancels composition.
+          keyCode: 229,
+        }),
+      ),
+    );
+    await expect.element(settings).toHaveAttribute("data-open");
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(settings).not.toBeInTheDocument();
+  });
 });
