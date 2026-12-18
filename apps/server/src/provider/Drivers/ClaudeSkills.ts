@@ -722,13 +722,11 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
 const SYNCED_SKILL_PREFIX = "anthropic-skills";
 
 const discoverSyncedSkillRoot = Effect.fn("discoverSyncedSkillRoot")(function* (
-  config: Pick<ClaudeSettings, "homePath">,
   configDirPath: string,
-  environment: NodeJS.ProcessEnv,
+  bucket: string | undefined,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const bucket = yield* resolveSyncedPluginBucket(config, configDirPath, environment);
   if (bucket === undefined) return [];
   const syncedPath = path.join(configDirPath, "skills", "synced");
   const hasBucketMarker = yield* fileSystem
@@ -768,6 +766,9 @@ const SettingsEnv = Schema.Struct({
   ANTHROPIC_BASE_URL: Schema.optional(Schema.String),
   CLAUDE_CODE_ENTRYPOINT: Schema.optional(Schema.String),
   CLAUDE_CODE_PLUGIN_DIRS: Schema.optional(Schema.String),
+  CLAUDE_CODE_OAUTH_TOKEN: Schema.optional(Schema.String),
+  CLAUDE_CODE_ACCOUNT_UUID: Schema.optional(Schema.String),
+  CLAUDE_CODE_ORGANIZATION_UUID: Schema.optional(Schema.String),
   // Unquoted JSON values must not fail the decode and drop ANTHROPIC_BASE_URL with them.
   CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: Schema.optional(Schema.Unknown),
   CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS: Schema.optional(Schema.Unknown),
@@ -896,19 +897,33 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     syncedSkillsHidden,
   } = yield* readSkillSettings(configDirPath, cwd, env);
   const managedDirectory = claudeManagedDirectory(path, yield* HostProcess.Platform, env);
-  // Most installs have no synced folder; skip reading `.claude.json` for them.
-  const hasSyncedPlugins =
-    !syncedPluginsHidden &&
-    (yield* fileSystem
-      .exists(path.join(configDirPath, "plugins", "synced"))
-      .pipe(Effect.orElseSucceed(() => false)));
-  const syncedBucket = hasSyncedPlugins
-    ? yield* resolveSyncedPluginBucket(config, configDirPath, env)
-    : undefined;
   // Claude applies its settings `env` over the inherited environment.
+  const settingsEnv = yield* readClaudeSettingsEnv(config, cwd, env);
+  const effectiveEnv: NodeJS.ProcessEnv = {
+    ...env,
+    ...(settingsEnv.CLAUDE_CODE_OAUTH_TOKEN === undefined
+      ? {}
+      : { CLAUDE_CODE_OAUTH_TOKEN: settingsEnv.CLAUDE_CODE_OAUTH_TOKEN }),
+    ...(settingsEnv.CLAUDE_CODE_ACCOUNT_UUID === undefined
+      ? {}
+      : { CLAUDE_CODE_ACCOUNT_UUID: settingsEnv.CLAUDE_CODE_ACCOUNT_UUID }),
+    ...(settingsEnv.CLAUDE_CODE_ORGANIZATION_UUID === undefined
+      ? {}
+      : { CLAUDE_CODE_ORGANIZATION_UUID: settingsEnv.CLAUDE_CODE_ORGANIZATION_UUID }),
+  };
+  const syncedFolderExists = (kind: "plugins" | "skills") =>
+    fileSystem
+      .exists(path.join(configDirPath, kind, "synced"))
+      .pipe(Effect.orElseSucceed(() => false));
+  // Most installs have no synced folder; skip reading `.claude.json` for them.
+  const hasSyncedPlugins = !syncedPluginsHidden && (yield* syncedFolderExists("plugins"));
+  const hasSyncedSkills = !syncedSkillsHidden && (yield* syncedFolderExists("skills"));
+  const syncedBucket =
+    hasSyncedPlugins || hasSyncedSkills
+      ? yield* resolveSyncedPluginBucket(config, configDirPath, effectiveEnv)
+      : undefined;
   const inlinePluginDirectories =
-    (yield* readClaudeSettingsEnv(config, cwd, env)).CLAUDE_CODE_PLUGIN_DIRS ??
-    env.CLAUDE_CODE_PLUGIN_DIRS;
+    settingsEnv.CLAUDE_CODE_PLUGIN_DIRS ?? env.CLAUDE_CODE_PLUGIN_DIRS;
   const inlinePlugins = yield* discoverInlinePluginSkillRoots(
     claudeLaunchArgPluginDirectories(config.launchArgs),
     inlinePluginDirectories,
@@ -930,14 +945,14 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         scope: "project" as const,
       })),
     // Ahead of plugins: Claude Code reserves `anthropic-skills:` names for synced skills.
-    ...(syncedSkillsHidden ? [] : yield* discoverSyncedSkillRoot(config, configDirPath, env)),
+    ...(hasSyncedSkills ? yield* discoverSyncedSkillRoot(configDirPath, syncedBucket) : []),
     ...inlinePlugins.roots,
     ...(yield* discoverPluginSkillRoots(
       configDirPath,
       cwd,
       enabledPlugins,
       inlinePlugins.names,
-      syncedBucket,
+      hasSyncedPlugins ? syncedBucket : undefined,
       env,
     )),
   ];
