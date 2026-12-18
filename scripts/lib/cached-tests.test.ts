@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - verifies native task caching in isolated subprocesses.
-import { describe, expect, it } from "vite-plus/test";
+import { afterAll, describe, expect, it } from "vite-plus/test";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -9,6 +10,14 @@ import * as NodeURL from "node:url";
 import { cachedTestTasks, matchesTestPath, readRunSummary } from "./cached-tests.ts";
 
 describe("cachedTestTasks", () => {
+  const requests = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cached-test-requests-"));
+  afterAll(() => NodeFS.rmSync(requests, { recursive: true, force: true }));
+  const tasksFor = (request: unknown) => {
+    const file = NodePath.join(requests, "request.json");
+    NodeFS.writeFileSync(file, JSON.stringify(request));
+    return cachedTestTasks(file);
+  };
+
   it("selects every test for a checkout-root path", () => {
     const root = NodePath.resolve(import.meta.dirname, "../..");
     for (const path of [".", root]) {
@@ -22,22 +31,16 @@ describe("cachedTestTasks", () => {
     expect(matchesTestPath("apps/server-other/a.test.ts", ["apps/server"])).toBe(false);
   });
   it("keeps a file's cache task stable when unrelated tests are added", () => {
-    const first = cachedTestTasks(
-      JSON.stringify({ run: "r", files: ["src/b.test.ts"], groupSize: 1 }),
-    );
-    const second = cachedTestTasks(
-      JSON.stringify({ run: "r", files: ["src/a.test.ts", "src/b.test.ts"], groupSize: 1 }),
-    );
+    const first = tasksFor({ run: "r", files: ["src/b.test.ts"], groupSize: 1 });
+    const second = tasksFor({ run: "r", files: ["src/a.test.ts", "src/b.test.ts"], groupSize: 1 });
     const key = Object.keys(first).find((key) => key !== "test-cache")!;
     expect(second[key]).toEqual(first[key]);
   });
 
   it("keeps shell metacharacters in filenames out of the command", () => {
-    const tasks = cachedTestTasks(
-      JSON.stringify({ run: "r", files: ["src/a'$(touch injected).test.ts"], groupSize: 1 }),
-    );
+    const tasks = tasksFor({ run: "r", files: ["src/a'$(touch injected).test.ts"], groupSize: 1 });
     const task = Object.entries(tasks).find(([key]) => key !== "test-cache")![1];
-    expect(task.command).toBe("vp test run 'src/a'\"'\"'$(touch injected).test.ts'");
+    expect(task.command).toBe(`vp test run 'src${NodePath.sep}a'"'"'$(touch injected).test.ts'`);
   });
 
   it("rejects paths outside the checkout, empty groups, and unsafe run ids", () => {
@@ -48,16 +51,16 @@ describe("cachedTestTasks", () => {
       { files: ["src/a.test.ts"], groupSize: 1 },
       { run: "r; touch injected", files: ["src/a.test.ts"], groupSize: 1 },
     ]) {
-      expect(() => cachedTestTasks(JSON.stringify(request))).toThrow();
+      expect(() => tasksFor(request)).toThrow(/cached test|Cached tests/i);
     }
   });
 
   it("accepts spec files discovered by Vitest", () => {
-    const tasks = cachedTestTasks(
-      JSON.stringify({ run: "r", files: ["src/example.spec.ts"], groupSize: 1 }),
-    );
+    const tasks = tasksFor({ run: "r", files: ["src/example.spec.ts"], groupSize: 1 });
     expect(
-      Object.values(tasks).some((task) => task.command === "vp test run 'src/example.spec.ts'"),
+      Object.values(tasks).some(
+        (task) => task.command === `vp test run '${NodePath.join("src", "example.spec.ts")}'`,
+      ),
     ).toBe(true);
   });
 
@@ -70,7 +73,7 @@ describe("cachedTestTasks", () => {
     const write = async (version: string, run: string) => {
       const file = NodePath.join(directory, version, "last-summary.json");
       await NodeFSP.mkdir(NodePath.dirname(file));
-      const tasks = cachedTestTasks(JSON.stringify({ run, files: ["a.test.ts"], groupSize: 1 }));
+      const tasks = tasksFor({ run, files: ["a.test.ts"], groupSize: 1 });
       await NodeFSP.writeFile(
         file,
         JSON.stringify({
@@ -101,9 +104,14 @@ describe("cachedTestTasks", () => {
     const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cached-tests-"));
     const root = NodePath.resolve(import.meta.dirname, "../..");
     let runId = 0;
-    const run = (files = ["a.test.ts", "b.test.ts"], uncached: Array<string> = []) =>
-      new Promise<number | null>((resolve, reject) => {
-        runId += 1;
+    const run = async (files = ["a.test.ts", "b.test.ts"], uncached: Array<string> = []) => {
+      runId += 1;
+      const requestFile = NodePath.join(directory, "request.json");
+      await NodeFSP.writeFile(
+        requestFile,
+        JSON.stringify({ run: String(runId), files, groupSize: 1, uncached }),
+      );
+      return new Promise<number | null>((resolve, reject) => {
         const child = NodeChildProcess.spawn(
           process.execPath,
           [NodePath.join(root, "node_modules/vite-plus/dist/bin.js"), "run", "test-cache"],
@@ -113,12 +121,7 @@ describe("cachedTestTasks", () => {
               ...process.env,
               NODE_OPTIONS: "",
               VP_REMOTE_CACHE: "off",
-              T3_CACHED_TESTS: JSON.stringify({
-                run: String(runId),
-                files,
-                groupSize: 1,
-                uncached,
-              }),
+              T3_CACHED_TESTS_FILE: requestFile,
               VITE_CACHE_PATH: NodePath.join(directory, "cache"),
               PATH: `${NodePath.join(root, "node_modules/.bin")}${NodePath.delimiter}${process.env.PATH}`,
             },
@@ -128,6 +131,7 @@ describe("cachedTestTasks", () => {
         child.once("error", reject);
         child.once("close", resolve);
       });
+    };
     const summary = async () =>
       readRunSummary(NodePath.join(directory, "cache"), String(runId))!.tasks.filter(
         (task) => task.result.CacheHit,
@@ -142,7 +146,7 @@ describe("cachedTestTasks", () => {
       await NodeFSP.writeFile(NodePath.join(directory, "package.json"), '{"type":"module"}');
       await NodeFSP.writeFile(
         NodePath.join(directory, "vite.config.ts"),
-        `import {cachedTestTasks} from ${JSON.stringify(NodeURL.pathToFileURL(NodePath.join(root, "scripts/lib/cached-tests.ts")).href)}; export default {run:{tasks:cachedTestTasks(process.env.T3_CACHED_TESTS, import.meta.dirname)},test:{include:["*.test.ts"]}};`,
+        `import {cachedTestTasks} from ${JSON.stringify(NodeURL.pathToFileURL(NodePath.join(root, "scripts/lib/cached-tests.ts")).href)}; export default {run:{tasks:cachedTestTasks(process.env.T3_CACHED_TESTS_FILE, import.meta.dirname)},test:{include:["*.test.ts"]}};`,
       );
       await NodeFSP.writeFile(
         NodePath.join(directory, "a.test.ts"),
@@ -176,6 +180,11 @@ describe("cachedTestTasks", () => {
       await NodeFSP.unlink(NodePath.join(directory, "report.json"));
       expect(await run(undefined, ["b.test.ts"])).toBe(0);
       expect(await NodeFSP.readFile(NodePath.join(directory, "report.json"), "utf8")).toBe("{}");
+      const pastEnvironmentLimit = Array.from(
+        { length: 2_000 },
+        (_, index) => `${"long/".repeat(16)}${index}.test.ts`,
+      );
+      expect(await run(undefined, pastEnvironmentLimit)).toBe(0);
     } finally {
       await NodeFSP.rm(directory, { recursive: true, force: true });
     }

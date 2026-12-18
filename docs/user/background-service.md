@@ -6,20 +6,23 @@ do not need to keep a terminal open.
 ## Before you install the service
 
 `syy3code service install` and `syy3code update` download a standalone server
-runtime for the version you run: `t3-<version>-<platform>.zip` on Windows and
-`t3-<version>-<platform>.tar.gz` elsewhere, checked against a `SHA256SUMS` file.
-The public syy3code releases carry only the Windows installer and the update
-manifest, so both commands fail at the download step. They work only if you host
-those files yourself, laid out like GitHub release downloads (under `v<version>/`),
-and set `T3CODE_RELEASE_BASE_URL` to the folder that holds them. Updating a service
-from another device (**Update server**) uses the same download.
+runtime for the version you run from its GitHub Release, and check it against the
+release's `SHA256SUMS` file. Releases from v1.2.0-rc.4 carry it for x64 Linux only
+(`t3-<version>-linux-x64.tar.gz`), so on Windows, macOS, and arm64 Linux both
+commands fail at the download step. To use your own download source, lay the files
+out like GitHub release downloads (under `v<version>/`) and set
+`T3CODE_RELEASE_BASE_URL` to the folder that holds them. Updating a service from
+another device (**Update server**) uses the same download.
 
-The desktop app does not need any of this: to keep a public build current, update
-the app ([Updating syy3code](./updating.md)).
+The desktop app does not need any of this: to keep it current, update the app
+([Updating syy3code](./updating.md)). With the `syy3code` command that comes with
+the app, `syy3code update` moves only the background service; the command itself
+changes when you update the app.
 
 ## Manage the service
 
-Install the `syy3code` command first ([Install syy3code](./install.md#the-syy3code-command)), then
+Install the `syy3code` command first ([with the desktop app](./install.md#the-syy3code-command),
+or [on a Linux server without it](./install.md#linux-without-the-desktop-app)), then
 run these commands on the machine that will host syy3code:
 
 | Task                                  | Command                      |

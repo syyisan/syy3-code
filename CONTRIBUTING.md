@@ -100,13 +100,13 @@ issue、PR のタイトルと本文、レビューコメント、コミットメ
 
 ## 5. CI/CD
 
-| きっかけ                                                                        | 動くもの                                                                                                           | GitHub-hosted runner                                       |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| PR の作成・push・再オープン                                                     | [軽いチェック](.github/workflows/pr-light.yml)（i18n カタログ、変更ファイルの format と lint）                     | `ubuntu-24.04`                                             |
-| 公開リポジトリでのコード変更 PR、非公開リポジトリでの `ci:run` ラベル、手動実行 | [CI](.github/workflows/ci.yml)（型チェック・knip・ビルド・テスト）                                                 | `ubuntu-24.04`                                             |
-| `v*` タグ・Windows release の手動実行                                           | CI 成功を確認して Windows 版をビルドし、GitHub Release に公開（正式版と rc はマニフェストを update-feed にも公開） | インストーラーは `windows-latest`、その他は `ubuntu-24.04` |
-| Deprecate release の手動実行                                                    | リリースを非推奨にする・取り消す（更新フィードのリスト、GitHub Release）                                           | `ubuntu-24.04`                                             |
-| 週 1 回・手動実行                                                               | [Upstream watch](.github/workflows/upstream-watch.yml)（上流の変更を報告）                                         | `ubuntu-24.04`                                             |
+| きっかけ                                                                        | 動くもの                                                                                                                                  | GitHub-hosted runner                                       |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| PR の作成・push・再オープン                                                     | [軽いチェック](.github/workflows/pr-light.yml)（i18n カタログ、変更ファイルの format と lint）                                            | `ubuntu-24.04`                                             |
+| 公開リポジトリでのコード変更 PR、非公開リポジトリでの `ci:run` ラベル、手動実行 | [CI](.github/workflows/ci.yml)（型チェック・knip・ビルド・テスト）                                                                        | `ubuntu-24.04`                                             |
+| `v*` タグ・Desktop release の手動実行                                           | CI 成功を確認して Windows 版と Linux 版（AppImage）をビルドし、GitHub Release に公開（正式版と rc はマニフェストを update-feed にも公開） | インストーラーは `windows-latest`、その他は `ubuntu-24.04` |
+| Deprecate release の手動実行                                                    | リリースを非推奨にする・取り消す（更新フィードのリスト、GitHub Release）                                                                  | `ubuntu-24.04`                                             |
+| 週 1 回・手動実行                                                               | [Upstream watch](.github/workflows/upstream-watch.yml)（上流の変更を報告）                                                                | `ubuntu-24.04`                                             |
 
 - `**/*.md`・`docs/**`・`.github/ISSUE_TEMPLATE/**` だけを変える PR では、軽いチェックが依存関係をインストールせずに成功する。
 - fork からの PR のチェックは `pull_request` で動き、読み取り専用の権限を使う。

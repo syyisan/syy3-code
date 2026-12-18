@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { ServerNpmReleaseError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Fiber from "effect/Fiber";
 import * as Result from "effect/Result";
 import * as TestClock from "effect/testing/TestClock";
@@ -19,6 +20,8 @@ const makeService = (respond: (url: string) => Response) => {
   });
   return NpmRelease.make().pipe(
     Effect.provideService(HttpClient.HttpClient, http),
+    // A Linux server throughout: its own platform must not pick the manifest.
+    Effect.provideService(HostProcess.Platform, "linux"),
     Effect.map((service) => ({ service, urls })),
   );
 };
@@ -32,6 +35,22 @@ it.effect.each(["latest", "nightly"])("reads %s from the update feed and caches 
     yield* TestClock.adjust("1 minute");
     yield* service.get({ spec });
     expect(urls).toHaveLength(2);
+  }),
+);
+
+it.effect("answers each desktop platform from its own manifests", () =>
+  Effect.gen(function* () {
+    const { service, urls } = yield* makeService(
+      (url) => new Response(manifest(url.endsWith("-linux.yml") ? "1.2.0-rc.4" : "1.2.0-rc.3")),
+    );
+    const linux = { desktopPlatform: "linux" } as const;
+    expect(yield* service.get({ spec: "latest" })).toEqual({ version: "1.2.0-rc.3" });
+    expect(yield* service.get({ spec: "latest", ...linux })).toEqual({ version: "1.2.0-rc.4" });
+    expect(urls).toEqual([`${feed}/latest.yml`, `${feed}/latest-linux.yml`]);
+    expect(yield* service.get({ spec: "1.2.0-rc.4", ...linux })).toEqual({ version: "1.2.0-rc.4" });
+    expect(yield* service.get({ spec: "1.2.0-rc.4" })).toBeNull();
+    // Linux matched its cached manifest; only Windows went on to ask the other track.
+    expect(urls.slice(2)).toEqual([`${feed}/nightly.yml`]);
   }),
 );
 

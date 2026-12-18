@@ -804,6 +804,24 @@ describe("DesktopShellEnvironment", () => {
     }),
   );
 
+  it.effect("hydrates a missing Azure CLI config directory from the login shell", () =>
+    Effect.gen(function* () {
+      const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+
+      yield* runShellEnvironment({
+        env,
+        platform: "darwin",
+        handler: () =>
+          envOutput({
+            PATH: "/usr/bin",
+            AZURE_CONFIG_DIR: "/Users/me/.local/share/azure",
+          }),
+      });
+
+      assert.equal(env.AZURE_CONFIG_DIR, "/Users/me/.local/share/azure");
+    }),
+  );
+
   it.effect.each([
     {
       name: "hydrates both Android SDK names when neither is inherited",
@@ -1018,7 +1036,7 @@ describe("DesktopShellEnvironment", () => {
     }),
   );
 
-  it.effect("recovers the login-shell PATH when the first probe outlasts the timeout", () =>
+  it.effect("recovers the login-shell PATH on a slow cold start without respawning the shell", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
       const output = envOutput({ PATH: "/opt/homebrew/bin:/usr/bin" });
@@ -1032,7 +1050,6 @@ describe("DesktopShellEnvironment", () => {
             return Effect.succeed(makeProcess(""));
           }
           shellProbes += 1;
-          if (shellProbes > 1) return Effect.succeed(makeProcess(output));
           // A cold start: the first login shell answers, but only after 7s.
           const slow = Effect.sleep("7 seconds");
           const stdout = Stream.fromEffect(slow.pipe(Effect.as(textEncoder.encode(output))));
@@ -1055,11 +1072,13 @@ describe("DesktopShellEnvironment", () => {
         use: (service) =>
           Effect.gen(function* () {
             yield* service.installIntoProcess;
-            yield* TestClock.adjust("10 minutes");
+            yield* TestClock.adjust("10 seconds");
+            assert.isTrue(yield* service.awaitUserShellDiscovery);
             return true;
           }),
       }).pipe(Effect.provide(Logger.layer([])));
 
+      assert.equal(shellProbes, 1);
       assert.equal(env.PATH, "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
     }),
   );
@@ -1218,7 +1237,7 @@ describe("DesktopShellEnvironment", () => {
             return Effect.succeed(makeProcess(envOutput({ PATH: "C:\\mise\\shims;C:\\Windows" })));
           }
           pwshProbes += 1;
-          // Right after sign-in, both startup pwsh probes outlast the 5 s timeout.
+          // Right after sign-in, both startup pwsh probes outlast their timeout.
           if (pwshProbes <= 2) return Effect.succeed(makeSlowProcess("", "1 hour"));
           return Effect.succeed(
             makeProcess(envOutput({ PATH: "C:\\mise\\installs\\node\\bin;C:\\Windows" })),
@@ -1227,7 +1246,16 @@ describe("DesktopShellEnvironment", () => {
         use: (service) =>
           Effect.gen(function* () {
             yield* service.installIntoProcess;
-            yield* TestClock.adjust("10 minutes");
+            yield* TestClock.adjust("20 seconds");
+            assert.isTrue(yield* service.awaitDiscovery);
+            const published = yield* service.updates.pipe(
+              Stream.drop(1),
+              Stream.runHead,
+              Effect.forkChild({ startImmediately: true }),
+            );
+            // Only Windows PowerShell answered, so a background retry asks pwsh again.
+            yield* TestClock.adjust("30 seconds");
+            yield* Fiber.join(published);
             return true;
           }),
       }).pipe(Effect.provide(Logger.layer([])));
@@ -1403,8 +1431,8 @@ describe("DesktopShellEnvironment", () => {
               }
             }
             pwshProbes += 1;
-            // Both startup probes and their slow retries outlast their timeouts.
-            if (failure === "timeout" && pwshProbes <= 4)
+            // Both startup probes outlast their timeouts.
+            if (failure === "timeout" && pwshProbes <= 2)
               return Effect.succeed(makeSlowProcess("", "1 hour"));
             return Effect.succeed(
               makeProcess(envOutput({ PATH: "C:\\mise\\installs\\node\\bin;C:\\Windows" })),
@@ -1459,10 +1487,9 @@ describe("DesktopShellEnvironment", () => {
   it.effect("gives up on a Windows shell that survives the kill", () =>
     Effect.gen(function* () {
       const commands: Array<string> = [];
-      // Both PowerShell probes spawn pwsh, time out, wait once longer for pwsh, then spawn
-      // powershell. Each probe's timeout is armed before its spawn runs, so waiting for the spawns
-      // keeps the clock in step.
-      const spawned = yield* Effect.forEach([0, 1, 2, 3, 4, 5], () => Deferred.make<void>());
+      // Both PowerShell probes spawn pwsh, time out, then spawn powershell. Each probe's timeout is
+      // armed before its spawn runs, so waiting for the spawns keeps the clock in step.
+      const spawned = yield* Effect.forEach([0, 1, 2, 3], () => Deferred.make<void>());
       const fiber = yield* runShellEnvironment({
         env: { PATH: "C:\\Windows", APPDATA: "C:\\Roaming" },
         platform: "win32",
@@ -1479,10 +1506,8 @@ describe("DesktopShellEnvironment", () => {
       }).pipe(Effect.forkChild({ startImmediately: true }));
 
       yield* Effect.forEach(spawned.slice(0, 2), Deferred.await);
-      yield* TestClock.adjust("5 seconds");
-      yield* Effect.forEach(spawned.slice(2, 4), Deferred.await);
       yield* TestClock.adjust("20 seconds");
-      yield* Effect.forEach(spawned.slice(4), Deferred.await);
+      yield* Effect.forEach(spawned.slice(2), Deferred.await);
       yield* TestClock.adjust("5 seconds");
       yield* Fiber.join(fiber);
       assert.deepEqual([...new Set(commands)], ["pwsh.exe", "powershell.exe"]);

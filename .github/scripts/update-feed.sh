@@ -1,4 +1,4 @@
-# Helpers for the `update-feed` GitHub Release, which the Windows release and deprecation workflows
+# Helpers for the `update-feed` GitHub Release, which the desktop release and deprecation workflows
 # write. Source it from a step that has `set -euo pipefail`, `GH_TOKEN`, `GH_REPO` and `FEED_TAG`;
 # it defines functions only. Steps define `fail "<message>"` first.
 # Keep it Bash 3.2 compatible (macOS): no `local -n`, associative arrays, `${var,,}` or `mapfile`.

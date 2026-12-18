@@ -4,7 +4,8 @@ import * as NodeCrypto from "node:crypto";
 import type { AppUpdater } from "electron-updater";
 import { createClient } from "electron-updater/out/providerFactory.js";
 import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
-import { describe, expect, it } from "vite-plus/test";
+import { findFile } from "electron-updater/out/providers/Provider.js";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { signedUpdateFeed, UpdateFeedNotPublishedError } from "./signedUpdateProvider.ts";
 
@@ -35,6 +36,7 @@ function makeFeed(
   absentStatus = 404,
   updater: Pick<AppUpdater, "channel"> = { channel: null },
   feedUrl = FEED_URL,
+  platform: NodeJS.Platform = "win32",
 ) {
   const requests: URL[] = [];
   const executor = {
@@ -54,7 +56,7 @@ function makeFeed(
     updater as AppUpdater,
     {
       isUseMultipleRangeRequest: true,
-      platform: "win32",
+      platform,
       executor,
     } as unknown as ProviderRuntimeOptions,
   );
@@ -218,5 +220,71 @@ describe("SignedUpdateProvider", () => {
 
     await expect(provider.getLatestVersion()).resolves.toMatchObject({ version: "1.2.4" });
     expect(requests).toHaveLength(4);
+  });
+});
+
+describe("SignedUpdateProvider on Linux", () => {
+  const appImage = (version: string) =>
+    MANIFEST.replaceAll("1.2.4", version).replaceAll(
+      `syy3code-${version}-x64.exe`,
+      "syy3code-x86_64.AppImage",
+    );
+  const windowsFeed = {
+    "latest.yml": MANIFEST,
+    "latest.yml.sig": trusted.sign(MANIFEST),
+    "nightly.yml": MANIFEST,
+    "nightly.yml.sig": trusted.sign(MANIFEST),
+  };
+  const linuxFeed = (entries: Record<string, string>, channel: string | null, arch = "x64") => {
+    // electron-updater takes the arch suffix from the running process.
+    vi.stubEnv("TEST_UPDATER_ARCH", arch);
+    return makeFeed(files({ ...windowsFeed, ...entries }), 404, { channel }, FEED_URL, "linux");
+  };
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    { channel: null, arch: "x64", file: "latest-linux.yml" },
+    { channel: "latest", arch: "x64", file: "latest-linux.yml" },
+    { channel: "nightly", arch: "x64", file: "nightly-linux.yml" },
+    { channel: "latest", arch: "arm64", file: "latest-linux-arm64.yml" },
+  ])("reads $file on $arch and offers its AppImage", async ({ channel, arch, file }) => {
+    const manifest = appImage("1.2.3");
+    const { provider, requests } = linuxFeed(
+      { [file]: manifest, [`${file}.sig`]: trusted.sign(manifest) },
+      channel,
+      arch,
+    );
+
+    const info = await provider.getLatestVersion();
+
+    expect(info.version).toBe("1.2.3");
+    expect(requests.map((url) => url.pathname)).toEqual([`/${file}`, `/${file}.sig`]);
+    // What AppImageUpdater downloads.
+    expect(findFile(provider.resolveFiles(info), "AppImage", ["rpm", "deb"])?.url.href).toBe(
+      `${FEED_URL}syy3code-x86_64.AppImage`,
+    );
+  });
+
+  it.each(["latest", "nightly"])(
+    "offers nothing on %s when the feed has only Windows manifests",
+    async (channel) => {
+      const { provider, requests } = linuxFeed({}, channel);
+
+      await expect(provider.getLatestVersion()).rejects.toBeInstanceOf(UpdateFeedNotPublishedError);
+      expect(requests.map((url) => url.pathname)).toEqual([`/${channel}-linux.yml`]);
+    },
+  );
+
+  it("offers nothing when the Linux signature does not match", async () => {
+    const { provider } = linuxFeed(
+      { "latest-linux.yml": appImage("1.2.3"), "latest-linux.yml.sig": trusted.sign(MANIFEST) },
+      "latest",
+    );
+
+    await expect(provider.getLatestVersion()).rejects.toMatchObject({
+      code: "ERR_UPDATER_INVALID_SIGNATURE",
+    });
   });
 });
