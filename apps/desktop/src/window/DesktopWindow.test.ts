@@ -50,10 +50,15 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as DesktopRendererHistory from "../hostMonitor/DesktopRendererHistory.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
+import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { CLIENT_SETTINGS_CHANGED_CHANNEL, SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
+import {
+  CLIENT_SETTINGS_CHANGED_CHANNEL,
+  SNAP_SHOT_EVENT_CHANNEL,
+  SYSTEM_RESUME_CHANNEL,
+} from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopActiveWork from "./DesktopActiveWork.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
@@ -292,6 +297,7 @@ function layerTest(input: {
     owner?: Electron.BrowserWindow,
   ) => Effect.Effect<Electron.MessageBoxReturnValue>;
   readonly quitting?: Ref.Ref<boolean>;
+  readonly onSimpleEvent?: ElectronPowerMonitor.ElectronPowerMonitor["Service"]["onSimpleEvent"];
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -409,6 +415,9 @@ function layerTest(input: {
           : Layer.mock(ElectronDialog.ElectronDialog)({
               showMessageBox: input.showMessageBox,
             }),
+        Layer.mock(ElectronPowerMonitor.ElectronPowerMonitor)({
+          onSimpleEvent: input.onSimpleEvent ?? (() => Effect.void),
+        }),
         Layer.succeed(ElectronMenu.ElectronMenu, {
           pasteAndMatchStyle: Effect.void,
           setApplicationMenu: () => Effect.void,
@@ -539,6 +548,9 @@ const makeSplashScenario = (createOutcomes: readonly (Electron.BrowserWindow | n
           DesktopState.layer,
           layerElectronApp,
           layerElectronDialog,
+          Layer.mock(ElectronPowerMonitor.ElectronPowerMonitor)({
+            onSimpleEvent: () => Effect.void,
+          }),
           layerElectronMenu,
           Layer.succeed(ElectronShell.ElectronShell, {
             openExternal: () => Effect.succeed(true),
@@ -1901,6 +1913,38 @@ describe("DesktopWindow", () => {
           [SNAP_SHOT_EVENT_CHANNEL, { type: "ready", id: captureOne }],
           [SNAP_SHOT_EVENT_CHANNEL, { type: "failed", id: captureTwo }],
         ]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("tells the open main window about a system resume without revealing it", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const onReveal = vi.fn();
+      const powerListeners = new Map<string, () => void>();
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount,
+        mainWindow,
+        onReveal,
+        onSimpleEvent: (eventName, listener) =>
+          Effect.sync(() => void powerListeners.set(eventName, listener)),
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        powerListeners.get("resume")?.();
+        assert.equal(yield* Ref.get(createCount), 0);
+
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        onReveal.mockClear();
+        fakeWindow.send.mockClear();
+        powerListeners.get("resume")?.();
+
+        assert.deepEqual(fakeWindow.send.mock.calls, [[SYSTEM_RESUME_CHANNEL, undefined]]);
+        assert.equal(onReveal.mock.calls.length, 0);
       }).pipe(Effect.provide(layer));
     }),
   );
