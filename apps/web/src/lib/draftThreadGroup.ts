@@ -1,7 +1,5 @@
 import type { EnvironmentId, ThreadGroup } from "@t3tools/contracts";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
-import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { readEnvironmentThreadGroupsEnabled, readThreadShells } from "../state/entities";
 
 /**
@@ -16,21 +14,5 @@ export function draftSendGroup(
   const copies = readThreadShells().flatMap((thread) =>
     thread.group?.id === group.id ? [thread.group] : [],
   );
-  // Loaded threads can miss members (older settled pages, machines still loading), so a group
-  // with none loaded is kept; a dissolve here clears it from drafts instead.
   return copies.find((copy) => copy.icon) ?? copies[0] ?? group;
-}
-
-/** Turns this client's open drafts for a group it just dissolved into ordinary drafts. */
-export function clearDraftGroup(groupId: string): void {
-  const store = useComposerDraftStore.getState();
-  for (const [draftId, draft] of Object.entries(store.draftThreadsByThreadKey)) {
-    if (draft.group?.id !== groupId || draft.promotedTo != null) continue;
-    store.setLogicalProjectDraftThreadId(
-      draft.logicalProjectKey,
-      scopeProjectRef(draft.environmentId, draft.projectId),
-      draftId as DraftId,
-      { group: null },
-    );
-  }
 }
