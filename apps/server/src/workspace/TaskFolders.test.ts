@@ -1654,6 +1654,20 @@ it.live("keeps a repository git will not remove and removes the rest", () =>
   ),
 );
 
+// Windows can still hold a fresh worktree directory open for a moment after git leaves it.
+const removeOnceReleased = (target: string) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    yield* fileSystem.remove(target, { recursive: true }).pipe(
+      Effect.retry({
+        while: (error) => error.reason._tag === "Busy",
+        // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- the OS releases the handle on its own schedule; no event marks it.
+        schedule: Schedule.spaced("200 millis"),
+        times: 25,
+      }),
+    );
+  });
+
 it.live("restores a recorded repository the project stopped tracking as its worktree", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -1665,7 +1679,7 @@ it.live("restores a recorded repository the project stopped tracking as its work
       const { taskFolder } = yield* create("feature");
       const root = taskFolder.root;
 
-      yield* fileSystem.remove(root, { recursive: true });
+      yield* removeOnceReleased(root);
       yield* fileSystem.writeFileString(
         path.join(shop, "t3.json"),
         JSON.stringify({ ignoreRepositories: ["web"] }),
@@ -1700,15 +1714,7 @@ it.live("resumes once an excluded dependency's worktree is replaced by a clone",
       state.workspaceRoot = project;
       const { taskFolder } = yield* create("feature");
       const clone = path.join(taskFolder.projectPath, "deps", "heroicons");
-      // Windows can still hold the fresh worktree directory open for a moment after git leaves it.
-      yield* fileSystem.remove(clone, { recursive: true }).pipe(
-        Effect.retry({
-          while: (error) => error.reason._tag === "Busy",
-          // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- the OS releases the handle on its own schedule; no event marks it.
-          schedule: Schedule.spaced("200 millis"),
-          times: 25,
-        }),
-      );
+      yield* removeOnceReleased(clone);
       yield* run(taskFolder.projectPath, "clone", "-q", "--local", dependency, clone);
       yield* fileSystem.writeFileString(
         path.join(project, "t3.json"),
