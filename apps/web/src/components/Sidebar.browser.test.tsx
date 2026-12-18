@@ -777,11 +777,15 @@ describe("sidebar thread groups in project folders", () => {
       });
 
     vi.mocked(useProjects).mockReturnValue([api, web]);
-    vi.mocked(useQuietThreadShells).mockReturnValue([
-      thread("api-grouped", api, true),
-      thread("web-grouped", web, true),
-      thread("web-loose", web, false),
-    ]);
+    const showThreads = (grouped: ReadonlySet<string>) =>
+      vi
+        .mocked(useQuietThreadShells)
+        .mockReturnValue([
+          thread("api-grouped", api, grouped.has("api-grouped")),
+          thread("web-grouped", web, grouped.has("web-grouped")),
+          thread("web-loose", web, grouped.has("web-loose")),
+        ]);
+    showThreads(new Set(["api-grouped", "web-grouped"]));
     vi.mocked(useServerConfigs).mockReturnValue(
       new Map([
         [api.environmentId, { environment: { environmentId: api.environmentId } } as never],
@@ -798,23 +802,40 @@ describe("sidebar thread groups in project folders", () => {
       routeThreadRef: null,
     });
 
-    await using screen = await render(
+    const tree = () => (
       <SidebarProvider>
         <div className="flex w-64 min-w-0 flex-col overflow-hidden">
           <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
         </div>
-      </SidebarProvider>,
+      </SidebarProvider>
     );
+    await using screen = await render(tree());
+    const text = () => screen.container.textContent ?? "";
+    // Every row shows once, whether it sits in the group block or in its folder.
+    const expectEachRowOnce = () => {
+      for (const title of ["api-grouped", "web-grouped", "web-loose"]) {
+        expect(text().split(title).length - 1, title).toBe(1);
+      }
+    };
 
     const heading = screen.container.querySelector<HTMLButtonElement>(
       'button[data-sidebar-row="group:active:release"]',
     );
     await expect.element(heading!).toHaveAttribute("aria-expanded", "true");
-    const text = screen.container.textContent ?? "";
-    expect(text).toContain("api-grouped");
-    expect(text).toContain("web-loose");
+    expectEachRowOnce();
     // The group lists above the project folders, and its threads leave their folders.
-    expect(text.indexOf("Release")).toBeLessThan(text.indexOf("web-loose"));
-    expect(text.indexOf("web-grouped")).toBe(text.lastIndexOf("web-grouped"));
+    expect(text().indexOf("Release")).toBeLessThan(text().indexOf("web-loose"));
+
+    // Joining and leaving the group without any thread moving in the list.
+    showThreads(new Set(["api-grouped", "web-grouped", "web-loose"]));
+    await screen.rerender(tree());
+    expectEachRowOnce();
+    showThreads(new Set(["web-grouped", "web-loose"]));
+    await screen.rerender(tree());
+    expectEachRowOnce();
+    expect(text().indexOf("web-loose")).toBeLessThan(text().indexOf("api-grouped"));
+    showThreads(new Set(["api-grouped", "web-grouped"]));
+    await screen.rerender(tree());
+    expectEachRowOnce();
   });
 });

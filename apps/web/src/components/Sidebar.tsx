@@ -2175,7 +2175,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   })();
   // Preserve the list while streamed updates leave order unchanged to retain row memoization.
   const sidebarListItemsKey = sidebarListItemsFresh
-    .map((item) => (item.kind === "thread" ? item.section + ":" + item.key : item.marker))
+    .map((item) =>
+      item.kind === "thread" ? `${item.section}:${item.key}:${item.group ?? ""}` : item.marker,
+    )
     .join("\n");
   const [sidebarListItemsState, setSidebarListItems] = useState(sidebarListItemsFresh);
   const [sidebarListItemsKeyState, setSidebarListItemsKeyState] = useState(sidebarListItemsKey);
@@ -3981,14 +3983,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           continue;
                         }
                         if (projectFolders !== null && item.marker === "active-placeholder") {
-                          for (const grouped of sidebarListItems) {
+                          for (const thread of groupedActiveThreads) {
+                            const key = threadShellKey(thread);
+                            const outline = outlines.get(key);
+                            // A collapsed group keeps its first row, which shows only the heading.
                             if (
-                              grouped.kind === "thread" &&
-                              grouped.section === "active" &&
-                              grouped.group !== undefined
-                            ) {
-                              items.push(renderThreadRow(threadByKey.get(grouped.key)!, "active"));
-                            }
+                              outline?.collapsed &&
+                              outline.members[0] !== thread &&
+                              key !== routeRowThreadKey
+                            )
+                              continue;
+                            items.push(renderThreadRow(thread, "active"));
                           }
                           for (const folder of projectFolders) {
                             const folderRow = sidebarFolderRowId(folder.group.projectKey);
