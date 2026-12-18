@@ -243,6 +243,15 @@ const layerDesktopWslEnvironment = DesktopWslEnvironment.layer.pipe(
   ),
 );
 
+const layerDesktopCliCommand = DesktopCliCommand.layer.pipe(
+  Layer.provide(
+    Layer.succeed(
+      DesktopCliCommand.WindowsUserPathStore,
+      DesktopCliCommand.makeWindowsUserPathStore(() => import("koffi")),
+    ),
+  ),
+);
+
 const layerDesktopBackend = DesktopBackendPool.layer.pipe(
   Layer.provideMerge(DesktopAppIdentity.layer),
   Layer.provideMerge(DesktopBackendConfiguration.layer),
@@ -267,8 +276,8 @@ const layerDesktopApplication = Layer.mergeAll(
   DesktopWebLinks.layer,
   DesktopApplicationMenu.layer,
   DesktopLinuxUrlHandler.layer,
-  DesktopCliCommand.layer,
-  DesktopUninstall.layer.pipe(Layer.provide(DesktopCliCommand.layer)),
+  layerDesktopCliCommand,
+  DesktopUninstall.layer.pipe(Layer.provide(layerDesktopCliCommand)),
 ).pipe(
   Layer.provideMerge(DesktopLinuxLauncherEntry.layer),
   Layer.provideMerge(layerDesktopSnapShot),
