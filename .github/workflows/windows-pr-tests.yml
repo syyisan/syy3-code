@@ -88,7 +88,7 @@ jobs:
           vp run --parallel --concurrency-limit 2 "${filters[@]}" test
 
   # Browser tests grow Chromium and worker memory file by file, and two shards left a runner short of it:
-  # a worker aborted and pages did not load in time. Four shards keep each run small.
+  # a worker aborted and pages did not load in time. Four shards, one file at a time, keep it small.
   web:
     name: Windows test web ${{ matrix.shard }}
     needs: changes
@@ -120,7 +120,7 @@ jobs:
         env:
           # See ci.yml's web job.
           VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB: "100000"
-        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --maxWorkers 2
+        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --maxWorkers 1
 
   # apps/server runs its test files one at a time, so it needs more shards than on Linux.
   # Not `vp run test:cached`, which cannot start vp on Windows.
