@@ -4310,7 +4310,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       const joiner = (yield* orchestrator.getThreadProjection(joinerId)).thread;
       assert.equal(DateTime.formatIso(joiner.snoozedUntil!), "2099-07-25T09:00:00.000Z");
-      // Nor does a thread sleep while its subagent waits on an approval, which clients show on it.
+      // Nor does a thread sleep while its subagent waits on an approval, which clients show on it,
+      // even when a newer sign-in refresh is the request the subagent's shell names.
       const askerId = ThreadId.make("lifecycle-asking-joiner");
       yield* orchestrator.dispatch({
         ...create,
@@ -4381,8 +4382,32 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               resolvedAt: null,
             },
           },
+          {
+            id: EventId.make("lifecycle-asking-subagent-refresh"),
+            type: "runtime-request.updated",
+            threadId: askingSubagentId,
+            nodeId: askNodeId,
+            occurredAt: askedAt,
+            payload: {
+              id: RuntimeRequestId.make("lifecycle-asking-subagent-refresh"),
+              nodeId: askNodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "auth_refresh",
+              status: "pending",
+              responseCapability: { type: "message" },
+              createdAt: DateTime.add(askedAt, { seconds: 1 }),
+              resolvedAt: null,
+            },
+          },
         ],
       });
+      assert.equal(
+        (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === askingSubagentId,
+        )?.pendingRuntimeRequest?.kind,
+        "auth_refresh",
+      );
       yield* orchestrator.dispatch({
         type: "thread.group.set",
         commandId: CommandId.make("lifecycle-asking-joiner-g"),

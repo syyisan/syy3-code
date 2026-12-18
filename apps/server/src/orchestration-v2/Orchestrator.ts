@@ -702,32 +702,32 @@ function resumesQueue(
   );
 }
 
-/** An automatic retry resumes like a person, but starts work under automatic limits. */
-/** Clients raise a nested subagent's or side chat's card on the thread it lives under. */
-function nestedThreadAsks(
+/** The subagents and side chats nested under the thread, whose cards clients raise on it. */
+function nestedThreads(
   threadId: ThreadId,
   family: ReadonlyArray<OrchestrationV2ThreadShell>,
-): boolean {
+): Array<OrchestrationV2ThreadShell> {
   const children = new Map<ThreadId, Array<OrchestrationV2ThreadShell>>();
   for (const thread of family) {
     const parentId = thread.lineage.parentThreadId;
     if (parentId === null || isListedThreadLineage(thread.lineage)) continue;
     children.set(parentId, [...(children.get(parentId) ?? []), thread]);
   }
+  const nested: Array<OrchestrationV2ThreadShell> = [];
   const queue = [threadId];
   const seen = new Set(queue);
   for (const id of queue) {
     for (const child of children.get(id) ?? []) {
       if (seen.has(child.id)) continue;
       seen.add(child.id);
-      const kind = child.pendingRuntimeRequest?.kind;
-      if (kind !== undefined && kind !== "auth_refresh") return true;
+      nested.push(child);
       queue.push(child.id);
     }
   }
-  return false;
+  return nested;
 }
 
+/** An automatic retry resumes like a person, but starts work under automatic limits. */
 function startedByUser(command: OrchestrationV2ServerCommand): boolean {
   return (
     command.type === "queued-run.start" ||
@@ -5490,17 +5490,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .getThreadShell(command.threadId)
           .pipe(mapDispatchError(command));
         // Unlike a snooze the user picks, a join never hides a card, a guest message or a failure.
-        const needsUser =
+        let needsUser =
           shell === null ||
           shell.pendingRuntimeRequest !== null ||
           (shell.pendingGuestMessageCount ?? 0) > 0 ||
-          shell.status === "failed" ||
-          nestedThreadAsks(
-            command.threadId,
-            (yield* projectionStore
+          shell.status === "failed";
+        const family = needsUser
+          ? []
+          : (yield* projectionStore
               .getShellSnapshot({ location: "active", familyOf: command.threadId })
-              .pipe(mapDispatchError(command))).threads,
-          );
+              .pipe(mapDispatchError(command))).threads;
+        for (const child of nestedThreads(command.threadId, family)) {
+          const kind = child.pendingRuntimeRequest?.kind;
+          if (kind === undefined) continue;
+          // A shell names one request, so a newer sign-in refresh can hide an approval.
+          needsUser =
+            kind !== "auth_refresh" ||
+            (yield* projectionStore
+              .getThreadRecords(child.id, ["runtimeRequests"])
+              .pipe(mapDispatchError(command))).runtimeRequests.some(
+              (request) => request.status === "pending" && request.kind !== "auth_refresh",
+            );
+          if (needsUser) break;
+        }
         if (!needsUser && (yield* snoozeBlocker(command, projection)) === null) {
           groupSnoozedUntil = members.reduce(
             (latest, member) => DateTime.max(latest, member.snoozedUntil!),
