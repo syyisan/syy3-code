@@ -12,6 +12,18 @@ inputs:
 runs:
   using: composite
   steps:
+    # The runner has the workspace on D: and temp on C:, which has little free space. Tests that
+    # build a colon-separated PATH cannot hold a drive letter, so a drive-less entry resolves on
+    # the working directory's drive and their temp directories must be on it. A developer's
+    # machine has both on one drive.
+    - name: Put temp on the workspace drive
+      shell: bash
+      run: |
+        temp="$RUNNER_WORKSPACE/temp"
+        mkdir -p "$temp"
+        echo "TEMP=$(cygpath -w "$temp")" >> "$GITHUB_ENV"
+        echo "TMP=$(cygpath -w "$temp")" >> "$GITHUB_ENV"
+
     # No package cache: on Windows, linking packages takes the time, not downloading them
     # (as in windows-release.yml).
     - name: Setup Vite+
