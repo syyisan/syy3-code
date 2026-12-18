@@ -28,6 +28,7 @@ import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
+import type { WebhookNotificationEvent } from "./webhookNotifications.ts";
 import { EnvironmentMachineKind, ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { KeybindingShortcut } from "./keybindings.ts";
 import {
@@ -1434,6 +1435,48 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
 });
 
+const NotifyOn = (initial: boolean) =>
+  Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(initial)));
+
+/**
+ * syy3code: posts this environment's notifications to a webhook the owner chooses. The event
+ * switches follow the relay's `notifyOn*` device preferences, plus one for agents' own notices.
+ */
+export const WebhookNotificationSettings = Schema.Struct({
+  url: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")), secretSetting),
+  notifyOnCompletion: NotifyOn(false),
+  notifyOnApproval: NotifyOn(true),
+  notifyOnInput: NotifyOn(true),
+  notifyOnFailure: NotifyOn(false),
+  notifyOnAgent: NotifyOn(true),
+});
+export type WebhookNotificationSettings = typeof WebhookNotificationSettings.Type;
+export type WebhookNotificationSwitch = Exclude<keyof WebhookNotificationSettings, "url">;
+
+export const WEBHOOK_NOTIFICATION_SWITCHES: Record<
+  WebhookNotificationEvent,
+  WebhookNotificationSwitch
+> = {
+  completion: "notifyOnCompletion",
+  approval: "notifyOnApproval",
+  input: "notifyOnInput",
+  failure: "notifyOnFailure",
+  agent: "notifyOnAgent",
+};
+
+export const WebhookNotificationPreset = Schema.Literals(["all", "important", "none"]);
+export type WebhookNotificationPreset = typeof WebhookNotificationPreset.Type;
+
+/** The events each preset turns on. "important" is the default. */
+export const WEBHOOK_NOTIFICATION_PRESETS: Record<
+  WebhookNotificationPreset,
+  ReadonlyArray<WebhookNotificationEvent>
+> = {
+  all: ["completion", "approval", "input", "failure", "agent"],
+  important: ["approval", "input", "agent"],
+  none: [],
+};
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1481,6 +1524,9 @@ export const ServerSettings = Schema.Struct({
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
     Schema.withDecodingDefault(Effect.succeed({ openai: "", xai: "", openrouter: "" })),
+  ),
+  webhookNotifications: WebhookNotificationSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(WebhookNotificationSettings)({}))),
   ),
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
@@ -1972,6 +2018,16 @@ export const ServerSettingsPatch = Schema.Struct({
       openrouter: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
+  webhookNotifications: Schema.optionalKey(
+    Schema.Struct({
+      url: Schema.optionalKey(SettingsSecretValue),
+      notifyOnCompletion: Schema.optionalKey(Schema.Boolean),
+      notifyOnApproval: Schema.optionalKey(Schema.Boolean),
+      notifyOnInput: Schema.optionalKey(Schema.Boolean),
+      notifyOnFailure: Schema.optionalKey(Schema.Boolean),
+      notifyOnAgent: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   speechModelId: Schema.optionalKey(Schema.String),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
@@ -2145,6 +2201,8 @@ export function requiredScopesForServerSettingsPatch(
   }
   // A reference can name any secret the store holds; choosing where one goes is provider authority.
   if (containsSecretReference(patch)) changesProviders = true;
+  // The webhook receives thread titles and messages, so choosing it hands threads out as a guest link does.
+  if (patch.webhookNotifications?.url !== undefined) changesAccess = true;
   // Removing a secret provider also clears the settings fields that read from it.
   if (Object.values(patch.secretProviders ?? {}).some((entry) => entry === null)) {
     changesSettings = true;

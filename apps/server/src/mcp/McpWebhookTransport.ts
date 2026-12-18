@@ -3,7 +3,9 @@ import * as NodeNet from "node:net";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 /**
@@ -12,7 +14,7 @@ import * as Schema from "effect/Schema";
  */
 export const ALLOWED_HOSTS_ENV = "T3CODE_MCP_WEBHOOK_ALLOWED_HOSTS";
 
-export const allowedHosts = Config.String(ALLOWED_HOSTS_ENV).pipe(
+const allowedHosts = Config.String(ALLOWED_HOSTS_ENV).pipe(
   Config.withDefault(""),
   Config.map((value) => value.split(",").filter((host) => host.trim() !== "")),
 );
@@ -126,3 +128,29 @@ export const make = (hosts: ReadonlyArray<string>) => {
     layerClient: NodeHttpClient.layerNodeHttpOptions({ lookup }),
   };
 };
+
+/** The address check that webhook deliveries pass before each send. */
+export class WebhookTransport extends Context.Service<
+  WebhookTransport,
+  {
+    readonly check: (url: URL) => Effect.Effect<void, WebhookAddressRejected>;
+    readonly allowsPlaintext: (url: URL) => boolean;
+  }
+>()("t3/mcp/McpWebhookTransport/WebhookTransport") {}
+
+/**
+ * Webhooks reach public addresses only, through a client pinned to the address it checked. MCP
+ * event subscriptions and webhook notifications both send through it.
+ */
+export const layer = Layer.unwrap(
+  Effect.gen(function* () {
+    const transport = make(yield* allowedHosts);
+    return Layer.merge(
+      Layer.succeed(WebhookTransport, {
+        check: transport.check,
+        allowsPlaintext: transport.allowsPlaintext,
+      }),
+      transport.layerClient,
+    );
+  }).pipe(Effect.orDie),
+);

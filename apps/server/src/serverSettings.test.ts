@@ -1937,6 +1937,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const router = ProviderInstanceId.make("openrouter");
         const withUsage = yield* serverSettings.updateSettings({
           cloudSpeechCredentials: { openai: usageReference, xai: "literal-fixture" },
+          webhookNotifications: { url: "https://hooks.example.test/notify/fixture" },
           inferenceServers: {
             [rtx]: { baseUrl: "http://localhost:8888/v1", apiKey: usageReference, enabled: true },
           },
@@ -1999,6 +2000,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           secretReferences: false,
         });
         assert.notInclude(JSON.stringify(legacy), "op://");
+        assert.notInclude(JSON.stringify(legacy), "hooks.example.test");
+        assert.notInclude(
+          yield* fileSystem.readFileString(serverConfig.settingsPath),
+          "hooks.example.test",
+        );
+        assert.equal(legacy.webhookNotifications.url, SECRET_REDACTED);
         assert.deepEqual(legacy.cloudSpeechCredentials, {
           openai: SECRET_REDACTED,
           xai: SECRET_REDACTED,
@@ -2029,6 +2036,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.equal(configOf(legacy, openCode)?.serverPassword, SECRET_REDACTED);
         const echoed = yield* serverSettings.updateSettings({
           cloudSpeechCredentials: legacy.cloudSpeechCredentials,
+          webhookNotifications: legacy.webhookNotifications,
           sourceControlHosts: legacy.sourceControlHosts,
           usageLimitSources: legacy.usageLimitSources,
           inferenceServers: legacy.inferenceServers,
@@ -2052,6 +2060,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           openrouter: "",
         });
         assert.deepEqual(echoed.easDeviceHosts[0]?.accessToken, easReference);
+        assert.equal(echoed.webhookNotifications.url, "https://hooks.example.test/notify/fixture");
         assert.deepEqual(echoed.simlockDeviceHosts[0]?.agentToken, simlockReference);
         assert.deepEqual(configOf(echoed, antigravity)?.apiKey, antigravityReference);
         assert.deepEqual(configOf(echoed, openCode)?.serverPassword, openCodeReference);

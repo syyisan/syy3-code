@@ -180,6 +180,7 @@ import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
+import * as WebhookNotifications from "./notifications/WebhookNotifications.ts";
 import * as ServerConfigModule from "./config.ts";
 import * as Keybindings from "./keybindings.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
@@ -1031,6 +1032,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
     getEnvironmentId: Effect.succeed(EnvironmentId.make("ws-route-test")),
   }),
   Layer.mock(SecretCheck.SecretCheck)({}),
+  Layer.mock(WebhookNotifications.WebhookNotifications)({}),
   Layer.mock(WorkspacePaths.WorkspacePaths)({}),
   Layer.mock(TriageService.TriageService)({}),
   Layer.mock(TextGenerators.TextGenerators)({}),

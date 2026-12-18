@@ -78,4 +78,5 @@ export * from "./worktreeSetup.ts";
 export * from "./secretRequest.ts";
 export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
+export * from "./webhookNotifications.ts";
 export * from "./clientRpcPermissions.ts";
