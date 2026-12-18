@@ -1652,6 +1652,17 @@ function makeLocalCommandHarness(input: {
       ),
     }),
   );
+  const getTurnStartHistory: ProjectionStore.ProjectionStoreV2Shape["getTurnStartHistory"] = () =>
+    input.recoveryAfterRollback === true
+      ? Effect.succeed(recoveryHistoryItems)
+      : input.sideChat !== undefined || input.previousTurn !== undefined
+        ? Effect.succeed([])
+        : Effect.fail(
+            new ProjectionStore.ProjectionStoreReadError({
+              threadId,
+              cause: input.historyReadFailureAfterFallback,
+            }),
+          );
   const getRuntimeRecoveryProjection = vi.fn<
     ProjectionStore.ProjectionStoreV2Shape["getRuntimeRecoveryProjection"]
   >(() =>
@@ -1747,17 +1758,13 @@ function makeLocalCommandHarness(input: {
           getTurnItem: () => Effect.succeed(null),
           getRuntimeRecoveryProjection,
           getRun,
-          getTurnStartHistory: () =>
-            input.recoveryAfterRollback === true
-              ? Effect.succeed(recoveryHistoryItems)
-              : input.sideChat !== undefined || input.previousTurn !== undefined
-                ? Effect.succeed([])
-                : Effect.fail(
-                    new ProjectionStore.ProjectionStoreReadError({
-                      threadId,
-                      cause: input.historyReadFailureAfterFallback,
-                    }),
-                  ),
+          getTurnStartHistory,
+          getHandoffItems: (id) =>
+            getThreadRecords(id, ["turnItems"]).pipe(Effect.map((records) => records.turnItems)),
+          sumTurnStartHistory: (id, cost) =>
+            getTurnStartHistory(id).pipe(
+              Effect.map((items) => items.reduce((sum, item) => sum + cost(item), 0)),
+            ),
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           open,

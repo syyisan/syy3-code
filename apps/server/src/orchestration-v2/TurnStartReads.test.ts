@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import { limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -185,7 +186,7 @@ it.effect.each(["sqlite"] as const)(
         updatedAt: now,
         type: "command_execution" as const,
         input: "echo history",
-        output: "historical result",
+        output: "old output\n".repeat(10_000) + "historical result",
       };
       yield* store.apply({
         id: EventId.make("item-event"),
@@ -288,8 +289,23 @@ it.effect.each(["sqlite"] as const)(
       assert.equal(context.messages.find((m) => m.id === messageId)?.text, "Continue");
       assert.isTrue(context.hasConversation);
       assert.deepEqual(context.turnItems, []);
-      assert.deepEqual(yield* store.getTurnStartHistory(threadId), [item]);
-      assert.deepEqual(yield* store.getTurnStartHistory(threadId, [oldRunId]), [item]);
+      const [history] = yield* store.getTurnStartHistory(threadId);
+      assert.ok(history?.type === "command_execution" && history.output !== undefined);
+      assert.isBelow(history.output.length, 3_000);
+      assert.deepEqual(limitCommandOutput(history), limitCommandOutput(item));
+      assert.deepEqual(yield* store.getTurnStartHistory(threadId, [oldRunId]), [history]);
+      if (storage === "sqlite") {
+        // Like getThreadRecords, handoff reads decode every row of the run, so drop the obsolete one.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'obsolete-tool'`;
+      }
+      assert.deepEqual(yield* store.getHandoffItems(threadId, [oldRunId]), [history]);
+      assert.equal(
+        yield* store.sumTurnStartHistory(threadId, (row) =>
+          row.type === "command_execution" ? (row.output?.length ?? 0) : 0,
+        ),
+        item.output.length,
+      );
       assert.deepEqual(yield* store.getTurnStartHistory(threadId, [runId]), []);
       assert.deepEqual(yield* store.getTurnStartHistory(threadId, []), []);
       const resultId = TurnItemId.make("interrupt-result");
@@ -626,4 +642,113 @@ it.effect(
 
       assert.isTrue((yield* store.getTurnStartContext(forkId, forkRunId)).hasConversation);
     }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("reads long handoff histories in bounded pages, oldest first", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:paged-history");
+    const runId = RunId.make("run:paged-history");
+    const instanceId = ProviderInstanceId.make("codex");
+    yield* store.apply({
+      id: EventId.make("event:thread:paged-history"),
+      type: "thread.created",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: threadId,
+        projectId: ProjectId.make("project:paged-history"),
+        title: "Paged history",
+        providerInstanceId: instanceId,
+        modelSelection: { instanceId, model: "test" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+    });
+    yield* store.apply({
+      id: EventId.make("event:run:paged-history"),
+      type: "run.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: {
+        id: runId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId: instanceId,
+        modelSelection: { instanceId, model: "test" },
+        providerThreadId: null,
+        userMessageId: MessageId.make("message:paged-history"),
+        rootNodeId: NodeId.make("paged-history:root"),
+        activeAttemptId: null,
+        status: "completed",
+        requestedAt: now,
+        startedAt: null,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      },
+    });
+    // Over 1,024 rows, and several over the 4 MiB page budget once their outputs add up.
+    const count = 1_100;
+    const output = (index: number) => `${index}:`.padEnd(index % 100 === 0 ? 1_500_000 : 40, "x");
+    for (let index = 0; index < count; index++) {
+      yield* store.apply({
+        id: EventId.make(`event:item:paged-history:${index}`),
+        type: "turn-item.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make(`item:paged-history:${String(index).padStart(4, "0")}`),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: index + 1,
+          status: "completed",
+          title: "command",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "command_execution",
+          input: `echo ${index}`,
+          output: output(index),
+        },
+      });
+    }
+    const expectedInputs = Array.from({ length: count }, (_, index) => `echo ${index}`);
+    const inputs = (items: ReadonlyArray<{ readonly type: string; readonly input?: unknown }>) =>
+      items.map((item) => (item.type === "command_execution" ? item.input : null));
+    assert.deepEqual(inputs(yield* store.getTurnStartHistory(threadId)), expectedInputs);
+    assert.deepEqual(inputs(yield* store.getTurnStartHistory(threadId, [runId])), expectedInputs);
+    assert.deepEqual(inputs(yield* store.getHandoffItems(threadId)), expectedInputs);
+    assert.deepEqual(inputs(yield* store.getHandoffItems(threadId, [runId, null])), expectedInputs);
+    assert.equal(
+      yield* store.sumTurnStartHistory(threadId, (item) =>
+        item.type === "command_execution" ? (item.output?.length ?? 0) : 0,
+      ),
+      Array.from({ length: count }, (_, index) => output(index).length).reduce((a, b) => a + b, 0),
+    );
+    const missing = yield* Effect.exit(store.getHandoffItems(ThreadId.make("thread:missing")));
+    assert.equal(missing._tag, "Failure");
+  }).pipe(Effect.provide(layerDatabase)),
 );
