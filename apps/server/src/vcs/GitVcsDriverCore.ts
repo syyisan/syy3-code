@@ -1803,25 +1803,49 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     });
   });
 
+  const parseCurrentUpstreamRef = (line: string, spec: string) => {
+    const upstreamRef = trimAsciiWhitespace(line).replace(/^refs\/(?:remotes|heads)\//, "");
+    return upstreamRef.length === 0 || upstreamRef === spec ? null : upstreamRef;
+  };
+
   // `--abbrev-ref` prints `remotes/origin/<name>` when a local `origin/<name>` branch exists.
   const readCurrentUpstreamRef = Effect.fn("readCurrentUpstreamRef")(function* (
     cwd: string,
     branch?: string,
   ) {
     const spec = `${branch ?? ""}@{upstream}`;
-    const upstreamRef = yield* runGitStdout(
+    return yield* runGitStdout(
       "GitVcsDriver.resolveCurrentUpstream",
       cwd,
       ["rev-parse", "--symbolic-full-name", spec],
       true,
-    ).pipe(
-      Effect.map((stdout) => trimAsciiWhitespace(stdout).replace(/^refs\/(?:remotes|heads)\//, "")),
-    );
+    ).pipe(Effect.map((stdout) => parseCurrentUpstreamRef(stdout, spec)));
+  });
 
-    if (upstreamRef.length === 0 || upstreamRef === spec) {
-      return null;
-    }
-    return upstreamRef;
+  // Remote status must see `origin/HEAD` as it is now, so it reads it in the spawn that resolves
+  // the upstream instead of the default branch cache. Git stops at the first argument it cannot
+  // resolve, so `originDefault` is only known (a name or null) once the upstream resolved.
+  const readCurrentUpstreamRefAndOriginDefault = Effect.fn(
+    "readCurrentUpstreamRefAndOriginDefault",
+  )(function* (cwd: string, branch?: string) {
+    const spec = `${branch ?? ""}@{upstream}`;
+    const result = yield* executeGit(
+      "GitVcsDriver.resolveCurrentUpstream",
+      cwd,
+      ["rev-parse", "--symbolic-full-name", spec, "refs/remotes/origin/HEAD"],
+      { allowNonZeroExit: true },
+    );
+    const [upstreamLine = "", originHeadLine = ""] = result.stdout.split("\n", 2);
+    const upstreamRef = parseCurrentUpstreamRef(upstreamLine, spec);
+    return {
+      upstreamRef,
+      originDefault:
+        upstreamRef === null
+          ? undefined
+          : result.exitCode === 0
+            ? parseDefaultBranchFromRemoteHeadRef(originHeadLine, "origin")
+            : null,
+    };
   });
 
   const resolveCurrentUpstream = Effect.fn("resolveCurrentUpstream")(function* (
@@ -2679,8 +2703,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   });
 
   const resolvePrimaryDefaultBranchName = Effect.fn("GitVcsDriver.resolvePrimaryDefaultBranchName")(
-    function* (cwd: string, gitDirArgs: ReadonlyArray<string> = []) {
-      const originDefault = yield* resolveDefaultBranchName(cwd, "origin", gitDirArgs);
+    function* (
+      cwd: string,
+      gitDirArgs: ReadonlyArray<string> = [],
+      knownOriginDefault?: string | null,
+    ) {
+      const originDefault =
+        knownOriginDefault === undefined
+          ? yield* resolveDefaultBranchName(cwd, "origin", gitDirArgs)
+          : knownOriginDefault;
       if (originDefault !== null) return originDefault;
       const remoteNames = yield* listRemoteNames(cwd, gitDirArgs);
       const [firstRemote] = remoteNames;
@@ -3317,8 +3348,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // branch's upstream or divergence. `<branch>@{upstream}` rejects a full ref.
     const statusBranch = headRef.startsWith("refs/heads/") && branch ? branch : undefined;
     // `%(upstream:remotename)` is empty exactly when `@{upstream}` does not resolve.
-    const currentUpstreamRef =
-      upstreamRemoteName === "" ? null : yield* readCurrentUpstreamRef(cwd, statusBranch);
+    const { upstreamRef: currentUpstreamRef, originDefault } =
+      upstreamRemoteName === ""
+        ? { upstreamRef: null, originDefault: undefined }
+        : yield* readCurrentUpstreamRefAndOriginDefault(cwd, statusBranch);
     let upstreamRef = currentUpstreamRef;
     // Trimming a remote that starts with Unicode whitespace can leave a leading slash.
     if (currentUpstreamRef?.startsWith("/")) {
@@ -3358,7 +3391,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           stderrLength: divergence.stderr.length,
         });
       }
-    } else if (branch) {
+    } else if (branch && (includeAheadOfDefault || requireDivergence)) {
+      // Pushing without an upstream still needs this count to tell whether there is anything to push.
       aheadCount = yield* computeAheadCountAgainstBase(
         cwd,
         branch,
@@ -3367,7 +3401,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
 
     const hasPrimaryRemote = yield* hasAnyRemote(cwd);
-    const defaultBranch = hasPrimaryRemote ? yield* resolvePrimaryDefaultBranchName(cwd) : null;
+    const defaultBranch = hasPrimaryRemote
+      ? yield* resolvePrimaryDefaultBranchName(cwd, [], originDefault)
+      : null;
     const isDefaultBranch =
       branch !== null &&
       (branch === defaultBranch ||
@@ -6989,7 +7025,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const gitDirArgs = ["--git-dir", gitCommonDir] as const;
     // Read occupancy first so a concurrent worktree addition changes the cached stamp.
     const worktrees = yield* Cache.get(worktreeBranchPathsCache, gitCommonDir);
-    const [refsResult, defaultRefResult, remoteNamesResult] = yield* Effect.all(
+    const [refsResult, remoteNamesResult] = yield* Effect.all(
       [
         executeGitWithStableDiagnostics(
           "GitVcsDriver.listRefs.snapshotRefs",
@@ -7005,22 +7041,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             timeoutMs: 30_000,
             maxOutputBytes: 16 * 1024 * 1024,
             fallbackErrorDetail: "Git ref snapshot enumeration failed.",
-          },
-        ),
-        executeGit(
-          "GitVcsDriver.listRefs.defaultRef",
-          fetchCwd,
-          [
-            ...gitDirArgs,
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--symbolic-full-name",
-            "refs/remotes/origin/HEAD",
-          ],
-          {
-            timeoutMs: 5_000,
-            allowNonZeroExit: true,
           },
         ),
         executeGit("GitVcsDriver.listRefs.remoteNames", fetchCwd, [...gitDirArgs, "remote"], {
@@ -7040,10 +7060,48 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         `GitVcsDriver.listRefs: remote name lookup returned code ${remoteNamesResult.exitCode} for ${gitCommonDir}: ${remoteNamesResult.stderr.trim()}. Falling back to an empty remote name list.`,
       );
     }
+    // Like `rev-parse --verify`, for-each-ref resolves a symref chain and skips a dangling one.
+    // Compare the whole ref field on LF-split rows; a ref name may hold U+2028, which a multiline
+    // regex treats as a line break.
+    const originHeadRef = "refs/remotes/origin/HEAD";
+    let originHeadTarget: string | undefined;
+    let originHeadCaseVariant = false;
+    for (const row of refsResult.stdout.split("\n")) {
+      const [refName, , symref] = row.split("\t");
+      if (refName === originHeadRef) {
+        originHeadTarget = symref;
+        break;
+      }
+      if (refName?.toLowerCase() === originHeadRef.toLowerCase()) originHeadCaseVariant = true;
+    }
+    // On a case-insensitive filesystem Git resolves a loose `origin/head` file as origin/HEAD,
+    // but the snapshot lists it under the stored case. Ask Git only in that case.
     const originDefaultBranch =
-      defaultRefResult.exitCode === 0
-        ? parseDefaultBranchFromRemoteHeadRef(defaultRefResult.stdout, "origin")
-        : null;
+      originHeadTarget !== undefined
+        ? originHeadTarget.length > 0
+          ? parseDefaultBranchFromRemoteHeadRef(originHeadTarget, "origin")
+          : null
+        : originHeadCaseVariant
+          ? yield* executeGit(
+              "GitVcsDriver.listRefs.defaultRef",
+              fetchCwd,
+              [
+                ...gitDirArgs,
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--symbolic-full-name",
+                originHeadRef,
+              ],
+              { timeoutMs: 5_000, allowNonZeroExit: true },
+            ).pipe(
+              Effect.map((result) =>
+                result.exitCode === 0
+                  ? parseDefaultBranchFromRemoteHeadRef(result.stdout, "origin")
+                  : null,
+              ),
+            )
+          : null;
     // Same fallback as resolvePrimaryDefaultBranchName: without an origin, the first remote is primary.
     const [firstRemoteName] = remoteNamesInGitOrder;
     const fallbackRemoteName =

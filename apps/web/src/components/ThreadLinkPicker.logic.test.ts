@@ -9,3 +9,9 @@ it.each([
 ])("matches %s against %s", (query, text, locale) => {
   expect(threadLinkMatcher(query, locale)(text)).toBe(true);
 });
+
+it.each(["", "  ", "\t"])("matches every title for the blank query %j", (query) => {
+  const matches = threadLinkMatcher(query);
+  expect(matches("Release notes")).toBe(true);
+  expect(matches("")).toBe(true);
+});

@@ -435,19 +435,11 @@ describe("movedSettingsPath", () => {
 });
 
 describe("syy3code settings tab and desktopOnly search", () => {
-  it("places /settings/syy3code between Labs and About on desktop and hides it on web", () => {
-    const desktopMorePaths =
-      settingsNavGroups(false, true).find((group) => group.paths.includes("/settings/labs"))
-        ?.paths ?? [];
-    expect(desktopMorePaths.indexOf("/settings/syy3code")).toBe(
-      desktopMorePaths.indexOf("/settings/labs") + 1,
-    );
-    expect(desktopMorePaths.indexOf("/settings/about")).toBe(
-      desktopMorePaths.indexOf("/settings/syy3code") + 1,
-    );
-
-    const webPaths = settingsNavGroups(false, false).flatMap((group) => group.paths);
-    expect(webPaths).not.toContain("/settings/syy3code");
+  it("places /settings/syy3code between Labs and About, on web too for its notifications", () => {
+    const morePaths =
+      settingsNavGroups(false).find((group) => group.paths.includes("/settings/labs"))?.paths ?? [];
+    expect(morePaths.indexOf("/settings/syy3code")).toBe(morePaths.indexOf("/settings/labs") + 1);
+    expect(morePaths.indexOf("/settings/about")).toBe(morePaths.indexOf("/settings/syy3code") + 1);
   });
 
   it("registers window-close-behavior as desktopOnly under /settings/syy3code", () => {

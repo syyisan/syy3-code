@@ -14,6 +14,7 @@ import {
   TextGeneratorConfig,
   UsageLimitSourceConfig,
   type UsageLimitSourceId,
+  WebhookNotificationSettings,
   isSecretReference,
   secretSettingsFields,
 } from "@t3tools/contracts";
@@ -55,6 +56,7 @@ const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
 const inferenceServerSecretFields = secretSettingsFields(InferenceServerConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
+const webhookNotificationSecretFields = secretSettingsFields(WebhookNotificationSettings);
 const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
@@ -273,6 +275,11 @@ function mapSecretFieldGroups(
       voiceSecretFields,
       (provider) => `voice-cloud-${provider}`,
     ) as ServerSettings["cloudSpeechCredentials"],
+    webhookNotifications: mapFields(
+      settings.webhookNotifications,
+      webhookNotificationSecretFields,
+      () => "webhook-notifications-url",
+    ) as ServerSettings["webhookNotifications"],
     providerInstances,
     sourceControlHosts,
     usageLimitSources,

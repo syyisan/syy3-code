@@ -196,22 +196,12 @@ function navGroupsWithout(hidden: ReadonlyArray<SettingsPath>): ReadonlyArray<Se
 }
 
 const SETTINGS_NAV_GROUPS_WITHOUT_SECRETS = navGroupsWithout(["/settings/secrets"]);
-const WEB_SETTINGS_NAV_GROUPS = navGroupsWithout(["/settings/syy3code"]);
-const WEB_SETTINGS_NAV_GROUPS_WITHOUT_SECRETS = navGroupsWithout([
-  "/settings/secrets",
-  "/settings/syy3code",
-]);
 
-/** Sidebar groups; Secrets shows only when some environment's server enables secret providers, syy3code only on desktop. */
-export function settingsNavGroups(hasSecretProvidersEnvironment: boolean, desktop = isElectron) {
-  if (desktop) {
-    return hasSecretProvidersEnvironment
-      ? ALL_SETTINGS_NAV_GROUPS
-      : SETTINGS_NAV_GROUPS_WITHOUT_SECRETS;
-  }
+/** Sidebar groups; Secrets shows only when some environment's server enables secret providers. */
+export function settingsNavGroups(hasSecretProvidersEnvironment: boolean) {
   return hasSecretProvidersEnvironment
-    ? WEB_SETTINGS_NAV_GROUPS
-    : WEB_SETTINGS_NAV_GROUPS_WITHOUT_SECRETS;
+    ? ALL_SETTINGS_NAV_GROUPS
+    : SETTINGS_NAV_GROUPS_WITHOUT_SECRETS;
 }
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
@@ -1048,6 +1038,62 @@ export const SETTINGS_SEARCH_ITEMS = [
       msg("automation scheduled once run at remove delete finished completed succeeded"),
     ],
     desktopOnly: true,
+  },
+  {
+    id: "notification-webhook",
+    title: msg("Notification webhook"),
+    to: "/settings/syy3code",
+    scope: "environment-defaults",
+    searchTerms: [msg("notify phone push alert webhook IFTTT URL test send")],
+    environmentOnly: true,
+  },
+  {
+    id: "notification-preset",
+    title: msg("Notify me about"),
+    to: "/settings/syy3code",
+    scope: "environment-defaults",
+    searchTerms: [msg("notification events all important none preset")],
+    environmentOnly: true,
+  },
+  {
+    id: "notify-on-completion",
+    title: msg("Turn finished"),
+    to: "/settings/syy3code",
+    scope: "environment-defaults",
+    searchTerms: ["notification webhook response complete done"],
+    environmentOnly: true,
+  },
+  {
+    id: "notify-on-approval",
+    title: msg("Approval needed"),
+    to: "/settings/syy3code",
+    scope: "environment-defaults",
+    searchTerms: ["notification webhook permission approve"],
+    environmentOnly: true,
+  },
+  {
+    id: "notify-on-input",
+    title: msg("Question waiting"),
+    to: "/settings/syy3code",
+    scope: "environment-defaults",
+    searchTerms: ["notification webhook user input answer"],
+    environmentOnly: true,
+  },
+  {
+    id: "notify-on-failure",
+    title: msg("Turn failed"),
+    to: "/settings/syy3code",
+    scope: "environment-defaults",
+    searchTerms: ["notification webhook error"],
+    environmentOnly: true,
+  },
+  {
+    id: "notify-on-agent",
+    title: msg("Messages from agents"),
+    to: "/settings/syy3code",
+    scope: "environment-defaults",
+    searchTerms: ["notification webhook notify_user important"],
+    environmentOnly: true,
   },
   {
     id: "text-generation-model",

@@ -22,6 +22,8 @@ import {
   resolveProviderInstanceEnabled,
   ServerSettings,
   ServerSettingsPatch,
+  webhookNotificationPresetOf,
+  webhookNotificationPresetSwitches,
   withIdleCompaction,
 } from "./settings.ts";
 
@@ -584,5 +586,25 @@ describe("server model preferences", () => {
     const input = { favorites: [], providerModelPreferences: {} };
     expect(encodeServerSettings(decodeServerSettings(input))).toMatchObject(input);
     expect(decodeServerSettingsPatch(input)).toEqual(input);
+  });
+});
+
+describe("webhook notification presets", () => {
+  it("names the preset the default switches match, and each preset round-trips", () => {
+    expect(webhookNotificationPresetOf(DEFAULT_SERVER_SETTINGS.webhookNotifications)).toBe(
+      "important",
+    );
+    for (const preset of ["all", "important", "none"] as const) {
+      expect(webhookNotificationPresetOf(webhookNotificationPresetSwitches(preset))).toBe(preset);
+    }
+  });
+
+  it("calls a hand-picked mix custom", () => {
+    expect(
+      webhookNotificationPresetOf({
+        ...webhookNotificationPresetSwitches("none"),
+        notifyOnCompletion: true,
+      }),
+    ).toBeNull();
   });
 });

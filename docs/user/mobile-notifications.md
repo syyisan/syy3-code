@@ -1,6 +1,6 @@
 # Mobile notifications
 
-> **Not available in syy3code for now.** Push notifications, Live Activity, and the Agent Activity widget depend on T3 Connect, which syy3code does not include. This page describes the upstream behavior. A replacement route is planned separately.
+> **Not available in syy3code for now.** Push notifications, Live Activity, and the Agent Activity widget depend on T3 Connect, which syy3code does not include. This page describes the upstream behavior. To get alerts on your phone, use [webhook notifications](./webhook-notifications.md) instead.
 
 Sign in to T3 Connect, link your environments, and enable **Device Notifications** in **Settings → Notifications** to receive alerts when an agent finishes, fails, needs approval, or asks for input. Tap a notification to open its thread. Your environment must have agent activity publishing enabled.
 

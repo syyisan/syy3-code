@@ -23,6 +23,7 @@
 - [Secrets](./user/secrets.md)
 - [Remote access](./user/remote-access.md)
 - [Guest links](./user/guest-links.md)
+- [Webhook notifications](./user/webhook-notifications.md)
 - [T3 Connect troubleshooting](./user/t3-connect-troubleshooting.md) (not available in syy3code)
 - [Outside agents (MCP)](./user/outside-agents.md)
 - [Running in the background](./user/background-service.md)
