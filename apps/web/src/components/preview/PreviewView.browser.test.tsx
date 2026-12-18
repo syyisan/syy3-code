@@ -351,6 +351,7 @@ describe("PreviewView", () => {
       .spyOn(navigator.clipboard, "writeText")
       .mockRejectedValueOnce(new Error("Clipboard write denied."))
       .mockResolvedValue(undefined);
+    using _execCommand = vi.spyOn(document, "execCommand").mockReturnValue(false);
     await userEvent.click(page.getByRole("button", { name: "Stop recording" }));
     await userEvent.click(page.getByRole("button", { name: "Attach to chat" }));
 

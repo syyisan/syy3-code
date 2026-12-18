@@ -16,6 +16,7 @@ it("explains a denied clipboard write and lets the same message be copied again"
     .mockRejectedValueOnce(new DOMException("Clipboard access denied", "NotAllowedError"))
     .mockResolvedValue(undefined);
   using _console = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  using _execCommand = vi.spyOn(document, "execCommand").mockReturnValue(false);
 
   const copy = screen.getByRole("button", { name: "Copy message" });
   await copy.click();
