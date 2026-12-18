@@ -8,7 +8,7 @@ import {
   type WorkflowStep,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page as browserPage, userEvent } from "vite-plus/test/browser";
+import { cdp, page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -646,6 +646,27 @@ describe("WorkflowRunsView", () => {
     await expect
       .element(screen.getByRole("button", { name: "Ship", exact: true }))
       .not.toBeInTheDocument();
+    localStorage.removeItem(KIND_KEY);
+  });
+
+  it("outlines the open run in the list in forced colors", async () => {
+    localStorage.removeItem(KIND_KEY);
+    kindsAsked();
+    const emulate = (value: "active" | "none") =>
+      cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value }] });
+    await emulate("active");
+    try {
+      await using _desktop = await desktop();
+      await using screen = await render(page("sticky"));
+      const runs = screen.getByRole("navigation", { name: "Workflow runs" });
+      const outlineOf = (name: RegExp) =>
+        getComputedStyle(runs.getByRole("button", { name }).element()).outlineStyle;
+
+      await expect.poll(() => outlineOf(/Sticky header/)).toBe("solid");
+      expect(outlineOf(/Dark mode/)).toBe("none");
+    } finally {
+      await emulate("none");
+    }
     localStorage.removeItem(KIND_KEY);
   });
 
