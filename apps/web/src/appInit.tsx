@@ -115,9 +115,11 @@ function startClientAppearance(): void {
       if (settings.glassOpacity >= 100) {
         root.dataset.glassOpaque = "true";
         root.style.setProperty("--glass-blur", "0px");
+        root.style.setProperty("--glass-backdrop-filter", "none");
       } else {
         delete root.dataset.glassOpaque;
         root.style.removeProperty("--glass-blur");
+        root.style.removeProperty("--glass-backdrop-filter");
       }
     }
     if (
