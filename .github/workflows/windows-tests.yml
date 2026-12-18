@@ -1,0 +1,67 @@
+# On-demand Windows run of chosen tests. Every pull request also runs the affected packages'
+# tests on Windows (windows-pr-tests.yml). Usage: docs/operations/syy3code-windows-tests.md.
+#
+#   gh workflow run windows-tests.yml --ref <branch> -f package=apps/server \
+#     -f files="src/process/externalLauncher.test.ts src/cli/theme.test.ts"
+name: Windows Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Workspace directory to test, e.g. apps/server or packages/shared. Empty runs every package except apps/server."
+        type: string
+        default: ""
+      files:
+        description: "Space-separated test files relative to the package directory. Empty runs the package's whole suite. Requires package."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ inputs.package || 'all non-server' }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup
+        uses: ./.github/actions/setup-windows-tests
+        with:
+          electron: ${{ inputs.package == '' || inputs.package == 'apps/desktop' }}
+          # An empty package runs the web app's browser tests too.
+          chromium: ${{ inputs.package == 'apps/server' && 'apps/server' || (inputs.package == '' || inputs.package == 'apps/web') && 'apps/web' || '' }}
+
+      # `vp run ... test -- <files>` does not forward positional args to vitest,
+      # so file-scoped runs call `vp test run` inside the package instead.
+      - name: Test
+        env:
+          PACKAGE: ${{ inputs.package }}
+          FILES: ${{ inputs.files }}
+          VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB: "100000"
+        run: |
+          if [[ -z "$PACKAGE" ]]; then
+            if [[ -n "$FILES" ]]; then
+              echo "::error::The files input requires the package input."
+              exit 1
+            fi
+            vp run --parallel --concurrency-limit 2 --filter '!t3' --filter '!@t3tools/monorepo' test
+          elif [[ -z "$FILES" ]]; then
+            vp run --filter "./$PACKAGE" test
+          else
+            cd "$PACKAGE"
+            read -ra files <<< "$FILES"
+            vp test run "${files[@]}"
+          fi

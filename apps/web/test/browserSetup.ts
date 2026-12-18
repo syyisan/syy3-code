@@ -1,5 +1,5 @@
 import { beforeEach } from "vite-plus/test";
-import { commands } from "vite-plus/test/browser";
+import { commands, userEvent } from "vite-plus/test/browser";
 
 import { initializeI18n } from "../src/i18n/initializeI18n";
 
@@ -11,6 +11,8 @@ declare module "vite-plus/test/browser" {
     pointerDown: () => Promise<void>;
     /** Defined in vite.config.ts. Releases the primary button. */
     pointerUp: () => Promise<void>;
+    /** Defined in vite.config.ts. Puts emulated media features back to the project's own. */
+    resetMedia: () => Promise<void>;
   }
 }
 
@@ -24,7 +26,9 @@ sessionStorage.clear();
 // that mount without it are covered too. Before each test, not after: a timed-out test keeps
 // running and can move the mouse after its own afterEach.
 beforeEach(async () => {
-  await commands.resetPointer();
+  await Promise.all([commands.resetPointer(), commands.resetMedia()]);
+  // Releases keys a previous test pressed and never released; the keyboard state outlives the test.
+  await userEvent.cleanup();
 });
 
 // The app initializes GT at startup; components using its hooks need the same here.

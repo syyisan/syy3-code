@@ -1,0 +1,61 @@
+name: Setup Windows tests
+description: Install Vite+, the workspace dependencies and the test runtimes on a Windows runner.
+inputs:
+  temp-on-workspace-drive:
+    description: Set to "false" to keep the runner's own temp directory
+    required: false
+    default: "true"
+  electron:
+    description: Set to "true" to install the Electron runtime the desktop tests use
+    required: false
+    default: "false"
+  chromium:
+    description: Workspace directory whose Playwright installs Chromium. Empty installs none.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    # The runner has the workspace on D: and temp on C:, which has little free space. Tests that
+    # build a colon-separated PATH cannot hold a drive letter, so a drive-less entry resolves on
+    # the working directory's drive and their temp directories must be on it. A developer's
+    # machine has both on one drive.
+    - name: Put temp on the workspace drive
+      if: inputs.temp-on-workspace-drive == 'true'
+      shell: bash
+      run: |
+        temp="$RUNNER_WORKSPACE/temp"
+        mkdir -p "$temp"
+        echo "TEMP=$(cygpath -w "$temp")" >> "$GITHUB_ENV"
+        echo "TMP=$(cygpath -w "$temp")" >> "$GITHUB_ENV"
+
+    # No package cache: on Windows, linking packages takes the time, not downloading them
+    # (as in windows-release.yml).
+    - name: Setup Vite+
+      uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+      env:
+        VP_DOWNLOAD_TIMEOUT: "120"
+      with:
+        node-version-file: package.json
+        cache: false
+        run-install: false
+
+    - name: Install dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    - name: Ensure Electron runtime is installed
+      if: inputs.electron == 'true'
+      shell: bash
+      run: vp run --filter "@t3tools/desktop" ensure:electron
+
+    - name: Install Chromium
+      if: inputs.chromium != ''
+      shell: bash
+      env:
+        PACKAGE_DIR: ${{ inputs.chromium }}
+      run: |
+        # The web app depends on playwright, the server on playwright-core.
+        cli="$PACKAGE_DIR/node_modules/playwright/cli.js"
+        [[ -f "$cli" ]] || cli="$PACKAGE_DIR/node_modules/playwright-core/cli.js"
+        node "$cli" install --only-shell chromium
