@@ -317,6 +317,7 @@ const removeShadowSymlink = Effect.fn("CodexHomeLayout.removeShadowSymlink")(fun
 });
 
 const reportedShadowLocalEntries = new Set<string>();
+const reportedUnsharedEntries = new Set<string>();
 
 const ensureSymlink = Effect.fn("CodexHomeLayout.ensureSymlink")(function* (input: {
   readonly fileSystem: FileSystem.FileSystem;
@@ -878,11 +879,20 @@ const materializeShadowHome = Effect.fn("CodexHomeLayout.materialize")(function*
               (error) =>
                 error._tag === "CodexShadowHomeEntryConflictError" ||
                 (error._tag === "CodexShadowHomeFileSystemError" && error.operation === "symlink"),
-              (error) =>
-                Effect.logDebug("Codex shadow home entry is not shared.", {
-                  entryName,
-                  detail: error.message,
-                }),
+              (error) => {
+                const reportKey = `${effectiveHomePath}\0${entryKey}`;
+                if (reportedUnsharedEntries.has(reportKey)) {
+                  return Effect.logDebug("Codex shadow home entry is not shared.", {
+                    entryName,
+                    detail: error.message,
+                  });
+                }
+                reportedUnsharedEntries.add(reportKey);
+                return Effect.logWarning(
+                  "Codex shadow home entry is not shared, so this instance keeps its own copy. Enable Windows Developer Mode to share it.",
+                  { entryName, detail: error.message },
+                );
+              },
             ),
           )
         : linked;

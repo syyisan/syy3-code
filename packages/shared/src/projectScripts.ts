@@ -66,6 +66,10 @@ export function settleProjectScript(scripts: readonly ProjectScript[]): ProjectS
  * entries from multiline input may still enter history. PowerShell/PSReadLine history is not suppressed.
  * Lines end in CR, the byte Enter sends: PSReadLine does not run a line on a typed LF.
  */
-export function projectScriptTerminalInput(command: string): string {
-  return ` ${command.replace(/\r?\n/g, "\r")}\r`;
+export function projectScriptTerminalInput(
+  command: string,
+  options?: { readonly preserveHistory?: boolean },
+): string {
+  const lines = command.replace(/\r?\n/g, "\r");
+  return options?.preserveHistory === true ? `${lines}\r` : ` ${lines}\r`;
 }
