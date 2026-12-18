@@ -92,7 +92,19 @@ function writeStatus(failure?: unknown): void {
     }),
     "utf8",
   );
-  NodeFS.renameSync(temporaryStatusPath, replayStatusPath);
+  // Replay agents of one scenario report at the same moment, and Windows refuses a rename onto a
+  // file another process is replacing.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      NodeFS.renameSync(temporaryStatusPath, replayStatusPath);
+      return;
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      if (attempt >= 100 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES"))
+        throw cause;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
 }
 
 function stableStringify(value: unknown): string {
@@ -158,10 +170,14 @@ function stopWithFailure(detail: string, actual?: unknown): void {
     expected: entry,
     ...(actual === undefined ? {} : { actual }),
   };
-  writeStatus(failure);
-  process.stderr.write(`ACP replay mismatch: ${JSON.stringify(failure)}\n`);
-  process.exitCode = 1;
-  process.stdin.pause();
+  try {
+    writeStatus(failure);
+  } finally {
+    // Without this a failed write leaves an agent that never answers, and its client waits on it.
+    process.stderr.write(`ACP replay mismatch: ${JSON.stringify(failure)}\n`);
+    process.exitCode = 1;
+    process.stdin.pause();
+  }
 }
 
 function send(message: JsonRpcMessage): void {
