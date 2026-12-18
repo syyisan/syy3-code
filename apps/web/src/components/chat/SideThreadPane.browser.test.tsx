@@ -10,11 +10,13 @@ const state = vi.hoisted(() => ({
   confirmThreadArchive: false,
   canOperate: true,
   latestUserMessageAt: "2026-12-19T00:00:00.000Z" as string | null,
+  config: undefined as unknown,
+  projection: null as unknown,
 }));
 
 vi.mock(import("@effect/atom-react"), async (original) => ({
   ...(await original()),
-  useAtomValue: (() => undefined) as never,
+  useAtomValue: (() => state.config) as never,
 }));
 vi.mock(import("../../hooks/useThreadActions"), async (original) => ({
   ...(await original()),
@@ -42,7 +44,7 @@ vi.mock(import("../../state/entities"), async (original) => ({
     runtime: null,
     deletedAt: null,
   })) as never,
-  useQuietThreadProjection: (() => null) as never,
+  useQuietThreadProjection: (() => state.projection) as never,
 }));
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
@@ -94,7 +96,17 @@ function openSurface() {
   return surface as ThreadSurface;
 }
 
-function pane(options: { confirmArchive?: boolean; canOperate?: boolean } = {}) {
+function pane(
+  options: {
+    confirmArchive?: boolean;
+    canOperate?: boolean;
+    /** Runs of a loaded side chat on a server that can promote it. */
+    runs?: ReadonlyArray<{ status: string }>;
+  } = {},
+) {
+  state.config =
+    options.runs && ({ environment: { capabilities: { promoteSideChat: true } } } as unknown);
+  state.projection = options.runs ? { projection: { runs: options.runs } } : null;
   state.archive.mockReset();
   state.confirm.mockReset();
   state.confirmThreadArchive = options.confirmArchive ?? false;
@@ -122,6 +134,16 @@ it("archives the side chat from its header and closes the tab", async () => {
   await screen.getByRole("button", { name: "Archive side chat" }).click();
   expect(state.archive).toHaveBeenCalledWith(scopeThreadRef(environmentId, sideId));
   await vi.waitFor(() => expect(surfaceCount()).toBe(0));
+});
+
+it.each([
+  { name: "enables it once every run ended", runs: ["failed", "completed"], enabled: true },
+  // The shell reports the failed run, so only the runs show the queue behind it.
+  { name: "disables it while a queue is held", runs: ["failed", "queued"], enabled: false },
+])("promotion $name", async ({ runs, enabled }) => {
+  await using screen = await render(pane({ runs: runs.map((status) => ({ status })) }));
+  const promote = expect.element(screen.getByRole("button", { name: "Promote to thread" }));
+  await (enabled ? promote.toBeEnabled() : promote.toBeDisabled());
 });
 
 it("offers archive instead of delete in the header", async () => {

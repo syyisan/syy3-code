@@ -81,6 +81,7 @@ import {
   type ProviderSessionId,
   RunId,
   RuntimeMode,
+  SIDE_CHAT_BUSY_REFUSAL,
   ThreadLinkedPullRequest,
   ThreadId,
   TurnItemId,
@@ -733,6 +734,20 @@ function startedByUser(command: OrchestrationV2ServerCommand): boolean {
     command.type === "queued-run.start" ||
     (command.type === "queue.resume" && command.autoRetry === undefined)
   );
+}
+
+/** Whether promoting the side chat is all the command asks for. */
+function isPromotionOnly({
+  type: _type,
+  commandId: _commandId,
+  threadId: _threadId,
+  promoteSideChat,
+  expectedWorktreePath: _expectedWorktreePath,
+  expectedBranch: _expectedBranch,
+  expectedEmpty: _expectedEmpty,
+  ...changes
+}: Extract<OrchestrationV2ServerCommand, { type: "thread.metadata.update" }>): boolean {
+  return promoteSideChat === true && Object.values(changes).every((value) => value === undefined);
 }
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
@@ -4959,12 +4974,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         )
       ) {
-        // The web client recognizes this refusal by its start and explains it in the user's language.
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause:
-            "A side chat cannot be promoted while a turn is running or its checkpoint is pending. Finish or stop its active work and clear its queue first.",
+          cause: SIDE_CHAT_BUSY_REFUSAL,
         });
       }
       // The first message hands the parent's context over with the side chat's framing; a
@@ -4990,6 +5003,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: `Thread ${command.threadId} is no longer empty.`,
         });
+    }
+    if (
+      command.type === "thread.metadata.update" &&
+      thread.lineage.sideChat === false &&
+      isPromotionOnly(command)
+    ) {
+      return;
     }
     if (command.type === "thread.archive" && thread.archivedAt !== null) {
       return yield* new OrchestratorDispatchError({
@@ -18007,6 +18027,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          // Another client already promoted the side chat.
+          (command.type === "thread.metadata.update" && isPromotionOnly(command)) ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

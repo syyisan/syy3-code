@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  isSideChatBusyRefusal,
   OrchestrationV2DispatchCommandError,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -51,8 +52,6 @@ import { BackgroundThreadContext } from "./backgroundThread";
 import { closeThreadFindIn } from "./threadFindStore";
 
 const isDispatchRefusal = Schema.is(OrchestrationV2DispatchCommandError);
-// The server's refusal while a turn runs, waits in the queue, or awaits its checkpoint.
-const UNFINISHED_TURN_REFUSAL = "A side chat cannot be promoted while";
 
 /**
  * A side chat or a subagent as a tab: the thread's own chat, which decides its bottom, the
@@ -126,6 +125,9 @@ export default function SideThreadPane(props: {
     shell.runtime?.activeRunId == null &&
     shell.runtime?.status !== "waiting" &&
     shell.runtime?.status !== "queued" &&
+    // The shell shows one run's status, which a held or later queue can sit behind.
+    projection !== undefined &&
+    !projection.runs.some((run) => run.status === "queued") &&
     !archiving &&
     !promoting;
   const promote = async () => {
@@ -144,7 +146,7 @@ export default function SideThreadPane(props: {
         type: "error",
         title: gt("Could not promote the side chat"),
         // Server refusals are English, so the one that clears by waiting gets the client's words.
-        ...(isDispatchRefusal(error) && error.message.startsWith(UNFINISHED_TURN_REFUSAL)
+        ...(isDispatchRefusal(error) && isSideChatBusyRefusal(error.message)
           ? { description: gt("Wait for the side chat's turn to finish, then try again.") }
           : error instanceof Error
             ? { description: error.message }

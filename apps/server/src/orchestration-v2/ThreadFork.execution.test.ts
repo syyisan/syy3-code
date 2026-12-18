@@ -16,6 +16,7 @@ import {
   RunAttemptId,
   RunId,
   ScheduledTaskId,
+  SIDE_CHAT_BUSY_REFUSAL,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -1449,14 +1450,24 @@ it.effect("promoting a side chat preserves its lineage and excludes it from pare
     assert.isTrue(replay.replayed);
     assert.equal(replay.sequence, promoted.sequence);
     // Another client that promoted it too, or after the first promotion, also succeeds.
-    yield* orchestrator.dispatch({
+    const { thread: first } = yield* orchestrator.getThreadProjection(sideChatId);
+    assert.deepEqual(first.lineage, { ...original.lineage, sideChat: false });
+    yield* TestClock.adjust("1 minute");
+    const again = yield* orchestrator.dispatch({
       ...promote,
       commandId: CommandId.make("side-chat-promote-other-client"),
     });
-    assert.deepEqual((yield* orchestrator.getThreadProjection(sideChatId)).thread.lineage, {
-      ...original.lineage,
-      sideChat: false,
+    assert.deepEqual(again.storedEvents, []);
+    assert.deepEqual((yield* orchestrator.getThreadProjection(sideChatId)).thread, first);
+    // Anything else the command carries still applies.
+    yield* orchestrator.dispatch({
+      ...promote,
+      commandId: CommandId.make("side-chat-promote-and-rename"),
+      title: "Renamed with a promotion",
     });
+    const { thread: renamed } = yield* orchestrator.getThreadProjection(sideChatId);
+    assert.equal(renamed.title, "Renamed with a promotion");
+    assert.deepEqual(renamed.lineage, first.lineage);
     const refused = yield* orchestrator
       .dispatch({
         ...promote,
@@ -1507,7 +1518,7 @@ it.effect("a side chat cannot be promoted while its first turn is running", () =
         })
         .pipe(Effect.flip);
     const refused = yield* promote("side-chat-promote-busy");
-    assert.include(String(refused.cause), "while a turn is running");
+    assert.equal(refused.cause, SIDE_CHAT_BUSY_REFUSAL);
 
     const {
       runs: [run],

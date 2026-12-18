@@ -25,6 +25,8 @@ import {
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
+  isSideChatBusyRefusal,
+  SIDE_CHAT_BUSY_REFUSAL,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
 
@@ -465,6 +467,17 @@ describe("orchestration V2 contracts", () => {
     expect(runtimeThread.pendingBackgroundTasks).toEqual([]);
     expect(runtimeThread.contextUsage).toBeNull();
     expect(runtimeThread.nativeMetadata).toBeNull();
+  });
+});
+
+describe("side chat busy refusal", () => {
+  // Installed clients match this literal start.
+  it("keeps the start older clients match and accepts other endings", () => {
+    const start = "A side chat cannot be promoted while";
+    expect(SIDE_CHAT_BUSY_REFUSAL.startsWith(start)).toBe(true);
+    expect(isSideChatBusyRefusal(SIDE_CHAT_BUSY_REFUSAL)).toBe(true);
+    expect(isSideChatBusyRefusal(`${start} a newer server says so.`)).toBe(true);
+    expect(isSideChatBusyRefusal("Only a side chat can be promoted.")).toBe(false);
   });
 });
 
