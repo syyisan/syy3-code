@@ -1632,6 +1632,92 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
       assert.deepEqual(yield* threadIds("검색"), [ko]);
     }),
   );
+
+  it.effect("finds two-character words with 々, 〆 and 〇 inside a run of letters", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:cjk-marks");
+      yield* createProject(project);
+      const texts = { 〆切: "提出〆切の通知", 〇〇: "担当の〇〇さん", 人々: "村の人々の声" };
+      for (const [query, text] of Object.entries(texts)) {
+        const id = ThreadId.make(`thread:cjk-marks-${query}`);
+        yield* projections.apply(thread(id, project));
+        yield* projections.apply(message(id, `cjk-marks-${query}`, "user", text));
+        const { matches } = yield* search.search({ query });
+        assert.deepEqual(
+          matches.map((match) => [match.threadId, match.snippet]),
+          [[id, text]],
+          query,
+        );
+      }
+    }),
+  );
+
+  it.effect("a rebuild repairs the pairs of messages an older build wrote", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("project:cjk-older-build");
+      const id = ThreadId.make("thread:cjk-older-build");
+      yield* createProject(project);
+      yield* projections.apply(thread(id, project));
+      yield* projections.apply(message(id, "older-edited", "user", "古い鉱脈"));
+      yield* projections.apply(message(id, "older-cleared", "user", "灯台"));
+      yield* projections.apply(message(id, "older-untouched", "user", "氷河"));
+      // The upsert of a build before migration 156, which does not know cjk_bigrams.
+      const upsert = (messageId: string, text: string) => sql`
+        INSERT INTO orchestration_v2_projection_messages (
+          message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at,
+          payload_json, search_text
+        ) VALUES (
+          ${messageId}, ${id}, NULL, NULL, 'user', 0, ${DateTime.formatIso(at(5))},
+          ${DateTime.formatIso(at(5))}, json_object('text', ${text}, 'createdBy', 'user'), NULL
+        )
+        ON CONFLICT(message_id) DO UPDATE SET
+          thread_id = excluded.thread_id, run_id = excluded.run_id, node_id = excluded.node_id,
+          role = excluded.role, streaming = excluded.streaming, created_at = excluded.created_at,
+          updated_at = excluded.updated_at, payload_json = excluded.payload_json,
+          search_text = excluded.search_text
+      `;
+      yield* upsert("older-inserted", "新しい温泉");
+      yield* upsert("older-edited", "新しい渓谷");
+      yield* upsert("older-cleared", "lighthouse");
+      const found = (query: string) =>
+        search.search({ query }).pipe(Effect.map(({ matches }) => matches.map((m) => m.messageId)));
+      assert.deepEqual(yield* found("温泉"), []);
+      assert.deepEqual(yield* found("渓谷"), []);
+
+      yield* sql`CREATE TEMP TABLE pair_writes (message_id TEXT)`;
+      yield* sql`
+        CREATE TEMP TRIGGER log_pair_writes
+        AFTER UPDATE ON main.orchestration_v2_projection_messages
+        BEGIN INSERT INTO pair_writes VALUES (new.message_id); END
+      `;
+      yield* rebuildMessageSearch(sql);
+      yield* sql`DROP TRIGGER log_pair_writes`;
+      assert.deepEqual(yield* found("温泉"), [MessageId.make("older-inserted")]);
+      assert.deepEqual(yield* found("渓谷"), [MessageId.make("older-edited")]);
+      assert.deepEqual(yield* found("鉱脈"), []);
+      assert.deepEqual(yield* found("氷河"), [MessageId.make("older-untouched")]);
+      assert.deepEqual(
+        yield* sql`SELECT cjk_bigrams FROM orchestration_v2_projection_messages
+          WHERE message_id = 'older-cleared'`,
+        [{ cjk_bigrams: null }],
+      );
+      assert.deepEqual(yield* sql`SELECT message_id FROM pair_writes ORDER BY message_id`, [
+        { message_id: "older-cleared" },
+        { message_id: "older-edited" },
+        { message_id: "older-inserted" },
+      ]);
+
+      // The index still follows messages written after the rebuild.
+      yield* projections.apply(message(id, "older-edited", "user", "次の砂丘"));
+      assert.deepEqual(yield* found("砂丘"), [MessageId.make("older-edited")]);
+      assert.deepEqual(yield* found("渓谷"), []);
+    }),
+  );
 });
 
 it.effect("starts snippets a few words before the match so one line shows it", () =>

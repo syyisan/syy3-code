@@ -119,6 +119,10 @@ const createFixtureSource = Effect.fn("createMigrateDevDbFixtureSource")(functio
           (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, actor_kind, payload_json, metadata_json, application_event_version)
           VALUES (${`event-${threadId}`}, 'thread', ${threadId}, 0, 'thread.created', '2026-08-01', 'user', '{}', '{}', 2)`;
       }
+      yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('message-ja', 'stopped-thread', 'user', 0, '2026-08-01', '2026-08-01',
+          '{"text":"画面の設定を直す"}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_turn_items
         (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
         VALUES ('steer-item', 'steer-thread', 'run-steer-thread', 2, 'user_message', 'pending',
@@ -156,6 +160,14 @@ const createFixtureSource = Effect.fn("createMigrateDevDbFixtureSource")(functio
   );
   return databasePath;
 });
+
+const messagesWithPair = (sql: SqlClient.SqlClient, pair: string) =>
+  sql<{ message_id: string }>`
+    SELECT messages.message_id
+    FROM orchestration_v2_message_cjk_search AS search
+    INNER JOIN orchestration_v2_projection_messages AS messages
+      ON messages.rowid = search.rowid
+    WHERE orchestration_v2_message_cjk_search MATCH ${`"${pair}"`}`;
 
 it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-db", (it) => {
   it.effect("keeps stopped and settled thread families and clears pending work", () =>
@@ -203,8 +215,14 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
                 (SELECT COUNT(*) FROM scheduled_task_webhook_pending) AS webhooks,
               (SELECT COUNT(*) FROM orchestration_v2_projection_context_transfers) AS transfers,
               (SELECT COUNT(*) FROM peer_environment_links) AS links`;
-          return { threads, events, sessions, pullRequest, project, leftovers };
+          const found = yield* messagesWithPair(sql, "設定");
+          return { threads, events, sessions, pullRequest, project, leftovers, found };
         }),
+      );
+      assert.deepStrictEqual(
+        kept.found.map((row) => row.message_id),
+        ["message-ja"],
+        "the copy's rebuild fills the CJK pair index",
       );
       assert.deepStrictEqual(
         kept.threads.map((row) => row.thread_id),
@@ -577,9 +595,11 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
           const schema = yield* sql<{ name: string }>`
             SELECT name FROM sqlite_master WHERE name IN (
               'orchestration_v2_projection_turn_items_stop_request_idx',
+              'orchestration_v2_message_cjk_search',
               'orchestration_v2_message_search')
             ORDER BY name`;
-          return { threads, schema };
+          const found = yield* messagesWithPair(sql, "設定");
+          return { threads, schema, found };
         }),
       );
       assert.deepStrictEqual(
@@ -589,9 +609,14 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       assert.deepStrictEqual(
         imported.schema.map((row) => row.name),
         [
+          "orchestration_v2_message_cjk_search",
           "orchestration_v2_message_search",
           "orchestration_v2_projection_turn_items_stop_request_idx",
         ],
+      );
+      assert.deepStrictEqual(
+        imported.found.map((row) => row.message_id),
+        ["message-ja"],
       );
     }),
   );

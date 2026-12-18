@@ -60,24 +60,17 @@ function foldInPlace(text: string): string {
     .toLowerCase();
 }
 
-// Chinese and Japanese text has no spaces, so each ideograph or kana starts a word.
-function isCjk(character: string): boolean {
-  const code = character.codePointAt(0)!;
-  return (
-    (code >= 0x3040 && code <= 0x30ff) ||
-    (code >= 0x3400 && code <= 0x4dbf) ||
-    (code >= 0x4e00 && code <= 0x9fff) ||
-    (code >= 0xf900 && code <= 0xfaff)
-  );
-}
+// Kana and Han letters, with 々, 〆 and 〇, as ranges of a character class. The marks and
+// punctuation in their blocks are left out: the server's pair index would split a pair on them.
+const KANA_OR_HAN =
+  "\\u3005-\\u3007\\u3041-\\u3096\\u309d-\\u309f\\u30a1-\\u30fa\\u30fc-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff";
+/** The Chinese, Japanese and Korean letters search treats as such, as ranges of a character class. */
+export const CJK_LETTERS = `${KANA_OR_HAN}\\uac00-\\ud7af`;
 
+// Chinese and Japanese text has no spaces, so each ideograph or kana starts a word.
+const KANA_OR_HAN_LETTER = new RegExp(`[${KANA_OR_HAN}]`);
 // Two Chinese, Japanese, or Korean characters already make a common word.
-function hasCjkWord(token: string): boolean {
-  return Array.from(token).some((character) => {
-    const code = character.codePointAt(0)!;
-    return isCjk(character) || (code >= 0xac00 && code <= 0xd7af);
-  });
-}
+const CJK_LETTER = new RegExp(`[${CJK_LETTERS}]`);
 
 /**
  * Whether `character` starts a word after `previous` and `beforePrevious`
@@ -101,7 +94,7 @@ function isWordStart(
       // The last capital of an acronym starts the next word: "JSONSchema".
       (UPPERCASE.test(previous) && UPPERCASE.test(character) && LOWERCASE.test(next)) ||
       DIGIT.test(previous) !== DIGIT.test(character) ||
-      isCjk(character))
+      KANA_OR_HAN_LETTER.test(character))
   );
 }
 
@@ -590,7 +583,7 @@ export function messageSearchTokens(query: string): {
     .filter((token) => token.length > 0);
   const searchable = (token: string) => {
     const length = Array.from(token).length;
-    return length >= MESSAGE_TOKEN_MIN_LENGTH || (length === 2 && hasCjkWord(token));
+    return length >= MESSAGE_TOKEN_MIN_LENGTH || (length === 2 && CJK_LETTER.test(token));
   };
   return {
     long: tokens.filter(searchable),
