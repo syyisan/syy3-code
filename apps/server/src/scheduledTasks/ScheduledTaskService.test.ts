@@ -277,7 +277,11 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-const restartAfterInterruptedRun = (accepted: boolean, schedule: "once" | "interval" = "once") =>
+const restartAfterInterruptedRun = (
+  accepted: boolean,
+  schedule: "once" | "interval" = "once",
+  savedNext?: string,
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const runAt = "2026-09-09T12:00:00.000Z";
@@ -286,7 +290,7 @@ const restartAfterInterruptedRun = (accepted: boolean, schedule: "once" | "inter
       sql,
       {
         id: "once-interrupted",
-        next: runAt,
+        next: savedNext ?? runAt,
         enabled: 1,
         status: "running",
         scheduleJson:
@@ -466,6 +470,12 @@ it.effect("a restart does not resend an interval run with an accepted receipt", 
     const { launches, row } = yield* restartAfterInterruptedRun(true, "interval");
     assert.deepEqual(launches, []);
     assert.isNotNull(row?.next_run_at);
+
+    // Editing the interval while dispatch is in flight saves a new, future slot.
+    const saved = "2026-09-09T13:00:30.000Z";
+    const edited = yield* restartAfterInterruptedRun(true, "interval", saved);
+    assert.deepEqual(edited.launches, []);
+    assert.equal(edited.row?.next_run_at, saved);
   }),
 );
 

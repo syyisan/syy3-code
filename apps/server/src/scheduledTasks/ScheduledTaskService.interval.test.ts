@@ -1,7 +1,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import { ScheduledTaskUpsertInput } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -311,6 +313,59 @@ it.effect("reports the stored task when the row was replaced during the run", ()
       const ran = yield* service.runNow({ id: created.task.id });
       expect(ran.task.runCount).toBe(0);
       expect(ran.task.lastRunStatus).toBe("never");
+    }).pipe(Effect.provide(layer));
+  }).pipe(
+    Effect.provideService(ServerActivation, Effect.never),
+    Effect.provide(SqlitePersistence.layerMemory),
+  ),
+);
+
+it.effect("keeps an interval edited during Run now", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const holdLaunch = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+      launch: () =>
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(Effect.die("synthetic dispatch failure")),
+        ),
+    });
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(Layer.merge(dependencies, holdLaunch)),
+    );
+
+    yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const original = yield* decodeInput({
+        ...input,
+        schedule: { type: "interval", everyMs: 10 * 60_000 },
+      });
+      const { task } = yield* service.upsert(original);
+      yield* TestClock.adjust("10 seconds");
+      const manual = yield* service.runNow({ id: task.id }).pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+
+      yield* TestClock.adjust("1 minute");
+      const edited = yield* service.upsert({
+        ...original,
+        id: task.id,
+        schedule: { type: "interval", everyMs: 4 * 60_000 },
+      });
+      expect(edited.task.nextRunAt).toBe("2026-07-01T12:05:10.000Z");
+
+      yield* TestClock.adjust("2 minutes");
+      yield* Deferred.succeed(release, undefined);
+      const completed = yield* Fiber.join(manual);
+      expect(completed.task.nextRunAt).toBe(edited.task.nextRunAt);
+      expect((yield* service.list()).tasks[0]?.nextRunAt).toBe(edited.task.nextRunAt);
+
+      // A regular manual run still starts a fresh interval when no schedule edit intervened.
+      yield* TestClock.adjust("30 seconds");
+      const again = yield* service.runNow({ id: task.id }).pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      expect((yield* Fiber.join(again)).task.nextRunAt).toBe("2026-07-01T12:07:40.000Z");
     }).pipe(Effect.provide(layer));
   }).pipe(
     Effect.provideService(ServerActivation, Effect.never),
