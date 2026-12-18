@@ -94,14 +94,17 @@ Open **Settings → Source control & issues**, expand **Bitbucket**, and enter o
 
 - **Access token**: a token created in the settings of one repository, project, or workspace. It can
   only reach what it was created for. Give it read and write access to repositories and pull
-  requests. To publish new repositories, use a workspace access token with the `repository:admin`
-  scope.
+  requests. For agents to read the logs of a failed pipeline, also give it read access to Pipelines;
+  to run the pipeline again, write access too. To publish new repositories, use a workspace access
+  token with the `repository:admin` scope.
 - **Atlassian account email** and **API token**: an Atlassian API token for your account. It can
   reach every repository you can. **Create an API token** under the field opens Atlassian's token
   page with the scopes syy3code uses and a 30-day expiry already selected. The scopes are
   `read:user`, `read:workspace`, `read:repository`, `write:repository`, `admin:repository` (only
-  needed to publish new repositories), `read:pullrequest`, and `write:pullrequest`, each ending in
-  `:bitbucket`. Use the same ones for a token you set in the server's environment.
+  needed to publish new repositories), `read:pullrequest`, `write:pullrequest`, `read:pipeline`
+  (lets agents read the logs of a failed pipeline), and `write:pipeline` (lets them run it again),
+  each ending in `:bitbucket`. A token created without the pipeline scopes keeps working for
+  everything else. Use the same scopes for a token you set in the server's environment.
 
 A field saves when you leave it, and applies right away. The access token wins when both are saved.
 Credentials are saved on the environment's server, so select a remote environment to configure
