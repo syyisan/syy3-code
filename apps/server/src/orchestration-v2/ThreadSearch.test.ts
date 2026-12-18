@@ -290,10 +290,14 @@ it.layer(layerTest)("ThreadSearch", (it) => {
   it.effect("reads the newest hits without sorting all of them", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      for (const match of ['"needle"', null]) {
+      for (const [match, cjkMatch] of [
+        ['"needle"', null],
+        [null, '"部署"'],
+        [null, null],
+      ] as const) {
         const plan = yield* sql<{
           readonly detail: string;
-        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]" })}`;
+        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, cjkMatch, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]" })}`;
         assert.isFalse(
           plan.some((row) => row.detail.includes("TEMP B-TREE")),
           plan.map((row) => row.detail).join("\n"),
@@ -586,24 +590,6 @@ it.layer(layerTest)("ThreadSearch", (it) => {
 });
 
 it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
-  it.effect("reads the newest hits of either index without sorting all of them", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      for (const [match, cjkMatch] of [
-        ['"needle"', null],
-        [null, '"部署"'],
-      ] as const) {
-        const plan = yield* sql<{
-          readonly detail: string;
-        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, cjkMatch, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]" })}`;
-        assert.isFalse(
-          plan.some((row) => row.detail.includes("TEMP B-TREE")),
-          plan.map((row) => row.detail).join("\n"),
-        );
-      }
-    }),
-  );
-
   it.effect("orders message matches by when they were written, not by row order", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;

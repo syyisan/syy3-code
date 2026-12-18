@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import {
@@ -7,6 +8,11 @@ import {
   indexedMessageCondition,
   recreateMessageSearchTriggers,
 } from "../../orchestration-v2/messageSearchIndex.ts";
+
+// Each message's rowid, as text, and its pairs: a page binds as one parameter.
+const encodePage = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.String]))),
+);
 
 /**
  * Trigrams cannot find a two-character word, so those searches scanned only the newest
@@ -65,13 +71,13 @@ export default Effect.gen(function* () {
     `;
     const pairs = rows.flatMap((row) => {
       const found = cjkSearchPairs(row.text);
-      return found === null ? [] : [[row.cursor, found]];
+      return found === null ? [] : [[row.cursor, found] as const];
     });
     if (pairs.length > 0) {
       yield* sql`
         UPDATE orchestration_v2_projection_messages
         SET cjk_bigrams = json_extract(page.value, '$[1]')
-        FROM json_each(${JSON.stringify(pairs)}) AS page
+        FROM json_each(${yield* encodePage(pairs)}) AS page
         WHERE orchestration_v2_projection_messages.rowid
           = CAST(json_extract(page.value, '$[0]') AS INTEGER)
       `;
