@@ -17,6 +17,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
@@ -173,16 +174,31 @@ const make = Effect.gen(function* () {
     return url;
   });
 
-  // The URL is read and checked at each send, so a changed or removed one applies at once. `body`
-  // runs after that check, which can take seconds; null sends nothing.
+  const configuredUrl = settings.getSettings.pipe(
+    Effect.map((current) => current.webhookNotifications.url),
+    Effect.filterOrFail(
+      (url) => url !== "",
+      () => new WebhookNotificationError({ reason: "not-configured" }),
+    ),
+  );
+
+  // Checking an address can take seconds. One replaced meanwhile is checked once more, and nothing
+  // goes to an address that is no longer the configured one. `body` runs last; null sends nothing.
   const send = Effect.fn("WebhookNotifications.send")(function* (
     body: Effect.Effect<Record<string, unknown> | null, ServerSettingsError>,
   ) {
-    const source = (yield* settings.getSettings).webhookNotifications.url;
-    if (source === "") return yield* new WebhookNotificationError({ reason: "not-configured" });
-    const url = yield* destination(source);
+    let source = yield* configuredUrl;
+    let url = yield* destination(source);
+    const latest = yield* configuredUrl;
+    if (!Equal.equals(latest, source)) {
+      source = latest;
+      url = yield* destination(source);
+    }
     const content = yield* body;
     if (content === null) return;
+    if (!Equal.equals(yield* configuredUrl, source)) {
+      return yield* new WebhookNotificationError({ reason: "not-configured" });
+    }
     // The scope ends once the status is read, so a receiver that stalls its body holds no socket.
     const status = yield* http
       .execute(HttpClientRequest.post(url).pipe(HttpClientRequest.bodyJsonUnsafe(content)))
@@ -219,7 +235,7 @@ const make = Effect.gen(function* () {
       .filter((notice) => current[WEBHOOK_NOTIFICATION_SWITCHES[notice.event]])
       .toSorted((a, b) => PRIORITY[a.event] - PRIORITY[b.event]);
     const [lead, ...rest] = notices;
-    if (lead === undefined || current.url === "") return null;
+    if (lead === undefined) return null;
     const title = clip(lead.title, MAX_TITLE_LENGTH);
     const message = clip(
       rest.length === 0

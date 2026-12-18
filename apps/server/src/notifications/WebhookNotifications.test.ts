@@ -225,6 +225,41 @@ it.effect("drops what was answered or switched off while the address was being c
   }).pipe(Effect.provide(layer));
 });
 
+it.effect("never posts to an address replaced or removed while it was being checked", () =>
+  Effect.gen(function* () {
+    const next = "https://next.example.test/notify/secret-token";
+    const last = "https://last.example.test/notify/secret-token";
+    const refused = "https://internal.example.test/notify/secret-token";
+    // Labels, so a failure never prints an address.
+    const label = (url: string) => (url === next ? "new" : url === HOOK_URL ? "old" : "other");
+    for (const [name, edits, expected] of [
+      ["removed", [""], []],
+      ["replaced", [next], ["new"]],
+      ["replaced by a private address", [refused], []],
+      ["replaced twice", [next, last], []],
+    ] as const) {
+      const pendingEdits: Array<string> = [...edits];
+      const { sent, state, layer } = makeHarness({
+        onCheck: () => {
+          const url = pendingEdits.shift();
+          if (url !== undefined)
+            state.webhookNotifications = { ...state.webhookNotifications, url };
+        },
+      });
+      yield* Effect.gen(function* () {
+        const notifications = yield* WebhookNotifications.WebhookNotifications;
+        yield* notifications.handle(settled("failed"));
+        yield* TestClock.adjust("10 seconds");
+      }).pipe(Effect.provide(layer));
+      assert.deepEqual(
+        sent.map(({ url }) => label(url)),
+        [...expected],
+        name,
+      );
+    }
+  }),
+);
+
 it.effect("follows mobile's rules for forks, side chats and subagents", () => {
   const { sent, addThread, layer } = makeHarness({ switches: { notifyOnCompletion: true } });
   const child = (parent: ThreadId, lineage: object) => ({
