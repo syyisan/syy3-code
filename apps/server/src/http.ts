@@ -662,6 +662,17 @@ const streamStaticFile = (file: FileSystem.File, size: bigint) =>
     }),
   );
 
+function matchesIfNoneMatch(ifNoneMatch: string, etag: string | undefined): boolean {
+  if (ifNoneMatch.trim() === "*") return true;
+  if (etag === undefined) return false;
+  const target = etag.replace(/^W\//i, "");
+  // An opaque tag may hold commas, so the header is not split on them.
+  for (const [, tag] of ifNoneMatch.matchAll(/(?:^|,)[ \t]*(?:W\/)?("[^"]*")[ \t]*(?=,|$)/gi)) {
+    if (tag === target) return true;
+  }
+  return false;
+}
+
 // The app can approve agents and start threads in one click, so no other site may frame it.
 const SPA_FRAME_HEADERS = {
   "Content-Security-Policy": "frame-ancestors 'none'",
@@ -779,13 +790,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const ifModifiedSince = request.headers["if-modified-since"];
     const unchanged =
       ifNoneMatch !== undefined
-        ? ifNoneMatch.split(",").some((value) => {
-            const candidate = value.trim();
-            return (
-              candidate === "*" ||
-              (etag !== undefined && candidate.replace(/^W\//i, "") === etag.slice(2))
-            );
-          })
+        ? matchesIfNoneMatch(ifNoneMatch, etag)
         : ifModifiedSince !== undefined &&
           lastModified !== undefined &&
           Date.parse(lastModified) <= Date.parse(ifModifiedSince);
