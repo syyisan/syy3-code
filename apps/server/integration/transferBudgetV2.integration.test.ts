@@ -510,11 +510,11 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           const longTurnRunningColdOpen = yield* readColdOpen(CLIENT_BOUNDED_QUERY);
           const { cursor } = longTurnRunningColdOpen;
           if (cursor === null) return yield* Effect.die("Expected older long-turn history");
-          const longTurnRunningHistoryPageLegacy = yield* readHistoryPage(cursor, "", false);
+          const longTurnRunningHistoryPageLegacy = yield* readHistoryPage(cursor, "", true);
           const longTurnRunningHistoryPage = yield* readHistoryPage(
             cursor,
             CLIENT_HISTORY_QUERY,
-            false,
+            true,
           );
 
           // Once it finishes, its work stays on the server until a group is expanded.

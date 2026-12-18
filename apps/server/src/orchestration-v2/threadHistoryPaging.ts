@@ -32,7 +32,8 @@ export const OLDER_THREAD_HISTORY_PAGE_POLICY = {
   maxItems: 150,
   maxTurnItems: 1_000,
   maxRawTurns: 300,
-  maxEncodedBytes: 2 * 1_048_576,
+  // Phones parse and keep the whole decoded page, so it stays close to the cold-open limit.
+  maxEncodedBytes: 1_250_000,
 } as const;
 
 export function isConversationHistoryItem(item: Pick<OrchestrationV2TurnItem, "type">): boolean {
