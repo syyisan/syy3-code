@@ -106,7 +106,10 @@ wins. Skills disabled in Claude's settings do not appear in the composer.
 
 Use `$` in the composer to select a skill. Enabled installed Claude plugins,
 and plugins synced from your claude.ai account, also contribute skills under
-names such as `plugin:review`. Skills marked `disable-model-invocation` can
+names such as `plugin:review`. Skills your claude.ai organization provides appear
+under names that start with `anthropic-skills:` once Claude Code has synced them to the
+machine. They are hidden when `syncClaudeAiSkills` is `false` in your user Claude settings,
+and a local skill cannot take the `anthropic-skills` name. Skills marked `disable-model-invocation` can
 still be started by you. Invoke those one per message: Claude directly runs only
 the last named skill and may try to start earlier ones through its Skill tool,
 which refuses skills reserved for manual invocation.
