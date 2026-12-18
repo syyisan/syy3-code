@@ -420,10 +420,21 @@ while the thread is busy, once you have sent a message in the side chat. An agen
 an external OpenCode server cannot read the link, so put the details in your message
 instead.
 
-Closing a side chat you never sent a message in deletes it. To delete one you used,
-choose **Delete** at the top of the side chat. Deleting a thread also deletes its
-side chats. Archiving a thread also archives its side chats and stops their work, and
-unarchiving the thread brings them back.
+Closing a side chat you never sent a message in deletes it. To put one you used
+away, choose **Archive** at the top of the side chat. It closes the tab and leaves the
+**Side chats** list. You cannot archive a side chat while it is working or waiting for
+delegated tasks; wait for it to finish. Archived side chats show under
+**Settings → Archived threads**, marked **Side chat**, where you can unarchive one to
+list it again or delete it for good. If the thread itself is archived, its **Side chats**
+list still shows the archived ones.
+
+A side chat row shows a status only when it has something to say: starting, running
+(including while subagents or background work it started are still going), queued,
+waiting for you, failed or stopped. An idle side chat you have already answered shows
+none.
+
+Deleting a thread also deletes its side chats. Archiving a thread also archives its
+side chats and stops their work, and unarchiving the thread brings them back.
 
 On web and desktop, send a first message, then choose **Promote to thread** to
 continue the conversation in the main view. The promoted thread appears in the sidebar and stays there if you
