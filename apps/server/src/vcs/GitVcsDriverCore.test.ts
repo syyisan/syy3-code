@@ -6780,7 +6780,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const driver = yield* GitVcsDriver.GitVcsDriver;
         const branch = () =>
           driver
-            .statusDetailsLocal(cwd, { includeDivergence: false, includeNumstat: false })
+            .statusDetailsLocal(cwd, { includeDivergence: false })
             .pipe(Effect.map((status) => status.branch));
 
         assert.equal(yield* branch(), initialBranch);

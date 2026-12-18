@@ -382,6 +382,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     signedOut,
     controls,
     installState,
+    layerInstallation,
     updateChecked,
     updateCheckInvalidations: () => updateCheckInvalidations,
     acquisitions,
@@ -988,15 +989,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           enabled: false,
           config: AntigravityDriver.defaultConfig(),
           environment: [],
-        }).pipe(
-          Effect.provideService(
-            AntigravityInstallation.AntigravityInstallation,
-            makeTestInstallation(config.stateDir, {
-              state: Effect.succeed(managedBehind),
-              latestVersion: Effect.succeed("1.6.0"),
-            }),
-          ),
-        );
+        }).pipe(Effect.provide(h.layerInstallation));
         const snapshot = yield* disabled.snapshot.getSnapshot;
         // The provider card draws the update arrow beside `snapshot.version`, so both must
         // describe the same installation.
