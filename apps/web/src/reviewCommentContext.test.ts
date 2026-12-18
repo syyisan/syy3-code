@@ -255,4 +255,39 @@ describe("review comment context parsing", () => {
       resolveDiffReviewAnchor(fileDiff, { start: 2, side: "additions", end: 22 }, true),
     ).toEqual({ position: { kind: "added", newLine: 22 } });
   });
+
+  it("quotes the lines of a file with Windows line endings without carriage returns", () => {
+    const [partial] = parsePatchFiles(
+      [
+        "diff --git a/src/app.ts b/src/app.ts",
+        "--- a/src/app.ts",
+        "+++ b/src/app.ts",
+        "@@ -4,3 +4,3 @@",
+        " line 4",
+        "-line 5",
+        "+LINE 5",
+        " line 6",
+      ].join("\n"),
+      { cacheKeyPrefix: "review-crlf" },
+    )[0]!.files;
+    const file = (line5: string) =>
+      ["line 1", "line 2", "line 3", "line 4", line5, "line 6", ""].join("\r\n");
+    hydratePartialDiff("merge", partial!, {
+      oldFile: { name: "src/app.ts", contents: file("line 5") },
+      newFile: { name: "src/app.ts", contents: file("LINE 5") },
+    });
+
+    const comment = buildDiffReviewComment({
+      id: "comment-crlf",
+      sectionId: "diff",
+      sectionTitle: "Diff",
+      filePath: "src/app.ts",
+      fileDiff: partial!,
+      range: { start: 4, side: "additions", end: 6, endSide: "additions" },
+      text: "fix",
+    })!;
+
+    expect(comment.diff).toContain("LINE 5");
+    expect(comment.diff).not.toContain("\r");
+  });
 });
