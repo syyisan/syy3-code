@@ -69,6 +69,7 @@ import {
   useProjects,
   useQuietThreadProjection,
   useQuietThreadShell,
+  useSideChatRowStatuses,
   useThreadRelationshipShells,
   useReopenedRemoteTasks,
   useHiddenThreadKeys,
@@ -498,6 +499,7 @@ export function ThreadRelationshipsPanel(props: {
   const providersByEnvironment = useEnvironmentProviders();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const relationshipShells = useThreadRelationshipShells(ref);
+  const sideChatStatuses = useSideChatRowStatuses(ref);
   const hiddenKeys = useHiddenThreadKeys();
   const hidingAnywhere = useAnyEnvironmentHiding();
   const allProjects = useProjects();
@@ -590,6 +592,12 @@ export function ThreadRelationshipsPanel(props: {
   const currentProject = projects.find((project) => project.id === currentThread?.projectId);
   const latestMergeBackRun = projection === null ? null : resolveLatestMergeBackRun(projection);
   const mergeTargetThreadId = resolveMergeBackTargetThreadId(projection);
+  // An archived parent keeps listing its archived side chats; otherwise they wait in Settings.
+  const parentArchived = currentThread?.archivedAt != null;
+  const isArchivedSideChat = (threadId: ThreadId) => {
+    const thread = graph.nodes.get(threadId)?.thread;
+    return thread?.lineage.sideChat === true && thread.archivedAt != null;
+  };
   const relationshipRows = orderWebThreadLineageRows({
     graph,
     rows: immediateThreadRelationships(graph, props.threadId),
@@ -598,6 +606,12 @@ export function ThreadRelationshipsPanel(props: {
   })
     // The graph rebuilds missing parents from lineage, so filter the rows it returns.
     .filter((row) => !isHiddenRelation(row.threadId) && !isHiddenUnloadedRelation(row))
+    .filter(
+      (row) =>
+        parentArchived ||
+        isParentThreadRelationship(row.edge, props.threadId) ||
+        !isArchivedSideChat(row.threadId),
+    )
     .map((row) => {
       const agent =
         row.edge.kind === "subagent" && !isParentThreadRelationship(row.edge, props.threadId)
@@ -697,7 +711,9 @@ export function ThreadRelationshipsPanel(props: {
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
       (canDetach && sideChats.length > 0));
   const sideChatsVisible = props.showSideChats && sideChats.length > 0;
-  const runningSideChats = sideChats.filter(({ edge }) => edge.status === "running").length;
+  const runningSideChats = sideChats.filter(
+    ({ threadId }) => sideChatStatuses.get(threadId) === "running",
+  ).length;
 
   if (!lineageVisible && !sideChatsVisible) {
     return null;
@@ -817,10 +833,12 @@ export function ThreadRelationshipsPanel(props: {
     const isSubagent = edge.kind === "subagent";
     const isMergeTarget = threadId === mergeTargetThreadId;
     const isParent = isParentThreadRelationship(edge, props.threadId);
-    const rowStatus =
-      (isParent && threadId === parentRef?.threadId
-        ? (node?.thread?.activityRunStatus ?? parentNativeStatus)
-        : undefined) ?? threadRelationshipRowStatus(graph, { threadId, edge });
+    const isSideChatRow = node?.thread?.lineage.sideChat === true && !isParent;
+    const rowStatus = isSideChatRow
+      ? (sideChatStatuses.get(threadId) ?? null)
+      : ((isParent && threadId === parentRef?.threadId
+          ? (node?.thread?.activityRunStatus ?? parentNativeStatus)
+          : undefined) ?? threadRelationshipRowStatus(graph, { threadId, edge }));
     const RelationshipIcon = isParent
       ? CornerLeftUpIcon
       : isSubagent
@@ -833,6 +851,9 @@ export function ThreadRelationshipsPanel(props: {
     const workflowGroup =
       projectedAgent === undefined ? undefined : workflowGroupsById.get(projectedAgent.id);
     const agent = workflowGroup ? projectedAgent : currentSubagent(projectedAgent, node?.thread);
+    // A side chat at rest shows no status: "Unknown" would be wrong and "Done" misleading.
+    const statusLabel =
+      rowStatus === null && isSideChatRow ? "" : threadRelationshipStatusLabel(rowStatus, m);
     const failed = rowStatus === "failed" || rowStatus === "error";
     const canStop =
       agent &&
@@ -871,10 +892,9 @@ export function ThreadRelationshipsPanel(props: {
       ? "group-hover:opacity-0 group-focus-within:opacity-0 pointer-coarse:opacity-0 [@media(hover:none)]:opacity-0"
       : "";
     const project = projects.find((project) => project.id === node?.thread?.projectId);
-    const isSideChat = node?.thread?.lineage.sideChat === true && !isParent;
-    const hint = relationshipHint(edge, props.threadId, isSideChat, m);
+    const hint = relationshipHint(edge, props.threadId, isSideChatRow, m);
     const openProps =
-      isSideChat || (isSubagent && !isParent)
+      isSideChatRow || (isSubagent && !isParent)
         ? trigger((intent) => openSideThreadRow(threadId, intent))
         : { onClick: () => openThread(threadId) };
     const RelationshipPopup = agent ? ThreadHoverCardPopup : TooltipPopup;
@@ -931,7 +951,7 @@ export function ThreadRelationshipsPanel(props: {
                 : `shrink-0 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"} ${trailingVisibilityClass}`
             }
           >
-            {threadRelationshipStatusLabel(rowStatus, m)}
+            {statusLabel}
           </span>
         ) : null}
       </>
@@ -986,7 +1006,7 @@ export function ThreadRelationshipsPanel(props: {
                     size="sm"
                     variant="ghost"
                     part="primary"
-                    aria-label={`${threadTitle} ${threadRelationshipStatusLabel(rowStatus, m)}`}
+                    aria-label={`${threadTitle} ${statusLabel}`.trim()}
                     onClick={() => openThread(threadId)}
                   />
                 }
@@ -1028,7 +1048,7 @@ export function ThreadRelationshipsPanel(props: {
               </TooltipPopup>
             </Tooltip>
             <span className="shrink-0 border border-transparent ps-1 pe-2.5 text-2xs font-medium text-muted-foreground">
-              {threadRelationshipStatusLabel(rowStatus, m)}
+              {statusLabel}
             </span>
           </div>
         ) : (

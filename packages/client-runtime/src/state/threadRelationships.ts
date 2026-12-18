@@ -5,7 +5,13 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import type { ThreadStructure } from "./models.ts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+
+import {
+  threadRuntimeIsActive,
+  type EnvironmentThreadShell,
+  type ThreadStructure,
+} from "./models.ts";
 
 export type ThreadRelationshipKind = "parent" | "fork" | "subagent" | "transfer";
 
@@ -168,6 +174,47 @@ export function threadRelationshipRowStatus(
   }
   const thread = graph.nodes.get(row.threadId)?.thread;
   return thread?.activityRunStatus ?? thread?.status ?? null;
+}
+
+const SIDE_CHAT_AT_REST_FAILURES: ReadonlySet<string> = new Set(["failed", "error"]);
+const SIDE_CHAT_AT_REST_STOPS: ReadonlySet<string> = new Set(["cancelled", "interrupted"]);
+
+/**
+ * A side chat stays open between turns, so "completed" and idle read as no status. The status
+ * comes from its own shell, never its edge, which stays "completed" while it runs. Order: waiting
+ * for the user, at work (own turn, background work, subagents), then failed or stopped.
+ */
+export function resolveSideChatRowStatus(
+  shell: Pick<
+    EnvironmentThreadShell,
+    | "hasPendingApprovals"
+    | "hasPendingUserInput"
+    | "pendingSubagentRequest"
+    | "pendingBackgroundTasks"
+    | "remoteWorking"
+    | "runtime"
+  >,
+  childWork: boolean,
+): string | null {
+  if (
+    shell.hasPendingApprovals ||
+    shell.hasPendingUserInput ||
+    shell.pendingSubagentRequest != null
+  ) {
+    return "waiting";
+  }
+  const own = shell.runtime?.status ?? null;
+  if (threadRuntimeIsActive(shell.runtime)) return own;
+  if (
+    shell.remoteWorking === true ||
+    childWork ||
+    (own === "idle" && backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks))
+  ) {
+    return "running";
+  }
+  if (own !== null && SIDE_CHAT_AT_REST_FAILURES.has(own)) return "failed";
+  if (own !== null && SIDE_CHAT_AT_REST_STOPS.has(own)) return "interrupted";
+  return null;
 }
 
 function threadCreatedAtMillis(node: ThreadRelationshipNode | undefined): number | null {

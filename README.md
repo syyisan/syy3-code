@@ -13,7 +13,7 @@ Personal Windows / Linux fork of [M3 Code](https://github.com/MiaAI-Lab/m3code) 
 
 ## T3 Code・M3 Code との主な違い
 
-サイドチャットのモデル指定と通常スレッドへの昇格、利用枠の確認と予約タスクの再試行、リモートのエディタで開くときの SSH 案内、Webhook 通知、Windows の負荷警告などを追加・拡張しています。T3 Connect は使いません。詳しくは [T3 Code・M3 Code との違い](./docs/user/syy3code-differences.md) を参照してください。
+サイドチャットのモデル指定・通常スレッドへの昇格・アーカイブ、利用枠の確認と予約タスクの再試行、リモートのエディタで開くときの SSH 案内、Webhook 通知、Windows の負荷警告などを追加・拡張しています。T3 Connect は使いません。詳しくは [T3 Code・M3 Code との違い](./docs/user/syy3code-differences.md) を参照してください。
 
 ## T3 Code / M3 Code との共存と内部識別子
 

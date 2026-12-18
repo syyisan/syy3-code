@@ -7,6 +7,7 @@ import {
   immediateThreadRelationships,
   orderWebThreadLineageRows,
   resolveMergeBackTargetThreadId,
+  resolveSideChatRowStatus,
   threadRelationshipRowStatus,
 } from "./threadRelationships.ts";
 
@@ -437,5 +438,81 @@ describe("web thread lineage ordering", () => {
         },
       }),
     ).toEqual([dated, missingTransfer, undated]);
+  });
+});
+
+describe("side chat row status", () => {
+  const atRest = {
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    pendingSubagentRequest: null,
+    pendingBackgroundTasks: [],
+    remoteWorking: false,
+    runtime: null,
+  };
+  const runtime = (status: string) => ({ status }) as never;
+
+  it("shows nothing for an idle or answered side chat", () => {
+    expect(resolveSideChatRowStatus(atRest, false)).toBeNull();
+    expect(
+      resolveSideChatRowStatus({ ...atRest, runtime: runtime("completed") }, false),
+    ).toBeNull();
+    expect(resolveSideChatRowStatus({ ...atRest, runtime: runtime("idle") }, false)).toBeNull();
+  });
+
+  it("shows running while a follow-up turn runs", () => {
+    expect(resolveSideChatRowStatus({ ...atRest, runtime: runtime("running") }, false)).toBe(
+      "running",
+    );
+  });
+
+  it("shows failed and stopped at rest", () => {
+    expect(resolveSideChatRowStatus({ ...atRest, runtime: runtime("failed") }, false)).toBe(
+      "failed",
+    );
+    expect(resolveSideChatRowStatus({ ...atRest, runtime: runtime("interrupted") }, false)).toBe(
+      "interrupted",
+    );
+  });
+
+  it("shows running after its own turn ended while subagents, delegated tasks or background work run", () => {
+    const done = { ...atRest, runtime: runtime("completed") };
+    expect(resolveSideChatRowStatus(done, true)).toBe("running");
+    expect(resolveSideChatRowStatus({ ...done, remoteWorking: true }, false)).toBe("running");
+    expect(
+      resolveSideChatRowStatus(
+        {
+          ...atRest,
+          runtime: runtime("idle"),
+          pendingBackgroundTasks: [{ kind: "subagent", awaited: true }] as never,
+        },
+        false,
+      ),
+    ).toBe("running");
+  });
+
+  it("clears once the subagents finish", () => {
+    const done = { ...atRest, runtime: runtime("completed") };
+    expect(resolveSideChatRowStatus(done, true)).toBe("running");
+    expect(resolveSideChatRowStatus(done, false)).toBeNull();
+  });
+
+  it("puts a question or approval ahead of running work", () => {
+    const working = { ...atRest, runtime: runtime("running") };
+    expect(resolveSideChatRowStatus({ ...working, hasPendingUserInput: true }, true)).toBe(
+      "waiting",
+    );
+    expect(resolveSideChatRowStatus({ ...working, hasPendingApprovals: true }, true)).toBe(
+      "waiting",
+    );
+    expect(resolveSideChatRowStatus({ ...atRest, pendingSubagentRequest: "approval" }, true)).toBe(
+      "waiting",
+    );
+  });
+
+  it("puts running work ahead of an earlier failure", () => {
+    expect(resolveSideChatRowStatus({ ...atRest, runtime: runtime("failed") }, true)).toBe(
+      "running",
+    );
   });
 });

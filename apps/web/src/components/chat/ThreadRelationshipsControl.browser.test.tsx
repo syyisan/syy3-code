@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   relatedShells: [] as unknown[],
   threadTitles: {} as Record<string, string>,
   archivedThreads: [] as unknown[],
+  sideChatStatuses: new Map<string, string | null>(),
 }));
 
 vi.mock(import("../../state/query"), async (original) => ({
@@ -31,6 +32,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 
 vi.mock(import("../../state/entities"), () => ({
   useReopenedRemoteTasks: () => new Set(),
+  useSideChatRowStatuses: (() => state.sideChatStatuses) as never,
   useQuietThreadShell: (() => null) as never,
   useQuietThreadProjection: ((ref: unknown) =>
     ref === null ? null : { projection: state.projection }) as never,
@@ -84,6 +86,7 @@ function setup() {
   state.relatedShells = [];
   state.threadTitles = { source: "Source" };
   state.archivedThreads = [];
+  state.sideChatStatuses = new Map();
   state.projection = {
     thread: {
       id: threadId,
@@ -594,4 +597,111 @@ it.each([1, 18])("continues scrolling the panel past a list of %i subagents", as
   viewport.scrollTop = 0;
   await userEvent.wheel(list, { delta: { y: 300 } });
   await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+});
+
+const sideChatShell = (id: string, extra: Record<string, unknown> = {}) => ({
+  id: ThreadId.make(id),
+  title: `Side chat ${id}`,
+  forkedFrom: null,
+  archivedAt: null,
+  lineage: {
+    parentThreadId: threadId,
+    relationshipToParent: "fork",
+    rootThreadId: threadId,
+    sideChat: true,
+  },
+  activityRunStatus: null,
+  status: "completed",
+  ...extra,
+});
+
+const archivedAt = DateTime.makeUnsafe("2026-12-19T00:00:00.000Z");
+
+function renderPanel() {
+  return render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats
+    />,
+  );
+}
+
+it("leaves archived side chats out of the list of a parent that is not archived", async () => {
+  setup();
+  state.relatedShells = [sideChatShell("active")];
+  state.threadTitles = {
+    archived: "Side chat archived",
+    "archived-fork": "Side chat archived-fork",
+  };
+  state.archivedThreads = [
+    sideChatShell("archived", { archivedAt }),
+    {
+      ...sideChatShell("archived-fork", { archivedAt }),
+      lineage: { parentThreadId: threadId, relationshipToParent: "fork" },
+    },
+  ];
+  await using screen = await renderPanel();
+  await expect.element(screen.getByText("Side chat active", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByText("Side chat archived", { exact: true }))
+    .not.toBeInTheDocument();
+  // Other relations keep listing their archived members.
+  await expect.element(screen.getByText("Side chat archived-fork", { exact: true })).toBeVisible();
+});
+
+it("lists a side chat again once it is unarchived", async () => {
+  setup();
+  state.archivedThreads = [sideChatShell("returning", { archivedAt })];
+  await using first = await renderPanel();
+  await expect
+    .element(first.getByText("Side chat returning", { exact: true }))
+    .not.toBeInTheDocument();
+  await first[Symbol.asyncDispose]();
+
+  state.archivedThreads = [];
+  state.relatedShells = [sideChatShell("returning")];
+  await using second = await renderPanel();
+  await expect.element(second.getByText("Side chat returning", { exact: true })).toBeVisible();
+});
+
+it("keeps listing archived side chats under an archived parent", async () => {
+  setup();
+  state.projection = {
+    ...(state.projection as { thread: Record<string, unknown> }),
+    thread: { ...(state.projection as { thread: Record<string, unknown> }).thread, archivedAt },
+  };
+  state.threadTitles = { archived: "Side chat archived" };
+  state.archivedThreads = [sideChatShell("archived", { archivedAt })];
+  await using screen = await renderPanel();
+  await expect.element(screen.getByText("Side chat archived", { exact: true })).toBeVisible();
+});
+
+it("shows no status for an idle side chat and a status only when it says something", async () => {
+  setup();
+  state.relatedShells = [
+    sideChatShell("idle"),
+    sideChatShell("busy"),
+    sideChatShell("broken"),
+    sideChatShell("asking"),
+  ];
+  state.sideChatStatuses = new Map([
+    ["idle", null],
+    ["busy", "running"],
+    ["broken", "failed"],
+    ["asking", "waiting"],
+  ]);
+  await using screen = await renderPanel();
+  await expect.element(screen.getByText("Side chats · 1 running")).toBeVisible();
+  const rows = document.querySelectorAll("[data-thread-side-chats-panel] li");
+  const text = (title: string) =>
+    [...rows].find((row) => row.textContent?.includes(title))?.textContent ?? "";
+  expect(text("Side chat idle")).toBe("Side chat idle");
+  expect(text("Side chat busy")).toContain("Running");
+  expect(text("Side chat broken")).toContain("Failed");
+  expect(text("Side chat asking")).toContain("Waiting");
+  expect(document.querySelector("[data-thread-side-chats-panel]")?.textContent).not.toContain(
+    "Done",
+  );
 });

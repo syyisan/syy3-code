@@ -1039,6 +1039,12 @@ it("Cmd+W closes the selected right-panel tabs together", async () => {
   await expect.element(tab("Diff")).not.toBeInTheDocument();
 });
 
+// The details panel lists side chats by the same title, so count only the panel's tab strip.
+const openSideChatTabs = () =>
+  [...document.querySelectorAll("[data-right-panel-tab-list] button")].filter(
+    (button) => button.textContent === "Side chat",
+  ).length;
+
 it("selecting a side-chat tab focuses that side chat's composer", async () => {
   const parent = threadWithHistory("focus-parent", 1);
   // The shell loaded by the file's first test stays; a family read serves side chats added later.
@@ -1073,7 +1079,8 @@ it("selecting a side-chat tab focuses that side chat's composer", async () => {
   await userEvent.click(mainEditor);
   await userEvent.keyboard("main draft");
 
-  await userEvent.click(screen.getByRole("button", { name: otherSide.title, exact: true }));
+  const tabs = page.elementLocator(document.querySelector("[data-right-panel-tab-list]")!);
+  await userEvent.click(tabs.getByRole("button", { name: otherSide.title, exact: true }));
   const otherEditor = screen.getByRole("textbox", {
     name: `Message ${otherSide.title}`,
     exact: true,
@@ -1082,7 +1089,7 @@ it("selecting a side-chat tab focuses that side chat's composer", async () => {
   await userEvent.keyboard("other draft");
   await expect.element(otherEditor).toHaveTextContent("other draft");
 
-  await userEvent.click(screen.getByRole("button", { name: side.title, exact: true }));
+  await userEvent.click(tabs.getByRole("button", { name: side.title, exact: true }));
   await expect.element(sideEditor).toHaveFocus();
   await expect.element(mainEditor).toHaveTextContent("main draft");
 });
@@ -1265,14 +1272,14 @@ it("/side sends the draft's attachments and context, and keeps them when it does
     await expect.element(image).not.toBeInTheDocument();
   };
   // The tab opens once the start finished; until then `/side` refuses another side chat.
-  const sideChatTabs = page.getByRole("button", { name: "Side chat", exact: true });
+  const sideChatTabs = openSideChatTabs;
   const sentMessage = async (fields: Record<string, unknown>, openTabs: number) => {
     await vi.waitFor(() =>
       expect(dispatchedCommands()).toContainEqual(
         expect.objectContaining({ type: "message.dispatch", ...fields }),
       ),
     );
-    await expect.element(sideChatTabs).toHaveLength(openTabs);
+    await vi.waitFor(() => expect(sideChatTabs()).toBe(openTabs));
   };
 
   await sendImageToSideChat();
@@ -1360,18 +1367,18 @@ async function withSideChatComposer(
   });
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
   const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
-  const sideChatTabs = page.getByRole("button", { name: "Side chat", exact: true });
+  const sideChatTabs = openSideChatTabs;
   const forks = () => dispatchedCommands().filter((command) => command.type === "thread.fork");
   const messages = () =>
     dispatchedCommands().filter((command) => command.type === "message.dispatch");
   await run({
     send: async (text) => {
-      const openTabs = sideChatTabs.elements().length;
+      const openTabs = sideChatTabs();
       await userEvent.click(editor);
       await insertText(text);
       await userEvent.keyboard("{Enter}");
       // The tab opens once the start finished; until then `/side` refuses another side chat.
-      await expect.element(sideChatTabs).toHaveLength(openTabs + 1);
+      await vi.waitFor(() => expect(sideChatTabs()).toBe(openTabs + 1));
     },
     messages,
     lastFork: () => forks().at(-1)!,

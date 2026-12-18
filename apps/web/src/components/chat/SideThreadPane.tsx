@@ -17,12 +17,13 @@ import {
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
-import { Trash2Icon, XIcon } from "lucide-react";
+import { ArchiveIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import { useClientSettings } from "../../hooks/useSettings";
+import { useThreadActions } from "../../hooks/useThreadActions";
 import { releaseComposerDraftUploads } from "../../lib/composerDraftUploads";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { readLocalApi } from "../../localApi";
@@ -104,9 +105,9 @@ export default function SideThreadPane(props: {
   const kind = sideThreadKindOf(thread) ?? "subagent";
   const isSideChat = kind === "side-chat";
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
-  const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
-  const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
-  const [deleting, setDeleting] = useState(false);
+  const { archiveThread } = useThreadActions();
+  const confirmThreadArchive = useClientSettings((settings) => settings.confirmThreadArchive);
+  const [archiving, setArchiving] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const supportsPromotion =
     useAtomValue(serverEnvironment.configValueAtom(parentRef.environmentId))?.environment
@@ -125,7 +126,7 @@ export default function SideThreadPane(props: {
     shell.runtime?.activeRunId == null &&
     shell.runtime?.status !== "waiting" &&
     shell.runtime?.status !== "queued" &&
-    !deleting &&
+    !archiving &&
     !promoting;
   const promote = async () => {
     if (!canPromote) return;
@@ -162,28 +163,19 @@ export default function SideThreadPane(props: {
       });
   };
 
-  const deleteSideChat = async () => {
-    if (!canOperate || shell === null || deleting || promoting) return;
-    if (confirmThreadDelete) {
+  const archiveSideChat = async () => {
+    if (!canOperate || shell === null || archiving || promoting) return;
+    if (confirmThreadArchive) {
       const api = readLocalApi();
       if (!api) return;
       const confirmed = await settlePromise(() =>
-        api.dialogs.confirm(
-          [
-            gt('Delete side chat "{title}"?', { title: shell.title }),
-            gt("This permanently clears its conversation history."),
-          ].join("\n"),
-          { variant: "destructive" },
-        ),
+        api.dialogs.confirm(gt('Archive thread "{title}"?', { title: shell.title })),
       );
       if (confirmed._tag === "Failure" || !confirmed.value) return;
     }
-    setDeleting(true);
-    const result = await deleteThread({
-      environmentId: parentRef.environmentId,
-      input: { threadId },
-    });
-    setDeleting(false);
+    setArchiving(true);
+    const result = await archiveThread(threadRef);
+    setArchiving(false);
     if (result._tag === "Success") {
       releaseComposerDraftUploads(threadRef);
       useComposerDraftStore.getState().clearDraftThread(threadRef);
@@ -192,7 +184,7 @@ export default function SideThreadPane(props: {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not delete the side chat"),
+        title: gt("Failed to archive thread"),
         ...(error instanceof Error ? { description: error.message } : {}),
       });
     }
@@ -243,11 +235,11 @@ export default function SideThreadPane(props: {
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label={gt("Delete side chat")}
-            disabled={!canOperate || shell === null || deleting || promoting}
-            onClick={() => void deleteSideChat()}
+            aria-label={gt("Archive side chat")}
+            disabled={!canOperate || shell === null || archiving || promoting}
+            onClick={() => void archiveSideChat()}
           >
-            <Trash2Icon />
+            <ArchiveIcon />
           </Button>
           <Button
             variant="ghost"
