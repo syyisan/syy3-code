@@ -107,6 +107,7 @@ export function useSetThreadGroups() {
 
 const EMPTY_THREAD_GROUPS_ATOM = Atom.make<ReadonlyArray<ThreadGroup>>(Object.freeze([]));
 const ZERO_MEMBER_COUNT_ATOM = Atom.make(0);
+const NO_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<Thread>>(Object.freeze([]));
 
 const visibleThreadsAtom = Atom.make((get) =>
   filterSidebarV2VisibleThreads(
@@ -172,17 +173,17 @@ function ThreadGroupDialog({ request }: { request: Request }) {
   // lists it or lists another group of that name, so the retry cannot split it into two groups.
   const [startedGroup, setStartedGroup] = useState<ThreadGroup | null>(null);
   const setGroups = useSetThreadGroups();
+  const shells = useAtomValue(
+    request.kind === "add" ? NO_THREAD_SHELLS_ATOM : environmentThreadShells.threadShellsAtom,
+  );
+  // A rename or ungroup covers every member, including threads a filter or the archive hides.
+  const targets =
+    request.kind === "add"
+      ? pendingThreads
+      : shells.filter((thread) => thread.group?.id === request.group.id);
   const permitted = useAtomValue(
     groupWritePermittedAtom(
-      [
-        ...new Set(
-          (request.kind === "add" ? pendingThreads : request.threads).map(
-            (thread) => thread.environmentId,
-          ),
-        ),
-      ]
-        .toSorted()
-        .join("\n"),
+      [...new Set(targets.map((thread) => thread.environmentId))].toSorted().join("\n"),
     ),
   );
   const locked = busy || !permitted;
@@ -195,11 +196,6 @@ function ThreadGroupDialog({ request }: { request: Request }) {
 
   const apply = async (target: ThreadGroup | null) => {
     setBusy(true);
-    // A rename or ungroup covers every member, including threads a filter or the archive hides.
-    const targets =
-      request.kind === "add"
-        ? pendingThreads
-        : readThreadShells().filter((thread) => thread.group?.id === request.group.id);
     const failed = await setGroups(targets.map((thread) => ({ thread, group: target })));
     if (failed.length === 0) {
       close();

@@ -1,3 +1,4 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, ThreadId, type ThreadGroup } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom } from "effect/reactivity";
@@ -12,19 +13,27 @@ import { openThreadGroupDialog, ThreadGroupDialogHost } from "./ThreadGroupDialo
 
 const sent = vi.hoisted(() => [] as Array<{ environmentId: string; group: ThreadGroup | null }>);
 const failOnce = vi.hoisted(() => new Set<string>());
-const listed = vi.hoisted(() => ({ groups: null as unknown }));
+const listed = vi.hoisted(() => ({ groups: null as unknown, shells: null as unknown }));
 
-// The session's operate grant on every environment, so a test can revoke it mid-dialog.
+// The session's operate grant, so a test can revoke it mid-dialog; "read-only" never has it.
 vi.mock(import("../state/orchestration"), async (importOriginal) => {
   const original = await importOriginal();
   const { Atom } = await import("effect/reactivity");
   const operate = Atom.make(true);
+  const readOnly = Atom.make(false);
   const { v2 } = original.orchestrationEnvironment;
   return {
     ...original,
     orchestrationEnvironment: {
       ...original.orchestrationEnvironment,
-      v2: { ...v2, dispatchCommand: { ...v2.dispatchCommand, permissionAtom: () => operate } },
+      v2: {
+        ...v2,
+        dispatchCommand: {
+          ...v2.dispatchCommand,
+          permissionAtom: (environmentId: string | null) =>
+            environmentId === "read-only" ? readOnly : operate,
+        },
+      },
     },
   };
 });
@@ -36,17 +45,20 @@ const setOperate = (allowed: boolean) =>
     allowed,
   );
 
-// The picker's groups, so a test can show another environment's group as it reconnects.
+// The picker's groups and the loaded threads, so a test can change them while the dialog is open.
 vi.mock(import("../state/threads"), async (importOriginal) => {
   const original = await importOriginal();
   const { Atom } = await import("effect/reactivity");
   const groups = Atom.make<ThreadGroup[]>([]);
   listed.groups = groups;
+  const shells = Atom.make<EnvironmentThreadShell[]>([]);
+  listed.shells = shells;
   return {
     ...original,
     environmentThreadShells: {
       ...original.environmentThreadShells,
       listedThreadGroupsAtom: groups,
+      threadShellsAtom: shells,
     },
   };
 });
@@ -182,4 +194,26 @@ it("locks group changes once operate access is revoked while the dialog is open"
   expect(sent.length).toBe(before);
   await expect.element(dialog).toBeInTheDocument();
   setOperate(true);
+});
+
+it("locks an ungroup that would reach an archived member on a read-only machine", async () => {
+  const release = { id: "release", name: "Release" };
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <ThreadGroupDialogHost />
+    </AppAtomRegistryProvider>,
+  );
+  openThreadGroupDialog({ kind: "dissolve", threads: [], group: release });
+  const ungroup = page.getByRole("dialog").getByRole("button", { name: "Ungroup threads" });
+  await expect.element(ungroup).toBeEnabled();
+  appAtomRegistry.set(listed.shells as Atom.Writable<EnvironmentThreadShell[]>, [
+    makeThreadFixture({
+      environmentId: EnvironmentId.make("read-only"),
+      id: ThreadId.make("archived-member"),
+      title: "archived-member",
+      group: release,
+      archivedAt: "2026-12-01T00:00:00.000Z",
+    }),
+  ]);
+  await expect.element(ungroup).toBeDisabled();
 });
