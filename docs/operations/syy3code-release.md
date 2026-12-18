@@ -86,27 +86,31 @@ gh pr list -R syyisan/syy3-code --search "milestone:v1.2.0-rc.2"
 gh pr edit <PR_NUMBER> -R syyisan/syy3-code --milestone v1.2.0-rc.3
 ```
 
-### 2. Run CI
+### 2. Run CI and the Windows tests
 
-The public repository runs [CI](../../CONTRIBUTING.md#ci-cd) automatically for code changes.
-Before tagging, run it by hand on `main` to verify the exact commit you are about to tag.
+The public repository runs [CI](../../CONTRIBUTING.md#ci-cd) automatically for code changes. Windows
+tests are not a required check on pull requests; they are required for releases. Before tagging,
+run both by hand on `main` to verify the exact commit you are about to tag. A manual
+`windows-pr-tests.yml` run tests every package.
 
 The Desktop release workflow enforces this: it stops before building unless a manually started CI
-run succeeded on the exact commit it releases (see
+run and a manually started Windows test run both succeeded on the exact commit it releases (see
 [No successful CI run](#no-successful-ci-run)).
 
 ```bash
 gh workflow run ci.yml -R syyisan/syy3-code --ref main
-gh run list -R syyisan/syy3-code --workflow ci.yml --branch main --event workflow_dispatch --json databaseId,headSha,status,conclusion
+gh workflow run windows-pr-tests.yml -R syyisan/syy3-code --ref main
+gh run list -R syyisan/syy3-code --branch main --event workflow_dispatch --json databaseId,workflowName,headSha,status,conclusion
 gh run watch <RUN_ID> -R syyisan/syy3-code --exit-status
 ```
 
-The new run can take a few seconds to appear in the list. Its `headSha` is the commit it tests, and
-its `conclusion` must end as `success`.
+The new runs can take a few seconds to appear in the list. Each run's `headSha` is the commit it
+tests, and its `conclusion` must end as `success`. Both runs must succeed on the same `headSha`.
+That is the commit to tag.
 
 ### 3. Tag
 
-Tag exactly the `headSha` of the successful run, even if `main` has moved since, and push only
+Tag exactly the `headSha` of the successful runs, even if `main` has moved since, and push only
 that tag (never `git push --tags`: your local clone also holds upstream tags).
 
 ```bash
@@ -118,7 +122,7 @@ git push syy v1.2.0-rc.2
 **Without local tagging:** open **Actions → Desktop release → Run workflow** on GitHub, keep branch
 `main`, enter `1.2.0-rc.2`, and click **Run workflow**. That builds the current `main`
 commit and creates the tag when publishing the GitHub Release, so use it only while that commit is
-still the `headSha` of the successful CI run. If it cannot create the tag, see
+still the `headSha` of the successful CI and Windows test runs. If it cannot create the tag, see
 [Tag creation fails](#tag-creation-fails-403).
 
 ### 4. Verify the release
@@ -224,15 +228,17 @@ afterwards.
 
 ### No successful CI run
 
-**Require a successful CI run** in the **Resolve version** job fails when no manually started CI run
-succeeded on the released commit; nothing has been built or published. Run CI on the tag, wait for
-`success`, then click **Re-run failed jobs** on the release run:
+**Require a successful CI run** and **Require a successful Windows test run** in the **Resolve
+version** job fail when no manually started CI run, or no manually started `windows-pr-tests.yml`
+run, succeeded on the released commit; nothing has been built or published. Run the missing one on
+the tag, wait for `success`, then click **Re-run failed jobs** on the release run:
 
 ```bash
 gh workflow run ci.yml -R syyisan/syy3-code --ref v1.2.0-rc.2
+gh workflow run windows-pr-tests.yml -R syyisan/syy3-code --ref v1.2.0-rc.2
 ```
 
-If CI fails because of the code, fix it on `main` and release a new version.
+If either fails because of the code, fix it on `main` and release a new version.
 
 ### One platform fails to build
 
