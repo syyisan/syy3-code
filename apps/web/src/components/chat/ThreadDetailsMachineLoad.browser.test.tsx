@@ -1,4 +1,5 @@
 import { EnvironmentId, type HostResourcesSnapshot } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
@@ -10,6 +11,8 @@ const state = vi.hoisted(() => ({
   sample: null as unknown,
   presentationsAtom: Symbol("presentationsAtom"),
   resourcesAtom: Symbol("resourcesAtom"),
+  subscribed: [] as unknown[],
+  dummyAtom: null as never,
 }));
 vi.mock("../../state/presentation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../state/presentation")>();
@@ -40,6 +43,14 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
   return {
     ...actual,
     useAtomValue: (atom: unknown, select?: (value: unknown) => unknown) => {
+      state.subscribed.push(atom);
+      const faked = atom === state.resourcesAtom || atom === state.presentationsAtom;
+      // Keep the hook count stable when the component swaps between a faked and a real atom.
+      const real = (actual.useAtomValue as (...args: ReadonlyArray<unknown>) => unknown)(
+        faked ? state.dummyAtom : atom,
+        faked ? undefined : select,
+      );
+      if (!faked) return real;
       if (atom === state.resourcesAtom) {
         return state.sample === null
           ? { _tag: "Initial", waiting: true }
@@ -49,10 +60,12 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
         const presentations = new Map([[environmentId, { connection: { phase: state.phase } }]]);
         return select ? select(presentations) : presentations;
       }
-      return (actual.useAtomValue as (...args: ReadonlyArray<unknown>) => unknown)(atom, select);
+      return real;
     },
   };
 });
+
+state.dummyAtom = Atom.make(0) as never;
 
 const GiB = 1024 ** 3;
 const sample = (cpuUtilization: number) =>
@@ -83,5 +96,29 @@ describe("ThreadDetailsMachineLoad", () => {
     state.sample = sample(0.17);
     await screen.rerender(<ThreadDetailsMachineLoad environmentId={environmentId} />);
     expect(screen.container.textContent).toContain("17%");
+  });
+
+  it("stops subscribing to host resources while the tab is hidden and resumes when visible", async () => {
+    state.phase = "connected";
+    state.sample = sample(0.42);
+    let visibility: DocumentVisibilityState = "visible";
+    const spy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    try {
+      await using screen = await render(<ThreadDetailsMachineLoad environmentId={environmentId} />);
+      expect(screen.container.textContent).toContain("42%");
+
+      visibility = "hidden";
+      state.subscribed.length = 0;
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => expect(state.subscribed.length).toBeGreaterThan(0));
+      expect(state.subscribed).not.toContain(state.resourcesAtom);
+
+      visibility = "visible";
+      state.subscribed.length = 0;
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => expect(state.subscribed).toContain(state.resourcesAtom));
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
