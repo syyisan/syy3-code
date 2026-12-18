@@ -93,7 +93,9 @@ describe("orchestration cache envelopes", () => {
       environmentId,
       snapshot: v2ShellSnapshot,
     });
-    expect(decodeStoredShellSnapshotSync(shell).schemaVersion).toBe(3);
+    expect(decodeStoredShellSnapshotSync(shell).schemaVersion).toBe(
+      ORCHESTRATION_CACHE_SCHEMA_VERSION,
+    );
   });
 
   it.effect("discards V1-versioned cache envelopes after a decode failure", () =>
