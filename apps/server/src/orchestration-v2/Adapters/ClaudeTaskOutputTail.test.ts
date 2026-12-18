@@ -130,6 +130,19 @@ describe("tailClaudeTaskOutput", () => {
 });
 
 describe("claudeTaskOutputRoot", () => {
+  it.effect("uses the folder Claude Code shares under the Windows temp directory", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const root = (environment: Record<string, string>) =>
+        claudeTaskOutputRoot(environment, path, null, "win32");
+      assert.equal(root({ TEMP: "/temp", TMPDIR: "/ignored" }), path.resolve("/temp", "claude"));
+      assert.equal(
+        root({ CLAUDE_CODE_TMPDIR: "/srv/claude", TEMP: "/temp" }),
+        path.resolve("/srv/claude", "claude"),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect.skipIf(process.getuid === undefined)(
     "uses the temp dir Claude Code resolves from its environment on each platform",
     () =>

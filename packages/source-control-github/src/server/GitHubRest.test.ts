@@ -144,7 +144,11 @@ describe("GitHubRest", () => {
         (directory) =>
           Effect.promise(() => NodeFSP.rm(directory, { recursive: true, force: true })),
       );
-      const socketPath = NodePath.join(directory, "api.sock");
+      // Node listens on named pipes, not socket files, on Windows.
+      const windows = HostProcess.Platform.defaultValue() === "win32";
+      const socketPath = windows
+        ? `\\\\.\\pipe\\${NodePath.basename(directory)}`
+        : NodePath.join(directory, "api.sock");
       const requests: Array<{
         method: string | undefined;
         path: string | undefined;
@@ -232,7 +236,9 @@ describe("GitHubRest", () => {
           Effect.promise(
             () =>
               new Promise<void>((resolve, reject) =>
-                server.close((error) => (error ? reject(error) : resolve())),
+                server.listening
+                  ? server.close((error) => (error ? reject(error) : resolve()))
+                  : resolve(),
               ),
           ),
       );
@@ -374,7 +380,12 @@ describe("GitHubRest", () => {
         expect(requests.at(-1)?.body).toContain("query PullRequestByNumber");
         expect(yield* instance.isRepositoryStarred!("github.com", "acme/web")).toBe(true);
         expect(requests.at(-1)?.path).toBe("/user/starred/acme/web");
-        yield* Effect.promise(() => NodeFSP.unlink(socketPath));
+        // A named pipe cannot be unlinked; it goes away when its server stops listening.
+        yield* Effect.promise(async () => {
+          if (!windows) return NodeFSP.unlink(socketPath);
+          server.closeAllConnections();
+          await new Promise((resolve) => server.close(resolve));
+        });
         const error = yield* Effect.flip(
           rest.rest({ host: "github.com", operation: "user", path: "user" }),
         );

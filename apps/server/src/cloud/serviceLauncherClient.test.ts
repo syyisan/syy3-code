@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Logger from "effect/Logger";
 import * as PlatformError from "effect/PlatformError";
-import { assert, expect, it } from "@effect/vitest";
+import { assert, expect, it, describe } from "@effect/vitest";
 import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -53,6 +53,10 @@ class FakeLauncherProcess {
     for (const listener of this.#listeners.get("message") ?? []) listener(message);
   }
 }
+
+// These stand in for Linux, whose PATH splits at ":" and so cuts Windows drive letters apart.
+// oxlint-disable-next-line t3code/no-global-process-runtime -- chosen when the tests are defined
+const windowsHost = process.platform === "win32";
 
 const makeClient = (host: FakeLauncherProcess, currentVersion: string) =>
   ServiceLauncherClient.make({ currentVersion }).pipe(
@@ -268,7 +272,7 @@ it.effect("ignores launcher context inherited without an IPC channel", () =>
 );
 
 it.layer(NodeServices.layer)("self-update launchers", (it) => {
-  it.effect(
+  it.effect.skipIf(windowsHost)(
     "updates custom install and PATH launchers, including versions older than fromVersion",
     () =>
       Effect.gen(function* () {
@@ -369,7 +373,7 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
       }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
   );
 
-  it.effect("moves both command names in the install bin dir and on PATH", () =>
+  it.effect.skipIf(windowsHost)("moves both command names in the install bin dir and on PATH", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -410,43 +414,45 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
-  it.effect.each([
-    { name: "a directory", blocker: "directory" },
-    // Windows hosts have no execute bit to leave unset.
-    ...(HostProcess.Platform.defaultValue() === "win32"
-      ? []
-      : [{ name: "a file without execute permission", blocker: "file" }]),
-  ])("passes over $name on PATH, like the shell", ({ blocker }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
-      const baseDir = path.join(root, ".t3");
-      const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
-      const blocked = path.join(root, "first", APP_CLI_COMMAND);
-      const onPath = path.join(root, "second", APP_CLI_COMMAND);
-      for (const file of [exe("1.0.0"), exe("2.0.0"), onPath]) {
-        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-      }
-      for (const file of [exe("1.0.0"), exe("2.0.0")]) yield* fs.writeFileString(file, "");
-      yield* fs.writeFileString(onPath, posixLauncherScript(exe("1.0.0")), { mode: 0o755 });
-      if (blocker === "directory") {
-        yield* fs.makeDirectory(blocked, { recursive: true });
-      } else {
-        yield* fs.makeDirectory(path.dirname(blocked), { recursive: true });
-        yield* fs.writeFileString(blocked, "user-owned file", { mode: 0o644 });
-      }
+  describe.skipIf(windowsHost)("with a POSIX PATH", () => {
+    it.effect.each([
+      { name: "a directory", blocker: "directory" },
+      // Windows hosts have no execute bit to leave unset.
+      ...(HostProcess.Platform.defaultValue() === "win32"
+        ? []
+        : [{ name: "a file without execute permission", blocker: "file" }]),
+    ])("passes over $name on PATH, like the shell", ({ blocker }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
+        const baseDir = path.join(root, ".t3");
+        const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
+        const blocked = path.join(root, "first", APP_CLI_COMMAND);
+        const onPath = path.join(root, "second", APP_CLI_COMMAND);
+        for (const file of [exe("1.0.0"), exe("2.0.0"), onPath]) {
+          yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        }
+        for (const file of [exe("1.0.0"), exe("2.0.0")]) yield* fs.writeFileString(file, "");
+        yield* fs.writeFileString(onPath, posixLauncherScript(exe("1.0.0")), { mode: 0o755 });
+        if (blocker === "directory") {
+          yield* fs.makeDirectory(blocked, { recursive: true });
+        } else {
+          yield* fs.makeDirectory(path.dirname(blocked), { recursive: true });
+          yield* fs.writeFileString(blocked, "user-owned file", { mode: 0o644 });
+        }
 
-      yield* ServiceLauncherClient.repointLaunchers({ baseDir, targetVersion: "2.0.0" }).pipe(
-        Effect.provideService(HostProcess.Environment, {
-          HOME: root,
-          PATH: `${path.dirname(blocked)}:${path.dirname(onPath)}`,
-        }),
-      );
+        yield* ServiceLauncherClient.repointLaunchers({ baseDir, targetVersion: "2.0.0" }).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            HOME: root,
+            PATH: `${path.dirname(blocked)}:${path.dirname(onPath)}`,
+          }),
+        );
 
-      assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(exe("2.0.0")));
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
+        assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(exe("2.0.0")));
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+    );
+  });
 
   // The service has neither T3CODE_INSTALL_BIN_DIR nor the installing shell's PATH.
   it.effect("moves launchers that only the installer's record names", () =>
@@ -487,58 +493,60 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
-  it.effect("still moves the PATH launcher when the install bin one cannot be rewritten", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
-      const baseDir = path.join(root, ".t3");
-      const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
-      const installed = path.join(root, ".local/bin/t3");
-      const onPath = path.join(root, "bin/t3");
-      for (const file of [exe("1.0.0"), exe("2.0.0")]) {
-        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-        yield* fs.writeFileString(file, "", { mode: 0o755 });
-      }
-      for (const link of [installed, onPath]) {
-        yield* fs.makeDirectory(path.dirname(link), { recursive: true });
-        yield* fs.symlink(exe("1.0.0"), link);
-      }
-      const warnings: unknown[] = [];
-      const logger = Logger.make(({ logLevel, message }) => {
-        if (logLevel === "Warn") warnings.push(message);
-      });
-      const failingFs = FileSystem.FileSystem.of({
-        ...fs,
-        rename: (source, destination) =>
-          destination === installed
-            ? Effect.fail(
-                new PlatformError.PlatformError(
-                  new PlatformError.SystemError({
-                    _tag: "PermissionDenied",
-                    module: "FileSystem",
-                    method: "rename",
-                    pathOrDescriptor: destination,
-                  }),
-                ),
-              )
-            : fs.rename(source, destination),
-      });
+  it.effect.skipIf(windowsHost)(
+    "still moves the PATH launcher when the install bin one cannot be rewritten",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
+        const baseDir = path.join(root, ".t3");
+        const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
+        const installed = path.join(root, ".local/bin/t3");
+        const onPath = path.join(root, "bin/t3");
+        for (const file of [exe("1.0.0"), exe("2.0.0")]) {
+          yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+          yield* fs.writeFileString(file, "", { mode: 0o755 });
+        }
+        for (const link of [installed, onPath]) {
+          yield* fs.makeDirectory(path.dirname(link), { recursive: true });
+          yield* fs.symlink(exe("1.0.0"), link);
+        }
+        const warnings: unknown[] = [];
+        const logger = Logger.make(({ logLevel, message }) => {
+          if (logLevel === "Warn") warnings.push(message);
+        });
+        const failingFs = FileSystem.FileSystem.of({
+          ...fs,
+          rename: (source, destination) =>
+            destination === installed
+              ? Effect.fail(
+                  new PlatformError.PlatformError(
+                    new PlatformError.SystemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "rename",
+                      pathOrDescriptor: destination,
+                    }),
+                  ),
+                )
+              : fs.rename(source, destination),
+        });
 
-      yield* ServiceLauncherClient.repointLaunchers({ baseDir, targetVersion: "2.0.0" }).pipe(
-        Effect.provideService(HostProcess.Environment, {
-          HOME: root,
-          PATH: path.dirname(onPath),
-        }),
-        Effect.provideService(FileSystem.FileSystem, failingFs),
-        Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
-      );
+        yield* ServiceLauncherClient.repointLaunchers({ baseDir, targetVersion: "2.0.0" }).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            HOME: root,
+            PATH: path.dirname(onPath),
+          }),
+          Effect.provideService(FileSystem.FileSystem, failingFs),
+          Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+        );
 
-      assert.lengthOf(warnings, 1);
-      assert.include(JSON.stringify(warnings), installed);
-      assert.equal(yield* fs.readLink(installed), exe("1.0.0"));
-      assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(exe("2.0.0")));
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+        assert.lengthOf(warnings, 1);
+        assert.include(JSON.stringify(warnings), installed);
+        assert.equal(yield* fs.readLink(installed), exe("1.0.0"));
+        assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(exe("2.0.0")));
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
   it.effect("leaves unowned install files and PATH symlinks untouched after self-update", () =>
@@ -571,44 +579,46 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
-  it.effect.each([
-    { name: "leading", searchPath: (missing: string) => `:${missing}`, moved: true },
-    { name: "trailing", searchPath: (missing: string) => `${missing}:`, moved: true },
-    { name: "whole", searchPath: () => "", moved: false },
-  ])("treats a $name empty PATH entry like the shell does", ({ searchPath, moved }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
-      const baseDir = path.join(root, ".t3");
-      const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
-      const cwd = path.join(root, "work");
-      const inCwd = path.join(cwd, "t3");
-      for (const file of [exe("1.0.0"), exe("2.0.0")]) {
-        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-        yield* fs.writeFileString(file, "", { mode: 0o755 });
-      }
-      yield* fs.makeDirectory(cwd);
-      yield* fs.symlink(exe("1.0.0"), inCwd);
+  describe.skipIf(windowsHost)("with a POSIX PATH", () => {
+    it.effect.each([
+      { name: "leading", searchPath: (missing: string) => `:${missing}`, moved: true },
+      { name: "trailing", searchPath: (missing: string) => `${missing}:`, moved: true },
+      { name: "whole", searchPath: () => "", moved: false },
+    ])("treats a $name empty PATH entry like the shell does", ({ searchPath, moved }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
+        const baseDir = path.join(root, ".t3");
+        const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
+        const cwd = path.join(root, "work");
+        const inCwd = path.join(cwd, "t3");
+        for (const file of [exe("1.0.0"), exe("2.0.0")]) {
+          yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+          yield* fs.writeFileString(file, "", { mode: 0o755 });
+        }
+        yield* fs.makeDirectory(cwd);
+        yield* fs.symlink(exe("1.0.0"), inCwd);
 
-      yield* ServiceLauncherClient.repointLaunchers({ baseDir, targetVersion: "2.0.0" }).pipe(
-        Effect.provideService(HostProcess.Environment, {
-          HOME: root,
-          PATH: searchPath(path.join(root, "missing")),
-        }),
-        Effect.provideService(HostProcess.WorkingDirectory, cwd),
-      );
+        yield* ServiceLauncherClient.repointLaunchers({ baseDir, targetVersion: "2.0.0" }).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            HOME: root,
+            PATH: searchPath(path.join(root, "missing")),
+          }),
+          Effect.provideService(HostProcess.WorkingDirectory, cwd),
+        );
 
-      // A nonempty PATH searches the working directory there; an empty PATH searches nothing.
-      if (moved) {
-        assert.equal(yield* fs.readFileString(inCwd), posixLauncherScript(exe("2.0.0")));
-      } else {
-        assert.equal(yield* fs.readLink(inCwd), exe("1.0.0"));
-      }
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
+        // A nonempty PATH searches the working directory there; an empty PATH searches nothing.
+        if (moved) {
+          assert.equal(yield* fs.readFileString(inCwd), posixLauncherScript(exe("2.0.0")));
+        } else {
+          assert.equal(yield* fs.readLink(inCwd), exe("1.0.0"));
+        }
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+    );
+  });
 
-  it.effect("passes over a working-directory t3 the shell cannot run", () =>
+  it.effect.skipIf(windowsHost)("passes over a working-directory t3 the shell cannot run", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;

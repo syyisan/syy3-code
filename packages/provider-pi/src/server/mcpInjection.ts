@@ -1,7 +1,9 @@
+import { isWindowsRenameLock } from "@t3tools/shared/atomicWrite";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Schedule from "effect/Schedule";
 
 import type { ManagedInferenceServer } from "@t3tools/provider-core/server/inferenceGateway";
 import type {
@@ -264,7 +266,23 @@ export const materializePiT3McpExtension = Effect.fn("materializePiT3McpExtensio
         const stagingDir = yield* fs.makeTempDirectoryScoped({ directory: cacheDir });
         const staging = `${stagingDir.replace(/\\/g, "/")}/${PI_T3_MCP_EXTENSION_FILENAME}`;
         yield* fs.writeFileString(staging, PI_T3_MCP_EXTENSION_SOURCE);
-        yield* fs.rename(staging, dest).pipe(Effect.retry({ times: 3 }));
+        // Windows refuses to replace a file while another process has it open.
+        yield* fs.rename(staging, dest).pipe(
+          Effect.retry({
+            schedule: Schedule.spaced("20 millis"),
+            times: 100,
+            while: isWindowsRenameLock,
+          }),
+          // A concurrent launch can land the same source first, which serves this one too.
+          Effect.catch((error) =>
+            fs.readFileString(dest).pipe(
+              Effect.orElseSucceed(() => ""),
+              Effect.flatMap((current) =>
+                current === PI_T3_MCP_EXTENSION_SOURCE ? Effect.void : Effect.fail(error),
+              ),
+            ),
+          ),
+        );
       }),
     );
   }

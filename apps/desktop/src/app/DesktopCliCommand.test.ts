@@ -94,8 +94,12 @@ const fakePowerShell = (initial: string, inherited: Record<string, string> = {})
   return { registry, spawner };
 };
 
+// The link-based install is macOS and Linux only: it splits PATH at ":", which cuts Windows drive
+// letters apart. Windows edits the registry PATH instead, covered below.
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+
 it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
-  it.effect("links the launcher onto PATH and removes only that link", () =>
+  it.effect.skipIf(windowsHost)("links the launcher onto PATH and removes only that link", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };
       const fs = yield* FileSystem.FileSystem;
@@ -192,7 +196,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }),
   );
 
-  it.effect("never replaces or removes a t3 it did not create", () =>
+  it.effect.skipIf(windowsHost)("never replaces or removes a t3 it did not create", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };
       const fs = yield* FileSystem.FileSystem;
@@ -234,7 +238,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }),
   );
 
-  it.effect("finds and removes a link left by a previous T3 home", () =>
+  it.effect.skipIf(windowsHost)("finds and removes a link left by a previous T3 home", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };
       const fs = yield* FileSystem.FileSystem;
@@ -294,7 +298,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }),
   );
 
-  it.effect("refuses to install behind another t3 that runs first", () =>
+  it.effect.skipIf(windowsHost)("refuses to install behind another t3 that runs first", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };
       const fs = yield* FileSystem.FileSystem;

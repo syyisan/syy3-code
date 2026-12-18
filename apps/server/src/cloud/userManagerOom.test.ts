@@ -9,7 +9,11 @@ import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 
 const userService = "/user.slice/user-1001.slice/user@1001.service";
 
-it.each([
+// The script is for a Linux systemd host and needs /bin/sh.
+// oxlint-disable-next-line t3code/no-global-process-runtime -- chosen when the tests are defined
+const windowsHost = process.platform === "win32";
+
+it.skipIf(windowsHost).each([
   [
     "mirrors the system manager's kill policy onto the user manager's root slice",
     { cgroup: userService, mode: "kill", limit: "4252017622", duration: "" },

@@ -323,12 +323,19 @@ it.layer(TestLayer)("thread snapshot body", (it) => {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const { snapshotSequence, projection } = yield* projections.getThreadSnapshot(FORK);
       // Deeper than a recursive writer, or one JSON.stringify call, can go: with and without bulk.
-      const nest = (leaf: unknown) => {
-        let deep = leaf;
-        for (let depth = 0; depth < 3_000; depth++) deep = depth % 2 === 0 ? [deep] : { deep };
-        return deep;
+      // Its JSON is built beside it: how deep one JSON.stringify goes depends on the host's stack.
+      const nest = (leaf: string) => {
+        let deep: unknown = leaf;
+        let json = JSON.stringify(leaf);
+        for (let depth = 0; depth < 3_000; depth++) {
+          deep = depth % 2 === 0 ? [deep] : { deep };
+          json = depth % 2 === 0 ? `[${json}]` : `{"deep":${json}}`;
+        }
+        return { deep, json };
       };
-      const snapshot = {
+      const large = nest(TEXT.repeat(40_000));
+      const small = nest(TEXT);
+      const snapshot = (largeDeep: unknown, smallDeep: unknown) => ({
         snapshotSequence,
         projection: {
           ...projectThreadProjectionForWire(projection),
@@ -339,13 +346,17 @@ it.layer(TestLayer)("thread snapshot body", (it) => {
             // Under a chunk before escaping, six times that after: each NUL is written as \u0000.
             { nul: "\u0000".repeat(200_000) },
             { many: Array.from({ length: 200_000 }, (_, index) => ({ index, text: "x" })) },
-            { deep: nest(TEXT.repeat(40_000)) },
-            { deep: nest(TEXT) },
+            { deep: largeDeep },
+            { deep: smallDeep },
           ]),
         },
-      };
-      const streamed = yield* streamedBody(snapshot);
-      assert.isTrue(streamed.bytes.equals(referenceBody(snapshot)));
+      });
+      const expected = referenceBody(snapshot("large placeholder", "small placeholder"))
+        .toString("utf8")
+        .replace('"deep":"large placeholder"', () => `"deep":${large.json}`)
+        .replace('"deep":"small placeholder"', () => `"deep":${small.json}`);
+      const streamed = yield* streamedBody(snapshot(large.deep, small.deep));
+      assert.isTrue(streamed.bytes.equals(Buffer.from(expected, "utf8")));
       assert.isAtMost(streamed.largestChunk, 1024 * 1024);
     }),
   );

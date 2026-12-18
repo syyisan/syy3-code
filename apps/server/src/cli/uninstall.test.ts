@@ -116,6 +116,9 @@ it.live(
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NetService.layer))),
 );
 
+// oxlint-disable-next-line t3code/no-global-process-runtime -- chosen when the tests are defined
+const windowsHost = process.platform === "win32";
+
 it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall command", (it) => {
   it.effect.each([
     {
@@ -484,12 +487,15 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
       const script = path.join(scriptDir, APP_CLI_COMMAND);
       yield* fs.makeDirectory(scriptDir);
       yield* fs.writeFileString(script, posixLauncherScript(exe), { mode: 0o755 });
-      assert.equal(
-        yield* findOwnedLauncher({ launchedAs: exe, versionsDir }).pipe(
-          Effect.provideService(HostProcess.Environment, { PATH: scriptDir }),
-        ),
-        script,
-      );
+      // A Windows host looks for t3.cmd on PATH instead, covered below.
+      if (!windowsHost) {
+        assert.equal(
+          yield* findOwnedLauncher({ launchedAs: exe, versionsDir }).pipe(
+            Effect.provideService(HostProcess.Environment, { PATH: scriptDir }),
+          ),
+          script,
+        );
+      }
       const editedScript = path.join(scriptDir, "t3-edited");
       yield* fs.writeFileString(editedScript, `${posixLauncherScript(exe)}# mine\n`);
 

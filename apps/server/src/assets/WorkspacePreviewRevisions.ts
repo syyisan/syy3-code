@@ -50,8 +50,9 @@ const make = Effect.gen(function* () {
   // One counter for all documents, so a document tracked again never repeats a revision.
   let versions = 0;
 
+  // Mints name the page with "/", requests join it with the host's separator.
   const documentKey = (document: PreviewDocument) =>
-    JSON.stringify([document.workspaceRoot, document.entryRelativePath]);
+    JSON.stringify([document.workspaceRoot, path.normalize(document.entryRelativePath)]);
 
   const readRevision = (document: PreviewDocument, relativePath: string) =>
     readFileRevision(document.workspaceRoot, path.join(document.workspaceRoot, relativePath)).pipe(
@@ -89,7 +90,8 @@ const make = Effect.gen(function* () {
     }
     return yield* state.comparing.withPermits(1)(
       Effect.gen(function* () {
-        const relativePaths = [...new Set([document.entryRelativePath, ...state.files.keys()])];
+        const entryPath = path.normalize(document.entryRelativePath);
+        const relativePaths = [...new Set([entryPath, ...state.files.keys()])];
         const revisions = yield* Effect.forEach(
           relativePaths,
           (relativePath) => readRevision(document, relativePath),

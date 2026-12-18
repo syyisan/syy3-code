@@ -26,6 +26,9 @@ import {
   agentDeviceStateDir,
 } from "./DeviceToolchain.ts";
 
+// The simulated macOS host builds paths with the real host's separators.
+const slashed = (file: string) => file.replaceAll("\\", "/");
+
 const processOutput = (code: number, stdout = "", stderr = "", timedOut = false) => ({
   code: ChildProcessSpawner.ExitCode(code),
   stdout,
@@ -304,7 +307,7 @@ describe("AgentDevice startup", () => {
 
       const emulator = `${profile}/emulator/emulator`;
       const sdkRuns = runs.filter(
-        (run) => run.command === emulator || run.args.includes("devices"),
+        (run) => slashed(run.command) === slashed(emulator) || run.args.includes("devices"),
       );
       // Two hub camera probes, the agent-device launch, and the emulator command.
       expect(sdkRuns.map((run) => run.args[0])).toEqual([
@@ -315,7 +318,10 @@ describe("AgentDevice startup", () => {
       ]);
       for (const run of sdkRuns) {
         expect(run.env?.ANDROID_HOME).toBe(profile);
-        expect(run.env?.PATH?.split(":")[0]).toBe(`${profile}/platform-tools`);
+        // Not split at ":": a Windows drive letter has one.
+        expect(slashed(run.env?.PATH ?? "").startsWith(slashed(`${profile}/platform-tools`))).toBe(
+          true,
+        );
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
@@ -877,7 +883,7 @@ it.effect.each([
         Effect.provideService(HostProcess.UserId, 1000),
         Effect.provideService(ProcessRunner.ProcessRunner, {
           run: (input) => {
-            expect(input.command).toBe("/sdk/emulator/emulator");
+            expect(slashed(input.command)).toBe("/sdk/emulator/emulator");
             expect(input.args[0]).toMatch(/^-help-camera-(front|back)$/);
             return Effect.succeed(
               processOutput(code, input.args[0] === "-help-camera-front" ? front : back),

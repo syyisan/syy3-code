@@ -18,6 +18,8 @@ const normalizeResolvedPath = (value: string) => normalizePathSeparators(value);
 
 // Windows forbids CR and LF in file names.
 const lineBreakSuffixes = HostProcess.Platform.defaultValue() === "win32" ? [] : ["\r", "\n"];
+// Windows drops a trailing space from a folder name.
+const trailingSpaceNames = HostProcess.Platform.defaultValue() === "win32" ? [] : ["repo "];
 const bareLayouts = [
   "bare clone",
   "dot-bare",
@@ -263,7 +265,11 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
-  it.effect.each(["repo", "repo ", ...lineBreakSuffixes.map((suffix) => `repo${suffix}`)])(
+  it.effect.each([
+    "repo",
+    ...trailingSpaceNames,
+    ...lineBreakSuffixes.map((suffix) => `repo${suffix}`),
+  ])(
     "returns the git top-level root path when resolving from a nested workspace in %j",
     (rootName) =>
       Effect.gen(function* () {

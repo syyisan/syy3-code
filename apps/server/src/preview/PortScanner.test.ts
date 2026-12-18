@@ -733,6 +733,8 @@ effectIt.effect("ignores a partial Windows netstat snapshot when one query exits
     expect(requests).toEqual([]);
   }).pipe(
     Effect.provide(layer),
+    // Read per call: without this the host's own SystemRoot spells the tasklist path.
+    Effect.provideService(HostProcess.Environment, {}),
     Effect.provideService(WindowsTcpListeners.NativeBinding, null),
     Effect.provideService(WindowsProcessNames.NativeBinding, null),
   );

@@ -1,7 +1,10 @@
 import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import type { ManagedPolicyDocument } from "@t3tools/contracts";
+import {
+  DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
+  type ManagedPolicyDocument,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -158,7 +161,22 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
   const config = yield* ServerConfig.ServerConfig.pipe(
     Effect.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
   );
+  // The handoff marker is the update's last write under baseDir.
+  const markerPublished = yield* Deferred.make<void>();
   const selfUpdate = yield* ServerSelfUpdate.make().pipe(
+    Effect.provideService(FileSystem.FileSystem, {
+      ...fs,
+      rename: (from, to) =>
+        fs
+          .rename(from, to)
+          .pipe(
+            Effect.tap(() =>
+              to.endsWith(DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE)
+                ? Deferred.succeed(markerPublished, undefined)
+                : Effect.void,
+            ),
+          ),
+    }),
     Effect.provideService(ProcessRunner.ProcessRunner, runner),
     Effect.provideService(ServiceLauncherClient.ServiceLauncherClient, launcher),
     Effect.provideService(
@@ -181,7 +199,7 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
       ),
     ),
   );
-  return { selfUpdate, order, urls, baseDir, preflightProtocols };
+  return { selfUpdate, order, urls, baseDir, preflightProtocols, markerPublished };
 });
 
 it.layer(NodeServices.layer)("server self update", (it) => {
@@ -497,7 +515,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       const releaseDownload = yield* Deferred.make<void>();
       const sawDownloading = yield* Deferred.make<void>();
       const accepted = yield* Deferred.make<void>();
-      const { selfUpdate, order } = yield* makeHarness({
+      const { selfUpdate, order, markerPublished } = yield* makeHarness({
         beforeDownload: Deferred.await(releaseDownload),
         requestUpdate: () =>
           Effect.sync(() => {
@@ -529,6 +547,8 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       expect((yield* selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason).toBe(
         "A server update is already in progress.",
       );
+      // The detached update is still writing; removing baseDir before that fails.
+      yield* Deferred.await(markerPublished);
     }),
   );
 });

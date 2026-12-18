@@ -140,8 +140,10 @@ const indexMatchesFiles = (worktreePath: string) => {
   return true;
 };
 
-// The feature is macOS-only; the fixtures need symlinks.
-describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
+// The feature is macOS-only; the fixtures need symlinks and POSIX file modes, which NTFS lacks.
+// oxlint-disable-next-line t3code/no-global-process-runtime -- chosen when the suite is defined
+const posixModes = process.platform !== "win32";
+describe.skipIf(!symlinksSupported || !posixModes)("worktree checkout cache", () => {
   it.effect("clones a cached checkout that matches what git worktree add writes", () =>
     Effect.gen(function* () {
       const fixture = yield* setup;
