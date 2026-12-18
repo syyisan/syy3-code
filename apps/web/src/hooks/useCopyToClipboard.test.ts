@@ -48,6 +48,42 @@ describe("writeTextToClipboard", () => {
     await expect(writeTextToClipboard("plain")).resolves.toBe(true);
     expect(writeText).toHaveBeenCalledWith("plain");
   });
+  it.each([
+    ["returns false", () => false],
+    [
+      "throws",
+      () => {
+        throw new Error("blocked");
+      },
+    ],
+  ])("reports a failed write when the clipboard API rejects and execCommand %s", async (_, run) => {
+    const textarea = {
+      value: "",
+      style: {},
+      setAttribute: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      focus: vi.fn(),
+      select: vi.fn(),
+      setSelectionRange: vi.fn(),
+      remove: vi.fn(),
+    };
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+    });
+    vi.stubGlobal("document", {
+      execCommand: vi.fn(run),
+      createElement: () => textarea,
+      body: { appendChild: vi.fn() },
+      activeElement: null,
+    });
+
+    await expect(writeTextToClipboard("plain")).rejects.toMatchObject({
+      _tag: "ClipboardWriteError",
+    });
+    expect(textarea.remove).toHaveBeenCalled();
+  });
   afterEach(() => {
     vi.unstubAllGlobals();
   });
