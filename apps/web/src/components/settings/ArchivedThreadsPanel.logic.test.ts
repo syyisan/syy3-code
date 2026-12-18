@@ -39,5 +39,10 @@ it("filters grouped archived threads across environments while keeping their arc
   expect(filterArchivedThreadGroups(grouped, "dev/frontend")[0]?.threads).toEqual([local]);
   expect(filterArchivedThreadGroups(grouped, "checkouts/replica")[0]?.threads).toEqual([remote]);
   expect(filterArchivedThreadGroups(grouped, "person")).toEqual([]);
+  const japanese = { ...local, id: ThreadId.make("japanese"), title: "画面の設定を直す" };
+  expect(
+    filterArchivedThreadGroups([{ title: "Product", threads: [local, japanese] }], "設定")[0]
+      ?.threads,
+  ).toEqual([japanese]);
   expect(filterArchivedThreadGroups(grouped, "   ")[0]?.threads).toEqual([remote, local]);
 });

@@ -101,10 +101,10 @@ const indexedText = Effect.fn("MessageSearchIndex.indexedText")(function* (
     : (row: string) => indexedMessageText(sql, `${row}.payload_json`);
 });
 
-// Hiragana, Katakana, Han and Hangul letters, without the marks and punctuation in their blocks
-// that the pair index's tokenizer would split a pair on.
+// Hiragana, Katakana, Han (with 々, 〆 and 〇) and Hangul letters, without the marks and
+// punctuation in their blocks that the pair index's tokenizer would split a pair on.
 const CJK_LETTER =
-  "\\u3041-\\u3096\\u309d-\\u309f\\u30a1-\\u30fa\\u30fc-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff";
+  "\\u3005-\\u3007\\u3041-\\u3096\\u309d-\\u309f\\u30a1-\\u30fa\\u30fc-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff";
 const CJK_WORD = new RegExp(`^[${CJK_LETTER}]{2,}$`);
 const CJK_PAIRS = new RegExp(`(?=([${CJK_LETTER}]{2}))`, "g");
 // Decomposed Hangul starts at U+1100; nothing below it is or composes to a CJK letter.
@@ -179,12 +179,13 @@ const hasTable = (sql: SqlClient.SqlClient, name: string) =>
  * Keeps the CJK pair index in step with settled messages' cjk_bigrams, under the same
  * conditions as the trigram index. Messages without CJK text never touch it.
  */
-export const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.createCjkTriggers")(
-  function* (sql: SqlClient.SqlClient) {
-    yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_cjk_search_insert`;
-    yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_cjk_search_update`;
-    yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_cjk_search_delete`;
-    yield* sql`
+const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.createCjkTriggers")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_cjk_search_insert`;
+  yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_cjk_search_update`;
+  yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_cjk_search_delete`;
+  yield* sql`
       CREATE TRIGGER orchestration_v2_message_cjk_search_insert
       AFTER INSERT ON orchestration_v2_projection_messages
       WHEN new.cjk_bigrams IS NOT NULL AND ${indexedMessageCondition(sql, "new")}
@@ -193,7 +194,7 @@ export const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.crea
         VALUES (new.rowid, new.cjk_bigrams);
       END
     `;
-    yield* sql`
+  yield* sql`
       CREATE TRIGGER orchestration_v2_message_cjk_search_update
       AFTER UPDATE ON orchestration_v2_projection_messages
       WHEN (old.cjk_bigrams IS NOT NULL OR new.cjk_bigrams IS NOT NULL)
@@ -213,7 +214,7 @@ export const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.crea
         WHERE new.cjk_bigrams IS NOT NULL AND ${indexedMessageCondition(sql, "new")};
       END
     `;
-    yield* sql`
+  yield* sql`
       CREATE TRIGGER orchestration_v2_message_cjk_search_delete
       AFTER DELETE ON orchestration_v2_projection_messages
       WHEN old.cjk_bigrams IS NOT NULL
@@ -221,16 +222,15 @@ export const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.crea
         DELETE FROM orchestration_v2_message_cjk_search WHERE rowid = old.rowid;
       END
     `;
-  },
-);
+});
 
 /** Replaces the search triggers with their current definition, for each index that exists. */
 export const recreateMessageSearchTriggers = Effect.fn("MessageSearchIndex.recreateTriggers")(
   function* (sql: SqlClient.SqlClient) {
     if (yield* hasTable(sql, "orchestration_v2_message_search")) {
-      yield* sql`DROP TRIGGER orchestration_v2_message_search_insert`;
-      yield* sql`DROP TRIGGER orchestration_v2_message_search_update`;
-      yield* sql`DROP TRIGGER orchestration_v2_message_search_delete`;
+      yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_search_insert`;
+      yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_search_update`;
+      yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_search_delete`;
       yield* createMessageSearchTriggers(sql);
     }
     if (yield* hasTable(sql, "orchestration_v2_message_cjk_search")) {

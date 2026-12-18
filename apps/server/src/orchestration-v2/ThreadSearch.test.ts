@@ -1621,6 +1621,17 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
       assert.deepEqual(yield* threadIds("生产环境 服务"), [zh]);
       assert.deepEqual(yield* threadIds("pipeline 검색"), []);
 
+      // A message is found once it settles, and by its new text only after an edit.
+      const ja = ThreadId.make("thread:cjk-ja");
+      yield* projections.apply(thread(ja, project));
+      yield* projections.apply(message(ja, "cjk-ja", "assistant", "人々の", { streaming: true }));
+      assert.deepEqual(yield* threadIds("人々"), []);
+      yield* projections.apply(message(ja, "cjk-ja", "assistant", "人々の画面"));
+      assert.deepEqual(yield* threadIds("人々"), [ja]);
+      yield* projections.apply(message(ja, "cjk-ja", "assistant", "利用者の設定"));
+      assert.deepEqual(yield* threadIds("人々"), []);
+      assert.deepEqual(yield* threadIds("設定"), [ja]);
+
       // The pair index follows a thread out of and back into search, and a rebuild refills it.
       yield* projections.apply(thread(zh, project, { archivedAt: at(3) }));
       assert.deepEqual(yield* threadIds("deploy 部署"), []);
