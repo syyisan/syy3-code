@@ -5,6 +5,12 @@ import { enableCliCompileCache } from "./cliCompileCache.ts";
 // threads spawn `noname-acp`, so those fast paths dispatch before the full CLI module graph (seconds of evaluation) loads.
 export async function runCliCommand() {
   const command = process.argv[2];
+  if (process.argv.length === 3 && (command === "--version" || command === "-v")) {
+    // SSH setup probes the installed version; it needs neither the socket guards nor Effect.
+    const { printCliVersion } = await import("./cliVersion.ts");
+    printCliVersion();
+    return;
+  }
   // Install the socket guards before importing code that can open outbound connections.
   // Fast paths such as the Cursor SDK worker never reach runCli, so they need these here too.
   const { extendConnectionAttemptTimeout, ignoreMacosTypeOfServiceEinval } =
