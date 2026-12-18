@@ -7,6 +7,8 @@ import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider
 
 const makeProviderRegistryMock = (
   providers: ReadonlyArray<ServerProvider> = [],
+  rescanWorkspace: ProviderRegistry.ProviderRegistry["Service"]["rescanWorkspace"] = () =>
+    Effect.void,
 ): ProviderRegistry.ProviderRegistry["Service"] => ({
   getProviders: Effect.succeed(providers),
   refresh: () => Effect.succeed(providers),
@@ -16,6 +18,7 @@ const makeProviderRegistryMock = (
   applySecretAndRefresh: () => Effect.succeed(providers),
   refreshAfterUpdate: () => Effect.succeed(providers),
   refreshWorkspaceSnapshot: () => Effect.succeed(providers),
+  rescanWorkspace,
   runtimeModeLimits: () => Effect.succeed([]),
   invalidateModelCaches: () => Effect.void,
   refreshModelCatalog: Effect.void,
@@ -26,5 +29,11 @@ const makeProviderRegistryMock = (
   streamChanges: Stream.empty,
 });
 
-export const layer = (providers: ReadonlyArray<ServerProvider> = []) =>
-  Layer.succeed(ProviderRegistry.ProviderRegistry, makeProviderRegistryMock(providers));
+export const layer = (
+  providers: ReadonlyArray<ServerProvider> = [],
+  rescanWorkspace?: ProviderRegistry.ProviderRegistry["Service"]["rescanWorkspace"],
+) =>
+  Layer.succeed(
+    ProviderRegistry.ProviderRegistry,
+    makeProviderRegistryMock(providers, rescanWorkspace),
+  );

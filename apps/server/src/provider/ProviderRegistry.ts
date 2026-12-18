@@ -106,6 +106,12 @@ export class ProviderRegistry extends Context.Service<
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /**
+     * Queues a rescan of `cwd` for every instance that already scanned it, for when T3 itself
+     * changed its skills (a worktree setup script). Clients refetch when the result differs.
+     */
+    readonly rescanWorkspace: (cwd: string) => Effect.Effect<void>;
+
+    /**
      * Modes the instance offers that cannot run in `scanCwd`. Empty for an unknown instance and
      * for a provider that reports none.
      */
@@ -1434,6 +1440,13 @@ export const layer = Layer.effect(
         Effect.ignoreCause({ log: true }),
       ),
     ).pipe(Effect.forkScoped);
+    const rescanWorkspace = Effect.fn("ProviderRegistry.rescanWorkspace")(function* (cwd: string) {
+      const instances = yield* instanceRegistry.listInstances;
+      yield* Queue.offerAll(
+        workspaceRescans,
+        instances.map((instance) => ({ instance, cwd })),
+      );
+    });
 
     const runtimeModeLimits = Effect.fn("ProviderRegistry.runtimeModeLimits")(function* (input: {
       readonly instanceId: ProviderInstanceId;
@@ -1598,6 +1611,7 @@ export const layer = Layer.effect(
         applySecretAndRefresh(reference, value).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshWorkspaceSnapshot: (input) =>
         refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
+      rescanWorkspace,
       refreshAfterUpdate,
       runtimeModeLimits,
       invalidateModelCaches,
