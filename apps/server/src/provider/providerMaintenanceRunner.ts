@@ -25,6 +25,7 @@ import { HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as NodeUtil from "node:util";
 
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
@@ -93,6 +94,8 @@ const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
 const OPENCODE_SERVER_RESTART_MESSAGE =
   "OpenCode CLI updated. Restart the configured local OpenCode server to use the new version.";
+const SESSIONS_STILL_OPEN_HINT =
+  "Sessions still working with this provider can keep its files in use. Try again after they finish.";
 
 const needsOpenCodeServerRestart = (providers: ReadonlyArray<ServerProvider>) =>
   providers.some(
@@ -335,6 +338,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
   const serviceScope = yield* Effect.scope;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
+  const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const runMaintenanceCommand = (
     update: ProviderMaintenanceCommandAction,
     onProgress: (line: string) => Effect.Effect<void>,
@@ -648,6 +652,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             }
 
             let postDrainFailure: string | null = null;
+            let sessionsStillOpen = 0;
             const result = yield* command
               ? setRunningMessage("Waiting for running provider work to finish.").pipe(
                   Effect.andThen(instancesSharingInstallation(instanceId, provider, lockKey)),
@@ -690,6 +695,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                             return MANAGED_UPDATE_SUCCEEDED;
                           }
                         }
+                        // On Windows an idle session's process keeps the binary locked.
+                        sessionsStillOpen =
+                          yield* providerSessions.releaseIdleInstances(sharingInstances);
                         yield* setRunningMessage(`Running ${describeCommand(command)}`);
                         return yield* runMaintenanceCommand(command, setRunningMessage);
                       }),
@@ -724,7 +732,10 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   status: "failed",
                   startedAt,
                   finishedAt,
-                  message: failureMessage(result),
+                  message:
+                    sessionsStillOpen > 0
+                      ? `${failureMessage(result)} ${SESSIONS_STILL_OPEN_HINT}`
+                      : failureMessage(result),
                   output: commandOutput(result),
                 }),
               );

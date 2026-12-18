@@ -217,6 +217,7 @@ function layerSessions(
       isLive: (providerSessionId) => Effect.succeed(providerSessionId === liveSessionId),
       close: () => Effect.void,
       closeInstance: () => Effect.void,
+      releaseIdleInstances: () => Effect.succeed(0),
       release: () => Effect.void,
       detach: () => Effect.void,
       otherWorkingThreads: () => Effect.succeed([]),
