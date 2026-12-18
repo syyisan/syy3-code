@@ -18,6 +18,7 @@ import { Atom } from "effect/reactivity";
 
 import type { EnvironmentThreadShell, PendingSubagentRequest } from "./models.ts";
 import { delegatedChildIsWorking, presentThreadShell, threadRuntimeIsActive } from "./models.ts";
+import { createListedThreadGroupsCache } from "./threadGroups.ts";
 import { hiddenThreadKeys, NO_HIDDEN_THREADS } from "./threadTagFilter.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
@@ -915,6 +916,12 @@ export function createEnvironmentThreadShellAtoms(input: {
     return next;
   }).pipe(Atom.withLabel("environment-navigation-thread-shells"));
 
+  // Hidden members (including older subagents with a group) must not keep a settled group in pickers.
+  const readListedGroups = createListedThreadGroupsCache();
+  const listedThreadGroupsAtom = Atom.make((get) =>
+    readListedGroups(get(navigationThreadShellsAtom)),
+  );
+
   return {
     environmentThreadsAtom,
     environmentThreadIndexAtom,
@@ -927,6 +934,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     anyEnvironmentHidingAtom,
     quietThreadShellsAtom,
     navigationThreadShellsAtom,
+    listedThreadGroupsAtom,
     delegatedUnderParentAtom,
     pendingSubagentRequestsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
