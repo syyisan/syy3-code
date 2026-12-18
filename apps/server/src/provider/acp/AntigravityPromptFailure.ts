@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -48,8 +49,7 @@ export const antigravityPromptFailure = (cause: unknown) =>
     ? makeProviderFailure({
         class: "provider_error",
         code: "provider_storage_full",
-        message:
-          "Antigravity could not save the turn because its disk or database was full. Check free space on the machine running T3 Code before retrying.",
+        message: `Antigravity could not save the turn because its disk or database was full. Check free space on the machine running ${APP_NAME} before retrying.`,
         retryable: false,
       })
     : undefined;
