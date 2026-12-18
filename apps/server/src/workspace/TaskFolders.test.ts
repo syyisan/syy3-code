@@ -29,6 +29,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -1699,7 +1700,15 @@ it.live("resumes once an excluded dependency's worktree is replaced by a clone",
       state.workspaceRoot = project;
       const { taskFolder } = yield* create("feature");
       const clone = path.join(taskFolder.projectPath, "deps", "heroicons");
-      yield* fileSystem.remove(clone, { recursive: true });
+      // Windows can still hold the fresh worktree directory open for a moment after git leaves it.
+      yield* fileSystem.remove(clone, { recursive: true }).pipe(
+        Effect.retry({
+          while: (error) => error.reason._tag === "Busy",
+          // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- the OS releases the handle on its own schedule; no event marks it.
+          schedule: Schedule.spaced("200 millis"),
+          times: 25,
+        }),
+      );
       yield* run(taskFolder.projectPath, "clone", "-q", "--local", dependency, clone);
       yield* fileSystem.writeFileString(
         path.join(project, "t3.json"),

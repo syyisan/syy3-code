@@ -1,0 +1,172 @@
+name: Windows PR tests
+
+# Runs the tests of the packages a pull request affects on Windows, chosen like ci.yml does
+# (.github/scripts/ci-changes.cjs). The "Windows tests" job sums up the others, so it is the
+# one check to require. No paths filter here: a required check that never starts blocks the
+# pull request.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-pr-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Windows changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      test: ${{ steps.detect.outputs.test || steps.all.outputs.test }}
+      test_packages: ${{ steps.detect.outputs.test_packages }}
+      test_web: ${{ steps.detect.outputs.test_web || steps.all.outputs.test_web }}
+      test_server: ${{ steps.detect.outputs.test_server || steps.all.outputs.test_server }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /pnpm-workspace.yaml
+            /.github/scripts/ci-changes.cjs
+            /.github/actions/ci-changes/
+            /*/package.json
+            /*/*/package.json
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Detect affected packages
+        id: detect
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/ci-changes
+
+      # A manual run tests everything.
+      - name: Select every package
+        id: all
+        if: github.event_name != 'pull_request'
+        run: node .github/scripts/ci-changes.cjs --full >> "$GITHUB_OUTPUT"
+
+  # Every package except the server and the web app, which have their own jobs below.
+  packages:
+    name: Windows test packages
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup
+        uses: ./.github/actions/setup-windows-tests
+        with:
+          electron: ${{ needs.changes.outputs.test_packages == '' || contains(needs.changes.outputs.test_packages, '@t3tools/desktop') }}
+
+      # `changes` lists the affected packages, or nothing when all of them are.
+      - name: Test
+        env:
+          TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
+        run: |
+          filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
+          if [[ -n "$TEST_PACKAGES" ]]; then
+            filters=()
+            for package in $TEST_PACKAGES; do filters+=(--filter "$package"); done
+          fi
+          vp run --parallel --concurrency-limit 2 "${filters[@]}" test
+
+  # Browser tests grow Chromium and worker memory file by file, and two shards left a runner short of it:
+  # a worker aborted and pages did not load in time. Four shards, one file at a time, keep it small.
+  web:
+    name: Windows test web ${{ matrix.shard }}
+    needs: changes
+    if: needs.changes.outputs.test_web == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup
+        uses: ./.github/actions/setup-windows-tests
+        with:
+          chromium: apps/web
+          # The web tests build no colon-separated PATH, and two browser tests failed only with this on.
+          temp-on-workspace-drive: "false"
+
+      - name: Test web
+        env:
+          # See ci.yml's web job.
+          VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB: "100000"
+        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --maxWorkers 1
+
+  # apps/server runs its test files one at a time, so it needs more shards than on Linux.
+  # Not `vp run test:cached`, which cannot start vp on Windows.
+  server:
+    name: Windows test server ${{ matrix.shard }}
+    needs: changes
+    if: needs.changes.outputs.test_server == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup
+        uses: ./.github/actions/setup-windows-tests
+        with:
+          chromium: apps/server
+
+      - name: Test
+        working-directory: apps/server
+        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  result:
+    name: Windows tests
+    needs: [changes, packages, web, server]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the test jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          [[ "$RESULTS" != *failure* && "$RESULTS" != *cancelled* ]]

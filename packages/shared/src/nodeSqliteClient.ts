@@ -564,7 +564,9 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
 
   const retire = (worker: NodeWorkerThreads.Worker) => {
     if (current?.worker === worker) current = undefined;
-    void worker.terminate();
+    const terminated = worker.terminate();
+    // A reader that fails to start is retried; only the writer's failure ends the client.
+    return options.role === "writer" ? terminated : undefined;
   };
 
   return Effect.suspend((): Effect.Effect<Connection, SqlError> => {
@@ -596,13 +598,17 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             ? Effect.succeed(entry.connection)
             : Effect.fail(failedWith({ message: `${label} stopped while starting` }, "open"));
         }
-        retire(entry.worker);
-        return Effect.fail(
-          failedWith(
-            outcome ?? {
-              message: `${label} did not open the database within ${Duration.toMillis(READER_STARTUP_TIMEOUT)} ms`,
-            },
-            "open",
+        // The worker holds the database file until it ends, and Windows cannot delete an open file.
+        return Effect.promise(async () => void (await retire(entry.worker))).pipe(
+          Effect.andThen(
+            Effect.fail(
+              failedWith(
+                outcome ?? {
+                  message: `${label} did not open the database within ${Duration.toMillis(READER_STARTUP_TIMEOUT)} ms`,
+                },
+                "open",
+              ),
+            ),
           ),
         );
       },
