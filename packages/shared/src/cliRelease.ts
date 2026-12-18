@@ -135,10 +135,13 @@ export function cliUpdateChannelOf(version: string): CliReleaseChannel {
   return isReleaseCandidateVersion(version) ? "nightly" : cliReleaseChannelOf(version);
 }
 
-/** Whether `channel` offers `version` as an update. */
+/** Whether `channel` offers `version` as an update. Nightly includes final releases, as the
+ * desktop Nightly track does, so an rc build moves on to the final release that follows it. */
 export function isOfferedOnCliChannel(version: string, channel: CliReleaseChannel): boolean {
   if (channel === "stable") return isFinalReleaseVersion(version);
-  if (channel === "nightly") return isOnDesktopTrack(version, "nightly");
+  if (channel === "nightly") {
+    return isFinalReleaseVersion(version) || isOnDesktopTrack(version, "nightly");
+  }
   return cliReleaseChannelOf(version) === "preview";
 }
 

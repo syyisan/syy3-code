@@ -336,7 +336,8 @@ Install steps and what syy3code shares with T3 Code / M3 Code are in the
   seconds after launch, every hour, 15 seconds after the machine wakes, and on **Check for
   updates**. A failed automatic check keeps an offered update and retries once two minutes later.
   Stable gets newer final releases. Nightly gets newer final releases and rc builds. An rc starts
-  on Nightly by default. Set the track under **Settings → About → Version**. If you switch from an
+  on Nightly by default, and so does `syy3code update` run on an rc. Set the track under
+  **Settings → About → Version**. If you switch from an
   rc to Stable, the app waits for a final release newer than the installed rc. Download an offered
   update from the sidebar and restart to install it. To update from a version earlier than
   `v1.2.0-rc.1`, run a newer Windows installer from GitHub Releases by hand. An AppImage takes an
