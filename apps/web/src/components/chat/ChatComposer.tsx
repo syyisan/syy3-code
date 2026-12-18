@@ -296,6 +296,7 @@ import {
   composerRunsDraftLocally,
   resolveComposerDispatchMode,
   type ComposerDispatchMode,
+  type ForkLatest,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import {
   resolveProviderSkillsForCwd,
@@ -465,6 +466,7 @@ export interface ChatComposerProps {
   onUsageLimitsCommand?: (() => void) | undefined;
   sideChatAvailable?: boolean;
   sideChatDisabledReason?: string | null;
+  onForkLatest?: ForkLatest | undefined;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   onFreshSession?: (() => void) | undefined;
   environmentUnavailable: {
@@ -1334,6 +1336,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     threadPullRequests,
     sideChatAvailable: props.sideChatAvailable === true,
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
+    forkAvailable:
+      props.onForkLatest !== undefined &&
+      !composerDraftHasUserContent({ ...composerDraft, prompt: "" }) &&
+      allPreparingComposerImages.length === 0,
     freshSessionAvailable: props.onFreshSession !== undefined,
     compactSlashCommandAvailable,
     selectedProvider,
@@ -2258,6 +2264,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
+      if (item.command === "fork") {
+        void props.onForkLatest?.(() => {
+          const currentDraft = getComposerDraft(composerDraftTarget);
+          if (
+            !composerMountedRef.current ||
+            composerDraftTargetKeyRef.current !== composerDraftTargetKey ||
+            promptRef.current !== snapshot.value ||
+            (currentDraft && composerDraftHasUserContent({ ...currentDraft, prompt: "" })) ||
+            countPreparingComposerImages(composerDraftTargetKey) > 0
+          ) {
+            return false;
+          }
+          const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+            expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+          });
+          if (applied) setComposerHighlightedItemId(null);
+          return applied;
+        });
+        return;
+      }
       if (item.command === "side" || item.command === "btw") {
         if (props.sideChatDisabledReason) return;
         const applied = applyPromptReplacement(
@@ -2954,6 +2980,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       replyTo === null,
     sideChat: props.sideChatAvailable === true || (props.sideChatDisabledReason ?? null) !== null,
     usageLimits: props.onUsageLimitsCommand !== undefined,
+    fork:
+      !isEditingQueuedMessage &&
+      pendingApprovals.length === 0 &&
+      incomingPendingUserInputs.length === 0 &&
+      !composerDraftHasUserContent({ ...composerDraft, prompt: "" }),
     freshSession: props.onFreshSession !== undefined,
   });
   const replyBannerItems: readonly ComposerBannerStackItem[] = replyTo
