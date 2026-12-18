@@ -13726,5 +13726,11 @@
   "5b9fda36b610d25c": "Stoppa",
   "1d372f6d555dde3c": "Stoppa alla enheter",
   "7fa955edb7c10801": "{count, plural, one {Stoppa {count} enhet som körs?} other {Stoppa {count} enheter som körs?}}",
-  "149aca39883c5249": "Detta stänger av dem, även de som andra trådar använder."
+  "149aca39883c5249": "Detta stänger av dem, även de som andra trådar använder.",
+  "ab830753e879ac5f": "Sök arkiverade trådar",
+  "701964090d7b3438": "Rensa sökning",
+  "3d6d6b5ee8c25e90": "Inga matchande arkiverade trådar",
+  "5cc59723cb0af565": "Prova en annan titel, ett annat projekt eller en annan miljö.",
+  "055809ec0311d867": "Tråd: föregående omgång",
+  "70e25247929714ae": "Tråd: nästa omgång"
 }

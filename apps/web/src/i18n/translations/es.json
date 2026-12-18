@@ -13714,5 +13714,11 @@
   "5b9fda36b610d25c": "Detener",
   "1d372f6d555dde3c": "Detener todos los dispositivos",
   "7fa955edb7c10801": "{count, plural, one {¿Detener {count} dispositivo en ejecución?} other {¿Detener {count} dispositivos en ejecución?}}",
-  "149aca39883c5249": "Esto los apaga, incluidos los que usan otros hilos."
+  "149aca39883c5249": "Esto los apaga, incluidos los que usan otros hilos.",
+  "ab830753e879ac5f": "Buscar hilos archivados",
+  "701964090d7b3438": "Borrar búsqueda",
+  "3d6d6b5ee8c25e90": "No hay hilos archivados que coincidan",
+  "5cc59723cb0af565": "Prueba otro título, proyecto o entorno.",
+  "055809ec0311d867": "Hilo: turno anterior",
+  "70e25247929714ae": "Hilo: turno siguiente"
 }

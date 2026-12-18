@@ -176,6 +176,11 @@ a shortcut.
 `thread.stop` interrupts the running turn in the focused thread. It has no default
 shortcut; assign one in **Settings → Keybindings**.
 
+`thread.previousTurn` and `thread.nextTurn` jump between prompts in the open
+thread. Run them from the command palette or assign shortcuts in **Settings →
+Keybindings**. If a jump reaches unloaded history, the command loads a page.
+Use it again after the page loads to continue.
+
 `thread.regenerateTitle` generates a new title for the focused thread, like
 **Regenerate title** in the thread menu. It has no default shortcut.
 
