@@ -29,7 +29,9 @@ import {
   BuildCommandFailedError,
   parseWslRuntimeArchiveMembers,
   readWorkspaceConfig,
+  assertStagedPathWithinStageDir,
   createBuildConfig,
+  StagePackageMutationOutsideStageError,
   DESKTOP_FILE_EXCLUSIONS,
   InvalidMacPasskeyRpDomainError,
   InvalidMacPasskeyPublishableKeyError,
@@ -109,7 +111,9 @@ const makeLinuxCliArchiveFixture = Effect.fn("test.makeLinuxCliArchiveFixture")(
   }
   const archivePath = path.join(input.root, `${input.stem}.tar.gz`);
   const tar = yield* spawner.spawn(
-    ChildProcess.make("tar", ["-czf", archivePath, "-C", contentRoot, "."], {
+    // Relative paths, so a GNU tar on Windows does not read "C:" as a remote host.
+    ChildProcess.make("tar", ["-czf", `../${input.stem}.tar.gz`, "."], {
+      cwd: contentRoot,
       stdin: "ignore",
       stdout: "ignore",
       stderr: "pipe",
@@ -568,10 +572,15 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
-  it.effect("points only Windows builds at the update feed, never at GitHub", () =>
+  it.effect("points only Windows and AppImage builds at the update feed, never at GitHub", () =>
     Effect.gen(function* () {
-      const publish = (platform: "win" | "mac" | "linux", version: string, mockUpdates = false) =>
-        createBuildConfig(platform, "nsis", version, false, mockUpdates, 4141, undefined).pipe(
+      const publish = (
+        platform: "win" | "mac" | "linux",
+        version: string,
+        mockUpdates = false,
+        target = platform === "linux" ? "AppImage" : "nsis",
+      ) =>
+        createBuildConfig(platform, target, version, false, mockUpdates, 4141, undefined).pipe(
           Effect.map((config) => config.publish),
         );
       const feed = {
@@ -584,7 +593,13 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.deepEqual(yield* publish("win", "1.1.0-rc.1"), [feed]);
       assert.isNull(yield* publish("win", "1.1.0-pr.8182.1"));
       assert.isNull(yield* publish("mac", "1.1.0"));
-      assert.isNull(yield* publish("linux", "1.1.0"));
+      assert.deepEqual(yield* publish("linux", "1.1.0"), [feed]);
+      assert.deepEqual(yield* publish("linux", "1.1.0-rc.1"), [feed]);
+      assert.deepEqual(yield* publish("linux", "1.1.0-nightly.20261201.1"), [
+        { ...feed, channel: "nightly" },
+      ]);
+      assert.isNull(yield* publish("linux", "1.1.0-pr.8182.1"));
+      assert.isNull(yield* publish("linux", "1.1.0", false, "deb"));
       assert.deepEqual(yield* publish("win", "1.1.0", true), [
         { provider: "generic", url: "http://localhost:4141" },
       ]);
@@ -647,10 +662,28 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       );
 
       assert.deepEqual(win.extraFiles, [{ from: rootLicense, to: "LICENSE" }]);
+      assert.deepEqual(linux.extraFiles, [{ from: rootLicense, to: "LICENSE" }]);
       assert.include(
         (linux.deb as { readonly fpm: ReadonlyArray<string> }).fpm,
         `${rootLicense}=/usr/share/doc/syy3code/copyright`,
       );
+    }),
+  );
+
+  it.effect("builds only the requested Linux target", () =>
+    Effect.gen(function* () {
+      const linux = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "1.1.0",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+
+      assert.nestedPropertyVal(linux, "linux.target.length", 1);
+      assert.nestedPropertyVal(linux, "linux.target[0]", "AppImage");
     }),
   );
 
@@ -803,7 +836,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         "node-pty": "1.1.0",
         "@crowecawcaw/xa11y": "0.13.0",
         "@ff-labs/fff-bin-linux-x64-gnu": "0.9.4",
-        "@ff-labs/fff-bin-linux-x64-musl": "0.9.4",
       },
     );
   });
@@ -1661,6 +1693,30 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         const error = yield* validateMacPackagedPayload({ stageDistDir }).pipe(Effect.flip);
 
         assert.instanceOf(error, BundleNotSelfContainedError);
+      }),
+    ),
+  );
+
+  it.effect("refuses to change staged packages that resolve outside the stage", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stage-gvs-guard-" });
+        const stageDir = path.join(root, "stage");
+        const local = path.join(stageDir, "node_modules/example");
+        const external = path.join(root, "global-virtual-store/example");
+        yield* fs.makeDirectory(local, { recursive: true });
+        yield* fs.makeDirectory(external, { recursive: true });
+
+        assert.equal(
+          yield* assertStagedPathWithinStageDir(stageDir, local, "prune"),
+          yield* fs.realPath(local),
+        );
+        const error = yield* Effect.flip(
+          assertStagedPathWithinStageDir(stageDir, external, "prune"),
+        );
+        assert.instanceOf(error, StagePackageMutationOutsideStageError);
       }),
     ),
   );

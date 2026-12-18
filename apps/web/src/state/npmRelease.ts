@@ -56,8 +56,12 @@ export const npmReleaseAtom = Atom.family((spec: string) =>
     }
     const unsupported = unsupportedLookup(get(serverEnvironment.configValueAtom(environmentId)));
     if (unsupported !== null) return Effect.fail(unsupported);
+    // The answering server may run another OS than this desktop, so say which build is asking.
+    const isLinuxDesktop =
+      typeof window !== "undefined" && window.desktopBridge?.getClientPlatform() === "linux";
+    const input = isLinuxDesktop ? { spec, desktopPlatform: "linux" as const } : { spec };
     return get
-      .result(serverEnvironment.npmRelease({ environmentId, input: { spec } }))
+      .result(serverEnvironment.npmRelease({ environmentId, input }))
       .pipe(
         Effect.map((release) =>
           release === null

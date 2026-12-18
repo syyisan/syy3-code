@@ -71,8 +71,10 @@ const statAll = (root: string, paths: ReadonlyArray<string>) =>
     }
   });
 
-// The feature is macOS-only; the fixtures need symlinks.
-describe.skipIf(!symlinksSupported)("restatIndex", () => {
+// The feature is macOS-only; the fixtures need symlinks and POSIX file modes, which NTFS lacks.
+// oxlint-disable-next-line t3code/no-global-process-runtime -- chosen when the suite is defined
+const posixModes = process.platform !== "win32";
+describe.skipIf(!symlinksSupported || !posixModes)("restatIndex", () => {
   it.effect("makes Git trust copied files without reading them", () =>
     Effect.gen(function* () {
       const { root, repo, sourceIndex, copy } = yield* makeCopiedCheckout;

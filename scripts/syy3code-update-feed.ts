@@ -1,15 +1,19 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off - The workflow runs this without installed packages.
-// The manifest edits and checks of the Windows release workflow's update feed job, which runs this
+// The manifest edits and checks of the release workflow's update feed job, which runs this
 // file without installing dependencies: import only Node built-ins and dependency-free modules.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 import { APP_UPDATE_PUBLIC_KEYS } from "../packages/shared/src/appIdentity.ts";
 import { compareSemverVersions, parseSemver } from "../packages/shared/src/semver.ts";
 import { isSignedUpdateManifest } from "../packages/shared/src/updateSignature.ts";
 
-const installerName = (version: string) => `syy3code-${version}-x64.exe`;
+/** The release asset a manifest offers: `*-linux.yml` is Linux x64's, the others Windows'. The
+ * AppImage keeps no version in its name, so an update replaces the installed file in place. */
+export const installerName = (manifestPath: string, version: string): string =>
+  manifestPath.endsWith("-linux.yml") ? "syy3code-x86_64.AppImage" : `syy3code-${version}-x64.exe`;
 
 // A top-level scalar of electron-builder's manifest; nested keys are indented.
 const manifestField = (manifest: string, key: "version" | "path" | "sha512") =>
@@ -23,8 +27,7 @@ const fileUrls = (manifest: string) => [...manifest.matchAll(FILE_URL)].map((mat
  * `url` and the top-level `path`) pointing into `releaseUrl`, the version's GitHub Release
  * download folder. The feed holds no installers, so a relative reference would not resolve.
  */
-export function pointManifestAt(manifest: string, version: string, releaseUrl: string): string {
-  const name = installerName(version);
+export function pointManifestAt(manifest: string, name: string, releaseUrl: string): string {
   // Without the final slash, URL resolution would replace the tag instead of adding to it.
   const installerUrl = new URL(name, releaseUrl.endsWith("/") ? releaseUrl : `${releaseUrl}/`).href;
   if (manifestField(manifest, "path") !== name || !fileUrls(manifest).includes(name)) {
@@ -62,7 +65,7 @@ export function findManifestProblem(input: {
     return `The manifest does not point at ${installerUrl}.`;
   }
   if (manifestField(manifest, "sha512") !== input.installerSha512) {
-    return `The manifest sha512 does not match ${installerName(version)}.`;
+    return `The manifest sha512 does not match ${installerUrl}.`;
   }
   return null;
 }
@@ -85,9 +88,15 @@ const read = (path: string) => NodeFS.readFileSync(path, "utf8");
 
 function run(args: ReadonlyArray<string>): void {
   const [command, ...rest] = args;
+  if (command === "installer" && rest.length === 2) {
+    const [manifest, version] = rest as [string, string];
+    process.stdout.write(`${installerName(manifest, version)}\n`);
+    return;
+  }
   if (command === "point" && rest.length === 3) {
     const [manifest, version, releaseUrl] = rest as [string, string, string];
-    NodeFS.writeFileSync(manifest, pointManifestAt(read(manifest), version, releaseUrl));
+    const name = installerName(NodePath.basename(manifest), version);
+    NodeFS.writeFileSync(manifest, pointManifestAt(read(manifest), name, releaseUrl));
     return;
   }
   if (command === "check" && rest.length === 5) {
@@ -117,7 +126,7 @@ function run(args: ReadonlyArray<string>): void {
     return;
   }
   throw new Error(
-    "Usage: point <yml> <version> <release-url> | check <yml> <sig> <exe> <version> <installer-url> | is-newer <yml> <version>",
+    "Usage: installer <yml> <version> | point <yml> <version> <release-url> | check <yml> <sig> <installer> <version> <installer-url> | is-newer <yml> <version>",
   );
 }
 

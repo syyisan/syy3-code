@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
@@ -97,6 +98,18 @@ export function parseDscSha256Checksums(dscContent: string): ReadonlyArray<DscCh
   return entries;
 }
 
+function assertSafeDscFileName(fileName: string): void {
+  if (
+    fileName === "" ||
+    fileName === "." ||
+    fileName === ".." ||
+    fileName.includes("\\") ||
+    NodePath.basename(fileName) !== fileName
+  ) {
+    throw new Error(`Unsafe file name in .dsc Checksums-Sha256: ${fileName}`);
+  }
+}
+
 export function verifyDscDirectory(dir: string): {
   readonly dscFileName: string;
   readonly files: ReadonlyArray<string>;
@@ -110,9 +123,7 @@ export function verifyDscDirectory(dir: string): {
   const dscContent = NodeFS.readFileSync(NodePath.join(dir, dscFileName), "utf8");
   const checksums = parseDscSha256Checksums(dscContent);
   for (const entry of checksums) {
-    if (entry.fileName.includes("/") || entry.fileName.includes("\\") || entry.fileName === "..") {
-      throw new Error(`Unsafe file name in .dsc Checksums-Sha256: ${entry.fileName}`);
-    }
+    assertSafeDscFileName(entry.fileName);
     const targetPath = NodePath.join(dir, entry.fileName);
     if (!NodeFS.existsSync(targetPath)) {
       throw new Error(`Missing source file listed in ${dscFileName}: ${entry.fileName}`);
@@ -161,6 +172,83 @@ export async function downloadAndVerifyArchive(
   return { fileName: archive.fileName, sha256: actualSha };
 }
 
+const FETCH_ATTEMPTS = 3;
+const FETCH_TIMEOUT_MS = 5 * 60_000;
+
+// Launchpad's librarian returns occasional transient 5xx responses, so those and network errors retry.
+async function fetchBytes(
+  url: string,
+  fetcher: typeof fetch,
+  retryDelayMs: number,
+): Promise<Buffer> {
+  for (let attempt = 1; ; attempt += 1) {
+    const result = await fetcher(url, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    })
+      .then(async (response) =>
+        response.ok ? Buffer.from(await response.arrayBuffer()) : response.status,
+      )
+      .catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+    if (Buffer.isBuffer(result)) {
+      return result;
+    }
+    const reason = typeof result === "number" ? `HTTP ${result}` : result.message;
+    if ((typeof result === "number" && result < 500) || attempt >= FETCH_ATTEMPTS) {
+      throw new Error(`Failed to download ${url}: ${reason}`);
+    }
+    console.warn(`[license-sources] ${url}: ${reason}; retrying (${attempt}/${FETCH_ATTEMPTS}).`);
+    await NodeTimersPromises.setTimeout(retryDelayMs * 2 ** (attempt - 1));
+  }
+}
+
+export function launchpadSourceFileUrl(
+  sourcePackage: string,
+  sourceVersion: string,
+  fileName: string,
+): string {
+  return `https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/${[sourcePackage, sourceVersion, fileName].map(encodeURIComponent).join("/")}`;
+}
+
+/**
+ * Downloads the exact source package version from Ubuntu's primary archive on Launchpad.
+ * apt only serves the newest version of each pocket, but the shipped binary comes from the
+ * runner image, which can lag behind a newer upload.
+ */
+export async function downloadUbuntuSourcePackage(
+  sourcePackage: string,
+  sourceVersion: string,
+  dir: string,
+  fetcher: typeof fetch = fetch,
+  retryDelayMs = 2_000,
+): Promise<void> {
+  // Debian source file names omit the epoch.
+  const dscFileName = `${sourcePackage}_${sourceVersion.replace(/^\d+:/, "")}.dsc`;
+  const dscBytes = await fetchBytes(
+    launchpadSourceFileUrl(sourcePackage, sourceVersion, dscFileName),
+    fetcher,
+    retryDelayMs,
+  );
+  const dsc = dscBytes.toString("utf8");
+  const source = /^Source: (\S+)\r?$/m.exec(dsc)?.[1];
+  const version = /^Version: (\S+)\r?$/m.exec(dsc)?.[1];
+  if (source !== sourcePackage || version !== sourceVersion) {
+    throw new Error(
+      `${dscFileName} describes ${String(source)} ${String(version)}, expected ${sourcePackage} ${sourceVersion}.`,
+    );
+  }
+  NodeFS.writeFileSync(NodePath.join(dir, dscFileName), dscBytes);
+  for (const entry of parseDscSha256Checksums(dsc)) {
+    assertSafeDscFileName(entry.fileName);
+    const bytes = await fetchBytes(
+      launchpadSourceFileUrl(sourcePackage, sourceVersion, entry.fileName),
+      fetcher,
+      retryDelayMs,
+    );
+    NodeFS.writeFileSync(NodePath.join(dir, entry.fileName), bytes);
+  }
+}
+
 function execStdout(command: string, args: ReadonlyArray<string>, cwd?: string): string {
   return NodeChildProcess.execFileSync(command, args, {
     cwd,
@@ -195,20 +283,14 @@ function resolveUbuntuLibatomicSourcePackage(executablePath: string): {
   return { sourcePackage, sourceVersion };
 }
 
-function collectUbuntuLibatomicSource(
+async function collectUbuntuLibatomicSource(
   executablePath: string,
   outputDir: string,
-): { readonly fileName: string; readonly sha256: string } {
+): Promise<{ readonly fileName: string; readonly sha256: string }> {
   const { sourcePackage, sourceVersion } = resolveUbuntuLibatomicSourcePackage(executablePath);
   const workDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-libatomic-src-"));
-  // Allow the unprivileged _apt user to read and write downloaded source files.
-  NodeFS.chmodSync(workDir, 0o755);
   try {
-    NodeChildProcess.execFileSync(
-      "apt-get",
-      ["source", "--download-only", `${sourcePackage}=${sourceVersion}`],
-      { cwd: workDir, stdio: "inherit" },
-    );
+    await downloadUbuntuSourcePackage(sourcePackage, sourceVersion, workDir);
     const verified = verifyDscDirectory(workDir);
     const fileName = `source-libatomic-${sanitizeReleaseAssetSegment(sourcePackage)}_${sanitizeReleaseAssetSegment(sourceVersion)}.tar.gz`;
     const destPath = NodePath.join(outputDir, fileName);
@@ -253,7 +335,7 @@ async function runCli(argv: ReadonlyArray<string>): Promise<void> {
     collected.push(result);
   }
   if (libatomicExecutable) {
-    const result = collectUbuntuLibatomicSource(
+    const result = await collectUbuntuLibatomicSource(
       NodePath.resolve(libatomicExecutable),
       resolvedOutputDir,
     );

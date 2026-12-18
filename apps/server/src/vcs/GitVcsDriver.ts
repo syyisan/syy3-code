@@ -2452,6 +2452,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         // removing `components/a` deletes the `Components/a` it just wrote. The index now matches
         // the checkpoint, so a second pass only writes back what is missing.
         if (ignoreCase) {
+          // The first pass removes a nested workspace it empties, and Git cannot run there.
+          yield* recreateWorkspace;
           const missing = yield* execute({
             operation,
             cwd: input.cwd,
@@ -2540,17 +2542,20 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         allowNonZeroExit: true,
         onSpawn,
       });
+      // Windows lets clean remove the emptied workspace itself, and reports that on every pass
+      // because the folder is recreated. It is not a leftover.
+      const removed = /^Removing (?!\.\/$)/m;
       let cleaned = yield* clean;
       // Removing a new .gitignore exposes the files it hid; clean again until nothing is left.
       for (
         let pass = 1;
-        pass < 4 && cleaned.exitCode === 0 && /^Removing /m.test(cleaned.stdout);
+        pass < 4 && cleaned.exitCode === 0 && removed.test(cleaned.stdout);
         pass++
       ) {
         yield* recreateWorkspace;
         cleaned = yield* clean;
       }
-      if (cleaned.exitCode === 0 && /^Removing /m.test(cleaned.stdout)) {
+      if (cleaned.exitCode === 0 && removed.test(cleaned.stdout)) {
         yield* recreateWorkspace;
         const remaining = yield* execute({
           operation,
@@ -2558,7 +2563,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           args: [...longPaths, "clean", "-dn", "--", ...scope],
           env: { LC_ALL: "C" },
         });
-        if (/^Would remove /m.test(remaining.stdout)) {
+        if (/^Would remove (?!\.\/$)/m.test(remaining.stdout)) {
           yield* resetIndex;
           return yield* new VcsProcessExitError({
             operation,

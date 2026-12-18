@@ -271,7 +271,8 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       worker = NodeChildProcess.spawn(executablePath, args, {
         cwd: "/",
         env,
-        stdio: ["ignore", "ignore", "inherit", "ipc"],
+        // Inheriting the server's stdout or stderr would make the server's own writes block.
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
       });
     } catch {
       // Node throws some errnos, such as ENOMEM, instead of emitting "error".

@@ -28,6 +28,10 @@ vi.mock("node:os", async (importOriginal) => ({
   totalmem: () => memory.total,
 }));
 
+// systemd scopes exist only on Linux. A Windows host cannot stand in for one where a test
+// needs a drive path in a colon-delimited PATH or "/"-rooted cgroup paths.
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+
 const running: ScopeState = {
   loadState: "loaded",
   activeState: "active",
@@ -239,7 +243,7 @@ describe("AgentScope service", () => {
     ),
   );
 
-  it.effect(
+  it.effect.skipIf(windowsHost)(
     "keeps shared Codex scopes running without attributing their OOM to the launch thread",
     () =>
       withFakeSystemd(({ scope, units, calls }) =>
@@ -299,65 +303,72 @@ describe("AgentScope service", () => {
       ),
   );
 
-  it.effect.each([{ oomPolicy: true }, { oomPolicy: false }])(
-    "Force stop kills a thread's own scope but never a shared Codex scope (OOM policy $oomPolicy)",
-    ({ oomPolicy }) =>
-      withFakeSystemd(
-        ({ scope, units, calls, cgroupRoot }) =>
-          Effect.gen(function* () {
-            const agent = yield* scope.wrap({
-              command: "agent",
-              args: [],
-              name: "t",
-              threadId: "a",
-            });
-            exitedAgent(units, cgroupRoot, unitOf(agent), { populated: true, oomKills: 0 });
-            const codex = yield* launchCodex(scope, "b");
-            exitedAgent(units, cgroupRoot, unitOf(codex), { populated: true, oomKills: 0 });
+  describe.skipIf(windowsHost)("force stop", () => {
+    it.effect.each([{ oomPolicy: true }, { oomPolicy: false }])(
+      "Force stop kills a thread's own scope but never a shared Codex scope (OOM policy $oomPolicy)",
+      ({ oomPolicy }) =>
+        withFakeSystemd(
+          ({ scope, units, calls, cgroupRoot }) =>
+            Effect.gen(function* () {
+              const agent = yield* scope.wrap({
+                command: "agent",
+                args: [],
+                name: "t",
+                threadId: "a",
+              });
+              exitedAgent(units, cgroupRoot, unitOf(agent), { populated: true, oomKills: 0 });
+              const codex = yield* launchCodex(scope, "b");
+              exitedAgent(units, cgroupRoot, unitOf(codex), { populated: true, oomKills: 0 });
 
-            expect(yield* scope.kill("a")).toBe(true);
-            expect(
-              NodeFS.readFileSync(NodePath.join(cgroupRoot, unitOf(agent), "cgroup.kill"), "utf8"),
-            ).toBe("1");
-            expect(yield* scope.kill("b")).toBe(false);
-            expect(NodeFS.existsSync(NodePath.join(cgroupRoot, unitOf(codex), "cgroup.kill"))).toBe(
-              false,
-            );
-            expect(calls.filter(([, verb]) => verb === "kill")).toEqual([]);
-          }),
-        { oomPolicy },
+              expect(yield* scope.kill("a")).toBe(true);
+              expect(
+                NodeFS.readFileSync(
+                  NodePath.join(cgroupRoot, unitOf(agent), "cgroup.kill"),
+                  "utf8",
+                ),
+              ).toBe("1");
+              expect(yield* scope.kill("b")).toBe(false);
+              expect(
+                NodeFS.existsSync(NodePath.join(cgroupRoot, unitOf(codex), "cgroup.kill")),
+              ).toBe(false);
+              expect(calls.filter(([, verb]) => verb === "kill")).toEqual([]);
+            }),
+          { oomPolicy },
+        ),
+    );
+  });
+
+  it.effect.skipIf(windowsHost)(
+    "reports each live agent scope's cgroup with the thread that owns it",
+    () =>
+      withFakeSystemd(({ scope, units, cgroupRoot, stateDir }) =>
+        Effect.gen(function* () {
+          expect(yield* scope.controlGroups).toBeUndefined();
+          units.set("app-t3code-agents.slice", {
+            activeState: "active",
+            result: "success",
+            controlGroup: "/agents",
+          });
+          const agent = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "claude",
+            threadId: "a",
+          });
+          const codex = yield* launchCodex(scope, "b");
+          const owned = NodePath.join("/agents", ownedAgentSlice(stateDir));
+          for (const unit of [unitOf(agent), unitOf(codex)]) {
+            NodeFS.mkdirSync(NodePath.join(cgroupRoot, owned, unit), { recursive: true });
+          }
+
+          const groups = yield* scope.controlGroups;
+          expect(groups?.slice).toBe("/agents");
+          expect(groups?.scopes.toSorted((a, b) => a.agent.localeCompare(b.agent))).toEqual([
+            { path: NodePath.join(owned, unitOf(agent)), threadId: "a", agent: "claude" },
+            { path: NodePath.join(owned, unitOf(codex)), threadId: undefined, agent: "codex" },
+          ]);
+        }),
       ),
-  );
-
-  it.effect("reports each live agent scope's cgroup with the thread that owns it", () =>
-    withFakeSystemd(({ scope, units, cgroupRoot, stateDir }) =>
-      Effect.gen(function* () {
-        expect(yield* scope.controlGroups).toBeUndefined();
-        units.set("app-t3code-agents.slice", {
-          activeState: "active",
-          result: "success",
-          controlGroup: "/agents",
-        });
-        const agent = yield* scope.wrap({
-          command: "agent",
-          args: [],
-          name: "claude",
-          threadId: "a",
-        });
-        const codex = yield* launchCodex(scope, "b");
-        const owned = NodePath.join("/agents", ownedAgentSlice(stateDir));
-        for (const unit of [unitOf(agent), unitOf(codex)]) {
-          NodeFS.mkdirSync(NodePath.join(cgroupRoot, owned, unit), { recursive: true });
-        }
-
-        const groups = yield* scope.controlGroups;
-        expect(groups?.slice).toBe("/agents");
-        expect(groups?.scopes.toSorted((a, b) => a.agent.localeCompare(b.agent))).toEqual([
-          { path: NodePath.join(owned, unitOf(agent)), threadId: "a", agent: "claude" },
-          { path: NodePath.join(owned, unitOf(codex)), threadId: undefined, agent: "codex" },
-        ]);
-      }),
-    ),
   );
 
   it.effect("keeps a running scope while hundreds of other threads launch", () =>
@@ -505,7 +516,7 @@ describe("AgentScope service", () => {
     }),
   );
 
-  it.effect("stops leftover processes only in an active agent scope", () =>
+  it.effect.skipIf(windowsHost)("stops leftover processes only in an active agent scope", () =>
     withFakeSystemd(({ scope, units, calls, cgroupRoot }) =>
       Effect.gen(function* () {
         const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
@@ -580,22 +591,30 @@ describe("AgentScope service", () => {
     ),
   );
 
-  it.effect("reports failed daemon cleanup without failing session teardown", () => {
-    const warnings: Array<unknown> = [];
-    const logger = Logger.make(({ message }) => {
-      warnings.push(message);
-    });
-    return withFakeSystemd(
-      ({ scope, units, cgroupRoot }) =>
-        Effect.gen(function* () {
-          const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
-          exitedAgent(units, cgroupRoot, unitOf(agent), { populated: true, oomKills: 0 });
-          yield* scope.stop(unitOf(agent));
-          expect(warnings.flat()).toContain("Could not stop an exited agent's scope");
-        }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false }))),
-      { stopFails: true },
-    );
-  });
+  it.effect.skipIf(windowsHost)(
+    "reports failed daemon cleanup without failing session teardown",
+    () => {
+      const warnings: Array<unknown> = [];
+      const logger = Logger.make(({ message }) => {
+        warnings.push(message);
+      });
+      return withFakeSystemd(
+        ({ scope, units, cgroupRoot }) =>
+          Effect.gen(function* () {
+            const agent = yield* scope.wrap({
+              command: "agent",
+              args: [],
+              name: "t",
+              threadId: "a",
+            });
+            exitedAgent(units, cgroupRoot, unitOf(agent), { populated: true, oomKills: 0 });
+            yield* scope.stop(unitOf(agent));
+            expect(warnings.flat()).toContain("Could not stop an exited agent's scope");
+          }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false }))),
+        { stopFails: true },
+      );
+    },
+  );
 
   it.effect("leaves a quiet slice alone", () =>
     withFakeSystemd(({ scope, calls }) =>

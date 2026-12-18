@@ -83,6 +83,7 @@ import { Tool } from "effect/ai";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 
@@ -3318,7 +3319,7 @@ describe("ClaudeAdapterV2 native fork", () => {
 
       assert.equal(openedQueries[0]?.options.resume, forkedSessionId);
       assert.equal(openedQueries[0]?.options.sessionId, undefined);
-      assert.equal(openedQueries[0]?.options.cwd, NodePath.resolve("/workspace"));
+      assert.equal(openedQueries[0]?.options.cwd, "/workspace");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -9365,9 +9366,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     const makeInstall = Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-program-" });
-      const link = NodePath.join(root, "claude");
+      // Windows resolves only a file with an executable extension.
+      const extension = HostProcess.Platform.defaultValue() === "win32" ? ".exe" : "";
+      const link = NodePath.join(root, `claude${extension}`);
       const install = (version: string) => {
-        const file = NodePath.join(root, version);
+        const file = NodePath.join(root, `${version}${extension}`);
         NodeFS.writeFileSync(file, "#!/bin/sh\n", { mode: 0o755 });
         NodeFS.rmSync(link, { force: true });
         NodeFS.symlinkSync(file, link);
@@ -17010,7 +17013,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  it.effect.skipIf(process.getuid === undefined)(
+  it.effect.skipIf(!symlinksSupported)(
     "tails foreground Bash output under the physical cwd the query launched in",
     () =>
       Effect.gen(function* () {
@@ -17026,7 +17029,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         // The session opens in /workspace; a relative TMPDIR puts Claude's
         // task files under whichever cwd the CLI was launched in. Linux,
         // because Claude Code's macOS build ignores TMPDIR.
-        const harness = yield* makeWakeHarnessWithOptions({ environment: { TMPDIR: "../tmp" } });
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment: { TMPDIR: "../tmp", TEMP: "../tmp" },
+        });
         const now = yield* DateTime.now;
         const toolUseId = "toolu_foreground_bash";
         const taskId = "foreground-bash-task";
@@ -17034,7 +17039,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           root,
           "real",
           "tmp",
-          `claude-${process.getuid?.()}`,
+          // Windows has no uid and one shared folder.
+          process.getuid === undefined ? "claude" : `claude-${process.getuid()}`,
           "project",
           WAKE_NATIVE_SESSION,
           "tasks",
@@ -17111,7 +17117,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
         assert.deepEqual(chunks, ["line 1\n"]);
       }).pipe(
-        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(
+          HostProcess.Platform,
+          process.getuid === undefined ? "win32" : "linux",
+        ),
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,

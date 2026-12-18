@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { hostShellWord } from "./invocation.ts";
 import * as NetService from "@t3tools/shared/Net";
 import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -404,7 +405,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         ),
       );
       for (const line of input.prints ?? []) {
-        expect(lines.join("\n")).toContain(line.replace("<baseDir>", baseDir));
+        // The hint quotes each argument for the host shell, which PowerShell needs even for flags.
+        const hostWord = (word: string) =>
+          hostShellWord(HostProcess.Platform.defaultValue(), word === "<baseDir>" ? baseDir : word);
+        expect(lines.join("\n")).toContain(line.replace(/(?<= )(--[\w-]+|<baseDir>)/g, hostWord));
       }
       if (input.omits !== undefined) {
         expect(lines.join("\n")).not.toContain(input.omits);

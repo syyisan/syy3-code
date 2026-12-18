@@ -97,4 +97,11 @@ describe("matchesKeybindingShortcut", () => {
     expect(matchesKeybindingShortcut(altGraph, ctrlAltEuro, "Win32")).toBe(false);
     expect(matchesKeybindingShortcut(altGraph, ctrlAltEuro, "MacIntel")).toBe(true);
   });
+
+  it("matches Ctrl+Numpad2 that Electron on Wayland reports as Unidentified", () => {
+    const ctrl2 = { ...shortcut("2"), ctrlKey: true };
+    const ctrlNumpad2 = event("Unidentified", { code: "Numpad2", ctrlKey: true });
+
+    expect(matchesKeybindingShortcut(ctrlNumpad2, ctrl2, "Linux")).toBe(true);
+  });
 });

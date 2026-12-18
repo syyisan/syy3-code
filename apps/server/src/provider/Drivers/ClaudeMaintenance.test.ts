@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- the fixture compares the temp and working drives.
+import * as NodeOS from "node:os";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -50,11 +53,22 @@ const fixture = Effect.fn("ClaudeMaintenance.test.fixture")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const directory = yield* fs.makeTempDirectoryScoped();
-  const binaryPath =
+  const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+  // The npm case names its PATH entry without a drive, which resolves on the working directory's.
+  const directory = yield* fs.makeTempDirectoryScoped(
+    windowsHost && path.parse(NodeOS.tmpdir()).root !== path.parse(process.cwd()).root
+      ? { directory: process.cwd() }
+      : {},
+  );
+  // Linux and macOS cases also run on Windows, where a configured path only reads as a path
+  // to them with forward slashes, and NTFS has no execute bits.
+  const asHostPlatform = (file: string) =>
+    windowsHost && platform !== "win32" ? file.replaceAll("\\", "/") : file;
+  const binaryPath = asHostPlatform(
     install === "npm"
       ? path.join(directory, "lib/node_modules/@anthropic-ai/claude-code/cli.js")
-      : path.join(directory, ".local/bin", platform === "win32" ? "claude.exe" : "claude");
+      : path.join(directory, ".local/bin", platform === "win32" ? "claude.exe" : "claude"),
+  );
   // Unix native installs link the launcher to a versioned binary; Windows places a real .exe.
   const realBinaryPath =
     install === "native" && platform !== "win32"
@@ -79,7 +93,7 @@ const fixture = Effect.fn("ClaudeMaintenance.test.fixture")(function* (
       : platform === "darwin"
         ? "/Library/Application Support/ClaudeCode"
         : "/etc/claude-code";
-  const npmPath = path.join(directory, "bin/npm");
+  const npmPath = asHostPlatform(path.join(directory, "bin/npm"));
   if (install === "npm") {
     yield* fs.makeDirectory(path.dirname(npmPath), { recursive: true });
     yield* fs.writeFileString(npmPath, "#!/bin/sh\n");
@@ -89,6 +103,10 @@ const fixture = Effect.fn("ClaudeMaintenance.test.fixture")(function* (
   let installationReads = 0;
   const testFs = FileSystem.makeNoop({
     ...fs,
+    stat: (file) =>
+      fs
+        .stat(file)
+        .pipe(Effect.map((info) => (windowsHost ? { ...info, mode: info.mode | 0o111 } : info))),
     realPath: (file) => {
       if (file === binaryPath) installationReads++;
       return fs.realPath(file);
@@ -118,12 +136,16 @@ const fixture = Effect.fn("ClaudeMaintenance.test.fixture")(function* (
     installationReads: () => installationReads,
     makeResolution: makeClaudeMaintenanceResolution({
       binaryPath,
-      env: { PATH: install === "npm" ? path.dirname(npmPath) : "" },
+      // A POSIX PATH splits at ":", so it cannot hold a drive letter.
+      env: { PATH: install === "npm" ? path.dirname(npmPath).replace(/^[A-Za-z]:/u, "") : "" },
     }).pipe(
       Effect.provideService(
         ChildProcessSpawner.ChildProcessSpawner,
         ChildProcessSpawner.make((command) => {
-          if (!ChildProcess.isStandardCommand(command) || command.command !== npmPath) {
+          if (
+            !ChildProcess.isStandardCommand(command) ||
+            path.resolve(command.command) !== path.resolve(npmPath)
+          ) {
             return Effect.die("version checks may only ask npm");
           }
           npmProbes.push(command.args.map(String));

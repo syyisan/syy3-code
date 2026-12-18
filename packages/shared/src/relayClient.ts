@@ -545,15 +545,22 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
     );
     yield* fileSystem.writeFileString(path.join(candidate, owner), "");
     for (let attempt = 0; attempt < INSTALL_LOCK_RETRY_COUNT; attempt += 1) {
-      const acquired = yield* Effect.acquireRelease(
-        // Publish a populated directory atomically, with no ownerless acquisition window.
-        fileSystem.rename(candidate, lockPath),
-        () => releaseOwnedLock(lockPath, owner),
-      ).pipe(
-        Effect.as(true),
-        Effect.catchIf(isLockContention, () => Effect.succeed(false)),
+      // Windows renames a directory over a file, which would take a legacy lock file's lock.
+      const heldByFile = yield* fileSystem.stat(lockPath).pipe(
+        Effect.map((info) => info.type === "File"),
+        Effect.orElseSucceed(() => false),
       );
-      if (acquired) return;
+      if (!heldByFile) {
+        const acquired = yield* Effect.acquireRelease(
+          // Publish a populated directory atomically, with no ownerless acquisition window.
+          fileSystem.rename(candidate, lockPath),
+          () => releaseOwnedLock(lockPath, owner),
+        ).pipe(
+          Effect.as(true),
+          Effect.catchIf(isLockContention, () => Effect.succeed(false)),
+        );
+        if (acquired) return;
+      }
 
       const lockInfo = yield* fileSystem.stat(lockPath).pipe(Effect.option);
       if (Option.isNone(lockInfo)) continue;

@@ -231,19 +231,24 @@ describe("PiProvider", () => {
   ] as const)("gives `pi --version` 10 s when it $label", (row) =>
     Effect.gen(function* () {
       const spawned: Array<string> = [];
+      // Looking the command up takes real time on Windows, so the clock waits for the spawn.
+      const versionSpawned = yield* Deferred.make<void>();
       const spawner = ChildProcessSpawner.make((command) => {
         const args = ChildProcess.isStandardCommand(command) ? command.args : [];
         spawned.push(args.join(" "));
-        return Effect.succeed(
-          args.includes("--version")
-            ? processHandle({ stdout: "pi 0.84.3\n", answered: Effect.sleep(row.versionDelay) })
-            : processHandle({ stderr: "RPC startup failed", exitCode: 1 }),
-        );
+        return args.includes("--version")
+          ? Deferred.succeed(versionSpawned, undefined).pipe(
+              Effect.as(
+                processHandle({ stdout: "pi 0.84.3\n", answered: Effect.sleep(row.versionDelay) }),
+              ),
+            )
+          : Effect.succeed(processHandle({ stderr: "RPC startup failed", exitCode: 1 }));
       });
       const fiber = yield* checkPiProviderStatus(settings).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.forkChild,
       );
+      yield* Deferred.await(versionSpawned);
       yield* TestClock.adjust("10 seconds");
       const snapshot = yield* Fiber.join(fiber);
       assert.equal(snapshot.status, row.status);

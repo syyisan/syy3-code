@@ -330,10 +330,18 @@ export function runOrchestratorV2Scenario(
         Effect.gen(function* () {
           const projection = yield* orchestrator.getThreadProjection(threadId);
           const request = findPendingRuntimeRequest(projection);
-          if (request !== undefined) {
+          const exhausted = scenarioWaitExhausted(attemptsRemaining, deadlineAt);
+          // A question can be projected after its request, and answers are filtered by its ids.
+          const awaitingQuestions =
+            request?.kind === "user_input" &&
+            request.responseCapability.type === "live" &&
+            !projection.turnItems.some(
+              (item) => item.type === "user_input_request" && item.requestId === request.id,
+            );
+          if (request !== undefined && (!awaitingQuestions || exhausted)) {
             return request;
           }
-          if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
+          if (exhausted) {
             const runState = projection.runs.map((run) => `${run.id}:${run.status}`).join(",");
             return yield* new OrchestratorV2ScenarioStepError({
               scenario: scenario.name,

@@ -117,10 +117,9 @@ The offered action depends on how the server runs:
 | **Copy relaunch command**  | Stop the command-line server on its host and relaunch with the copied command, keeping your usual subcommand and options. This does not update an installed `syy3code` command.                 |
 
 On the host, run the following. `syy3code update` downloads the server runtime for that
-version, which the public releases do not include, so it works only with a
-runtime you host yourself
-([details](./background-service.md#before-you-install-the-service)). To update a
-public build, update the desktop app instead.
+version, which releases carry for x64 Linux only
+([details](./background-service.md#before-you-install-the-service)). Where the host
+runs the desktop app, update the app instead.
 
 ```sh
 syy3code update <client-version>
@@ -195,9 +194,12 @@ every enabled instance of that provider using its own configuration. Connected
 clients receive the refreshed catalogs automatically. Provider update checks
 must be enabled to download the latest syy3code model catalog.
 
-Provider updates do not restart running chats. An existing session can keep
-using the previous CLI until it ends. If discovery fails, check the provider
-status and refresh it again.
+Provider updates do not interrupt running chats. Before the update command runs,
+syy3code closes the provider's idle sessions, and their next message reopens
+them on the updated CLI. A session that is still working keeps using the previous
+CLI until it ends. On Windows it can also stop the update from replacing the CLI;
+update again once it finishes. If discovery fails, check the provider status and
+refresh it again.
 
 ## Mobile updates
 

@@ -203,7 +203,12 @@ describe("claudeProgramReader", () => {
     const fileSystem = yield* FileSystem.FileSystem;
     const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-program-" });
     const bin = NodePath.join(root, "bin");
-    const link = NodePath.join(bin, "claude");
+    // Windows only finds a bare name on PATH through an extension in PATHEXT.
+    const link = NodePath.join(
+      bin,
+      // oxlint-disable-next-line t3code/no-global-process-runtime -- the fixture matches the host.
+      process.platform === "win32" ? "claude.exe" : "claude",
+    );
     const version = (name: string) => {
       const file = NodePath.join(root, "versions", name);
       NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });

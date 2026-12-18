@@ -22,6 +22,10 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import { ServerSettingsService } from "./serverSettings.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
+// These move a folder above one the server is watching. Windows refuses that while the watch
+// holds a handle below it, so the situation cannot arise there.
+const canMoveWatchedTrees = symlinksSupported && HostProcess.Platform.defaultValue() !== "win32";
+
 const encodeThemeFile = Schema.encodeSync(Schema.fromJsonString(EnvironmentThemeFile));
 /** Writes non-ASCII characters as `\uXXXX` escapes, as encoders such as Python's json.dumps do. */
 const encodeThemeFileEscaped = (theme: EnvironmentThemeFile) =>
@@ -204,7 +208,7 @@ describe("environment theme", () => {
     ),
   );
 
-  it.live.skipIf(!symlinksSupported)(
+  it.live.skipIf(!canMoveWatchedTrees)(
     "publishes edits after the target of a symlinked themes directory is restored",
     () =>
       withEnvironmentThemes(
@@ -295,7 +299,7 @@ describe("environment theme", () => {
       ),
   );
 
-  it.live.skipIf(!symlinksSupported)(
+  it.live.skipIf(!canMoveWatchedTrees)(
     "publishes later edits after a linked theme directory's grandparent is restored",
     () =>
       withEnvironmentThemes(
@@ -352,7 +356,7 @@ describe("environment theme", () => {
       ),
   );
 
-  it.live.skipIf(!symlinksSupported)(
+  it.live.skipIf(!canMoveWatchedTrees)(
     "publishes themes when a linked theme tree vanishes after listing and returns between probes",
     () =>
       Effect.gen(function* () {
@@ -430,7 +434,7 @@ describe("environment theme", () => {
       }),
   );
 
-  it.live.skipIf(!symlinksSupported)(
+  it.live.skipIf(!canMoveWatchedTrees)(
     "publishes themes when a linked theme directory's original grandparent is restored between probes",
     () =>
       Effect.gen(function* () {
