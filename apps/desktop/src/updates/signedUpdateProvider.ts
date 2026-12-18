@@ -78,7 +78,11 @@ class SignedUpdateProvider extends GenericProvider {
   }
 
   override async getLatestVersion(): Promise<UpdateInfo> {
-    const manifestFile = getChannelFilename(this.appUpdater.channel ?? "latest");
+    // Adds the platform suffix the generic provider would (latest-linux.yml): without it a Linux
+    // app accepts the Windows manifest, whose installer replaces the AppImage.
+    const manifestFile = getChannelFilename(
+      this.getCustomChannelName(this.appUpdater.channel ?? "latest"),
+    );
     const signatureFile = `${manifestFile}.sig`;
     const manifestUrl = newUrlFromBase(manifestFile, this.feedUrl, true);
     const signatureUrl = newUrlFromBase(signatureFile, this.feedUrl, true);

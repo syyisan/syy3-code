@@ -6,7 +6,7 @@ set -euo pipefail
 target=$(git rev-parse --verify "${1:?usage: syy3code-release-notes.sh <commit> [owner/repo]}^{commit}")
 repo="${2:-}"
 
-echo "署名なしの Windows x64 インストーラーです（ビルド元 \`$(git rev-parse --short=10 "$target")\`）。"
+echo "署名なしの Windows x64 インストーラーと Linux x64 AppImage です（ビルド元 \`$(git rev-parse --short=10 "$target")\`）。"
 echo
 
 previous=$(git describe --tags --abbrev=0 --match 'v*' "$target^" 2>/dev/null || true)

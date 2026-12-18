@@ -1,10 +1,10 @@
 # syy3code releases
 
-Pushing a version tag to `syyisan/syy3-code` runs the **Windows release** workflow
+Pushing a version tag to `syyisan/syy3-code` runs the **Desktop release** workflow
 ([windows-release.yml](../../.github/workflows/windows-release.yml)). It builds an unsigned Windows
-x64 installer and publishes it as a GitHub Release. Final releases and release candidates also
-publish signed manifests to the [update feed](#update-feed-github-releases) for installed Windows
-apps.
+x64 installer and Linux x64 AppImage and publishes both as one GitHub Release. Final releases and
+release candidates also publish signed manifests to the
+[update feed](#update-feed-github-releases) for installed apps.
 
 - [First-time setup](#first-time-setup): repository settings, update feed, build runner.
 - [Every release](#every-release): milestone, CI, tag, verify, close.
@@ -27,7 +27,7 @@ limited by [CONTRIBUTING.md](../../CONTRIBUTING.md#2-ブランチと-push).
 
 ### Update feed (GitHub Releases)
 
-Installed Windows apps update from
+Installed Windows apps and AppImages update from
 `https://github.com/syyisan/syy3-code/releases/download/update-feed/`: the files of the
 `update-feed` Release, a fixed prerelease the workflows create on first use and overwrite on every
 publish. The URL and the signing key's public half are compiled into every build
@@ -44,13 +44,16 @@ the signing key there for the **Update feed upload** and **Deprecation list** jo
 | -------------------- | ------ | --------------------------------------------------- |
 | `UPDATE_SIGNING_KEY` | secret | The Ed25519 private key (PEM) that signs feed files |
 
-The key signs `latest.yml`, `nightly.yml`, and the [deprecation list](#deprecating-a-release). Keep
-an offline copy of it. Without it no installed app can be updated.
+The key signs `latest.yml`, `nightly.yml`, their `-linux` counterparts, and the
+[deprecation list](#deprecating-a-release). Keep an offline copy of it. Without it no installed app
+can be updated.
 
 ### Build runners
 
-The Windows installer job runs on `windows-latest`. Linux builds, publishing, and feed checks
-run on `ubuntu-24.04`. The Windows build needs roughly 10–15 GB of free disk space.
+The Windows installer job runs on `windows-latest`. The AppImage, the other Linux builds,
+publishing, and feed checks run on `ubuntu-24.04`, which sets the oldest glibc the AppImage starts
+on ([linux-glibc.ts](../../scripts/linux-glibc.ts) fails a build above 2.39). The Windows build needs
+roughly 10–15 GB of free disk space.
 
 ## Every release
 
@@ -89,7 +92,7 @@ gh pr edit <PR_NUMBER> -R syyisan/syy3-code --milestone v1.2.0-rc.3
 The public repository runs [CI](../../CONTRIBUTING.md#ci-cd) automatically for code changes.
 Before tagging, run it by hand on `main` to verify the exact commit you are about to tag.
 
-The Windows release workflow enforces this: it stops before building unless a manually started CI
+The Desktop release workflow enforces this: it stops before building unless a manually started CI
 run succeeded on the exact commit it releases (see
 [No successful CI run](#no-successful-ci-run)).
 
@@ -113,7 +116,7 @@ git tag v1.2.0-rc.2 <HEAD_SHA>
 git push syy v1.2.0-rc.2
 ```
 
-**Without local tagging:** open **Actions → Windows release → Run workflow** on GitHub, keep branch
+**Without local tagging:** open **Actions → Desktop release → Run workflow** on GitHub, keep branch
 `main`, enter `1.2.0-rc.2`, and click **Run workflow**. That builds the current `main`
 commit and creates the tag when publishing the GitHub Release, so use it only while that commit is
 still the `headSha` of the successful CI run. If it cannot create the tag, see
@@ -126,13 +129,14 @@ gh run watch -R syyisan/syy3-code
 gh release view v1.2.0-rc.2 -R syyisan/syy3-code
 ```
 
-- The GitHub Release lists the installer and its blockmap, and its **Pre-release** mark matches the
-  version.
-- For an rc, `nightly.yml` in the `update-feed` Release names the new version. For a final release,
-  both `latest.yml` and `nightly.yml` name it, except where a manifest already points to a newer
-  version. See [Verify the update feed](#verify-the-update-feed) for the signature check.
-- Use a Windows install of an earlier release that reads this feed to verify that Nightly offers
-  the new rc and Stable continues to offer only final releases.
+- The GitHub Release lists the installer, its blockmap, and the AppImage, and its **Pre-release**
+  mark matches the version.
+- For an rc, `nightly.yml` and `nightly-linux.yml` in the `update-feed` Release name the new
+  version. For a final release, those and `latest.yml` and `latest-linux.yml` name it, except where
+  a manifest already points to a newer version. See [Verify the update feed](#verify-the-update-feed)
+  for the signature check.
+- Use an install of an earlier release that reads this feed, on Windows and on Linux, to verify that
+  Nightly offers the new rc and Stable continues to offer only final releases.
 
 ### 5. Close the milestone
 
@@ -142,7 +146,7 @@ gh api -X PATCH repos/syyisan/syy3-code/milestones/<MILESTONE_NUMBER> -f state=c
 
 ## Deprecating a release
 
-Deprecate a final release or rc that has a serious problem. Installed Windows apps then:
+Deprecate a final release or rc that has a serious problem. Installed apps then:
 
 - warn the people running it, in the sidebar and under **Settings → About → Version**, with your
   reason;
@@ -219,6 +223,13 @@ gh workflow run ci.yml -R syyisan/syy3-code --ref v1.2.0-rc.2
 ```
 
 If CI fails because of the code, fix it on `main` and release a new version.
+
+### One platform fails to build
+
+The **GitHub Release** job needs both the Windows and the Linux job, so nothing is released or
+announced for only one of them. Fix a passing problem and click **Re-run failed jobs**. The other
+job's files are kept for a day; after that, use **Re-run all jobs**. If the code is at fault, fix it
+on `main` and release a new version.
 
 ### Install exits with code 9
 
@@ -303,14 +314,17 @@ Install steps and what syy3code shares with T3 Code / M3 Code are in the
   syy3code atomically copies `~/.t3/userdata` (plus `plugins` and `workflows`) via a staging
   directory and leaves `~/.t3` unchanged. To start empty instead, create `~/.syy3code/userdata`
   before launching.
-- **Updates:** packaged Windows builds check the [update feed](#update-feed-github-releases) 15
+- **Updates:** packaged Windows builds and AppImages check the
+  [update feed](#update-feed-github-releases) 15
   seconds after launch, every hour, 15 seconds after the machine wakes, and on **Check for
   updates**. A failed automatic check keeps an offered update and retries once two minutes later.
   Stable gets newer final releases. Nightly gets newer final releases and rc builds. An rc starts
   on Nightly by default. Set the track under **Settings → About → Version**. If you switch from an
   rc to Stable, the app waits for a final release newer than the installed rc. Download an offered
   update from the sidebar and restart to install it. To update from a version earlier than
-  `v1.2.0-rc.1`, run a newer Windows installer from GitHub Releases by hand.
+  `v1.2.0-rc.1`, run a newer Windows installer from GitHub Releases by hand. An AppImage takes an
+  update by replacing its own file, so it must be somewhere the user can write. An extracted
+  AppImage gets no update offers.
   `T3CODE_DISABLE_AUTO_UPDATE` and a managed policy that turns updates off stop the checks. A
   managed policy's feed URL replaces the feed and is read without the signature check. Before each
   check of the signed feed, the app reads the [deprecation list](#deprecating-a-release).
@@ -320,23 +334,26 @@ Install steps and what syy3code shares with T3 Code / M3 Code are in the
 
 ### What the update feed holds
 
-An rc publishes its `rc.yml` as `nightly.yml`. A final release publishes the same manifest as
-`latest.yml` and `nightly.yml`. Other prereleases stay on GitHub Releases. The installer and its
-`.blockmap` stay in the version's own Release. The feed job:
+An rc publishes its `rc.yml` as `nightly.yml` and its `rc-linux.yml` as `nightly-linux.yml`. A
+final release publishes its manifest as both `latest.yml` and `nightly.yml`, and its Linux manifest
+as both `latest-linux.yml` and `nightly-linux.yml`. Other prereleases stay on GitHub Releases. The
+installer, its `.blockmap`, and the AppImage (`syy3code-x86_64.AppImage`, which embeds its
+blockmap) stay in the version's own Release. The feed job:
 
 1. Points each manifest's installer (`path` and each file's `url`) at
    `https://github.com/<repository>/releases/download/v<version>/`, signs it (base64 Ed25519), and
    checks the signature, version, installer URL and sha512 with
    [syy3code-update-feed.ts](../../scripts/syy3code-update-feed.ts).
 2. Creates the `update-feed` Release if it is missing.
-3. Skips each manifest whose published version is already newer. The two checks are independent.
+3. Skips each manifest whose published version is already newer. Each is checked on its own.
 4. Uploads the signature before its manifest, each replacing the previous file. `--clobber` deletes
    a file before uploading its replacement, so a failed upload puts back what it had replaced
    ([update-feed.sh](../../.github/scripts/update-feed.sh)).
 
 Then the **Update feed check** job reads the public files through their download URLs, as the apps
 do, and compares the manifests and signatures with the uploaded ones. It also reads the first bytes
-of the installer and blockmap the manifests name.
+of the installer and AppImage the manifests name, the installer's blockmap, and the size of the
+AppImage's embedded one.
 
 The `update-feed` Release also holds `deprecations.json` and `deprecations.json.sig`, which only
 the [Deprecate release](#deprecating-a-release) workflow writes.
@@ -346,7 +363,8 @@ an update only when the manifest signature verifies against an embedded key.
 
 ### Verify the update feed
 
-In Git Bash, use `nightly.yml` for Nightly or `latest.yml` for Stable.
+In Git Bash or a Linux shell, use `nightly.yml` for Nightly or `latest.yml` for Stable, and
+`nightly-linux.yml` or `latest-linux.yml` for the AppImage.
 
 ```bash
 base=https://github.com/syyisan/syy3-code/releases/download/update-feed
@@ -362,8 +380,8 @@ openssl base64 -d -A -in "$manifest.sig" -out "$manifest.sig.bin"
 openssl pkeyutl -verify -rawin -pubin -inkey syy3code-update.pub \
   -in "$manifest" -sigfile "$manifest.sig.bin"  # Signature Verified Successfully
 installer=$(sed -n 's/^path: //p' "$manifest" | tr -d '\r')  # the version's GitHub Release
-curl -fsSL -o installer.exe "$installer"
-openssl dgst -sha512 -binary installer.exe | openssl base64 -A; echo
+curl -fsSL -o installer.bin "$installer"
+openssl dgst -sha512 -binary installer.bin | openssl base64 -A; echo
 grep '^sha512:' "$manifest"                   # the same value
 ```
 
