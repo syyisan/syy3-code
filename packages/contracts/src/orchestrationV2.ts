@@ -83,7 +83,7 @@ import {
 } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
-import { PROJECT_TRACKED_FOLDERS_MAX } from "./project.ts";
+import { PROJECT_TRACKED_FOLDERS_MAX, ProjectIconOverride } from "./project.ts";
 import {
   TurnTokenUsage,
   ToolActivitySurface,
@@ -574,6 +574,26 @@ export function missingWorkspacePath(message: string | null | undefined): string
     : cwd;
 }
 
+// A group is joined across environments by id. A name alone can collide on unrelated machines.
+export const ThreadGroup = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64), Schema.isPattern(/^[a-zA-Z0-9_-]+$/)),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(80), Schema.isPattern(/^[^\p{Cc}]+$/u)),
+  icon: Schema.optional(ProjectIconOverride),
+});
+export type ThreadGroup = typeof ThreadGroup.Type;
+
+const iconKey = (icon: ProjectIconOverride | undefined) =>
+  icon === undefined
+    ? ""
+    : icon.kind === "emoji"
+      ? `emoji:${icon.emoji}`
+      : `${icon.kind}:${icon.kind === "lucide" ? icon.name : icon.text}:${icon.color}`;
+
+export const sameThreadGroup = (
+  a: ThreadGroup | null | undefined,
+  b: ThreadGroup | null | undefined,
+) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -630,6 +650,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
+  group: Schema.optional(Schema.NullOr(ThreadGroup)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2619,6 +2640,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
+  group: Schema.optional(Schema.NullOr(ThreadGroup)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -3482,6 +3504,8 @@ export const OrchestrationV2Command = Schema.Union([
     interactionMode: ProviderInteractionMode,
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    /** The group the new thread starts in. Ignored while Thread groups is off. */
+    group: Schema.optional(ThreadGroup),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
@@ -3602,6 +3626,14 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     tag: ThreadTag,
     tagged: Schema.Boolean,
+  }),
+  Schema.Struct({
+    /** Joins a group (object) or leaves it (null). Rejected when the thread is not in `expectedGroup`. */
+    type: Schema.Literal("thread.group.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    group: Schema.NullOr(ThreadGroup),
+    expectedGroup: Schema.optional(Schema.NullOr(ThreadGroup)),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pin.reorder"),
@@ -4392,6 +4424,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  /** The group a new thread starts in. Ignored for an existing thread or while Thread groups is off. */
+  group: Schema.optional(ThreadGroup),
   initialMessage: Schema.optional(
     Schema.Struct({
       messageId: Schema.optional(MessageId),

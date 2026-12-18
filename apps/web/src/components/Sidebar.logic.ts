@@ -25,7 +25,9 @@ import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/sh
 import {
   type ContextMenuItem,
   type EnvironmentId,
+  type ProjectId,
   type ResolvedKeybindingsConfig,
+  type ScopedProjectRef,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -231,7 +233,13 @@ export function sidebarMarkerId(marker: SidebarListMarker): string {
 }
 
 export type SidebarListItem =
-  | { readonly kind: "thread"; readonly key: string; readonly section: SidebarSection }
+  | {
+      readonly kind: "thread";
+      readonly key: string;
+      readonly section: SidebarSection;
+      /** The thread group the row lists under. */
+      readonly group?: string;
+    }
   | { readonly kind: "marker"; readonly marker: SidebarListMarker };
 
 export function sidebarListItemId(item: SidebarListItem): string {
@@ -269,6 +277,14 @@ export function resolveSidebarDropTarget(
   moved.splice(overIndex, 0, items[activeIndex]!);
   const section = sectionAtSidebarSlot(moved, overIndex);
   if (section === "working" || section === "snoozed") return null;
+  // Groups list as blocks, and in Active above ungrouped threads, so a drop above a group's row
+  // in Active, or between two rows of one group, has no place that the list would keep.
+  const groupOf = (item: SidebarListItem | undefined) =>
+    item?.kind === "thread" ? (item.group ?? null) : null;
+  const below = groupOf(moved[overIndex + 1]);
+  if (below !== null && (section === "active" || groupOf(moved[overIndex - 1]) === below)) {
+    return null;
+  }
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
   let currentSection: SidebarSection = "pinned";
@@ -526,7 +542,7 @@ export function applySidebarThreadDrop<
       activeOrderKey: null,
       settledOverride: "settled",
       settledAt: wasSettled ? (thread.settledAt ?? now) : now,
-      unsettledAt: null,
+      unsettledAt: thread.activeOrderKey == null ? thread.unsettledAt : null,
     };
   }
   const resumed = wasSettled
@@ -1544,4 +1560,43 @@ export function sortScopedProjectsForSidebar<
       left.environmentId.localeCompare(right.environmentId) ||
       left.id.localeCompare(right.id),
   );
+}
+
+export interface ThreadGroupDestination {
+  readonly projectRef: ScopedProjectRef;
+  readonly projectLabel: string;
+  /** The machine's name, when the destinations are on more than one machine. */
+  readonly environmentLabel: string | null;
+}
+
+/**
+ * Where "New thread in group" can start a thread: each project and machine that holds a member
+ * of the group, in member order. `projectLabel` returns null where a thread cannot start: the
+ * project is gone or archived, or its machine is offline, has Thread groups off, or does not
+ * let this client start threads.
+ */
+export function threadGroupDestinations(input: {
+  readonly members: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+  }>;
+  readonly projectLabel: (projectRef: ScopedProjectRef) => string | null;
+  readonly environmentLabel: (environmentId: EnvironmentId) => string | null;
+}): ThreadGroupDestination[] {
+  const seen = new Set<string>();
+  const destinations: Array<Omit<ThreadGroupDestination, "environmentLabel">> = [];
+  for (const { environmentId, projectId } of input.members) {
+    const key = `${environmentId}:${projectId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const projectRef = { environmentId, projectId };
+    const projectLabel = input.projectLabel(projectRef);
+    if (projectLabel !== null) destinations.push({ projectRef, projectLabel });
+  }
+  const machines = new Set(destinations.map(({ projectRef }) => projectRef.environmentId));
+  return destinations.map((destination) => ({
+    ...destination,
+    environmentLabel:
+      machines.size > 1 ? input.environmentLabel(destination.projectRef.environmentId) : null,
+  }));
 }

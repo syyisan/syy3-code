@@ -149,6 +149,7 @@ import Migration151 from "./Migrations/151_PendingSettleScripts.ts";
 import Migration152 from "./Migrations/152_ScheduledRunPromptIndex.ts";
 import Migration153 from "./Migrations/153_RunRestartContinuationIndex.ts";
 import Migration154 from "./Migrations/154_StripStoredToolOutputImageBytes.ts";
+import Migration155 from "./Migrations/155_ActiveThreadGroupIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -288,6 +289,7 @@ const migrationEntries = [
   [152, "ScheduledRunPromptIndex", Migration152],
   [153, "RunRestartContinuationIndex", Migration153],
   [154, "StripStoredToolOutputImageBytes", Migration154],
+  [155, "ActiveThreadGroupIndex", Migration155],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

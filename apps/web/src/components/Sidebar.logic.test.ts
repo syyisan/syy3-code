@@ -28,6 +28,7 @@ import {
   sortInboxThreadsByReturn,
   resolveSidebarDropTarget,
   planSidebarThreadDrop,
+  applySidebarThreadDrop,
   resolveSidebarReorderableThreadKeys,
   sortPinnedThreadsForSidebar,
   sortScopedProjectsForSidebar,
@@ -40,6 +41,7 @@ import {
   groupSidebarThreadsByProject,
   resolveSidebarFolderDot,
   sidebarFolderExpansionKeys,
+  threadGroupDestinations,
   withoutRemovedCheckout,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -1250,6 +1252,42 @@ describe("Working shelf (beta)", () => {
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
     });
 
+    it("keeps a drop out of a group's rows, and above the groups in Active", () => {
+      const member = (key: string, section: SidebarSection, group: string): SidebarListItem => ({
+        kind: "thread",
+        key,
+        section,
+        group,
+      });
+      const grouped: readonly SidebarListItem[] = [
+        marker("pinned-header"),
+        row("p1", "pinned"),
+        member("pg1", "pinned", "P"),
+        member("pg2", "pinned", "P"),
+        marker("pinned-divider"),
+        member("g1", "active", "G"),
+        member("g2", "active", "G"),
+        row("a1", "active"),
+        row("a2", "active"),
+        marker("settled-header"),
+      ];
+      expect(resolveSidebarDropTarget(grouped, "a2", "pg2")).toBeNull();
+      expect(resolveSidebarDropTarget(grouped, "a2", "pg1")?.pinnedOrder).toEqual([
+        "p1",
+        "a2",
+        "pg1",
+        "pg2",
+      ]);
+      // Active lists its groups first, so nothing lands above them.
+      expect(resolveSidebarDropTarget(grouped, "a2", "g1")).toBeNull();
+      expect(resolveSidebarDropTarget(grouped, "a2", "a1")?.activeOrder).toEqual([
+        "g1",
+        "g2",
+        "a2",
+        "a1",
+      ]);
+    });
+
     it.each([
       ["pinned", "p1"],
       ["active", "a2"],
@@ -1950,5 +1988,89 @@ describe("filterSidebarV2VisibleThreads", () => {
     expect(
       filterSidebarV2VisibleThreads([left, archived], null, new Set()).map((entry) => entry.id),
     ).toEqual(["thread-left"]);
+  });
+});
+
+describe("threadGroupDestinations", () => {
+  it("offers a new thread only where one can start, and names machines when they differ", () => {
+    const local = EnvironmentId.make("local");
+    const remote = EnvironmentId.make("remote");
+    const offline = EnvironmentId.make("offline");
+    const web = ProjectId.make("web");
+    const destinations = (members: ReadonlyArray<readonly [EnvironmentId, string]>) =>
+      threadGroupDestinations({
+        members: members.map(([environmentId, projectId]) => ({
+          environmentId,
+          projectId: ProjectId.make(projectId),
+        })),
+        // The offline machine and the archived project take no new thread.
+        projectLabel: ({ environmentId, projectId }) =>
+          environmentId === offline || projectId === "archived" ? null : `Project ${projectId}`,
+        environmentLabel: (environmentId) => `Machine ${environmentId}`,
+      });
+
+    // One place to start: the menu item opens its draft with no submenu.
+    expect(
+      destinations([
+        [local, "web"],
+        [local, "web"],
+        [offline, "web"],
+        [local, "archived"],
+      ]),
+    ).toEqual([
+      {
+        projectRef: { environmentId: local, projectId: web },
+        projectLabel: "Project web",
+        environmentLabel: null,
+      },
+    ]);
+    expect(
+      destinations([
+        [local, "web"],
+        [remote, "web"],
+      ]).map((destination) => `${destination.projectLabel} on ${destination.environmentLabel}`),
+    ).toEqual(["Project web on Machine local", "Project web on Machine remote"]);
+  });
+});
+
+describe("applySidebarThreadDrop", () => {
+  it("settling a group origin dragged below another group keeps the group below it", () => {
+    const groupA = { id: "a", name: "A" };
+    const groupB = { id: "b", name: "B" };
+    const lifecycle = {
+      pinnedAt: null,
+      pinOrderKey: null,
+      activeOrderKey: null,
+      snoozedAt: null,
+      snoozedUntil: null,
+      settledAt: null,
+      settledOverride: null,
+      unsettledAt: null,
+    };
+    const b1 = { ...lifecycle, id: "b1", createdAt: "2026-06-02T09:00:00.000Z", group: groupB };
+    // Reopened after B formed, then its heading was dragged below B.
+    const a1 = {
+      ...lifecycle,
+      id: "a1",
+      createdAt: "2026-06-01T09:00:00.000Z",
+      settledOverride: "active" as const,
+      unsettledAt: "2026-06-03T09:00:00.000Z",
+      activeOrderKey: pinOrderKeyBetween(activeThreadSortKey(b1), null)!,
+      activeOrderAt: "2026-06-04T09:00:00.000Z",
+      group: groupA,
+    };
+    const a2 = { ...lifecycle, id: "a2", createdAt: "2026-06-05T09:00:00.000Z", group: groupA };
+    expect(sortActiveThreadsByOrderKey([a1, b1, a2]).map((thread) => thread.id)).toEqual([
+      "b1",
+      "a1",
+      "a2",
+    ]);
+
+    const settled = applySidebarThreadDrop(a1, "settled", "2026-06-06T09:00:00.000Z");
+    expect(
+      sortActiveThreadsByOrderKey([b1, a2], undefined, [settled, b1, a2]).map(
+        (thread) => thread.id,
+      ),
+    ).toEqual(["b1", "a2"]);
   });
 });

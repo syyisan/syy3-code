@@ -2,17 +2,20 @@ import { RunId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  activeSortKeys,
   activeThreadSortKey,
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
   planPinnedReorder,
   resolveSettledThreadTimestamp,
   sortActiveThreadsByOrderKey,
+  sortPinnedThreadsByOrderKey,
   sortSettledThreads,
   sortThreads,
   type SettledThreadTimestampInput,
   type ThreadSortInput,
 } from "./threadSort.ts";
+import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
 
 type TestThread = { readonly id: string } & ThreadSortInput;
 
@@ -338,5 +341,68 @@ describe("sortActiveThreadsByOrderKey", () => {
     const keys = new Map(assignments.map((assignment) => [assignment.id, assignment.orderKey]));
     const updated = threads.map((thread) => ({ ...thread, activeOrderKey: keys.get(thread.id) }));
     expect(sortActiveThreadsByOrderKey(updated).map((thread) => thread.id)).toEqual(orderedIds);
+  });
+
+  it("keeps moves inside a group when the group's first member settles", () => {
+    const group = { id: "g", name: "G" };
+    const at = (day: number) => `2026-06-0${day}T09:00:00.000Z`;
+    const a = { id: "a", createdAt: at(1), group };
+    const b = { id: "b", createdAt: at(2), group };
+    const c = { id: "c", createdAt: at(3), group };
+    const d = { id: "d", createdAt: at(4), group };
+    const listed = activeSortKeys([a, b, c, d]);
+    const movedB = {
+      ...b,
+      activeOrderKey: pinOrderKeyBetween(null, listed.get(a)!)!,
+    };
+    const movedD = {
+      ...d,
+      activeOrderKey: pinOrderKeyBetween(movedB.activeOrderKey, listed.get(a)!)!,
+    };
+    expect(sortActiveThreadsByOrderKey([a, movedB, c, movedD]).map((thread) => thread.id)).toEqual([
+      "b",
+      "d",
+      "a",
+      "c",
+    ]);
+
+    const settledA = { ...a, settledOverride: "settled" as const };
+    expect(
+      sortActiveThreadsByOrderKey([movedB, c, movedD], undefined, [
+        settledA,
+        movedB,
+        c,
+        movedD,
+      ]).map((thread) => thread.id),
+    ).toEqual(["b", "d", "c"]);
+  });
+});
+
+describe("pinned thread groups", () => {
+  it("lists a pinned group's unpinned members below its keyed members", () => {
+    const thread = (id: string, hour: number, pinOrderKey: string | null, group?: string) => ({
+      id,
+      createdAt: `2026-03-09T0${hour}:00:00.000Z`,
+      pinnedAt: pinOrderKey === null ? null : "2026-03-10T00:00:00.000Z",
+      pinOrderKey,
+      group: group === undefined ? null : { id: group, name: group },
+    });
+    const threads = [
+      thread("p1", 1, "f"),
+      thread("g1", 2, "h", "G"),
+      thread("g2", 4, "p", "G"),
+      thread("u1", 0, null, "G"),
+      thread("u2", 6, null, "G"),
+      // Another machine gave this pin the key of g1. Equal keys order by id: g1, g1b, g2.
+      thread("g1b", 7, "h"),
+    ];
+    const pinned = threads.filter((entry) => entry.pinnedAt !== null);
+    placePinnedGroups(
+      pinned,
+      threads.filter((entry) => entry.pinnedAt === null),
+    );
+    expect(
+      adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned)).map((entry) => entry.id),
+    ).toEqual(["p1", "g1", "g2", "u1", "u2", "g1b"]);
   });
 });

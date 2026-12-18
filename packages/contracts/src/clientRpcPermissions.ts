@@ -155,6 +155,14 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];
   }
+  // The server already needs operate for every command; this stops a group dialog left open
+  // after the client lost that access.
+  if (
+    method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
+    (input as { readonly type?: unknown } | undefined)?.type === "thread.group.set"
+  ) {
+    return [AuthOrchestrationOperateScope];
+  }
   // Checking a secret source resolves a caller-named reference and applies it to providers.
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];

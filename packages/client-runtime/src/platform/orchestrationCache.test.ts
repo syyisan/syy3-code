@@ -93,7 +93,9 @@ describe("orchestration cache envelopes", () => {
       environmentId,
       snapshot: v2ShellSnapshot,
     });
-    expect(decodeStoredShellSnapshotSync(shell).schemaVersion).toBe(3);
+    expect(decodeStoredShellSnapshotSync(shell).schemaVersion).toBe(
+      ORCHESTRATION_CACHE_SCHEMA_VERSION,
+    );
   });
 
   it.effect("discards V1-versioned cache envelopes after a decode failure", () =>
@@ -120,4 +122,46 @@ describe("orchestration cache envelopes", () => {
       expect(discardCount).toBe(1);
     }),
   );
+
+  // v0.1.15 wrote this same envelope (schema 3, with an origin) but its
+  // decoder dropped `thread.group`, so resuming from it hides group membership.
+  it("does not let a shell cache from a client without thread groups resume", () => {
+    const grouped = {
+      ...v2ShellSnapshot,
+      snapshotSequence: 42,
+      threads: v2ShellSnapshot.threads.map((thread) => ({
+        ...thread,
+        group: { id: "pinned-pair", name: "Pinned pair" },
+      })),
+    };
+    const written = encodeStoredShellSnapshot({
+      schemaVersion: ORCHESTRATION_CACHE_SCHEMA_VERSION,
+      environmentId,
+      snapshot: grouped,
+      origin: {
+        serverVersion: "0.1.16",
+        databaseMigration: 154,
+        omitIdleSubagents: true,
+        omitOlderSettled: true,
+        snapshotAt: 1_000,
+      },
+    });
+    const writtenByOlderClient = {
+      ...written,
+      schemaVersion: 3,
+      snapshot: {
+        ...written.snapshot,
+        threads: written.snapshot.threads.map(({ group: _group, ...thread }) => thread),
+      },
+    };
+
+    let resumableOrigin: unknown;
+    try {
+      resumableOrigin = decodeStoredShellSnapshotSync(writtenByOlderClient).origin;
+    } catch {
+      resumableOrigin = undefined;
+    }
+
+    expect(resumableOrigin).toBeUndefined();
+  });
 });

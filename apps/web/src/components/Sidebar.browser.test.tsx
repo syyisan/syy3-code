@@ -685,3 +685,157 @@ describe("sidebar settled pagination", () => {
     expect(screen.container.querySelectorAll("[data-thread-item]")).toHaveLength(loadedRows);
   });
 });
+
+describe("sidebar thread group collapse", () => {
+  // regression (upstream 51884): toggling a group in Snoozed collapsed the same group in Active above it
+  it("expands a group in Snoozed without collapsing it in Active", async () => {
+    using stack = new DisposableStack();
+    for (const key of ["t3code:sidebar:collapsed-groups", "t3code:sidebar:snoozed-expanded"]) {
+      const previous = window.localStorage.getItem(key);
+      stack.defer(() =>
+        previous === null
+          ? window.localStorage.removeItem(key)
+          : window.localStorage.setItem(key, previous),
+      );
+    }
+    window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
+    window.localStorage.setItem("t3code:sidebar:snoozed-expanded", "true");
+
+    const proj = project("t3code");
+    const group = { id: "shared-group", name: "Shared Group" };
+    const thread = (id: string, snoozed: boolean) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(id),
+        projectId: proj.id,
+        title: id,
+        group,
+        ...(snoozed
+          ? { snoozedAt: "2026-01-01T00:00:00.000Z", snoozedUntil: "2099-01-01T00:00:00.000Z" }
+          : {}),
+      });
+
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      thread("active-1", false),
+      thread("active-2", false),
+      thread("snoozed-1", true),
+      thread("snoozed-2", true),
+    ]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [proj.environmentId, { environment: { environmentId: proj.environmentId } } as never],
+      ]),
+    );
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    const heading = (section: string) =>
+      screen.container.querySelector<HTMLButtonElement>(
+        `button[data-sidebar-row="group:${section}:shared-group"]`,
+      )!;
+    await expect.element(heading("snoozed")).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(heading("snoozed"));
+    await expect.element(heading("snoozed")).toHaveAttribute("aria-expanded", "true");
+    expect(heading("active").getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("sidebar thread groups in project folders", () => {
+  it("lists an active group that spans projects with its heading above the folders", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+
+    const api = project("api");
+    const web = project("web");
+    const group = { id: "release", name: "Release" };
+    const thread = (id: string, proj: Project, grouped: boolean) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(id),
+        projectId: proj.id,
+        title: id,
+        ...(grouped ? { group } : {}),
+      });
+
+    vi.mocked(useProjects).mockReturnValue([api, web]);
+    const showThreads = (grouped: ReadonlySet<string>) =>
+      vi
+        .mocked(useQuietThreadShells)
+        .mockReturnValue([
+          thread("api-grouped", api, grouped.has("api-grouped")),
+          thread("web-grouped", web, grouped.has("web-grouped")),
+          thread("web-loose", web, grouped.has("web-loose")),
+        ]);
+    showThreads(new Set(["api-grouped", "web-grouped"]));
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [api.environmentId, { environment: { environmentId: api.environmentId } } as never],
+      ]),
+    );
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: api.environmentId, projectId: api.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    const tree = () => (
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>
+    );
+    await using screen = await render(tree());
+    const text = () => screen.container.textContent ?? "";
+    // Every row shows once, whether it sits in the group block or in its folder.
+    const expectEachRowOnce = () => {
+      for (const title of ["api-grouped", "web-grouped", "web-loose"]) {
+        expect(text().split(title).length - 1, title).toBe(1);
+      }
+    };
+
+    const heading = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:active:release"]',
+    );
+    await expect.element(heading!).toHaveAttribute("aria-expanded", "true");
+    expectEachRowOnce();
+    // The group lists above the project folders, and its threads leave their folders.
+    expect(text().indexOf("Release")).toBeLessThan(text().indexOf("web-loose"));
+
+    // Joining and leaving the group without any thread moving in the list.
+    showThreads(new Set(["api-grouped", "web-grouped", "web-loose"]));
+    await screen.rerender(tree());
+    expectEachRowOnce();
+    showThreads(new Set(["web-grouped", "web-loose"]));
+    await screen.rerender(tree());
+    expectEachRowOnce();
+    expect(text().indexOf("web-loose")).toBeLessThan(text().indexOf("api-grouped"));
+    showThreads(new Set(["api-grouped", "web-grouped"]));
+    await screen.rerender(tree());
+    expectEachRowOnce();
+  });
+});

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   CommandId,
   RuntimeRequestId,
   EnvironmentId,
@@ -9,6 +12,8 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type AuthEnvironmentScope,
+  type AuthSessionState,
   type OrchestrationV2Command,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
@@ -28,7 +33,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { RpcClientError } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import {
@@ -45,6 +50,27 @@ import {
 import type { EnvironmentShellStatus } from "./shell.ts";
 import { createThreadEnvironmentAtoms } from "./threadCommands.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
+
+vi.mock(import("./session.ts"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  createEnvironmentSessionAtoms: () => ({ sessionStateAtom: sessions }) as never,
+}));
+const sessionWith = (scope: AuthEnvironmentScope): AuthSessionState => ({
+  authenticated: true,
+  auth: {
+    policy: "remote-reachable",
+    bootstrapMethods: [],
+    sessionMethods: [],
+    sessionCookieName: "test",
+  },
+  scopes: [scope],
+  permissions: [scope],
+});
+const sessions = Atom.family((_id: EnvironmentId) =>
+  Atom.make<AsyncResult.AsyncResult<AuthSessionState, string>>(
+    AsyncResult.success(sessionWith(AuthOrchestrationOperateScope)),
+  ),
+);
 
 const ENVIRONMENT_ID = EnvironmentId.make("remote");
 const THREAD_ID = ThreadId.make("thread");
@@ -281,6 +307,46 @@ describe("history loading", () => {
       expect(first.command).toMatchObject({ type: "message.dispatch", threadId: THREAD_ID });
       expect(second.command).toMatchObject({ type: "run.interrupt", threadId: controlThreadId });
       expect(results.map((value) => value._tag)).toEqual(["Success", "Success", "Success"]);
+    }),
+  );
+});
+
+describe("thread groups", () => {
+  it.effect("sends no group change once the client lost operate access", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      h.registry.mount(sessions(ENVIRONMENT_ID));
+      const setGroup = (name: string) =>
+        h.commands.setGroup.run(h.registry, {
+          environmentId: ENVIRONMENT_ID,
+          input: { threadId: THREAD_ID, group: { id: "release", name } },
+        });
+      h.registry.set(
+        sessions(ENVIRONMENT_ID),
+        AsyncResult.success(sessionWith(AuthOrchestrationReadScope)),
+      );
+      // A request that goes out ends the race at once instead of waiting for a reply.
+      const denied = yield* Effect.raceFirst(
+        Effect.exit(setGroup("Revoked")),
+        Queue.take(h.requests).pipe(Effect.as("sent" as const)),
+      );
+      expect(denied).not.toBe("sent");
+      expect(denied !== "sent" && denied._tag).toBe("Failure");
+      expect(yield* Queue.size(h.requests)).toBe(0);
+      h.registry.set(
+        sessions(ENVIRONMENT_ID),
+        AsyncResult.success(sessionWith(AuthOrchestrationOperateScope)),
+      );
+      const allowed = yield* Effect.forkChild(Effect.exit(setGroup("Release")), {
+        startImmediately: true,
+      });
+      const request = yield* Queue.take(h.requests);
+      expect(request.command).toMatchObject({
+        type: "thread.group.set",
+        group: { id: "release", name: "Release" },
+      });
+      yield* Deferred.succeed(request.reply, { sequence: 2 });
+      expect((yield* Fiber.join(allowed))._tag).toBe("Success");
     }),
   );
 });
