@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
 import * as NodeHttps from "node:https";
 import * as NodeNet from "node:net";
@@ -8,10 +9,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import { issueMtlsClientCertificate } from "./auth/MtlsPki.ts";
 import { createMtlsHttpsServer, resolveMtlsServerConfig } from "./auth/MtlsServer.ts";
 import { claimLoopback, LoopbackClaimError, needsLoopbackClaim } from "./loopbackClaim.ts";
+
+class TlsRequestError extends Schema.TaggedError<TlsRequestError>()("TlsRequestError", {
+  cause: Schema.Defect(),
+}) {}
 
 function withTempDir<A, E, R>(
   use: (dir: string) => Effect.Effect<A, E, R>,
@@ -137,7 +143,7 @@ describe("claimLoopback", () => {
 
           const withoutCertificate = yield* Effect.tryPromise({
             try: () => httpsGet({ port: address.port, ca: client.caCertPem }),
-            catch: (cause) => cause,
+            catch: (cause) => new TlsRequestError({ cause }),
           }).pipe(Effect.flip);
           expect(withoutCertificate).toBeDefined();
         }).pipe(Effect.scoped),
