@@ -158,3 +158,60 @@ it("serializes competing maintenance processes after reclaiming a stale lock", a
     await NodeFSP.rm(root, { recursive: true, force: true });
   }
 });
+
+const lockedScript = (root: string, patch: string) =>
+  deviceToolMaintenanceScript +
+  `
+(async () => {
+  const root = ${JSON.stringify(root)};
+  ${patch}
+  await withToolMaintenance(root, () => {});
+})().catch(error => { console.error(error.message); process.exitCode = 1; });`;
+
+const seedStaleLock = async (root: string) => {
+  const lock = NodePath.join(root, ".maintenance-lock");
+  await NodeFSP.mkdir(lock);
+  await NodeFSP.writeFile(
+    NodePath.join(lock, "stale-owner.json"),
+    JSON.stringify({ pid: 2147483647 }),
+  );
+};
+
+it("retries when reading the lock folder fails with EPERM while another process deletes it", async () => {
+  const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-tool-eperm-"));
+  try {
+    await seedStaleLock(root);
+    const patch = `
+  const realReaddir = maintenanceFs.readdirSync;
+  let failures = 2;
+  maintenanceFs.readdirSync = (target, ...rest) => {
+    if (failures > 0 && String(target).endsWith('.maintenance-lock')) {
+      failures--;
+      throw Object.assign(new Error('EPERM: operation not permitted, scandir'), { code: 'EPERM' });
+    }
+    return realReaddir(target, ...rest);
+  };`;
+    await exec(process.execPath, ["-e", lockedScript(root, patch)]);
+    expect(await NodeFSP.readdir(root)).toEqual([]);
+  } finally {
+    await NodeFSP.rm(root, { recursive: true, force: true });
+  }
+});
+
+it("ends with a clear error when reading the lock folder keeps failing with EPERM", async () => {
+  const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-tool-eperm-"));
+  try {
+    await seedStaleLock(root);
+    const patch = `
+  let now = Date.now();
+  Date.now = () => (now += 20000);
+  maintenanceFs.readdirSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };`;
+    const failure = await exec(process.execPath, ["-e", lockedScript(root, patch)]).then(
+      () => undefined,
+      (error: { stderr: string }) => error,
+    );
+    expect(failure?.stderr).toMatch(/^Device tool maintenance is locked.*EPERM/s);
+  } finally {
+    await NodeFSP.rm(root, { recursive: true, force: true });
+  }
+});
