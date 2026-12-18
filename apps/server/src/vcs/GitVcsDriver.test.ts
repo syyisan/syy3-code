@@ -1453,6 +1453,8 @@ it.effect.each([
       yield* driver.checkpoints.captureCheckpoint({ cwd: captureCwd, checkpointRef });
       afterPublish = Effect.void;
       if (failsBetween) {
+        // An unchanged folder can reuse its tree and never reach the failing write-tree.
+        yield* write("nested/small.txt", "captured by nobody\n");
         failing = true;
         yield* Effect.flip(
           driver.checkpoints.captureCheckpoint({ cwd: captureCwd, checkpointRef }),
@@ -1553,14 +1555,7 @@ it.effect("a capture through a kept index skips the index rebuild and its scan",
       ["rev-parse", "log", "config"],
       ["commit-tree", "update-ref"],
     ];
-    assert.deepStrictEqual(rebuilt, [
-      ...start,
-      "read-tree",
-      "ls-files",
-      "add",
-      "write-tree",
-      ...end,
-    ]);
+    assert.deepStrictEqual(rebuilt, [...start, "read-tree", "add", "write-tree", ...end]);
     // HEAD lacks untracked.txt, so check-ignore runs.
     const staged = [...start, "diff-tree", "check-ignore", "cat-file", "add"];
     // Some Git versions rewrite the index on a no-op add, which costs a write-tree.
@@ -1712,7 +1707,7 @@ it.effect("a linked worktree reuses its index scan across clean-head probes", ()
     );
     assert.notStrictEqual(yield* countingDriver.checkpoints.resolveCleanHead(worktree), null);
     assert.notStrictEqual(yield* countingDriver.checkpoints.resolveCleanHead(worktree), null);
-    assert.strictEqual(scans, 1);
+    assert.strictEqual(scans, 0);
 
     // Give the flagged index the cached index's timestamps, as a coarse clock would.
     const index = path.join(cwd, ".git", "worktrees", "linked", "index");
@@ -3190,7 +3185,7 @@ it.effect.each(["committed", "prepared", "configured hook", "unborn"] as const)(
         "rev-parse",
         ...(head !== "unborn" ? ["log"] : []),
         "config",
-        ...(head === "committed" || head === "configured hook" ? ["read-tree", "ls-files"] : []),
+        ...(head === "committed" || head === "configured hook" ? ["read-tree"] : []),
         "add",
         "write-tree",
         "commit-tree",
@@ -3215,11 +3210,11 @@ it.effect.each(["committed", "prepared", "configured hook", "unborn"] as const)(
 
 // Git before 2.31 echoes --path-format, which takes the same fallback as a newline in the path.
 it.effect.each([
-  { checkout: "repository", index: "clean", listings: 1 },
+  { checkout: "repository", index: "clean", listings: 0 },
   { checkout: "repository", index: "invalid", listings: 0 },
   { checkout: "repository", index: "corrupt", listings: 2 },
-  { checkout: "repository", index: "force-added", listings: 2 },
-  { checkout: "linked worktree", index: "force-added", listings: 2 },
+  { checkout: "repository", index: "force-added", listings: 1 },
+  { checkout: "linked worktree", index: "force-added", listings: 1 },
 ] as const)(
   "checkpoint capture without parsed paths reads a $index index in a $checkout",
   ({ checkout, index, listings }) =>
@@ -3300,7 +3295,6 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         "config",
         "rev-parse",
         "read-tree",
-        "ls-files",
         "add",
         "write-tree",
         "commit-tree",
