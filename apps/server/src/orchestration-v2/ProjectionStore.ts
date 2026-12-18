@@ -10,6 +10,7 @@ import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
 import { makeThreadFind } from "./ThreadFind.ts";
 import { usageLimitRetryClaimExists } from "./usageLimitRetryOwnership.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
@@ -119,8 +120,10 @@ import {
 import { readableSearchText } from "./messageSearchIndex.ts";
 import {
   isFoldableWorkItem,
+  isThreadHistoryHumanUserMessage,
   isThreadHistoryUserTurn,
   isConversationHistoryItem,
+  OLDER_THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_DETACH_MIN_ROWS,
   THREAD_HISTORY_DETACHED_LEAD_ROWS,
   THREAD_HISTORY_DETACHED_LEAD_TURNS,
@@ -808,10 +811,21 @@ export interface ProjectionStoreV2Shape {
     > & { readonly hasConversation: boolean },
     ProjectionStoreV2Error
   >;
+  /** Handoff candidates with command tails only. Full outputs stay in the timeline. */
   readonly getTurnStartHistory: (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2TurnItem>, ProjectionStoreV2Error>;
+  /** Includes non-message rows for fork visibility, summaries and coverage. */
+  readonly getHandoffItems: (
+    threadId: ThreadId,
+    runIds?: ReadonlyArray<RunId | null>,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2TurnItem>, ProjectionStoreV2Error>;
+  /** Native occupancy counts full outputs, even when the next handoff only sends their tails. */
+  readonly sumTurnStartHistory: (
+    threadId: ThreadId,
+    cost: (item: OrchestrationV2TurnItem) => number,
+  ) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, ProjectionStoreV2Error>;
@@ -1320,6 +1334,50 @@ type PayloadRow = {
   readonly payload_json: string;
 };
 
+const HANDOFF_HISTORY_ITEM_TYPES = [
+  "user_message",
+  "assistant_message",
+  "command_execution",
+  "error",
+  "run_interrupt_result",
+  "file_change",
+  "proposed_plan",
+] as const satisfies ReadonlyArray<OrchestrationV2TurnItem["type"]>;
+
+const HANDOFF_HISTORY_ITEM_TYPES_LIST = `(${HANDOFF_HISTORY_ITEM_TYPES.map((type) => `'${type}'`).join(",")})`;
+
+// Fork visibility and coverage still need item identities, including items with no historical message.
+function compactHandoffItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  switch (item.type) {
+    case "command_execution": {
+      // Keep one extra unit so limitCommandOutput still detects truncation. Copy the slice:
+      // V8 otherwise retains the entire output until selection finishes.
+      const keep = HANDOFF_COMMAND_OUTPUT_CHARS + 1;
+      if (item.output === undefined || item.output.length <= keep) return item;
+      return {
+        ...item,
+        output: Buffer.from(item.output.slice(-keep), "utf16le").toString("utf16le"),
+      };
+    }
+    case "file_change": {
+      const { diffStr: _diff, oldStr: _old, newStr: _new, ...paths } = item;
+      return paths;
+    }
+    case "dynamic_tool": {
+      const { output: _output, ...tool } = item;
+      return { ...tool, input: null };
+    }
+    case "reasoning":
+      return { ...item, text: "" };
+    case "subagent": {
+      const { progress: _progress, ...task } = item;
+      return { ...task, prompt: "", result: null };
+    }
+    default:
+      return item;
+  }
+}
+
 type ShellPendingTurnItemRow = PayloadRow & {
   readonly thread_id: string;
   readonly owning_provider_instance_id: string | null;
@@ -1433,6 +1491,7 @@ const shellIndexLineage = (row: {
 });
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
 
 // Empty filters still scan SQLite rows; short-circuit them, including turnItemTypes: [].
 const matchesNothing = (...filters: ReadonlyArray<ReadonlyArray<unknown> | undefined>) =>
@@ -5861,23 +5920,87 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         );
 
+    // Sort only keys, never payloads. A single SQLite snapshot keeps rowids stable across pages.
+    const visitHistory = Effect.fn("ProjectionStore.visitHistory")(
+      function* (
+        threadId: ThreadId,
+        runIds: ReadonlyArray<RunId | null> | undefined,
+        mode: "turn-start" | "all",
+        visit: (item: OrchestrationV2TurnItem) => void,
+      ) {
+        if (mode === "all") {
+          const threads =
+            yield* sql`SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
+          if (!threads.length) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+        }
+        if (runIds?.length === 0) return;
+        const keys = yield* sql<{ readonly rowid: number; readonly bytes: number }>`
+          SELECT rowid, octet_length(payload_json) AS bytes
+          FROM orchestration_v2_projection_turn_items
+            ${mode === "turn-start" && runIds !== undefined ? sql`INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx` : sql``}
+          WHERE thread_id = ${threadId}
+            ${mode === "turn-start" ? sql`AND type IN ${sql.literal(HANDOFF_HISTORY_ITEM_TYPES_LIST)}` : sql``}
+            ${runIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, runIds)}
+          ORDER BY ${runIds === undefined ? sql`ordinal` : sql`+ordinal`} ASC, turn_item_id ASC
+        `;
+        for (let start = 0; start < keys.length;) {
+          // One oversized item can occupy a page on its own.
+          const ids: number[] = [];
+          let bytes = 0;
+          while (start + ids.length < keys.length && ids.length < 1024) {
+            const key = keys[start + ids.length]!;
+            if (ids.length && bytes + key.bytes > 4 * 1024 * 1024) break;
+            bytes += key.bytes;
+            ids.push(key.rowid);
+          }
+          const rows = yield* sql<PayloadRow & { readonly rowid: number }>`
+            SELECT rowid, payload_json FROM orchestration_v2_projection_turn_items
+            WHERE rowid IN (SELECT value FROM json_each(${encodeRowIdList(ids)}))
+          `;
+          const payloads = new Map(rows.map((row) => [row.rowid, row.payload_json]));
+          for (const rowid of ids) visit(yield* decodeTurnItemPayload(payloads.get(rowid)!));
+          start += ids.length;
+        }
+      },
+      (effect, threadId) =>
+        sql
+          .withTransaction(effect)
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectionStoreThreadNotFoundError(cause)
+                ? cause
+                : new ProjectionStoreReadError({ threadId, cause }),
+            ),
+          ),
+    );
+
     const getTurnStartHistory: ProjectionStoreV2Shape["getTurnStartHistory"] = Effect.fn(
       "ProjectionStore.getTurnStartHistory",
-    )(
-      function* (threadId, runIds) {
-        const rows = yield* sql<PayloadRow>`
-          SELECT payload_json FROM orchestration_v2_projection_turn_items
-          WHERE thread_id = ${threadId}
-            AND type IN ('user_message','assistant_message','command_execution','error',
-              'run_interrupt_result','file_change','proposed_plan')
-            AND ${runIds === undefined ? sql`1` : sql`run_id IN ${sql.in(runIds)}`}
-          ORDER BY ordinal ASC, turn_item_id ASC
-        `;
-        return yield* decodeRows(decodeTurnItemPayload, threadId)(rows);
-      },
-      (effect, threadId, _runIds) =>
-        effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
-    );
+    )(function* (threadId, runIds) {
+      const items: OrchestrationV2TurnItem[] = [];
+      yield* visitHistory(threadId, runIds, "turn-start", (item) =>
+        items.push(compactHandoffItem(item)),
+      );
+      return items;
+    });
+
+    const getHandoffItems: ProjectionStoreV2Shape["getHandoffItems"] = Effect.fn(
+      "ProjectionStore.getHandoffItems",
+    )(function* (threadId, runIds) {
+      const items: OrchestrationV2TurnItem[] = [];
+      yield* visitHistory(threadId, runIds, "all", (item) => items.push(compactHandoffItem(item)));
+      return items;
+    });
+
+    const sumTurnStartHistory: ProjectionStoreV2Shape["sumTurnStartHistory"] = Effect.fn(
+      "ProjectionStore.sumTurnStartHistory",
+    )(function* (threadId, cost) {
+      let sum = 0;
+      yield* visitHistory(threadId, undefined, "turn-start", (item) => {
+        sum += cost(item);
+      });
+      return sum;
+    });
 
     const getThreadProjection: ProjectionStoreV2Shape["getThreadProjection"] = (threadId) =>
       sql
@@ -7857,8 +7980,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readonly canonicalPosition: number;
     };
 
-    /** True when a visible user turn starts before the ordinal. Reads the nearest user messages. */
-    const olderUserTurn = (local: LocalTimeline, ordinal: number) =>
+    /** True when a visible human user message (optionally turn-starting only) sits before the ordinal. */
+    const olderUserMessage = (local: LocalTimeline, ordinal: number, turnStartsOnly: boolean) =>
       sql<{
         run_id: string | null;
         node_id: string | null;
@@ -7870,7 +7993,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           INDEXED BY orchestration_v2_projection_turn_items_user_message_idx
         WHERE item.thread_id = ${local.records.thread.id} AND item.type = 'user_message'
           AND item.ordinal < ${ordinal}
-          AND json_extract(item.payload_json, '$.inputIntent') IN ('turn_start', 'queued_turn')
+          ${turnStartsOnly ? sql`AND json_extract(item.payload_json, '$.inputIntent') IN ('turn_start', 'queued_turn')` : sql``}
           AND json_extract(item.payload_json, '$.createdBy') = 'user'
         ORDER BY item.ordinal DESC, item.turn_item_id DESC
         LIMIT ${local.hidden.length + 1}`.pipe(
@@ -7885,6 +8008,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         ),
       );
+    const olderUserTurn = (local: LocalTimeline, ordinal: number) =>
+      olderUserMessage(local, ordinal, true);
 
     /**
      * A notification starts a turn only as its run's first input. For each run whose first input
@@ -8003,6 +8128,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           return {
             indexed,
             selection: yield* select(indexed),
+            prefix: undefined as ThreadHistoryPrefix | undefined,
             olderUserTurn: olderUserTurn(local, lower),
             interruptRequests,
           };
@@ -8068,15 +8194,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           const end = indexed.findIndex(isCursorRow);
           if (end < 0) return null;
           const older = lower === null ? Effect.succeed(false) : olderUserTurn(local, lower);
+          const beforeEnd = indexed.slice(0, end);
+          const hasWindowUserTurn = beforeEnd.some((row) => isThreadHistoryUserTurn(row.item));
+          const prefixUserTurn = lower === null || hasWindowUserTurn ? false : yield* older;
+          const hasWindowHumanMessage =
+            hasWindowUserTurn || beforeEnd.some((row) => isThreadHistoryHumanUserMessage(row.item));
+          const prefixHumanMessage =
+            lower === null || prefixUserTurn || hasWindowHumanMessage
+              ? false
+              : yield* olderUserMessage(local, lower, false);
           const prefix: ThreadHistoryPrefix | undefined =
             lower === null
               ? undefined
               : {
-                  hasUserTurn: indexed
-                    .slice(0, end)
-                    .some((row) => isThreadHistoryUserTurn(row.item))
-                    ? false
-                    : yield* older,
+                  hasUserTurn: prefixUserTurn,
+                  hasHumanUserMessage: prefixHumanMessage,
                   startedRuns: yield* runsStartedBefore(local, lower, indexed),
                 };
           const selection = yield* select(indexed, prefix);
@@ -8090,7 +8222,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               oldest !== selection.historyItems[0] &&
               oldest.item.ordinal >= trusted)
           ) {
-            return { indexed, selection, olderUserTurn: older, interruptRequests };
+            return { indexed, selection, prefix, olderUserTurn: older, interruptRequests };
           }
           step *= 2;
           trusted = trusted === null ? null : yield* rowsBelow(trusted, step);
@@ -8210,14 +8342,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               return {
                 indexed,
                 selection,
+                prefix: undefined as ThreadHistoryPrefix | undefined,
                 olderUserTurn: Effect.succeed(false),
                 interruptRequests: Effect.succeed(indexed),
               };
             });
-            const { indexed, selection, olderUserTurn, interruptRequests } =
-              window ?? (yield* whole);
+            const {
+              indexed,
+              selection,
+              prefix: windowPrefix,
+              olderUserTurn,
+              interruptRequests,
+            } = window ?? (yield* whole);
             const { page } = selection;
-            const policy = workMode === "work" ? THREAD_HISTORY_PAGE_POLICY : selection.policy;
+            const policy =
+              workMode === "work" ? OLDER_THREAD_HISTORY_PAGE_POLICY : selection.policy;
             const end = (page.items.at(-1)?.canonicalPosition ?? -1) + 1;
             const hasUserTurns =
               conversationOnly === true &&
@@ -8279,7 +8418,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ? page.items.filter((row) => isConversationHistoryItem(row.item))
               : page.items;
             const projectedBytes = new WeakMap<OrchestrationV2ProjectedTurnItem, number>();
-            const materializeJump = Effect.gen(function* () {
+            const materializeBounded = Effect.gen(function* () {
               if (candidates.length === 0) return [];
               const sources = yield* encodeSources(candidates);
               const sizes = yield* sql<{ thread_id: string; turn_item_id: string; bytes: number }>`
@@ -8320,18 +8459,39 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               }
               return loaded.reverse();
             });
-            const jumping = retainEntryId !== undefined && workMode !== "work";
-            const items = yield* jumping ? materializeJump : materialize(candidates);
+            const items = yield* materializeBounded;
+            const beforeStart = items[0]?.position ?? page.items[0]?.canonicalPosition;
+            const beforePage =
+              beforeStart === undefined
+                ? []
+                : indexed.filter((row) => row.canonicalPosition < beforeStart);
+            const pass2StartedRuns = new Set<string>(windowPrefix?.startedRuns);
+            for (const row of beforePage) {
+              if (
+                row.item.runId != null &&
+                (row.item.type === "user_message" || row.item.type === "notification")
+              ) {
+                pass2StartedRuns.add(row.item.runId);
+              }
+            }
+            const pass2Prefix: ThreadHistoryPrefix | undefined =
+              workMode === "work"
+                ? undefined
+                : {
+                    hasUserTurn:
+                      windowPrefix?.hasUserTurn === true ||
+                      beforePage.some((row) => isThreadHistoryUserTurn(row.item)),
+                    hasHumanUserMessage:
+                      windowPrefix?.hasHumanUserMessage === true ||
+                      beforePage.some((row) => isThreadHistoryHumanUserMessage(row.item)),
+                    startedRuns: pass2StartedRuns,
+                  };
             const bounded = selectRecentTimelineWindow({
               items,
               snapshotSequence,
               policy,
-              ...(jumping
-                ? {
-                    rowEncodedBytes: (row) =>
-                      projectedBytes.get(row) ?? projectedRowEncodedBytes(row),
-                  }
-                : {}),
+              prefix: pass2Prefix,
+              rowEncodedBytes: (row) => projectedBytes.get(row) ?? projectedRowEncodedBytes(row),
             });
             const requests =
               workMode === "work"
@@ -8364,11 +8524,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND subagent_id IN (SELECT value FROM json_each(${encodeIdList(subagentIds)}))
             ORDER BY COALESCE(started_at, ''), subagent_id ASC
           `.pipe(Effect.flatMap(decodeRows(decodeSubagentPayload, threadId)));
+            const hasMoreHistory = bounded.hasMoreHistory || page.hasMoreHistory;
+            const hasEarlierUserMessage =
+              workMode === "work" || !hasMoreHistory
+                ? undefined
+                : bounded.hasMoreHistory
+                  ? bounded.hasEarlierUserMessage
+                  : page.hasEarlierUserMessage;
             return {
               snapshotSequence,
               items: rows,
               nextCursor: bounded.hasMoreHistory ? bounded.nextCursor : page.nextCursor,
-              hasMoreHistory: bounded.hasMoreHistory || page.hasMoreHistory,
+              hasMoreHistory,
+              ...(hasEarlierUserMessage === true ? { hasEarlierUserMessage: true as const } : {}),
               ...(subagents.length === 0 ? {} : { subagents }),
             };
           }),
@@ -8481,7 +8649,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               item.id === throughEntryId ||
               ("messageId" in item && item.messageId === throughEntryId),
           );
-          if (reached) return { ...page, detached: true as const };
+          if (reached) {
+            const { hasEarlierUserMessage: _, ...rest } = page;
+            return { ...rest, detached: true as const };
+          }
         }
         return null;
       },
@@ -10564,6 +10735,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
       getThreadProjection: readOnReader(getThreadProjection),
       getTurnStartContext: readOnReader(getTurnStartContext),
+      getHandoffItems: readOnReader(getHandoffItems),
+      sumTurnStartHistory: readOnReader(sumTurnStartHistory),
       getTurnStartHistory: readOnReader(getTurnStartHistory),
       getRuntimeRecoveryProjection: readOnReader(getRuntimeRecoveryProjection),
       getRunningTurnContext: readOnReader(getRunningTurnContext),

@@ -1727,7 +1727,7 @@ describe("orchestration v2 provider switching", () => {
               (yield* Ref.get(injectedHistory)).slice(historyBeforeRetry),
             );
             if (failure === "large-missed-request") {
-              assert.include(delta, "omitted 1 items");
+              assert.include(delta, "omitted 1 item.");
               const missedRequest = retried.turnItems.find(
                 (item) => item.type === "user_message" && item.text === "x".repeat(7_000),
               )!;
@@ -1779,102 +1779,151 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live("keeps a native session whose stored prose is far below an unreported window", () =>
-    Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("handoff-estimate-headroom");
-      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const generation = yield* Ref.make(0);
-      // About 112 KB of ordinary English is about 25k tokens: a quarter of a 128k window.
-      const prose = "The quick brown fox jumps over the lazy dog. ".repeat(2_500);
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
-        makeTestAdapter({
-          instanceId: CODEX_MODEL_SELECTION.instanceId,
-          driver: CODEX_DRIVER,
-          capabilities: CodexProviderCapabilitiesV2,
-          modelSelection: CODEX_MODEL_SELECTION,
-          responseByRunOrdinal: { 2: "Source work" },
-          capturedTurns,
-        }),
-        // No window and no usage, like an ACP registry agent that sends no usage_update.
-        makeTestAdapter({
-          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
-          driver: CLAUDE_DRIVER,
-          capabilities: ClaudeProviderCapabilitiesV2,
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          responseByRunOrdinal: { 1: prose },
-          capturedTurns,
-          nativeThreadGeneration: generation,
-        }),
-      ]);
-      yield* Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const dispatch = (ordinal: number, text: string, selection: ModelSelection) =>
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`headroom:${ordinal}`),
+  it.live.each([
+    ["stored prose", [CLAUDE_MODEL_SELECTION, CODEX_MODEL_SELECTION, CLAUDE_MODEL_SELECTION]],
+    [
+      "handed-off command output",
+      [
+        CODEX_MODEL_SELECTION,
+        CLAUDE_MODEL_SELECTION,
+        CODEX_MODEL_SELECTION,
+        CLAUDE_MODEL_SELECTION,
+      ],
+    ],
+  ] as const)(
+    "keeps a native session whose %s is far below an unreported window",
+    ([source, runs]) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("handoff-estimate-headroom");
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const generation = yield* Ref.make(0);
+        // About 112 KB of ordinary English is about 25k tokens: a quarter of a 128k window.
+        const prose = "The quick brown fox jumps over the lazy dog. ".repeat(2_500);
+        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CODEX_MODEL_SELECTION.instanceId,
+            driver: CODEX_DRIVER,
+            capabilities: CodexProviderCapabilitiesV2,
+            modelSelection: CODEX_MODEL_SELECTION,
+            responseByRunOrdinal: { 2: "Source work" },
+            capturedTurns,
+          }),
+          // No window and no usage, like an ACP registry agent that sends no usage_update.
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: { 1: prose },
+            capturedTurns,
+            nativeThreadGeneration: generation,
+          }),
+        ]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const dispatch = (ordinal: number, text: string, selection: ModelSelection) =>
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`headroom:${ordinal}`),
+              threadId,
+              messageId: MessageId.make(`headroom:${ordinal}`),
+              createdBy: "user",
+              creationSource: "web",
+              text,
+              attachments: [],
+              modelSelection: selection,
+              dispatchMode: { type: "start_immediately" },
+            });
+          const wait = (ordinal: number) =>
+            orchestrator.streamStoredEvents.pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "run.updated" &&
+                  event.payload.ordinal === ordinal &&
+                  (event.payload.status === "completed" || event.payload.status === "failed"),
+              ),
+              Stream.runHead,
+              Effect.andThen(worker.drain()),
+            );
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("headroom:create"),
             threadId,
-            messageId: MessageId.make(`headroom:${ordinal}`),
+            projectId,
             createdBy: "user",
             creationSource: "web",
-            text,
-            attachments: [],
-            modelSelection: selection,
-            dispatchMode: { type: "start_immediately" },
+            title: "Handoff estimate headroom",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
           });
-        const wait = (ordinal: number) =>
-          orchestrator.streamStoredEvents.pipe(
-            Stream.filter(
-              ({ event }) =>
-                event.type === "run.updated" &&
-                event.payload.ordinal === ordinal &&
-                (event.payload.status === "completed" || event.payload.status === "failed"),
-            ),
-            Stream.runHead,
-            Effect.andThen(worker.drain()),
+          for (const [index, selection] of runs.entries()) {
+            yield* dispatch(index + 1, `Request ${index + 1}`, selection);
+            yield* wait(index + 1);
+            if (index > 0 || source === "stored prose") continue;
+            const { runs: started, thread } = yield* orchestrator.getThreadProjection(threadId);
+            // 1 MB of output is about 262k tokens in full, but only its tails are handed off.
+            yield* (yield* EventSink.EventSinkV2).write({
+              events: Array.from({ length: 8 }, (_, command) => ({
+                id: EventId.make(`headroom:command:${command}`),
+                type: "turn-item.updated" as const,
+                threadId,
+                occurredAt: thread.createdAt,
+                payload: {
+                  id: TurnItemId.make(`headroom:command:${command}`),
+                  threadId,
+                  runId: started[0]!.id,
+                  nodeId: null,
+                  providerThreadId: started[0]!.providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 110 + command,
+                  status: "completed" as const,
+                  title: null,
+                  startedAt: thread.createdAt,
+                  completedAt: thread.createdAt,
+                  updatedAt: thread.createdAt,
+                  type: "command_execution" as const,
+                  input: `step ${command}`,
+                  output: "x".repeat(128 * 1024),
+                  exitCode: 0,
+                },
+              })),
+            });
+          }
+          const delivered = (yield* orchestrator.getThreadProjection(threadId)).contextHandoffs;
+          if (source === "handed-off command output") {
+            assert.include(
+              delivered.flatMap((handoff) => handoff.delivery?.itemIds ?? []),
+              TurnItemId.make("headroom:command:0"),
+            );
+          }
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)?.status,
+            "completed",
           );
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("headroom:create"),
-          threadId,
-          projectId,
-          createdBy: "user",
-          creationSource: "web",
-          title: "Handoff estimate headroom",
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
-        yield* dispatch(1, "Write the long report", CLAUDE_MODEL_SELECTION);
-        yield* wait(1);
-        yield* dispatch(2, "Continue elsewhere", CODEX_MODEL_SELECTION);
-        yield* wait(2);
-        yield* dispatch(3, "Back to the first provider", CLAUDE_MODEL_SELECTION);
-        yield* wait(3);
-        assert.equal(
-          (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)?.status,
-          "completed",
-        );
-        // A second generation means T3 discarded the native session as full.
-        assert.equal(yield* Ref.get(generation), 1);
-      }).pipe(
-        Effect.provide(
-          ProviderReplayHarness.layerWithRegistry(
-            {
-              name: "handoff-estimate-headroom",
-              runtimePolicyOverride: {
-                cwd,
-                approvalPolicy: "never",
-                sandboxPolicy: { type: "readOnly" },
+          // A second generation means T3 discarded the native session as full.
+          assert.equal(yield* Ref.get(generation), 1);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name: "handoff-estimate-headroom",
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: { type: "readOnly" },
+                },
               },
-            },
-            layerRegistry,
+              layerRegistry,
+            ),
           ),
-        ),
-      );
-    }),
+        );
+      }),
   );
 
   const importedNativeSessionScenario = (
