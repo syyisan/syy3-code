@@ -756,3 +756,65 @@ describe("sidebar thread group collapse", () => {
     expect(heading("active").getAttribute("aria-expanded")).toBe("true");
   });
 });
+
+describe("sidebar thread groups in project folders", () => {
+  it("lists an active group that spans projects with its heading above the folders", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+
+    const api = project("api");
+    const web = project("web");
+    const group = { id: "release", name: "Release" };
+    const thread = (id: string, proj: Project, grouped: boolean) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(id),
+        projectId: proj.id,
+        title: id,
+        ...(grouped ? { group } : {}),
+      });
+
+    vi.mocked(useProjects).mockReturnValue([api, web]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      thread("api-grouped", api, true),
+      thread("web-grouped", web, true),
+      thread("web-loose", web, false),
+    ]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [api.environmentId, { environment: { environmentId: api.environmentId } } as never],
+      ]),
+    );
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: api.environmentId, projectId: api.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    const heading = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:active:release"]',
+    );
+    await expect.element(heading!).toHaveAttribute("aria-expanded", "true");
+    const text = screen.container.textContent ?? "";
+    expect(text).toContain("api-grouped");
+    expect(text).toContain("web-loose");
+    // The group lists above the project folders, and its threads leave their folders.
+    expect(text.indexOf("Release")).toBeLessThan(text.indexOf("web-loose"));
+    expect(text.indexOf("web-grouped")).toBe(text.lastIndexOf("web-grouped"));
+  });
+});

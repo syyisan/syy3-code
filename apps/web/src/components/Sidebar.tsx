@@ -573,10 +573,17 @@ function useSidebarThreads(input: {
   const visibleWorkingThreads = workingShelfExpanded
     ? workingThreads
     : routeThreadOnly(workingThreads, routeRowThreadKey);
+  // A group can span projects, so its active threads list as group blocks above the folders.
+  const groupedActiveThreads =
+    folderGroups === null ? EMPTY_THREADS : activeThreads.filter((thread) => thread.group);
   const projectFolders =
     folderGroups === null
       ? null
-      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
+      : groupSidebarThreadsByProject(
+          folderGroups,
+          activeThreads.filter((thread) => !thread.group),
+          keepEmpty,
+        ).map((folder) => {
           const collapsed = !resolveProjectExpanded(
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
@@ -604,7 +611,7 @@ function useSidebarThreads(input: {
     ...pinnedThreads,
     ...(projectFolders === null
       ? activeThreads
-      : projectFolders.flatMap((folder) => folder.threads)),
+      : [...groupedActiveThreads, ...projectFolders.flatMap((folder) => folder.threads)]),
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
@@ -646,6 +653,7 @@ function useSidebarThreads(input: {
     workingShelfExpanded,
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
     projectFolders,
+    groupedActiveThreads,
     toggleProjectFolder: (group: SidebarProjectSnapshot) => {
       const keys = sidebarFolderExpansionKeys(group);
       setProjectExpanded(keys, !resolveProjectExpanded(projectExpandedById, keys));
@@ -1407,6 +1415,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingShelfExpanded,
     toggleWorkingShelf,
     projectFolders,
+    groupedActiveThreads,
     toggleProjectFolder,
     toggleProjectFolderShowAll,
     renderedSettledThreads,
@@ -1462,7 +1471,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { outlines, toggleGroup, orderedThreadKeys } = useSidebarOutlines({
     sections: [
       ["pinned", pinnedThreads],
-      ["active", projectFolders === null ? activeThreads : []],
+      ["active", projectFolders === null ? activeThreads : groupedActiveThreads],
       ["working", workingShelfExpanded ? visibleWorkingThreads : []],
       ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
       ["settled", settledShelfExpanded ? renderedSettledThreads : []],
@@ -3972,6 +3981,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           continue;
                         }
                         if (projectFolders !== null && item.marker === "active-placeholder") {
+                          for (const grouped of sidebarListItems) {
+                            if (
+                              grouped.kind === "thread" &&
+                              grouped.section === "active" &&
+                              grouped.group !== undefined
+                            ) {
+                              items.push(renderThreadRow(threadByKey.get(grouped.key)!, "active"));
+                            }
+                          }
                           for (const folder of projectFolders) {
                             const folderRow = sidebarFolderRowId(folder.group.projectKey);
                             const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
