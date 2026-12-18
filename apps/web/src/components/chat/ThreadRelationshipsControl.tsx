@@ -18,7 +18,6 @@ import {
   deriveThreadRelationshipGraph,
   immediateThreadRelationships,
   isParentThreadRelationship,
-  sideChatRowStatus,
   threadRelationshipRowStatus,
   orderWebThreadLineageRows,
   resolveMergeBackTargetThreadId,
@@ -70,6 +69,7 @@ import {
   useProjects,
   useQuietThreadProjection,
   useQuietThreadShell,
+  useSideChatRowStatuses,
   useThreadRelationshipShells,
   useReopenedRemoteTasks,
   useHiddenThreadKeys,
@@ -499,6 +499,7 @@ export function ThreadRelationshipsPanel(props: {
   const providersByEnvironment = useEnvironmentProviders();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const relationshipShells = useThreadRelationshipShells(ref);
+  const sideChatStatuses = useSideChatRowStatuses(ref);
   const hiddenKeys = useHiddenThreadKeys();
   const hidingAnywhere = useAnyEnvironmentHiding();
   const allProjects = useProjects();
@@ -711,7 +712,7 @@ export function ThreadRelationshipsPanel(props: {
       (canDetach && sideChats.length > 0));
   const sideChatsVisible = props.showSideChats && sideChats.length > 0;
   const runningSideChats = sideChats.filter(
-    ({ threadId }) => sideChatRowStatus(graph, threadId) === "running",
+    ({ threadId }) => sideChatStatuses.get(threadId) === "running",
   ).length;
 
   if (!lineageVisible && !sideChatsVisible) {
@@ -834,7 +835,7 @@ export function ThreadRelationshipsPanel(props: {
     const isParent = isParentThreadRelationship(edge, props.threadId);
     const isSideChatRow = node?.thread?.lineage.sideChat === true && !isParent;
     const rowStatus = isSideChatRow
-      ? sideChatRowStatus(graph, threadId)
+      ? (sideChatStatuses.get(threadId) ?? null)
       : ((isParent && threadId === parentRef?.threadId
           ? (node?.thread?.activityRunStatus ?? parentNativeStatus)
           : undefined) ?? threadRelationshipRowStatus(graph, { threadId, edge }));

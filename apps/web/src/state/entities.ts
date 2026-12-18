@@ -1,6 +1,8 @@
 import type * as DateTime from "effect/DateTime";
 import { msg } from "gt-react";
 import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
+import { resolveSideChatRowStatus } from "@t3tools/client-runtime/state/threadRelationships";
+import { isLiveSubagentShell } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentProject,
@@ -468,6 +470,59 @@ const relationshipShellsAtomFamily = Atom.family((key: string) => {
     return next;
   }).pipe(Atom.withLabel(`web-thread-relationship-shells:${key}`));
 });
+
+const sideChatRowStatusesAtomFamily = Atom.family((key: string) => {
+  const ref = parseThreadKey(key);
+  let previous: ReadonlyMap<ThreadId, string | null> = new Map();
+  return Atom.make((get) => {
+    const threads = get(environmentThreadShells.environmentThreadsAtom(ref.environmentId));
+    const sideChats = threads.filter(
+      (thread) =>
+        thread.lineage.sideChat === true && thread.lineage.parentThreadId === ref.threadId,
+    );
+    const next = new Map<ThreadId, string | null>();
+    if (sideChats.length > 0) {
+      const subagentsByParent = new Map<ThreadId, OrchestrationV2ThreadShell[]>();
+      for (const thread of threads) {
+        const parentId = thread.lineage.parentThreadId;
+        if (parentId === null || thread.lineage.relationshipToParent !== "subagent") continue;
+        const siblings = subagentsByParent.get(parentId);
+        if (siblings) siblings.push(thread);
+        else subagentsByParent.set(parentId, [thread]);
+      }
+      // Subagents it started, and theirs, still working after its own turn ended.
+      const hasLiveSubagent = (threadId: ThreadId, seen: Set<ThreadId>): boolean =>
+        (subagentsByParent.get(threadId) ?? []).some((child) => {
+          if (seen.has(child.id)) return false;
+          seen.add(child.id);
+          return isLiveSubagentShell(child) || hasLiveSubagent(child.id, seen);
+        });
+      for (const sideChat of sideChats) {
+        const shell = get(
+          environmentThreadShells.quietThreadShellAtom({
+            environmentId: ref.environmentId,
+            threadId: sideChat.id,
+          }),
+        );
+        if (shell === null) continue;
+        next.set(
+          sideChat.id,
+          resolveSideChatRowStatus(shell, hasLiveSubagent(sideChat.id, new Set([sideChat.id]))),
+        );
+      }
+    }
+    const same =
+      previous.size === next.size && [...next].every(([id, status]) => previous.get(id) === status);
+    if (same) return previous;
+    previous = next;
+    return next;
+  }).pipe(Atom.withLabel(`web-side-chat-row-statuses:${key}`));
+});
+
+/** What each side chat of the thread reads as in its list: null at rest. */
+export function useSideChatRowStatuses(ref: ScopedThreadRef): ReadonlyMap<ThreadId, string | null> {
+  return useAtomValue(sideChatRowStatusesAtomFamily(threadKey(ref)));
+}
 
 export function useThreadRelationshipShells(
   ref: ScopedThreadRef,

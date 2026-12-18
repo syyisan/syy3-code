@@ -5,7 +5,13 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import type { ThreadStructure } from "./models.ts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+
+import {
+  threadRuntimeIsActive,
+  type EnvironmentThreadShell,
+  type ThreadStructure,
+} from "./models.ts";
 
 export type ThreadRelationshipKind = "parent" | "fork" | "subagent" | "transfer";
 
@@ -170,34 +176,45 @@ export function threadRelationshipRowStatus(
   return thread?.activityRunStatus ?? thread?.status ?? null;
 }
 
-// A side chat is a conversation that stays open, so a finished turn says nothing about it.
-const SIDE_CHAT_ROW_STATUSES: ReadonlySet<string> = new Set([
-  "preparing",
-  "starting",
-  "running",
-  "in_progress",
-  "pending",
-  "queued",
-  "waiting",
-  "blocked",
-  "failed",
-  "error",
-  "cancelled",
-  "interrupted",
-]);
+const SIDE_CHAT_AT_REST_FAILURES: ReadonlySet<string> = new Set(["failed", "error"]);
+const SIDE_CHAT_AT_REST_STOPS: ReadonlySet<string> = new Set(["cancelled", "interrupted"]);
 
 /**
- * A side chat row's status comes from the thread alone, never from its edge: the context
- * transfer edge between it and its parent stays "completed" while the side chat runs.
- * Idle and answered side chats have none.
+ * A side chat stays open between turns, so "completed" and idle read as no status. The status
+ * comes from its own shell, never its edge, which stays "completed" while it runs. Order: waiting
+ * for the user, at work (own turn, background work, subagents), then failed or stopped.
  */
-export function sideChatRowStatus(
-  graph: ThreadRelationshipGraph,
-  threadId: ThreadId,
+export function resolveSideChatRowStatus(
+  shell: Pick<
+    EnvironmentThreadShell,
+    | "hasPendingApprovals"
+    | "hasPendingUserInput"
+    | "pendingSubagentRequest"
+    | "pendingBackgroundTasks"
+    | "remoteWorking"
+    | "runtime"
+  >,
+  childWork: boolean,
 ): string | null {
-  const thread = graph.nodes.get(threadId)?.thread;
-  const status = thread?.activityRunStatus ?? thread?.status ?? null;
-  return status !== null && SIDE_CHAT_ROW_STATUSES.has(status) ? status : null;
+  if (
+    shell.hasPendingApprovals ||
+    shell.hasPendingUserInput ||
+    shell.pendingSubagentRequest != null
+  ) {
+    return "waiting";
+  }
+  const own = shell.runtime?.status ?? null;
+  if (threadRuntimeIsActive(shell.runtime)) return own;
+  if (
+    shell.remoteWorking === true ||
+    childWork ||
+    (own === "idle" && backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks))
+  ) {
+    return "running";
+  }
+  if (own !== null && SIDE_CHAT_AT_REST_FAILURES.has(own)) return "failed";
+  if (own !== null && SIDE_CHAT_AT_REST_STOPS.has(own)) return "interrupted";
+  return null;
 }
 
 function threadCreatedAtMillis(node: ThreadRelationshipNode | undefined): number | null {
