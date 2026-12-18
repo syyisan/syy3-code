@@ -87,6 +87,8 @@ jobs:
           fi
           vp run --parallel --concurrency-limit 2 "${filters[@]}" test
 
+  # Browser tests grow Chromium and worker memory file by file, and two shards left a runner short of it:
+  # a worker aborted and pages did not load in time. Four shards keep each run small.
   web:
     name: Windows test web ${{ matrix.shard }}
     needs: changes
@@ -96,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         shell: bash
