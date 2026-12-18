@@ -190,6 +190,7 @@ describe("attachment preview classification", () => {
     ["main.dart", "application/vnd.dart", "text"],
     ["schema.dtd", "application/xml-dtd", "text"],
     ["t3code.desktop", "application/x-desktop", "text"],
+    ["macros.m4", "application/x-m4", "text"],
     ["config.nu", "application/x-nuscript", "text"],
     ["schema.cue", "application/x-cue", "text"],
     ["player.gd", "application/x-gdscript", "text"],
