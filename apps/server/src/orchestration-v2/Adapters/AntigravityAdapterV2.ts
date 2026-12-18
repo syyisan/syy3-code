@@ -177,8 +177,11 @@ const removeStaleProfileMcpLogs = Effect.fn("AntigravityAdapterV2.removeStalePro
       if (!name.startsWith(PROFILE_MCP_LOG_PREFIX) || !name.endsWith(".log")) continue;
       const candidate = path.join(directory, name);
       if (candidate === ownLogFile) continue;
-      const info = yield* fileSystem.stat(candidate);
-      const modifiedAt = Option.getOrUndefined(info.mtime)?.getTime();
+      // A concurrent session may have removed the file since the listing; skip just this one.
+      const info = yield* Effect.option(fileSystem.stat(candidate));
+      const modifiedAt = Option.flatMap(info, (stat) => stat.mtime)
+        .pipe(Option.getOrUndefined)
+        ?.getTime();
       if (modifiedAt === undefined || now - modifiedAt < PROFILE_MCP_LOG_MAX_AGE_MS) continue;
       yield* fileSystem.remove(candidate).pipe(Effect.ignore);
     }
