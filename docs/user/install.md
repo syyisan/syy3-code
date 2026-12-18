@@ -21,8 +21,9 @@ build is unsigned, so Windows SmartScreen may warn on the first run: choose
 **More info → Run anyway**. The app updates itself afterwards; see
 [Updating syy3code](./updating.md).
 
-There is no published Linux build. On Linux, build syy3code from source by following
-the [development setup](../operations/00_development.md#first-checkout).
+On x64 Linux, download `syy3code-x86_64.AppImage` from the same page, make it
+executable (`chmod +x syy3code-x86_64.AppImage`), and run it. For a server without a
+desktop, see [Linux without the desktop app](#linux-without-the-desktop-app).
 
 syy3code keeps its data in `~/.syy3code`, separate from T3 Code and M3 Code, so
 it can be installed next to either. On first launch it copies settings and
@@ -49,9 +50,9 @@ add it again. If you already have another `syy3code`, it stays as it is.
 | Keep it running in the background     | `syy3code service install` ([details](./background-service.md))               |
 | Reclaim database space                | `syy3code doctor` ([details](./background-service.md#reclaim-database-space)) |
 
-`syy3code service install` and `syy3code update` also download a server runtime that
-the public releases do not include. They work only with a runtime you host
-yourself; see [Running syy3code in the background](./background-service.md#before-you-install-the-service).
+`syy3code service install` and `syy3code update` also download a server runtime,
+which releases carry for x64 Linux only; see
+[Running syy3code in the background](./background-service.md#before-you-install-the-service).
 
 Run `syy3code help` or `syy3code --help` for the full reference. To start in a new
 working directory, use an explicit path such as `syy3code ./my-project`. A bare
@@ -62,8 +63,32 @@ If `syy3code` or `syy3code start` reports an already running server, run the
 server. Stop it before starting a replacement, or use a different `--base-dir`
 for an independent server.
 
-The command comes with the desktop app: update the app to update it, and
+With the desktop app, the command comes with it: update the app to update it, and
 uninstall the app to remove it.
+
+### Linux without the desktop app
+
+On an x64 Linux server, install the `syy3code` command from a release's standalone
+runtime. Set `VERSION` to a release from
+[GitHub Releases](https://github.com/syyisan/syy3-code/releases) (v1.2.0-rc.4 or
+later), without the `v`:
+
+```bash
+VERSION=1.2.0-rc.4
+BASE=https://github.com/syyisan/syy3-code/releases/download/v$VERSION
+ARCHIVE=t3-$VERSION-linux-x64.tar.gz
+RUNTIME=$HOME/.syy3code/runtime/versions/$VERSION
+curl -fLO "$BASE/$ARCHIVE" && curl -fLO "$BASE/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  mkdir -p "$RUNTIME" &&
+  tar -xzf "$ARCHIVE" -C "$RUNTIME" --strip-components=1 &&
+  echo "$VERSION" > "$RUNTIME/.install-complete" &&
+  "$RUNTIME/t3" install
+```
+
+This adds `~/.local/bin/syy3code` and says how to put that folder on your `PATH` if
+it is not there. Then [run it in the background](./background-service.md). Update it
+with `syy3code update` and remove it with `syy3code uninstall`.
 
 ### Windows Subsystem for Linux
 
