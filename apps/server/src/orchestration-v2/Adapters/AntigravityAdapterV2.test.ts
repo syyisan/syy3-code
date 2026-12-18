@@ -496,6 +496,61 @@ describe("AntigravityAdapterV2 profile MCP wait", () => {
   );
 });
 
+describe("AntigravityAdapterV2 profile MCP log cleanup", () => {
+  it.live("removes its own log when the session closes and sweeps only old leftovers", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const random = yield* SecureRandom.SecureRandom;
+      const profileDirectory = yield* fileSystem.makeTempDirectoryScoped();
+      const logDirectory = path.join(profileDirectory, "antigravity-acp", "log");
+      yield* fileSystem.makeDirectory(logDirectory, { recursive: true });
+      const oldLog = path.join(logDirectory, "acp-server-t3-old.log");
+      const freshLog = path.join(logDirectory, "acp-server-t3-fresh.log");
+      const unrelated = path.join(logDirectory, "other.log");
+      for (const file of [oldLog, freshLog, unrelated]) {
+        yield* fileSystem.writeFileString(file, "x");
+      }
+      const longAgo = new Date(0);
+      yield* fileSystem.utimes(oldLog, longAgo, longAgo);
+      yield* fileSystem.utimes(unrelated, longAgo, longAgo);
+
+      let ownLog: string | undefined;
+      const flavor = makeAntigravityAcpAdapterFlavor({
+        instanceId: ProviderInstanceId.make("antigravity-log-cleanup-test"),
+        random,
+        fileSystem,
+        path,
+        host: undefined as never,
+        selfInvocation: undefined as never,
+        makeRuntime: ({ profileMcpLogFile }) =>
+          Effect.gen(function* () {
+            ownLog = profileMcpLogFile;
+            yield* fileSystem.writeFileString(profileMcpLogFile!, "log");
+            return {} as unknown as AcpSessionRuntime.AcpSessionRuntime["Service"];
+          }).pipe(Effect.orDie),
+        withProcess: (_stop, task) => task,
+        defaultModel: Effect.undefined,
+        profileDirectory,
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* flavor.makeRuntime({
+            cwd: profileDirectory,
+            mcpServers: [],
+          } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
+          assert.isTrue(yield* fileSystem.exists(ownLog!));
+          assert.isFalse(yield* fileSystem.exists(oldLog));
+          assert.isTrue(yield* fileSystem.exists(freshLog));
+          assert.isTrue(yield* fileSystem.exists(unrelated));
+        }),
+      );
+      assert.isFalse(yield* fileSystem.exists(ownLog!));
+      assert.isTrue(yield* fileSystem.exists(freshLog));
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+});
+
 describe("AntigravityAdapterV2 profile MCP servers", () => {
   it.effect(
     "leaves out of every session a server the profile's mcp_config.json already loads",

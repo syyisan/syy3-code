@@ -7,9 +7,11 @@ import {
 } from "@t3tools/contracts";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Exit from "effect/Exit";
 import * as Semaphore from "effect/Semaphore";
@@ -156,6 +158,34 @@ const extractAntigravitySubagentUpdate: NonNullable<AcpAdapterV2Flavor["extractS
   };
 };
 
+const PROFILE_MCP_LOG_PREFIX = "acp-server-t3-";
+/** Logs left by a crashed server stay this long for debugging, then the next session removes them. */
+const PROFILE_MCP_LOG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Removing a log can fail (Windows keeps an open file busy), and it is only housekeeping,
+ * so failures are ignored and the next session's sweep retries.
+ */
+const removeStaleProfileMcpLogs = Effect.fn("AntigravityAdapterV2.removeStaleProfileMcpLogs")(
+  function* (logFile: string, ownLogFile: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = path.dirname(logFile);
+    const now = yield* Clock.currentTimeMillis;
+    const names = yield* fileSystem.readDirectory(directory);
+    for (const name of names) {
+      if (!name.startsWith(PROFILE_MCP_LOG_PREFIX) || !name.endsWith(".log")) continue;
+      const candidate = path.join(directory, name);
+      if (candidate === ownLogFile) continue;
+      const info = yield* fileSystem.stat(candidate);
+      const modifiedAt = Option.getOrUndefined(info.mtime)?.getTime();
+      if (modifiedAt === undefined || now - modifiedAt < PROFILE_MCP_LOG_MAX_AGE_MS) continue;
+      yield* fileSystem.remove(candidate).pipe(Effect.ignore);
+    }
+  },
+  Effect.ignore,
+);
+
 interface AntigravityFlavorServices {
   readonly random: SecureRandom.SecureRandom["Service"];
   readonly fileSystem: FileSystem.FileSystem;
@@ -185,8 +215,19 @@ export function makeAntigravityAcpAdapterFlavor(
               profileDirectory,
               "antigravity-acp",
               "log",
-              `acp-server-t3-${yield* options.random.uuidV4()}.log`,
+              `${PROFILE_MCP_LOG_PREFIX}${yield* options.random.uuidV4()}.log`,
             );
+      if (profileMcpLogFile !== undefined) {
+        // Registered before the process so it runs after the process has released the file.
+        yield* Scope.addFinalizer(
+          scope,
+          options.fileSystem.remove(profileMcpLogFile, { force: true }).pipe(Effect.ignore),
+        );
+        yield* removeStaleProfileMcpLogs(profileMcpLogFile, profileMcpLogFile).pipe(
+          Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+          Effect.provideService(Path.Path, options.path),
+        );
+      }
       let profileMcpChecked = false;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
       const runtime = yield* options
