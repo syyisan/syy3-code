@@ -325,7 +325,14 @@ describe("thread groups", () => {
         sessions(ENVIRONMENT_ID),
         AsyncResult.success(sessionWith(AuthOrchestrationReadScope)),
       );
-      expect((yield* Effect.exit(setGroup("Revoked")))._tag).toBe("Failure");
+      // A request that goes out ends the race at once instead of waiting for a reply.
+      const denied = yield* Effect.raceFirst(
+        Effect.exit(setGroup("Revoked")),
+        Queue.take(h.requests).pipe(Effect.as("sent" as const)),
+      );
+      expect(denied).not.toBe("sent");
+      expect(denied !== "sent" && denied._tag).toBe("Failure");
+      expect(yield* Queue.size(h.requests)).toBe(0);
       h.registry.set(
         sessions(ENVIRONMENT_ID),
         AsyncResult.success(sessionWith(AuthOrchestrationOperateScope)),
