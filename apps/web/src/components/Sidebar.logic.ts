@@ -40,7 +40,6 @@ import {
 import {
   getThreadSortTimestamp,
   planPinnedReorder,
-  sortThreads,
   toSortableTimestamp,
   type ThreadSortInput,
 } from "@t3tools/client-runtime/state/thread-sort";
@@ -1470,7 +1469,7 @@ export function getFallbackThreadIdAfterDelete<
   }
 
   return (
-    sortThreads(
+    newestThread(
       threads.filter(
         (thread) =>
           thread.projectId === deletedThread.projectId &&
@@ -1485,9 +1484,26 @@ export function getFallbackThreadIdAfterDelete<
           ),
       ),
       sortOrder,
-    )[0]?.id ?? null
+    )?.id ?? null
   );
 }
+
+function newestThread<T extends ThreadSortInput & { readonly id: string }>(
+  threads: readonly T[],
+  sortOrder: SidebarThreadSortOrder,
+): T | undefined {
+  let best: T | undefined;
+  let latest = Number.NEGATIVE_INFINITY;
+  for (const thread of threads) {
+    const timestamp = getThreadSortTimestamp(thread, sortOrder);
+    if (!best || timestamp > latest || (timestamp === latest && thread.id > best.id)) {
+      best = thread;
+      latest = timestamp;
+    }
+  }
+  return best;
+}
+
 function getProjectSortTimestamp(
   project: SidebarProject,
   projectThreads: readonly ThreadSortInput[],
