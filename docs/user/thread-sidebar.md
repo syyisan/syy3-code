@@ -19,6 +19,12 @@ Sidebar → Navigation entries** and clear the ones you do not use. The choice i
 device you change it on. Settings always stays in the sidebar, so you can turn a link back on from
 the same menu, or use its reset button to show them all.
 
+## Filter the thread list
+
+On web and desktop, open **Projects** beside Search. If you have multiple environments, expand **All environments** and uncheck the ones you want to hide. This also hides their drafts and search results. Check **All environments** to show everything again.
+
+The app remembers your choices on this device. New environments appear by default. If you hide the last environment that contains your selected project, the filter switches to **All projects**. If you uncheck every environment, the app remembers the project and restores it when you select an environment that contains it.
+
 ## Start a thread
 
 On web and desktop, **New thread** opens the project picker when you have more than one

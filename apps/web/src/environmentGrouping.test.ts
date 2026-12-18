@@ -10,6 +10,8 @@ import {
   buildSidebarProjectSnapshots,
   resolveSidebarProjectScopeKey,
   getSidebarProjectSettingsKey,
+  filterSidebarProjectScopeKeysByEnvironment,
+  resolveSidebarProjectScopeKeys,
 } from "./sidebarProjectGrouping";
 import type { Project } from "./types";
 
@@ -157,6 +159,50 @@ describe("environment grouping", () => {
     expect(snapshots[0]?.memberProjects.map((project) => project.id)).toEqual([
       primary.id,
       remote.id,
+    ]);
+  });
+
+  it("keeps the project when switching hosts through an empty selection", () => {
+    const input = {
+      projects: [
+        makeProject({ repositoryIdentity }),
+        makeProject({ environmentId: remoteEnvironmentId, repositoryIdentity }),
+      ],
+      settings: defaultGroupingSettings,
+      primaryEnvironmentId,
+      resolveEnvironmentLabel: () => null,
+    };
+    const environmentIds = [primaryEnvironmentId, remoteEnvironmentId];
+    const groups = buildSidebarProjectSnapshots({
+      ...input,
+      excludedEnvironmentIds: new Set([remoteEnvironmentId]),
+    });
+    const keys = [groups[0]!.projectKey];
+    const change = { groups, keys, environmentIds, settings: defaultGroupingSettings };
+    expect(
+      filterSidebarProjectScopeKeysByEnvironment({
+        ...change,
+        excludedEnvironmentIds: new Set([primaryEnvironmentId]),
+      }),
+    ).toEqual([]);
+    const empty = new Set(environmentIds);
+    const saved = filterSidebarProjectScopeKeysByEnvironment({
+      ...change,
+      excludedEnvironmentIds: empty,
+    });
+    expect(saved).toEqual(keys);
+    const hidden = buildSidebarProjectSnapshots({ ...input, excludedEnvironmentIds: empty });
+    const remoteOnly = new Set([primaryEnvironmentId]);
+    const restored = filterSidebarProjectScopeKeysByEnvironment({
+      ...change,
+      groups: hidden,
+      keys: saved,
+      excludedEnvironmentIds: remoteOnly,
+    });
+    const shown = buildSidebarProjectSnapshots({ ...input, excludedEnvironmentIds: remoteOnly });
+    expect(resolveSidebarProjectScopeKeys({ groups: shown, keys: restored })).toEqual(keys);
+    expect(shown.map((group) => group.memberProjectRefs)).toEqual([
+      [{ environmentId: remoteEnvironmentId, projectId: "project-1" }],
     ]);
   });
 
