@@ -504,7 +504,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 group: { ...input.group, ...(icon ? { icon } : {}) },
                 expectedGroup: current,
               }
-            : { ...common, type: "thread.group.set", group: null },
+            : { ...common, type: "thread.group.set", group: null, expectedGroup: current },
         )
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };

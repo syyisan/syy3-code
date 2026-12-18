@@ -2,6 +2,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   CommandId,
   ContextTransferId,
@@ -542,6 +543,18 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
         group: { id: moved.id, name: "Shipped" },
       });
       assert.deepEqual(yield* groupOf(parent), { id: moved.id, name: "Shipped", icon });
+      // An ungroup that races the user's move leaves the thread in the group it moved to.
+      const threadService = yield* ThreadManagement.ThreadManagementService;
+      const dispatch = threadService.dispatch;
+      const racing = vi
+        .spyOn(threadService, "dispatch")
+        .mockImplementationOnce((command) =>
+          setGroup(parent, group).pipe(Effect.andThen(dispatch(command))),
+        );
+      const racedUngroup = yield* call(agent(true), "t3_thread_group", { action: "ungroup" });
+      racing.mockRestore();
+      assert.isTrue(racedUngroup.isError);
+      assert.deepEqual(yield* groupOf(parent), group);
 
       // An ungrouped parent joins a new group with its next launch. Earlier ones stay put.
       yield* setGroup(parent, null);
