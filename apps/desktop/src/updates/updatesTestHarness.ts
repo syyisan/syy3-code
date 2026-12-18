@@ -271,6 +271,8 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   const layerFileSystem = FileSystem.layerNoop({
     readFileString: (path) => {
       const normalizedPath = path.replaceAll("\\", "/");
+      const marker = updateMarkerContents.get(path);
+      if (marker !== undefined) return Effect.succeed(marker);
       const installRecord = isInstallRecord(path)
         ? (installRecords.get(path) ?? previousInstallRecord)
         : undefined;
