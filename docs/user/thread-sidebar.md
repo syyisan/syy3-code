@@ -298,6 +298,10 @@ On web and desktop, right-click a pull request link in a thread and choose
 same link to return to the branch PR, if one exists.
 The linked pull request participates in automatic settlement.
 
+An agent can also launch a dedicated thread to review a PR. That PR is linked to the new thread from
+the start, so merging it settles the review thread, even in a separate worktree. **Un-settle thread**
+brings the thread back.
+
 ## Find and reference work
 
 On web and desktop, open the command palette with `Cmd/Ctrl+K` to search threads

@@ -219,6 +219,45 @@ describe("isAutoSettlementCandidate", () => {
 });
 
 describe("resolveAutoSettlementAt", () => {
+  it("settles a review thread in its own worktree once its pull request merges", () => {
+    const linked = persistedLink("open", at(-5 * 60_000));
+    const review = {
+      ...linked,
+      source: "agent" as const,
+      reviewTarget: true,
+      snapshot: {
+        ...linked.snapshot!,
+        state: "merged" as const,
+        mergedAt: DateTime.formatIso(at(-4 * 60_000)),
+      },
+    };
+    const thread = shell({
+      branch: "review/pr-42",
+      worktreePath: "/reviews/pr-42",
+      latestUserMessageAt: at(-6 * 60_000),
+      latestRunCompletedAt: at(-100),
+      branchPullRequest: null,
+      pullRequests: [review],
+    });
+    const input = {
+      thread,
+      pullRequest: null,
+      nowMs: NOW_MS,
+      autoSettleAfterDays: 7,
+      autoSettleOnMerge: true,
+    };
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(
+      thread.latestRunCompletedAt,
+    );
+    const open = { ...persistedLink("open", at(-60_000)), number: 43 };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: { ...thread, pullRequests: [review, open] },
+      }),
+    ).toBeNull();
+  });
+
   it("keeps threads with a PR from inactivity settlement only when asked", () => {
     const input = {
       thread: shell({
