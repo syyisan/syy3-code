@@ -4310,6 +4310,88 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       const joiner = (yield* orchestrator.getThreadProjection(joinerId)).thread;
       assert.equal(DateTime.formatIso(joiner.snoozedUntil!), "2099-07-25T09:00:00.000Z");
+      // Nor does a thread sleep while its subagent waits on an approval, which clients show on it.
+      const askerId = ThreadId.make("lifecycle-asking-joiner");
+      yield* orchestrator.dispatch({
+        ...create,
+        commandId: CommandId.make("lifecycle-asking-joiner-c"),
+        threadId: askerId,
+      });
+      const asker = (yield* orchestrator.getThreadProjection(askerId)).thread;
+      const askingSubagentId = ThreadId.make("lifecycle-asking-subagent");
+      const askNodeId = NodeId.make("lifecycle-asking-subagent-node");
+      const askRequestId = RuntimeRequestId.make("lifecycle-asking-subagent-request");
+      const askedAt = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("lifecycle-asking-subagent-created"),
+            type: "thread.created",
+            threadId: askingSubagentId,
+            occurredAt: askedAt,
+            payload: {
+              ...asker,
+              id: askingSubagentId,
+              lineage: {
+                parentThreadId: askerId,
+                rootThreadId: askerId,
+                relationshipToParent: "subagent",
+              },
+            },
+          },
+          {
+            id: EventId.make("lifecycle-asking-subagent-node"),
+            type: "node.updated",
+            threadId: askingSubagentId,
+            nodeId: askNodeId,
+            occurredAt: askedAt,
+            payload: {
+              id: askNodeId,
+              threadId: askingSubagentId,
+              runId: null,
+              parentNodeId: null,
+              rootNodeId: askNodeId,
+              kind: "approval_request",
+              status: "waiting",
+              countsForRun: false,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: askRequestId,
+              checkpointScopeId: null,
+              startedAt: askedAt,
+              completedAt: null,
+            },
+          },
+          {
+            id: EventId.make("lifecycle-asking-subagent-request"),
+            type: "runtime-request.updated",
+            threadId: askingSubagentId,
+            nodeId: askNodeId,
+            occurredAt: askedAt,
+            payload: {
+              id: askRequestId,
+              nodeId: askNodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: { type: "message" },
+              createdAt: askedAt,
+              resolvedAt: null,
+            },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("lifecycle-asking-joiner-g"),
+        threadId: askerId,
+        group: sleepers,
+      });
+      const askingJoiner = (yield* orchestrator.getThreadProjection(askerId)).thread;
+      assert.deepEqual(askingJoiner.group, sleepers);
+      assert.isNull(askingJoiner.snoozedUntil ?? null);
       yield* settings.updateSettings({ threadGroupsEnabled: false });
       assert.isNull(yield* createdGroup("lifecycle-ungrouped-create"));
 
