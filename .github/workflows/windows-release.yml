@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version without the leading v, for example 1.1.100"
+        description: "Version without the leading v, for example 1.2.0"
         required: true
         type: string
 
@@ -74,7 +74,7 @@ jobs:
           fi
           number='(0|[1-9][0-9]*)'
           pattern="^$number\.$number\.$number(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\$"
-          [[ "$version" =~ $pattern ]] || fail "Use X.Y.Z or X.Y.Z-suffix, for example 1.1.100 or 1.1.100-rc.1."
+          [[ "$version" =~ $pattern ]] || fail "Use X.Y.Z or X.Y.Z-suffix, for example 1.2.0 or 1.2.0-rc.4."
           # scripts/build-desktop-artifact.ts turns these suffixes into nightly or preview builds.
           if [[ "$version" =~ -nightly\.[0-9]{8}\.[0-9]+$ || "$version" =~ -preview\.[0-9]{8}\.[0-9]+$ || "$version" == *-pr.* ]]; then
             fail "The suffixes -nightly.DATE.N, -preview.DATE.N and -pr. select other build channels."

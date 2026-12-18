@@ -61,9 +61,8 @@ Run the commands in Git Bash or PowerShell, inside your checkout.
 
 ### Version naming
 
-Use `vX.Y.Z` tags where `X.Y` matches the M3 Code version `syy3code` is based on and `Z` starts at
-`100` (`v1.1.100`, `v1.1.101`). Starting at `.100` tells your builds apart from upstream
-`MiaAI-Lab/m3code` releases and avoids colliding with upstream release tags.
+Tags are plain semver: `vX.Y.Z-rc.N` for release candidates and `vX.Y.Z` for final releases. For
+example, `v1.2.0` follows its rc builds, and the rc after it is `v1.2.1-rc.1`.
 
 | Version suffix                                        | Result                                                                                                |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -183,7 +182,7 @@ Open **Actions → Deprecate release → Run workflow** on branch `main`:
 
 | Input      | Value                                                                                 |
 | ---------- | ------------------------------------------------------------------------------------- |
-| `version`  | The final release, for example `1.1.101`                                              |
+| `version`  | The final release, for example `1.2.0`                                                |
 | `action`   | `deprecate`                                                                           |
 | `severity` | `critical` for data corruption or loss, failure to start, or security; else `warning` |
 | `reason`   | One line in Japanese, shown to users as written: what happens to them and what to do  |
@@ -193,7 +192,7 @@ Or from a shell:
 
 ```bash
 gh workflow run deprecate-release.yml -R syyisan/syy3-code \
-  -f version=1.1.101 -f action=deprecate -f severity=critical \
+  -f version=1.2.0 -f action=deprecate -f severity=critical \
   -f reason="起動時にスレッドの履歴が消えることがあります。更新してください。"
 ```
 
