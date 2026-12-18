@@ -30,6 +30,16 @@ describe("cliRelease", () => {
     expect(newestCliReleaseVersion([{ tag_name: "v1.2.0-rc.2" }], "stable")).toBeUndefined();
   });
 
+  it("offers an rc build the final release that follows it, as the desktop Nightly track does", () => {
+    const afterFinal = [{ tag_name: "v1.2.0" }, { tag_name: "v1.2.0-rc.4" }];
+    expect(newestCliReleaseVersion(afterFinal, cliUpdateChannelOf("1.2.0-rc.4"))).toBe("1.2.0");
+    expect(newestCliReleaseVersion(afterFinal, "stable")).toBe("1.2.0");
+
+    const nextRc = [{ tag_name: "v1.2.1-rc.1" }, ...afterFinal];
+    expect(newestCliReleaseVersion(nextRc, "nightly")).toBe("1.2.1-rc.1");
+    expect(newestCliReleaseVersion(nextRc, "stable")).toBe("1.2.0");
+  });
+
   it("follows Nightly by default on a release candidate build", () => {
     expect(cliUpdateChannelOf("1.2.0-rc.2")).toBe("nightly");
     expect(cliUpdateChannelOf("1.2.0")).toBe("stable");
