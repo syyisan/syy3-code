@@ -4,7 +4,7 @@ import { randomUUID } from "../lib/utils";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { ThreadGroup } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadGroup } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
 import { ListTreeIcon } from "lucide-react";
@@ -14,6 +14,7 @@ import { create } from "zustand";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readEnvironmentThreadGroupsEnabled, readThreadShells } from "../state/entities";
 import { filterSidebarV2VisibleThreads } from "./Sidebar.logic";
+import { orchestrationEnvironment } from "../state/orchestration";
 import { environmentThreadShells, threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { textDirection } from "../textDirection";
@@ -122,6 +123,24 @@ const visibleGroupMemberCountAtom = Atom.family((groupId: string) =>
   ),
 );
 
+const GROUP_SET_PAYLOAD = { type: "thread.group.set" };
+// Keyed by the target environments, newline-joined; access can be revoked while the dialog is open.
+const groupWritePermittedAtom = Atom.family((environmentIds: string) =>
+  Atom.make((get) =>
+    environmentIds
+      .split("\n")
+      .filter(Boolean)
+      .every((environmentId) =>
+        get(
+          orchestrationEnvironment.v2.dispatchCommand.permissionAtom(
+            environmentId as EnvironmentId,
+            GROUP_SET_PAYLOAD,
+          ),
+        ),
+      ),
+  ),
+);
+
 function ThreadGroupDialog({ request }: { request: Request }) {
   const gt = useGT();
   const groups = useAtomValue(
@@ -154,6 +173,20 @@ function ThreadGroupDialog({ request }: { request: Request }) {
   // lists it or lists another group of that name, so the retry cannot split it into two groups.
   const [startedGroup, setStartedGroup] = useState<ThreadGroup | null>(null);
   const setGroups = useSetThreadGroups();
+  const permitted = useAtomValue(
+    groupWritePermittedAtom(
+      [
+        ...new Set(
+          (request.kind === "add" ? pendingThreads : request.threads).map(
+            (thread) => thread.environmentId,
+          ),
+        ),
+      ]
+        .toSorted()
+        .join("\n"),
+    ),
+  );
+  const locked = busy || !permitted;
   const removing = request.kind === "dissolve";
   // Match only offered groups so typing a name cannot silently reopen a settled group.
   const namedGroup =
@@ -186,7 +219,7 @@ function ThreadGroupDialog({ request }: { request: Request }) {
         ? gt("Ungroup threads")
         : gt("Add to group");
   const submit = () => {
-    if (busy) return;
+    if (locked) return;
     if (removing) return void apply(null);
     if (!name.trim() || icon === null) return;
     void apply(
@@ -264,7 +297,7 @@ function ThreadGroupDialog({ request }: { request: Request }) {
                     <button
                       key={g.id}
                       type="button"
-                      disabled={busy}
+                      disabled={locked}
                       onClick={() => void apply(g)}
                       className="flex h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-accent"
                     >
@@ -284,7 +317,10 @@ function ThreadGroupDialog({ request }: { request: Request }) {
             <Button type="button" variant="outline" disabled={busy} onClick={close}>
               <T>Cancel</T>
             </Button>
-            <Button type="submit" disabled={busy || (!removing && (!name.trim() || icon === null))}>
+            <Button
+              type="submit"
+              disabled={locked || (!removing && (!name.trim() || icon === null))}
+            >
               {removing
                 ? title
                 : request.kind === "rename"

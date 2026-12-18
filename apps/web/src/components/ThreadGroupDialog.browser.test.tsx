@@ -7,6 +7,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import { render } from "../../test/render";
 import { makeThreadFixture } from "../test-fixtures";
+import { orchestrationEnvironment } from "../state/orchestration";
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { ProjectId } from "@t3tools/contracts";
@@ -15,6 +16,28 @@ import { openThreadGroupDialog, ThreadGroupDialogHost } from "./ThreadGroupDialo
 const sent = vi.hoisted(() => [] as Array<{ environmentId: string; group: ThreadGroup | null }>);
 const failOnce = vi.hoisted(() => new Set<string>());
 const listed = vi.hoisted(() => ({ groups: null as unknown }));
+
+// The session's operate grant on every environment, so a test can revoke it mid-dialog.
+vi.mock(import("../state/orchestration"), async (importOriginal) => {
+  const original = await importOriginal();
+  const { Atom } = await import("effect/reactivity");
+  const operate = Atom.make(true);
+  const { v2 } = original.orchestrationEnvironment;
+  return {
+    ...original,
+    orchestrationEnvironment: {
+      ...original.orchestrationEnvironment,
+      v2: { ...v2, dispatchCommand: { ...v2.dispatchCommand, permissionAtom: () => operate } },
+    },
+  };
+});
+const setOperate = (allowed: boolean) =>
+  appAtomRegistry.set(
+    orchestrationEnvironment.v2.dispatchCommand.permissionAtom(
+      EnvironmentId.make("laptop"),
+    ) as Atom.Writable<boolean>,
+    allowed,
+  );
 
 // The picker's groups, so a test can show another environment's group as it reconnects.
 vi.mock(import("../state/threads"), async (importOriginal) => {
@@ -113,4 +136,40 @@ it("starts this client's open drafts for a dissolved group outside any group", a
   await expect.element(dialog).not.toBeInTheDocument();
   expect(useComposerDraftStore.getState().getDraftSession(draftId)?.group).toBeUndefined();
   expect(useComposerDraftStore.getState().getDraftSession(draftId)).not.toBeNull();
+});
+
+it("locks group changes once operate access is revoked while the dialog is open", async () => {
+  const before = sent.length;
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <ThreadGroupDialogHost />
+    </AppAtomRegistryProvider>,
+  );
+  openThreadGroupDialog({
+    kind: "add",
+    threads: [
+      makeThreadFixture({
+        environmentId: EnvironmentId.make("laptop"),
+        id: ThreadId.make("revoked"),
+        title: "revoked",
+      }),
+    ],
+  });
+  const dialog = page.getByRole("dialog");
+  const input = dialog.getByRole("textbox", { name: "Group name" });
+  appAtomRegistry.set(listed.groups as Atom.Writable<ThreadGroup[]>, [
+    { id: "existing", name: "Existing" },
+  ]);
+  await userEvent.fill(input, "Release");
+  await expect.element(dialog.getByRole("button", { name: "Create group" })).toBeEnabled();
+
+  setOperate(false);
+  await expect.element(dialog.getByRole("button", { name: "Create group" })).toBeDisabled();
+  await userEvent.fill(input, "");
+  await expect.element(dialog.getByRole("button", { name: "Existing" })).toBeDisabled();
+  await userEvent.fill(input, "Release");
+  await userEvent.type(input, "{Enter}");
+  expect(sent.length).toBe(before);
+  await expect.element(dialog).toBeInTheDocument();
+  setOperate(true);
 });
