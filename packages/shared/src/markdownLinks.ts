@@ -737,6 +737,26 @@ function bareFilePath(source: string): string | null {
 const nameStart = (path: string, drive: boolean) =>
   Math.max(path.lastIndexOf("/"), drive ? path.lastIndexOf("\\") : -1) + 1;
 
+// Full-width punctuation ends a path, except a balanced `（…）` group followed by an extension,
+// which is part of the name (`plan（中文）.md`). A group after the last extension is prose.
+function throughFullWidthGroups(candidate: string, cut: number): string {
+  let end = cut;
+  while (candidate[end] === "（") {
+    let depth = 0;
+    let close = -1;
+    for (let i = end; close === -1 && i < candidate.length; i += 1) {
+      const character = candidate[i];
+      if (character === "/" || character === "\\") break;
+      if (character === "（") depth += 1;
+      if (character === "）" && --depth === 0) close = i;
+    }
+    if (close === -1 || !/^\.[a-z0-9_-]/i.test(candidate.slice(close + 1))) break;
+    const next = candidate.slice(close + 1).search(SCRIPT_PUNCTUATION);
+    end = next === -1 ? candidate.length : close + 1 + next;
+  }
+  return candidate.slice(0, end);
+}
+
 // A file name may hold a dash (`a.md—b.md`), so only a candidate that is not a file
 // ends where prose runs a dash into the next word (`/src/a.ts—the handler`), at the
 // last dash that leaves a file (`/tmp/draft—final.md—the latest`). Only the last few
@@ -766,8 +786,10 @@ export function absoluteFilePathMatches(
   for (const match of text.matchAll(pattern)) {
     const candidate = match[2]!;
     const cut = scriptPunctuationAfterAscii(candidate);
-    const source = cut > 0 ? candidate.slice(0, cut) : candidate;
-    const path = bareFilePathBeforeDash(source);
+    const source = cut > 0 ? throughFullWidthGroups(candidate, cut) : candidate;
+    const path =
+      bareFilePathBeforeDash(source) ??
+      (cut > 0 && source.length > cut ? bareFilePathBeforeDash(candidate.slice(0, cut)) : null);
     if (path) paths.push({ index: match.index + match[1]!.length, path });
   }
   return paths;
