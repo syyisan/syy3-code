@@ -104,6 +104,10 @@ export const scheduledTaskIdForCommand = (commandId: CommandId) =>
   ScheduledTaskId.make(`scheduled-task:${commandId}`);
 const directRunFireKey = (taskId: ScheduledTaskId, startedAt: DateTime.DateTime, trigger: string) =>
   `${taskId}:${DateTime.toEpochMillis(startedAt)}:${trigger}`;
+const SCHEDULED_MESSAGE_PREFIX = "scheduled-task-message:";
+// A scheduled send's command and message share one fire key.
+const scheduledMessageCommandId = (messageId: MessageId) =>
+  `scheduled-task:${messageId.slice(SCHEDULED_MESSAGE_PREFIX.length)}`;
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
@@ -1006,7 +1010,7 @@ export const layer = Layer.effect(
         const { runs, messages } = yield* threadManagement.getProjectThreadRecords(
           { projectId: shell.projectId, threadId },
           ["runs", "messages"],
-          { messageIds: [messageId] },
+          { messageIds: [messageId], scheduledRunMessageId: messageId },
         );
         return (
           runs.some((run) => run.userMessageId === messageId) ||
@@ -1045,10 +1049,17 @@ export const layer = Layer.effect(
             Effect.map((accepted) => !accepted),
             Effect.orElseSucceed(() => false),
           );
+    // The thread may take the send after handsBackLimit read it, so the delete itself checks the
+    // command's receipt, which commits with the message. A late accept then keeps the claim.
     const releaseConsumedLimit = (handBack: LimitHandBack) =>
       sql`
         DELETE FROM scheduled_task_consumed_usage_limits
         WHERE thread_id = ${handBack.consumed.thread_id} AND run_id = ${handBack.consumed.run_id}
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_command_receipts
+            WHERE status = 'accepted'
+              AND command_id = ${scheduledMessageCommandId(handBack.messageId)}
+          )
       `;
 
     // A failure between markRunning and markCompleted must still write a terminal record:
@@ -1064,11 +1075,17 @@ export const layer = Layer.effect(
       ) {
         const now = yield* localNow;
         const reread = yield* Effect.result(findTask(task.id));
-        if (Result.isSuccess(reread) && reread.success === null) return;
+        if (Result.isSuccess(reread) && reread.success === null) {
+          // A task deleted mid-run has no row to record on, but the postponed run it consumed
+          // still goes back unless the thread took the send.
+          if (handBack !== undefined && (yield* handsBackLimit(handBack)))
+            yield* releaseConsumedLimit(handBack);
+          return;
+        }
         // markRunning stored the destination before the send; unless the thread took it, drop it
         // so the next start does not resume a watch for a turn that never began.
         const accepted = (yield* acceptedDispatchThread(task.id)) !== null;
-        const releaseLimit = yield* handsBackLimit(handBack);
+        const releaseLimit = !accepted && (yield* handsBackLimit(handBack));
         const released = sql<{ task_id: string }>`
           UPDATE scheduled_tasks
           SET last_run_status = 'failed',
@@ -1673,11 +1690,11 @@ export const layer = Layer.effect(
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value : null;
-        const releaseLimit = !runSucceeded && (yield* handsBackLimit(handBack));
         // One transaction, so an edit cannot land between reading the stored next run and
         // writing it back. The origin is read first: it reads files, and the transaction holds
-        // SQLite's writer lock.
+        // SQLite's writer lock. The thread is read last, as close to the release as it gets.
         const origin = yield* readWebhookOrigin;
+        const releaseLimit = !runSucceeded && (yield* handsBackLimit(handBack));
         const record = Effect.gen(function* () {
           // The task has given up this retry, so the thread may resume the run again.
           if (releaseLimit && handBack !== undefined) yield* releaseConsumedLimit(handBack);
@@ -1741,6 +1758,8 @@ export const layer = Layer.effect(
                   ),
             ),
           );
+        // The claim was decided in that transaction, so a later failure must not decide it again.
+        handBack = undefined;
         if (written) yield* notifyChanged;
         if (written && threadId !== null) {
           yield* watchRunOutcome(active.id, startedAtIso, threadId, messageId);
