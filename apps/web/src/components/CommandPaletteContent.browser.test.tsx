@@ -1,10 +1,10 @@
 import "~/index.css";
 
 import { useState } from "react";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../test/render";
+import { act, fakeTimers, render } from "../../test/render";
 import { CommandPaletteContent } from "./CommandPaletteContent";
 import {
   Combobox,
@@ -58,6 +58,28 @@ function SubmenuPalette() {
         </CommandDialogPopup>
       </CommandDialog>
     </>
+  );
+}
+
+function SwappingPalette({ step }: { step: "closed" | "first" | "loading" | "second" }) {
+  return (
+    <CommandDialog open={step !== "closed"}>
+      <CommandDialogPopup aria-label="Command palette">
+        {step === "loading" ? (
+          <p>Loading</p>
+        ) : (
+          <CommandPaletteContent
+            key={step}
+            items={["Project A"]}
+            inputProps={{ placeholder: step }}
+          >
+            <CommandList>
+              {(item: string) => <CommandItem value={item}>{item}</CommandItem>}
+            </CommandList>
+          </CommandPaletteContent>
+        )}
+      </CommandDialogPopup>
+    </CommandDialog>
   );
 }
 
@@ -116,6 +138,22 @@ describe("CommandPaletteContent", () => {
     await userEvent.click(page.getByRole("button", { name: "Open" }));
 
     await expect.element(page.getByPlaceholder("Search projects")).toHaveFocus();
+  });
+
+  it("keeps focus in the search input when a view swap leaves Base UI's focus frame pending", async () => {
+    await using screen = await render(<SwappingPalette step="closed" />);
+    // Frames run only when advanced, so the late frame lands after the next view took focus.
+    using _frames = fakeTimers();
+    await screen.rerender(<SwappingPalette step="first" />);
+    await expect.element(page.getByPlaceholder("first")).toHaveFocus();
+
+    // Base UI parks focus on the popup when the focused input unmounts, and again a frame later.
+    await screen.rerender(<SwappingPalette step="loading" />);
+    await screen.rerender(<SwappingPalette step="second" />);
+    await expect.element(page.getByPlaceholder("second")).toHaveFocus();
+    await act(() => vi.advanceTimersToNextFrame());
+
+    await expect.element(page.getByPlaceholder("second")).toHaveFocus();
   });
 
   it.each([

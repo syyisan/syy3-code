@@ -67,11 +67,13 @@ function CommandDialogPopup({
   className,
   children,
   onBackdropPointerDown,
+  onFocus,
   ...props
 }: CommandDialogPrimitive.Popup.Props & {
   onBackdropPointerDown?: React.PointerEventHandler<HTMLDivElement>;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
+  const searchInput = () => popupRef.current?.querySelector("input");
   return (
     <CommandDialogPortal>
       <CloseOpenPopups />
@@ -79,7 +81,13 @@ function CommandDialogPopup({
       <CommandDialogViewport>
         <CommandDialogPrimitive.Popup
           // The first tabbable can be an input addon, such as a submenu's Back button.
-          initialFocus={() => popupRef.current?.querySelector("input") ?? true}
+          initialFocus={() => searchInput() ?? true}
+          // When the focused input unmounts, Base UI parks focus on the popup, and again a frame
+          // later. That frame can land after the next view claimed focus, so send it back.
+          onFocus={(event) => {
+            onFocus?.(event);
+            if (event.target === event.currentTarget) searchInput()?.focus();
+          }}
           ref={popupRef}
           className={cn(
             DIALOG_POPUP_CLASS,
