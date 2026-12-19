@@ -414,6 +414,54 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
   );
 
+  it.effect("refreshes displayed limits again after a failed interval read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const attempts = yield* Ref.make(0);
+        const first = {
+          checkedAt: "2026-04-10T00:00:00.000Z",
+          windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 100 }],
+        } as const;
+        const recovered = {
+          checkedAt: "2026-04-10T00:00:02.000Z",
+          windows: [{ ...first.windows[0], usedPercent: 10 }],
+        };
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: () => false,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Effect.succeed({
+            ...refreshedSnapshot,
+            status: "ready",
+            auth: { status: "authenticated" },
+            usageLimits: first,
+          }),
+          refreshUsageOnInterval: Ref.updateAndGet(attempts, (count) => count + 1).pipe(
+            Effect.map((count) =>
+              count === 1
+                ? {
+                    checkedAt: "2026-04-10T00:00:01.000Z",
+                    windows: [],
+                    unavailable: { reason: "probeFailed" as const },
+                  }
+                : recovered,
+            ),
+          ),
+          refreshInterval: "1 second",
+          refreshOnInterval: false,
+        });
+        yield* provider.refresh;
+        yield* TestClock.adjust("1 second");
+        assert.strictEqual(yield* Ref.get(attempts), 1);
+        assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, first);
+        yield* TestClock.adjust("1 second");
+        assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, recovered);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+  );
+
   it.effect("keeps full interval checks for a usage probe that has not opted into recovery", () =>
     Effect.scoped(
       Effect.gen(function* () {
