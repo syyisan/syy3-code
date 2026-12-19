@@ -25,6 +25,12 @@ const github = (path: string) => ({
   url: `https://github.com/${path}`,
 });
 
+const tanstack = {
+  host: "source.tanstack.com",
+  path: "@TanStack/router",
+  url: "https://source.tanstack.com/@TanStack/router",
+};
+
 describe("parseNewThreadLink", () => {
   const parse = (params: Record<string, string>) =>
     parseNewThreadLink(new URLSearchParams(params).toString());
@@ -96,6 +102,7 @@ describe("parseNewThreadLink", () => {
           url: "https://gitlab.com/group/sub/project",
         },
       ],
+      ["https://source.tanstack.com/@TanStack/router", tanstack],
     ] as const) {
       const link = parse({ prompt: "x", repo });
       expect(link.ok && link.value.kind === "new" && link.value.repository).toEqual(repository);
@@ -119,10 +126,11 @@ describe("parseNewThreadLink", () => {
           number: 7,
         },
       ],
+      ["https://source.tanstack.com/TanStack/router/pull/42", { repository: tanstack, number: 42 }],
     ] as const) {
       const expected = {
         ...pullRequest,
-        url: `${pullRequest.repository.url}/${pullRequest.repository.host === "github.com" ? "pull" : "pull-requests"}/${pullRequest.number}`,
+        url: `${pullRequest.repository.url}/${pullRequest.repository.host === "bitbucket.org" ? "pull-requests" : "pull"}/${pullRequest.number}`,
       };
       expect(parse({ pr })).toEqual({
         ok: true,
@@ -141,6 +149,7 @@ describe("parseNewThreadLink", () => {
       "https://gitlab.com/group/project/-/issues/9",
       "https://github.com/a/b/c",
       "https://bitbucket.org/ws/web/downloads",
+      "https://source.tanstack.com/@TanStack/router/settings",
       "https://bitbucket.example.test/projects/PROJ/repos/web/browse",
       "https://bitbucket.example.test/scm/proj/web.git",
     ]) {
