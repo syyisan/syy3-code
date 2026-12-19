@@ -785,7 +785,7 @@ it("drops the collapse and file tree buttons when every file is a hidden test", 
   await expect.element(tree).toBeVisible();
 });
 
-it("hides the Turn submenu in the diff scope menu until a turn completes", async () => {
+it("hides Latest turn and the Turn submenu in the diff scope menu until a turn completes", async () => {
   using context = setup("origin/orphan");
   useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
   await using screen = await render(
@@ -806,7 +806,7 @@ it("hides the Turn submenu in the diff scope menu until a turn completes", async
     .toBeVisible();
   await expect
     .element(page.getByRole("menuitemradio", { name: "Latest turn", exact: true }))
-    .toBeVisible();
+    .not.toBeInTheDocument();
   await expect
     .element(page.getByRole("menuitem", { name: "Turn", exact: true }))
     .not.toBeInTheDocument();
@@ -835,5 +835,11 @@ it("hides the Turn submenu in the diff scope menu until a turn completes", async
   );
 
   await userEvent.click(scopeButton);
+  const latestTurnItem = page.getByRole("menuitemradio", { name: "Latest turn", exact: true });
+  await expect.element(latestTurnItem).toBeVisible();
   await expect.element(page.getByRole("menuitem", { name: "Turn", exact: true })).toBeVisible();
+  await userEvent.click(latestTurnItem);
+  await expect
+    .element(screen.getByRole("button", { name: "Diff scope: Latest turn" }))
+    .toBeVisible();
 });
