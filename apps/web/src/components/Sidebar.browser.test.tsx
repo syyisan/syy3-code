@@ -758,6 +758,81 @@ describe("sidebar thread group collapse", () => {
   });
 });
 
+describe("sidebar thread group nesting", () => {
+  it("indents launched threads under their launcher, in the order the arrow keys follow", async () => {
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const proj = project("t3code");
+    const group = { id: "nested", name: "Nested" };
+    const ref = (id: string) => ({
+      environmentId: proj.environmentId,
+      threadId: ThreadId.make(id),
+    });
+    const thread = (id: string, hour: number, launcher?: string) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(id),
+        projectId: proj.id,
+        title: id,
+        createdAt: `2026-01-01T0${hour}:00:00.000Z`,
+        group,
+        launchedFrom: launcher === undefined ? null : ref(launcher),
+      });
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      thread("main", 1),
+      thread("other", 2),
+      thread("sub", 3, "main"),
+      thread("grandchild", 4, "sub"),
+      thread("orphan", 5, "gone"),
+    ]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [proj.environmentId, { environment: { environmentId: proj.environmentId } } as never],
+      ]),
+    );
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-52 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+    const rows = [
+      ...screen.container.querySelectorAll<HTMLElement>('[data-testid="sidebar-row-folder"]'),
+    ];
+    const names = ["main", "sub", "grandchild", "other", "orphan"];
+    expect(rows.map((row) => row.dataset.sidebarRow)).toEqual(
+      names.map((id) => scopedThreadKey(scopeThreadRef(proj.environmentId, ThreadId.make(id)))),
+    );
+    const [main, sub, grandchild, other, orphan] = rows.map(
+      (row) => row.getBoundingClientRect().left,
+    );
+    expect(sub).toBeGreaterThan(main!);
+    expect(grandchild).toBeGreaterThan(sub!);
+    expect([other, orphan]).toEqual([main, main]);
+
+    rows[0]!.focus();
+    for (const row of rows.slice(1)) {
+      await userEvent.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(row);
+    }
+  });
+});
+
 describe("sidebar thread groups in project folders", () => {
   it("lists an active group that spans projects with its heading above the folders", async () => {
     using stack = new DisposableStack();

@@ -611,6 +611,10 @@ function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: 
   return <Icon aria-hidden className={cn("shrink-0", props.className)} />;
 }
 
+// By nesting depth. Each step is wide enough to tell the levels apart in the narrowest sidebar.
+const GROUP_ROW_INSET = ["ps-5", "ps-8", "ps-11"] as const;
+const GROUP_RAIL_START = ["start-3", "start-6", "start-9"] as const;
+
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
@@ -622,8 +626,12 @@ type SidebarThreadRowProps = {
   groupCollapsed?: boolean | undefined;
   /** Folder rows of a thread group whose threads are in different projects. */
   showProjectIcon?: boolean | undefined;
-  /** Rows of a thread group: whether this row ends the group connector line. */
+  /** Rows of a thread group: whether this is the group's last row. */
   lastInGroup?: boolean | undefined;
+  /** Rows of a thread group: how deep the row nests under the thread that launched it. */
+  groupDepth?: number | undefined;
+  /** Rows of a thread group: the connector lines that go on below this row (see `NestedMember`). */
+  groupRails?: number | undefined;
   /** Rows of a thread group: the open thread is in this group. */
   activeGroup?: boolean | undefined;
   /** Rows of a thread group: the group's color, drawn behind the row. */
@@ -1377,6 +1385,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     const multiline = variant === "folder-multiline";
     const inFolder = variant === "folder" || multiline;
     const grouped = props.lastInGroup !== undefined;
+    const groupDepth = props.groupDepth ?? 0;
+    const groupRails = props.groupRails ?? 0;
     const rowTooltip = (
       <Tooltip disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging}>
         <TooltipTrigger
@@ -1631,7 +1641,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         {props.groupCollapsed ? null : grouped ? (
           <div
             className={cn(
-              "relative ps-5",
+              "relative",
+              GROUP_ROW_INSET[groupDepth],
               props.groupTint &&
                 cn(
                   "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
@@ -1644,16 +1655,22 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             <span
               aria-hidden
               className={cn(
-                "pointer-events-none absolute start-3 -top-px bottom-0 w-2",
-                "text-sidebar-foreground",
+                "pointer-events-none absolute inset-x-0 -top-px bottom-0 text-sidebar-foreground",
                 props.activeGroup ? "opacity-40" : "opacity-20",
               )}
             >
-              {props.lastInGroup ? null : (
-                <span className="absolute inset-y-0 start-0 w-px bg-current" />
+              {GROUP_RAIL_START.map((start, depth) =>
+                groupRails & (1 << depth) ? (
+                  <span key={start} className={cn("absolute inset-y-0 w-px bg-current", start)} />
+                ) : null,
               )}
               {/* Meets the middle of the title line in both row heights. */}
-              <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
+              <span
+                className={cn(
+                  "absolute top-0 h-[calc(--spacing(4.5)+1px)] w-2 rounded-es border-s border-b border-current",
+                  GROUP_RAIL_START[groupDepth],
+                )}
+              />
             </span>
             {rowTooltip}
           </div>

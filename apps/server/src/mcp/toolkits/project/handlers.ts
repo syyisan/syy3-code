@@ -482,6 +482,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               )?.supportedRuntimeModes,
             });
           }
+          // Never from the tool's input. Only a linked session names a thread elsewhere, and its
+          // server writes that name. A delegated task or workflow step there belongs to its run.
+          const launcher =
+            caller !== undefined
+              ? { environmentId: scope.environmentId, threadId: caller.id }
+              : input.delegatedFrom === undefined && input.workflowRun === undefined
+                ? scope.client?.senderThread
+                : undefined;
           const result = yield* ThreadMessageIntake.launchThread({
             commandId,
             threadId,
@@ -511,6 +519,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             ...(linkOrigin === undefined ? {} : { linkOrigin }),
             // Kept only alongside linkOrigin: thread.create drops it otherwise.
             ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+            ...(launcher === undefined
+              ? {}
+              : {
+                  launchedFrom: {
+                    environmentId: launcher.environmentId,
+                    threadId: launcher.threadId,
+                  },
+                }),
             // A link's word for it, like `delegatedFrom`: nothing else may name a run.
             ...(linkOrigin === undefined || input.workflowRun === undefined
               ? {}
