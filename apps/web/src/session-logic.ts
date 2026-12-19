@@ -505,7 +505,9 @@ function projectedWorkEntry(
     case "system_notice":
       return {
         ...common,
-        label: item.message,
+        label: item.windowsSandboxSetup
+          ? resolve(msg("Codex could not prepare its Windows sandbox, so it can't run commands"))
+          : item.message,
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
     case "error": {

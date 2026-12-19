@@ -38,6 +38,7 @@ import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { workGroupImageGallery } from "./markdownImageGallery";
 import { McpSignInAction } from "./McpSignInAction";
+import { WindowsSandboxSetupNotice } from "./WindowsSandboxSetupNotice";
 import * as DateTime from "effect/DateTime";
 import {
   ChevronRightIcon,
@@ -416,6 +417,22 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             </Button>
           </div>
         ) : null}
+      </WorkLogRow>
+    );
+  }
+  if (
+    workEntry.structuredPayload?.type === "system_notice" &&
+    workEntry.structuredPayload.windowsSandboxSetup
+  ) {
+    return (
+      <WorkLogRow
+        data-v2-item-type="system_notice"
+        data-v2-item-visibility={workEntry.projectedItem?.visibility}
+        wrapLabel
+        icon={<CircleAlertIcon className="size-4 text-warning" />}
+        label={<span className="text-sm font-medium text-warning">{workEntry.label}</span>}
+      >
+        <WindowsSandboxSetupNotice setup={workEntry.structuredPayload.windowsSandboxSetup} />
       </WorkLogRow>
     );
   }

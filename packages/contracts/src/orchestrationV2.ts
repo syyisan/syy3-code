@@ -1928,6 +1928,14 @@ const OrchestrationV2SystemNoticeLevel = Schema.Literals(["info", "warning", "er
 /** A notice about an MCP server that a sign-in from the thread would fix. */
 const OrchestrationV2McpSignIn = Schema.Struct({ server: Schema.String });
 
+/** A notice that Codex could not prepare its Windows sandbox; clients show translated steps for it. */
+const OrchestrationV2WindowsSandboxSetup = Schema.Struct({
+  folder: Schema.String,
+  /** Absent when taking ownership of the whole folder would be unsafe, such as a drive root. */
+  takeOwnershipCommand: Schema.optional(Schema.String),
+});
+export type OrchestrationV2WindowsSandboxSetup = typeof OrchestrationV2WindowsSandboxSetup.Type;
+
 /** A same-harness model or effort change that took effect with this message. */
 export const OrchestrationV2ModelSwitch = Schema.Struct({
   from: ModelSelection,
@@ -2216,6 +2224,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+    windowsSandboxSetup: Schema.optional(OrchestrationV2WindowsSandboxSetup),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -3132,6 +3141,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+    windowsSandboxSetup: Schema.optional(OrchestrationV2WindowsSandboxSetup),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
