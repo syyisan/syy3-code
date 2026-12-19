@@ -138,7 +138,7 @@ export function formatDuration(ms: number, resolve: MFunctionType = mFallback): 
   const minutes = Math.floor((remaining % HOUR) / MINUTE);
   if (days > 0) return resolve(msg("{days}d {hours}h", { days, hours }));
   if (hours > 0) return resolve(msg("{hours}h {minutes}m", { hours, minutes }));
-  return resolve(msg("{minutes}m", { minutes }));
+  return resolve(msg("{minutes}m", { minutes: remaining > 0 ? Math.max(1, minutes) : 0 }));
 }
 
 /** @public */
