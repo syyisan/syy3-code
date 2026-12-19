@@ -1146,23 +1146,25 @@ export const make = Effect.gen(function* () {
         status === undefined
           ? // Skipped runs are counted apart, so a trigger that skips most of what it brings does
             // not push the runs that did something out of the list.
+            // rowid breaks ties: of a burst of runs sharing one started_at, the newest are kept.
             sql<RunSummaryRow>`
               SELECT ${summaryColumns} FROM (
-                SELECT ${summaryColumns} FROM workflow_runs
-                WHERE NOT (status = 'skipped' AND parent_run_id IS NULL)
-                ORDER BY started_at DESC LIMIT 500
-              )
-              UNION ALL
-              SELECT ${summaryColumns} FROM (
-                SELECT ${summaryColumns} FROM workflow_runs
-                WHERE status = 'skipped' AND parent_run_id IS NULL
-                ORDER BY started_at DESC LIMIT 500
-              )
-              ORDER BY started_at DESC
+                SELECT * FROM (
+                  SELECT ${summaryColumns}, rowid AS start_order FROM workflow_runs
+                  WHERE NOT (status = 'skipped' AND parent_run_id IS NULL)
+                  ORDER BY started_at DESC, rowid DESC LIMIT 500
+                )
+                UNION ALL
+                SELECT * FROM (
+                  SELECT ${summaryColumns}, rowid AS start_order FROM workflow_runs
+                  WHERE status = 'skipped' AND parent_run_id IS NULL
+                  ORDER BY started_at DESC, rowid DESC LIMIT 500
+                )
+              ) ORDER BY started_at DESC, start_order DESC
             `
           : sql<RunSummaryRow>`
               SELECT ${summaryColumns} FROM workflow_runs WHERE status = ${status}
-              ORDER BY started_at DESC LIMIT 500
+              ORDER BY started_at DESC, rowid DESC LIMIT 500
             `
       ).pipe(Effect.orDie);
     }),

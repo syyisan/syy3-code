@@ -799,3 +799,29 @@ it.effect("reads that run on every change or sweep do not read every run", () =>
     }),
   ),
 );
+
+it.effect("keeps new runs in start order when the list shares a timestamp", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      for (const runId of ["run-a", "run-c", "run-b"]) {
+        yield* store.runStarted({
+          runId,
+          workflow: "batch",
+          version: 1,
+          engineTag: "batch@1",
+          idempotencyKey: runId,
+          input: {},
+        });
+      }
+      // Skipped runs are read apart from the rest, and still belong in start order.
+      yield* store.runEnded("run-c", "skipped", "nothing to do", null);
+      const listed = yield* store.runs(undefined);
+      assert.strictEqual(new Set(listed.map((run) => run.started_at)).size, 1);
+      assert.deepStrictEqual(
+        listed.map((run) => run.run_id),
+        ["run-b", "run-c", "run-a"],
+      );
+    }),
+  ),
+);
