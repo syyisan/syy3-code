@@ -319,6 +319,33 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
+  it.effect("adds Ctrl+Enter to the default queued-message shortcut only", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      const keybindings = yield* Keybindings.Keybindings;
+      const steerRules = Effect.map(readKeybindingsConfig(keybindingsConfigPath), (rules) =>
+        rules.filter((entry) => entry.command === "thread.steerQueuedMessage"),
+      );
+      const original = {
+        key: "mod+shift+enter",
+        command: "thread.steerQueuedMessage",
+        when: "!terminalFocus",
+      } as const;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [original]);
+
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+      assert.deepStrictEqual(
+        (yield* steerRules).map((entry) => entry.key),
+        ["ctrl+enter", "mod+shift+enter"],
+      );
+
+      const custom = { key: "alt+q", command: "thread.steerQueuedMessage" } as const;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [custom]);
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+      assert.deepStrictEqual(yield* steerRules, [custom]);
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
   it.effect("keeps a late default pending while the config is full", () =>
     Effect.gen(function* () {
       const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
