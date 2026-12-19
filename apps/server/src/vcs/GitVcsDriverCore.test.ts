@@ -2744,7 +2744,7 @@ it.effect(
             ChildProcessSpawner.make((command) =>
               failShowRef &&
               ChildProcess.isStandardCommand(command) &&
-              command.args.includes("show-ref")
+              ["show-ref", "--include-root-refs"].some((arg) => command.args.includes(arg))
                 ? Effect.succeed(makeNonRepositoryHandle())
                 : delegate.spawn(command),
             ),
@@ -2907,21 +2907,19 @@ it.effect("lists only current working tree roots of the requested repository", (
             ),
           );
         }
-        if (command.args.includes("--git-common-dir")) {
-          return Effect.succeed(
-            makeSuccessfulHandle(
-              command.options.cwd === unrelated ? `${unrelated}\n` : `${metadata}\n`,
-            ),
-          );
-        }
         if (command.args.includes("--show-toplevel")) {
           const cwd = command.options.cwd;
           const worktreeRoot = cwd === subdirectory ? checkout : cwd;
           const insideMetadata = cwd === metadata;
-          return Effect.succeed(makeSuccessfulHandle(`${insideMetadata}\ntrue\n${worktreeRoot}\n`));
+          const commonDir = cwd === unrelated ? unrelated : metadata;
+          return Effect.succeed(
+            makeSuccessfulHandle(
+              `${insideMetadata}\ntrue\n${worktreeRoot}\n${commonDir}\n${adminDir}\n`,
+            ),
+          );
         }
-        if (command.args.includes("--absolute-git-dir")) {
-          return Effect.succeed(makeSuccessfulHandle(`${adminDir}\n`));
+        if (command.args.includes("--git-common-dir")) {
+          return Effect.succeed(makeSuccessfulHandle(`${metadata}\n`));
         }
         return Effect.die("unexpected Git command");
       });
@@ -2937,6 +2935,20 @@ it.effect("lists only current working tree roots of the requested repository", (
       ),
     ),
   ),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || !gitAtLeast(36))(
+  "validates linked worktrees with newlines in their paths",
+  () =>
+    Effect.gen(function* () {
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const path = yield* Path.Path;
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+      const linked = path.join(yield* makeTmpDir(), "linked\ncheckout");
+      yield* git(cwd, ["worktree", "add", "--detach", linked]);
+      assert.deepEqual(yield* driver.listWorktreePaths(cwd), [cwd, linked]);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
 
 it.effect("reads worktrees from git that rejects worktree list -z", () =>
@@ -3068,14 +3080,13 @@ it.effect("lists worktrees when git worktree list output exceeds 1 MB", () =>
         if (command.args.includes("worktree")) {
           return Effect.succeed(makeSuccessfulHandle(largeList));
         }
+        if (command.args.includes("--show-toplevel")) {
+          return Effect.succeed(
+            makeSuccessfulHandle(`false\ntrue\n${checkout}\n${metadata}\n${adminDir}\n`),
+          );
+        }
         if (command.args.includes("--git-common-dir")) {
           return Effect.succeed(makeSuccessfulHandle(`${metadata}\n`));
-        }
-        if (command.args.includes("--show-toplevel")) {
-          return Effect.succeed(makeSuccessfulHandle(`false\ntrue\n${checkout}\n`));
-        }
-        if (command.args.includes("--absolute-git-dir")) {
-          return Effect.succeed(makeSuccessfulHandle(`${adminDir}\n`));
         }
         return Effect.die("unexpected Git command");
       });
@@ -6508,8 +6519,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
           const untrackedScanRoots: string[][] = [];
           const indexCommands = new Set<string>();
+          let numstatReads = 0;
           const spawner = ChildProcessSpawner.make((command) => {
             if (ChildProcess.isStandardCommand(command)) {
+              if (command.args.includes("--numstat")) numstatReads++;
               const indexCommand = [
                 "status",
                 "diff-index",
@@ -6550,6 +6563,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             deletions: 0,
           });
           assert.deepStrictEqual(untrackedScanRoots, []);
+          assert.equal(numstatReads, 1, "the branch and worktree share the same base");
           yield* Effect.forEach(
             Array.from({ length: 1_001 }, (_, index) => `bulk[1]/${index}.txt`),
             (file) => writeTextFile(cwd, file, "one\ntwo\n"),
@@ -7265,6 +7279,26 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("polls the same branch base as a full read when GIT_CONFIG names one file", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* commitInitialRepo(cwd, ["--initial-branch=main"]);
+        yield* git(cwd, ["checkout", "-b", "feature"]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "feature work"]);
+        yield* git(cwd, ["branch", "base"]);
+        yield* git(cwd, ["config", "branch.feature.t3-merge-base-ref", "refs/heads/base"]);
+        const other = NodePath.join(yield* makeTmpDir("git-config-env-"), "config");
+        NodeFS.writeFileSync(other, "");
+        vi.stubEnv("GIT_CONFIG", other);
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        const driver = yield* makeGitVcsDriverCore();
+        const full = yield* driver.statusDetailsRemote(cwd, { refreshUpstream: false });
+        assert.equal(full.aheadCount, 1);
+        const poll = yield* driver.readStatusPoll(cwd, "feature", false);
+        assert.deepStrictEqual(poll?.details, full);
+      }),
+    );
+
     it.effect("polls an unborn worktree and declines unproven ref dependencies", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -7305,11 +7339,30 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* git(cwd, ["fetch", "origin"]);
         const initial = yield* snapshot;
         assert.isNotNull(initial);
+        const traced = yield* snapshot.pipe(
+          Effect.provideService(HostProcess.Environment, {
+            ...(yield* HostProcess.Environment),
+            GIT_TRACE: "1",
+            GIT_TRACE_SETUP: "1",
+            GIT_TRACE_PERFORMANCE: "1",
+            GIT_TRACE_REFS: "1",
+            GIT_TRACE_BARE: "1",
+            GIT_TRACE2: "1",
+            GIT_TRACE2_BRIEF: "1",
+            GIT_TRACE2_PERF: "1",
+            GIT_TRACE2_PERF_BRIEF: "1",
+            GIT_TRACE2_EVENT: "1",
+          }),
+        );
+        assert.equal(traced, initial);
+        yield* git(cwd, ["update-ref", "refs/t3/orchestration-v2/checkpoints/thread/turn", "HEAD"]);
+        assert.equal(yield* snapshot, initial);
         yield* git(cwd, ["fetch", "origin"]);
         assert.equal(yield* snapshot, initial);
 
         yield* git(cwd, ["branch", "same-commit"]);
         const beforeCheckout = yield* snapshot;
+        assert.notEqual(beforeCheckout, initial);
         const refsBeforeCheckout = yield* git(cwd, ["show-ref", "--head"]);
         yield* git(cwd, ["checkout", "same-commit"]);
         assert.equal(yield* git(cwd, ["show-ref", "--head"]), refsBeforeCheckout);
@@ -7364,6 +7417,40 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isNotNull(deepenedWorktree);
         assert.notEqual(deepened?.inputStamp, shallowInputs?.inputStamp);
         assert.notEqual(deepenedWorktree?.inputStamp, worktreeInputs?.inputStamp);
+
+        // Remotes are derived from `git config --list -z` without spawning `git remote`.
+        const remoteConfigRepo = yield* makeTmpDir("git-vcs-driver-remote-config-");
+        yield* git(remoteConfigRepo, ["init", "-b", "main"]);
+        yield* git(remoteConfigRepo, ["config", "user.email", "test@example.com"]);
+        yield* git(remoteConfigRepo, ["config", "user.name", "Test"]);
+        yield* git(remoteConfigRepo, ["commit", "--allow-empty", "-m", "init"]);
+        yield* git(remoteConfigRepo, ["config", "remote.pushDefault", "origin"]);
+        const spanNames: Array<string> = [];
+        const recordSpans = Tracer.make({
+          span: (options) => {
+            spanNames.push(options.name);
+            return new Tracer.NativeSpan(options);
+          },
+        });
+        const noRemotePoll = yield* driver
+          .readStatusPoll(remoteConfigRepo, "main", false)
+          .pipe(Effect.withTracer(recordSpans));
+        assert.isNotNull(noRemotePoll);
+        assert.isFalse(noRemotePoll!.details.hasPrimaryRemote);
+        assert.notInclude(spanNames, "GitVcsDriver.listRemoteNames");
+        yield* git(remoteConfigRepo, [
+          "remote",
+          "add",
+          "my.remote",
+          NodeURL.pathToFileURL(remote).href,
+        ]);
+        const withRemotePoll = yield* driver
+          .readStatusPoll(remoteConfigRepo, "main", false)
+          .pipe(Effect.withTracer(recordSpans));
+        assert.isNotNull(withRemotePoll);
+        assert.isTrue(withRemotePoll!.details.hasPrimaryRemote);
+        assert.notEqual(withRemotePoll!.inputStamp, noRemotePoll!.inputStamp);
+        assert.notInclude(spanNames, "GitVcsDriver.listRemoteNames");
 
         yield* git(cwd, ["checkout", "--detach"]);
         yield* git(cwd, ["commit", "--allow-empty", "-m", "detached"]);
@@ -14316,6 +14403,7 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
       yield* writeTextFile(cwd, "feature.txt", "one\n");
       yield* git(cwd, ["add", "feature.txt"]);
       yield* git(cwd, ["commit", "-m", "feature"]);
+      const mergeBase = yield* git(cwd, ["rev-parse", "main"]);
 
       let diffs = 0;
       let hang = true;
@@ -14327,7 +14415,7 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
           if (
             !ChildProcess.isStandardCommand(command) ||
             !command.args.includes("diff-index") ||
-            command.args.includes("HEAD")
+            !command.args.includes(mergeBase)
           ) {
             return delegate.spawn(command);
           }

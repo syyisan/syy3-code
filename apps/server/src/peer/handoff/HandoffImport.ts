@@ -66,7 +66,8 @@ const make = Effect.gen(function* () {
     }
     if (yield* git.hasCommit({ repoRoot, commit: source.rootCommit })) return;
     // A shallow clone, or a branch with its own history, can still share the remote.
-    const here = (yield* identities.resolve(repoRoot))?.canonicalKey;
+    const here = (yield* identities.resolve(repoRoot).pipe(Effect.orElseSucceed(() => null)))
+      ?.canonicalKey;
     if (here !== undefined && here === source.canonicalKey) return;
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",

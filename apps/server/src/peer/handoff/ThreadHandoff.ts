@@ -227,7 +227,9 @@ const make = Effect.gen(function* () {
     const key =
       here === undefined
         ? undefined
-        : (yield* repositoryIdentities.resolve(here.workspaceRoot))?.canonicalKey;
+        : (yield* repositoryIdentities
+            .resolve(here.workspaceRoot)
+            .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey;
     if (key === undefined) {
       return {
         projectId: null,
@@ -484,7 +486,8 @@ const make = Effect.gen(function* () {
       const repositoryKey =
         cwd === undefined || packed === undefined
           ? undefined
-          : (yield* repositoryIdentities.resolve(cwd))?.canonicalKey;
+          : (yield* repositoryIdentities.resolve(cwd).pipe(Effect.orElseSucceed(() => null)))
+              ?.canonicalKey;
       const importArgs = {
         source: {
           environmentId: hereId,

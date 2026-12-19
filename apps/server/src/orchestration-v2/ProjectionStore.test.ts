@@ -7913,7 +7913,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const activeRunLookups = plan.filter(
         (detail) => detail.startsWith("SEARCH r ") && detail.includes("(thread_id=?"),
       );
-      assert.lengthOf(activeRunLookups, 4);
+      assert.lengthOf(activeRunLookups, 3);
       for (const lookup of activeRunLookups) {
         assert.include(lookup, "orchestration_v2_projection_runs_thread_status_idx");
       }
@@ -9242,6 +9242,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           const expected = activityStatus === "completed" ? null : DateTime.toEpochMillis(now);
           const timestamp = (value: DateTime.Utc | null | undefined) =>
             value == null ? null : DateTime.toEpochMillis(value);
+          assert.equal(sqlShell.activityRunStatus, memoryShell.activityRunStatus);
           assert.equal(timestamp(sqlShell.activityRunStartedAt), expected);
           assert.equal(timestamp(memoryShell.activityRunStartedAt), expected);
           // A queued message steered or removed before it started never ran, so the run that did presents.

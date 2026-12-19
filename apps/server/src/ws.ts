@@ -3045,6 +3045,7 @@ export const layerWsRpc = (
                 ),
             onCloned: (project) =>
               repositoryIdentityResolver.resolve(project.workspaceRoot, { refresh: true }).pipe(
+                Effect.ignore,
                 Effect.andThen(
                   projectService.update({
                     commandId: CommandId.make(`project-clone-done:${project.projectId}`),
@@ -3100,7 +3101,7 @@ export const layerWsRpc = (
             Effect.ensuring(
               repositoryIdentityResolver
                 .resolve(input.cwd, { refresh: true })
-                .pipe(Effect.andThen(refreshGitStatus(input.cwd))),
+                .pipe(Effect.ignore, Effect.andThen(refreshGitStatus(input.cwd))),
             ),
           ),
         [WS_METHODS.projectsSearchEntries]: (input) =>

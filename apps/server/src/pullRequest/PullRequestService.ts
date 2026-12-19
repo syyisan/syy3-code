@@ -967,9 +967,10 @@ export const make = Effect.gen(function* () {
           (project) =>
             project.repositoryIdentity != null
               ? Effect.succeed(project)
-              : repositoryIdentities
-                  .resolve(project.workspaceRoot)
-                  .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
+              : repositoryIdentities.resolve(project.workspaceRoot).pipe(
+                  Effect.orElseSucceed(() => null),
+                  Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity })),
+                ),
           { concurrency: REPOSITORY_CONCURRENCY },
         ),
       ),
