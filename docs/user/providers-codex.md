@@ -70,8 +70,8 @@ Connecting accounts through syy3code leaves your CLI login unchanged.
 ### Multiple CLI logins
 
 A shared Codex home with a shadow home lets work and personal accounts continue
-the same threads. The accounts share Codex sessions and configuration while keeping
-their own login and available models.
+the same threads. The accounts share Codex sessions and local configuration. Each
+account keeps its own login, available models, and cloud-managed settings.
 
 Keep your first account in `~/.codex`. On the environment's machine, sign the
 second account into a fresh directory:

@@ -461,9 +461,42 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
         }),
     );
 
-    it.effect.skipIf(!symlinksSupported)(
-      "replaces a Codex-created local sqlite maintenance lock with the shared lock",
-      () =>
+    it.effect.each([
+      { platform: "linux", name: "auth.json.lock" },
+      { platform: "linux", name: "cloud-config-bundle-cache.json" },
+      { platform: "win32", name: "AUTH.JSON.LOCK" },
+      { platform: "win32", name: "Cloud-Config-Bundle-Cache.json" },
+    ] as const)(
+      "keeps $name private and only removes an existing link on $platform",
+      ({ platform, name }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { sharedHome, shadowHome, layout } = yield* makeShadowLayout();
+          const source = path.join(sharedHome, name);
+          const destination = path.join(shadowHome, name);
+          yield* writeTextFile(source, "shared");
+
+          yield* materializeCodexShadowHome(layout, {});
+          expect(yield* fileSystem.exists(destination)).toBe(false);
+
+          yield* fileSystem.symlink(source, destination);
+          yield* materializeCodexShadowHome(layout, {});
+          expect((yield* fileSystem.readLink(destination).pipe(Effect.flip)).reason._tag).toBe(
+            "NotFound",
+          );
+
+          yield* writeTextFile(destination, "local");
+          yield* materializeCodexShadowHome(layout, {});
+          expect(yield* fileSystem.readFileString(destination)).toBe("local");
+          expect(yield* fileSystem.readFileString(source)).toBe("shared");
+        }).pipe(Effect.provideService(HostProcess.Platform, platform)),
+      { skip: !symlinksSupported },
+    );
+
+    it.effect.each(["linux", "win32"] as const)(
+      "replaces a Codex-created local sqlite maintenance lock with the shared lock on %s",
+      (platform) =>
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
@@ -486,7 +519,30 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           yield* materializeCodexShadowHome(layout, {});
 
           expect(yield* fileSystem.readLink(shadowLock)).toBe(sharedLock);
-        }),
+        }).pipe(Effect.provideService(HostProcess.Platform, platform)),
+      { skip: !symlinksSupported },
+    );
+
+    it.effect("keeps a local sqlite maintenance lock when Windows refuses the file symlink", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { sharedHome, shadowHome, layout } = yield* makeShadowLayout();
+        const name = ".SQLITE-MAINTENANCE.LOCK";
+        const sharedLock = path.join(sharedHome, name);
+        const shadowLock = path.join(shadowHome, name);
+        yield* onWindowsWithoutSymlinks(materializeCodexShadowHome(layout, {}));
+        yield* writeTextFile(sharedLock, "shared");
+        yield* writeTextFile(shadowLock, "local");
+
+        const original = yield* fileSystem.readDirectory(shadowHome);
+        yield* onWindowsWithoutSymlinks(materializeCodexShadowHome(layout, {}));
+        expect(yield* fileSystem.readFileString(shadowLock)).toBe("local");
+        expect(yield* fileSystem.readFileString(sharedLock)).toBe("shared");
+        expect((yield* fileSystem.readDirectory(shadowHome)).toSorted()).toEqual(
+          original.toSorted(),
+        );
+      }),
     );
 
     it.effect.skipIf(!symlinksSupported)(
@@ -1177,15 +1233,20 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
     );
 
     // Windows sandbox setup refuses to write through a link.
-    it.effect.each(["win32", "linux"] as const)(
-      "neither creates .sandbox nor keeps a Windows link to it on %s",
-      (platform) =>
+    it.effect.each(
+      (["win32", "linux"] as const).flatMap((platform) =>
+        [".sandbox", ".sandbox-secrets", ".sandbox-bin"].map((name) => ({ platform, name })),
+      ),
+    )(
+      "keeps $name local on Windows and shares it on Linux ($platform)",
+      ({ platform, name }) =>
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const { sharedHome, shadowHome, layout } = yield* makeShadowLayout();
-          const sharedSandbox = path.join(sharedHome, ".sandbox");
-          const shadowSandbox = path.join(shadowHome, ".sandbox");
+          const entry = platform === "win32" ? name.toUpperCase() : name;
+          const sharedSandbox = path.join(sharedHome, entry);
+          const shadowSandbox = path.join(shadowHome, entry);
           const marker = path.join(sharedSandbox, "setup_marker.json");
           yield* materializeCodexShadowHome(layout, {});
           expect(yield* fileSystem.exists(sharedSandbox)).toBe(false);
@@ -1203,6 +1264,13 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           }
           const removed = yield* fileSystem.readLink(shadowSandbox).pipe(Effect.flip);
           expect(removed.reason._tag).toBe("NotFound");
+          yield* materializeCodexShadowHome(layout, {});
+          expect(yield* fileSystem.exists(shadowSandbox)).toBe(false);
+          const localMarker = path.join(shadowSandbox, "setup_marker.json");
+          yield* writeTextFile(localMarker, "local");
+          yield* materializeCodexShadowHome(layout, {});
+          expect(yield* fileSystem.readFileString(localMarker)).toBe("local");
+          expect(yield* fileSystem.readFileString(marker)).toBe("shared");
         }).pipe(Effect.provideService(HostProcess.Platform, platform)),
       { skip: !symlinksSupported },
     );
