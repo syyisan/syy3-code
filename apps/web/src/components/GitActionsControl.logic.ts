@@ -597,7 +597,7 @@ export function resolveGitActionSuccessDescription(
   if (result.warning === "commit_index_sync_failed") {
     return resolve(
       msg(
-        "Git could not update its index after the commit. Check git status before your next commit.",
+        "Committed, but Git's index is out of sync: staged changes may undo this commit. Run git restore --staged on the committed files before committing again.",
       ),
     );
   }
