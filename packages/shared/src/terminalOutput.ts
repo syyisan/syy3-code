@@ -620,6 +620,7 @@ class Terminal {
       if (code === 0x0a) this.newline();
       else if (code === 0x0d) this.col = 0;
       else if (code === 0x08) this.col = Math.max(0, this.col - 1);
+      else if (code === 0x85) this.newline(); // NEL, the C1 next line.
       else if (code === 0x1b) {
         const length = escapeLength(input, index);
         if (length === -1) {
