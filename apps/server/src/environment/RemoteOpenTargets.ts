@@ -72,8 +72,9 @@ export const make = Effect.gen(function* () {
       // sshd may listen only on the tailnet address (ListenAddress), and Tailscale SSH
       // needs no local sshd; tailscaled alone does not prove an SSH route.
       if (magicDnsName === null) {
+        // A running tailscaled without MagicDNS is up, just nameless, so say nothing about it.
         return unavailable(
-          "tailscale-not-running",
+          ...(tailscaleStatus?.running === true ? [] : (["tailscale-not-running"] as const)),
           ...(isWindows ? (["tailscale-ssh-unsupported-on-windows"] as const) : []),
         );
       }
@@ -83,10 +84,11 @@ export const make = Effect.gen(function* () {
       ).pipe(Effect.map((listening) => listening.includes(true)));
       const sshRoute =
         tailnetSshdListening ||
-        (yield* readTailscaleSshEnabled.pipe(
-          Effect.orElseSucceed(() => false),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        ));
+        (!isWindows &&
+          (yield* readTailscaleSshEnabled.pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          )));
       if (sshRoute) {
         targets.push({
           kind: "tailscale",
