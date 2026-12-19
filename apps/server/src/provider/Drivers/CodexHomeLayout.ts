@@ -38,6 +38,7 @@ const KNOWN_SHARED_DIRECTORY_NAMES: ReadonlySet<string> = new Set(KNOWN_SHARED_D
 
 // A thread resumes after an account switch only from the shared home, so these may not split.
 const THREAD_HISTORY_DIRECTORY_NAMES = new Set(["sessions", "archived_sessions"]);
+// auth.lock guards the shadow home's private auth.json.
 const PRIVATE_ENTRY_NAMES = new Set([
   "auth.json",
   "auth.lock",
@@ -63,22 +64,17 @@ const SHADOW_LOCAL_ENTRY_NAMES = new Set([
   ".DS_Store",
 ]);
 // Codex's Windows sandbox setup refuses to write through a link, so each home keeps its own.
-const WINDOWS_SANDBOX_DIRECTORIES: ReadonlySet<string> = new Set([
-  ".sandbox",
-  ".sandbox-secrets",
-  ".sandbox-bin",
-]);
+const WINDOWS_SANDBOX_DIRECTORY = ".sandbox";
 const WINDOWS_SHADOW_LOCAL_ENTRY_NAMES = new Set(
-  [...SHADOW_LOCAL_ENTRY_NAMES, ...WINDOWS_SANDBOX_DIRECTORIES].map((name) => name.toLowerCase()),
+  [...SHADOW_LOCAL_ENTRY_NAMES, WINDOWS_SANDBOX_DIRECTORY].map((name) => name.toLowerCase()),
 );
 const SQLITE_ENTRY_NAME = /\.sqlite(?:-(?:shm|wal|journal))?$/iu;
 const SQLITE_SIDECAR_SUFFIX = /-(?:shm|wal|journal)$/iu;
-const SQLITE_MAINTENANCE_LOCK = ".sqlite-maintenance.lock";
 // Shadow homes may create local runtime locks first; replace them with shared links because they guard shared state.
 const REPLACEABLE_SHARED_RUNTIME_ENTRIES = new Set([
   "mcp-oauth-locks",
   "thread-writer-locks",
-  SQLITE_MAINTENANCE_LOCK,
+  ".sqlite-maintenance.lock",
 ]);
 
 function resolveHomePath(path: Path.Path, home: string, value: string | undefined): string {
@@ -143,7 +139,6 @@ export class CodexShadowHomeFileSystemError extends Schema.TaggedError<CodexShad
       "readDirectory",
       "realPath",
       "remove",
-      "rename",
       "stat",
       "symlink",
     ]),
@@ -346,7 +341,7 @@ const ensureSymlink = Effect.fn("CodexHomeLayout.ensureSymlink")(function* (inpu
   });
 
   const entryError = (
-    operation: "makeDirectory" | "stat" | "remove" | "rename" | "symlink",
+    operation: "stat" | "remove" | "symlink",
     cause: unknown,
     windowsSymlinkPermissionDenied = false,
   ) =>
@@ -354,22 +349,12 @@ const ensureSymlink = Effect.fn("CodexHomeLayout.ensureSymlink")(function* (inpu
       sharedHomePath: input.sharedHomePath,
       effectiveHomePath: input.effectiveHomePath,
       operation,
-      path:
-        operation === "stat" ? target : operation === "makeDirectory" ? path.dirname(link) : link,
+      path: operation === "stat" ? target : link,
       ...(operation === "symlink" ? { targetPath: target } : {}),
       entryName: input.entryName,
       ...(windowsSymlinkPermissionDenied ? { windowsSymlinkPermissionDenied } : {}),
       cause,
     });
-
-  const createSymlink = (destination: string) =>
-    input.fileSystem
-      .symlink(target, destination)
-      .pipe(
-        Effect.mapError((cause) =>
-          entryError("symlink", cause, input.windows && cause.reason._tag === "PermissionDenied"),
-        ),
-      );
 
   const createLink = Effect.gen(function* () {
     // Junctions can only point to local paths. Preserve symlinks for both forms of UNC path.
@@ -388,7 +373,13 @@ const ensureSymlink = Effect.fn("CodexHomeLayout.ensureSymlink")(function* (inpu
       }
     }
 
-    return yield* createSymlink(link);
+    return yield* input.fileSystem
+      .symlink(target, link)
+      .pipe(
+        Effect.mapError((cause) =>
+          entryError("symlink", cause, input.windows && cause.reason._tag === "PermissionDenied"),
+        ),
+      );
   });
 
   const readLocalDirectory = input.fileSystem.readDirectory(link).pipe(
@@ -471,23 +462,6 @@ const ensureSymlink = Effect.fn("CodexHomeLayout.ensureSymlink")(function* (inpu
           { path: link },
         );
       }
-    }
-
-    if (input.windows && entryKey === SQLITE_MAINTENANCE_LOCK) {
-      // Only replace the local lock once Windows has successfully created the symlink.
-      return yield* Effect.gen(function* () {
-        const stagingDirectory = yield* input.fileSystem
-          .makeTempDirectoryScoped({
-            directory: path.dirname(link),
-            prefix: ".sqlite-maintenance-",
-          })
-          .pipe(Effect.mapError((cause) => entryError("makeDirectory", cause)));
-        const stagedLink = path.join(stagingDirectory, input.entryName);
-        yield* createSymlink(stagedLink);
-        yield* input.fileSystem
-          .rename(stagedLink, link)
-          .pipe(Effect.mapError((cause) => entryError("rename", cause)));
-      }).pipe(Effect.scoped);
     }
 
     yield* input.fileSystem
@@ -876,7 +850,7 @@ const materializeShadowHome = Effect.fn("CodexHomeLayout.materialize")(function*
         entryKey !== "auth.json" &&
         (isPrivateEntryName(entryKey) ||
           entryKey === DATABASE_BACKUP_DIRECTORY ||
-          (windows && WINDOWS_SANDBOX_DIRECTORIES.has(entryKey)));
+          (windows && entryKey === WINDOWS_SANDBOX_DIRECTORY));
       return shouldUnlink
         ? removeShadowSymlink({
             fileSystem,
