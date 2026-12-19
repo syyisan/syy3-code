@@ -8023,8 +8023,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       readonly omitPhase?: boolean;
       readonly streamed?: boolean;
       readonly completionDelayMs?: number;
-      readonly retry?: boolean;
+      // "silent": the reply just stops, with no retry notice and no completed item.
+      readonly retry?: "notice" | "silent";
     }>,
+    status: "completed" | "failed" | "interrupted" = "completed",
   ) => {
     const nativeThreadId = `native-${scenario}-thread`;
     const nativeTurnId = `native-${scenario}-turn`;
@@ -8063,7 +8065,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             if (!answer.streamed) {
               return [completed];
             }
-            return [
+            const streaming: ReadonlyArray<CodexReplay.CodexAppServerReplayEntry> = [
               {
                 type: "emit_inbound",
                 label: `item/started/${answer.id}`,
@@ -8096,7 +8098,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   },
                 },
               },
-              answer.retry
+            ];
+            if (answer.retry === "silent") return streaming;
+            return [
+              ...streaming,
+              answer.retry === "notice"
                 ? {
                     type: "emit_inbound",
                     label: `error/retry/${answer.id}`,
@@ -8127,7 +8133,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             method: "turn/completed",
             params: {
               threadId: nativeThreadId,
-              turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              turn: makeCodexReplayTurn({ id: nativeTurnId, status }),
             },
           },
         },
@@ -8135,17 +8141,74 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     });
   };
 
-  it.effect.each(["final", "draft-1", "draft-3"])(
-    "persists only the completed reply after stream retries (completed item: %s)",
-    (completedItemId) =>
+  const incompleteDrafts = [
+    "First incomplete reply",
+    "Second incomplete reply",
+    "Third incomplete reply",
+  ];
+  it.effect.each<{
+    readonly name: string;
+    readonly drafts: ReadonlyArray<string>;
+    readonly retry: "notice" | "silent";
+    readonly completed?: { readonly id: string; readonly text: string };
+    readonly status?: "completed" | "failed" | "interrupted";
+    readonly kept: ReadonlyArray<string>;
+  }>([
+    ...["final", "draft-1", "draft-3"].flatMap((id) =>
+      (["notice", "silent"] as const).map((retry) => ({
+        name: `${retry} retries, ${id} completes`,
+        drafts: incompleteDrafts,
+        retry,
+        completed: { id, text: "The completed reply" },
+        kept: ["The completed reply"],
+      })),
+    ),
+    {
+      name: "silent retries, turn failed",
+      drafts: incompleteDrafts,
+      retry: "silent",
+      status: "failed",
+      kept: ["Third incomplete reply"],
+    },
+    {
+      name: "retry streams only whitespace, turn interrupted",
+      drafts: ["First incomplete reply", "\n"],
+      retry: "silent",
+      status: "interrupted",
+      kept: ["First incomplete reply"],
+    },
+    {
+      name: "retry completes empty, turn interrupted",
+      drafts: ["First incomplete reply"],
+      retry: "silent",
+      completed: { id: "draft-2", text: "" },
+      status: "interrupted",
+      kept: ["First incomplete reply"],
+    },
+  ])(
+    "persists only the latest reply attempt after stream retries ($name)",
+    ({ drafts, retry, completed, status = "completed", kept }) =>
       Effect.gen(function* () {
-        const transcript = finalAnswerTranscript("codex-retried-final-answer", [
-          { id: "commentary", text: "Checking the sources", phase: "commentary" },
-          { id: "draft-1", text: "First incomplete reply", streamed: true, retry: true },
-          { id: "draft-2", text: "Second incomplete reply", streamed: true, retry: true },
-          { id: "draft-3", text: "Third incomplete reply", streamed: true, retry: true },
-          { id: completedItemId, text: "The completed reply" },
-        ]);
+        const transcript = finalAnswerTranscript(
+          "codex-retried-final-answer",
+          [
+            { id: "commentary", text: "Checking the sources", phase: "commentary" },
+            ...drafts.map((text, index) => ({
+              id: `draft-${index + 1}`,
+              text,
+              streamed: true,
+              retry,
+            })),
+            ...(completed === undefined ? [] : [completed]),
+          ],
+          status,
+        );
+        const afterFirstDraft =
+          retry === "notice"
+            ? "error/retry/draft-1"
+            : drafts.length > 1
+              ? "item/started/draft-2"
+              : `item/completed/${completed?.id}`;
         const ready = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
         const harness = yield* makeCodexReplayHarness(
@@ -8154,7 +8217,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           undefined,
           undefined,
           (entry) =>
-            entry.label === "error/retry/draft-1"
+            entry.label === afterFirstDraft
               ? Deferred.succeed(ready, undefined).pipe(Effect.andThen(Deferred.await(release)))
               : Effect.void,
         );
@@ -8181,8 +8244,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* Deferred.succeed(release, undefined);
         yield* harness.awaitTerminal(1);
         assert.deepEqual(
-          assistantMessages(harness.events).map((event) => event.message.text),
-          ["Checking the sources", "The completed reply"],
+          assistantMessages(harness.events)
+            .map((event) => event.message.text)
+            .filter((text) => text !== ""),
+          ["Checking the sources", ...kept],
         );
         const latest = new Map(
           harness.events.flatMap((event) =>
@@ -8193,7 +8258,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         assert.deepEqual(
           [...latest.values()].filter((item) => item.text).map((item) => item.text),
-          ["Checking the sources", "The completed reply"],
+          ["Checking the sources", ...kept],
         );
         assert.isTrue([...latest.values()].every((item) => !item.streaming));
       }).pipe(
