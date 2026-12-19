@@ -19,7 +19,13 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
 import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
-import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  HttpBody,
+  HttpEffect,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import {
   AuthSessionId,
   DeviceToolError,
@@ -189,6 +195,25 @@ const normalizeMcpHttpResponse = (
   return response.status === 200 && bodyIsEmpty
     ? HttpServerResponse.setStatus(response, 202)
     : response;
+};
+
+/**
+ * Some antivirus traffic filters rewrite MCP responses on the client's machine: one that declares its
+ * length arrives labelled chunked with an unchunked body, which no client can read. A body of
+ * undeclared length is sent chunked, which they leave alone.
+ */
+const withoutDeclaredLength = (
+  response: HttpServerResponse.HttpServerResponse,
+): HttpServerResponse.HttpServerResponse => {
+  const body = response.body;
+  if (body._tag !== "Uint8Array") return response;
+  // The response re-adds the header from its body, so the body must stop declaring a length too.
+  return response.pipe(
+    HttpServerResponse.setBody(
+      HttpBody.raw(body.text ?? body.body, { contentType: body.contentType }),
+    ),
+    HttpServerResponse.removeHeader("content-length"),
+  );
 };
 
 // The first protocol is the fallback for clients that offer an unknown version.
@@ -413,6 +438,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
   return Effect.fnUntraced(function* (httpEffect) {
     const request = yield* HttpServerRequest.HttpServerRequest;
+    // Runs after the compression handler, which compresses any body of unknown length.
+    yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+      Effect.succeed(withoutDeclaredLength(response)),
+    );
     // The transport allows no browser Origin; refuse it before credentials, as the MCP spec requires.
     if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
     const admitted = yield* authenticateRequest(request);

@@ -8,6 +8,63 @@ import {
 import type { EnvironmentThreadShell } from "./models.ts";
 
 type Grouped = { readonly group?: ThreadGroup | null | undefined };
+type Nestable = Pick<EnvironmentThreadShell, "environmentId" | "id" | "launchedFrom">;
+
+/** Deeper launches list at this depth, so titles stay readable in a narrow sidebar. */
+const MAX_NEST_DEPTH = 2;
+
+export interface NestedMember<T> {
+  readonly thread: T;
+  readonly depth: number;
+  /** Bit `n` is set when a later row continues the connector line at depth `n` past this row. */
+  readonly rails: number;
+}
+
+/**
+ * Lists each thread that another member launched below that member. Siblings keep their order, and
+ * a thread whose launcher is not among `members` stays at the top level. Nesting a nested list
+ * again changes nothing.
+ */
+export function nestLaunchedThreads<T extends Nestable>(
+  members: readonly T[],
+): readonly NestedMember<T>[] {
+  const keyOf = (ref: { readonly environmentId: string; readonly id: string }) =>
+    `${ref.environmentId}:${ref.id}`;
+  const byKey = new Map<string, T>();
+  if (members.some((thread) => thread.launchedFrom))
+    for (const thread of members) byKey.set(keyOf(thread), thread);
+  const launchers = new Map<T, T>();
+  // In reverse, so a cycle breaks at its first member and that member stays first.
+  for (const thread of [...members].reverse()) {
+    const from = thread.launchedFrom;
+    const launcher = from && byKey.get(`${from.environmentId}:${from.threadId}`);
+    if (!launcher) continue;
+    let ancestor: T | undefined = launcher;
+    while (ancestor && ancestor !== thread) ancestor = launchers.get(ancestor);
+    if (ancestor === undefined) launchers.set(thread, launcher);
+  }
+  const launched = new Map<T | undefined, T[]>();
+  for (const thread of members) {
+    const siblings = launched.get(launchers.get(thread));
+    if (siblings) siblings.push(thread);
+    else launched.set(launchers.get(thread), [thread]);
+  }
+  const rows: Array<{ thread: T; depth: number; rails: number }> = [];
+  // A stack, since a chain of launches has no length limit.
+  const pending = (launched.get(undefined) ?? []).map((thread) => ({ thread, depth: 0 })).reverse();
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    rows.push({ ...next, rails: 0 });
+    const depth = Math.min(next.depth + 1, MAX_NEST_DEPTH);
+    for (const thread of [...(launched.get(next.thread) ?? [])].reverse())
+      pending.push({ thread, depth });
+  }
+  let below = 0;
+  for (const row of [...rows].reverse()) {
+    row.rails = below & ((2 << row.depth) - 1);
+    below = row.rails | (1 << row.depth);
+  }
+  return rows;
+}
 
 export function threadGroups<T extends Grouped>(threads: readonly T[]) {
   const groups = new Map<string, T[]>();
@@ -20,15 +77,20 @@ export function threadGroups<T extends Grouped>(threads: readonly T[]) {
   return groups;
 }
 
-// Each block takes its highest member's position in the shelf order. With `groupsFirst`, the
-// blocks keep that order but list before every ungrouped thread. Pinned keeps the order of its
+// Each block takes its highest member's position in the shelf order, and lists launched threads
+// below their launchers. With `groupsFirst`, the blocks keep that order but list before every ungrouped thread. Pinned keeps the order of its
 // pins, and Settled the order it pages in, so neither asks for it.
-export function adjacentGroupMembers<T extends Grouped>(
+export function adjacentGroupMembers<T extends Grouped & Nestable>(
   threads: readonly T[],
   groupsFirst = false,
 ): readonly T[] {
   const groups = threadGroups(threads);
   if (groups.size === 0) return threads;
+  for (const [id, members] of groups)
+    groups.set(
+      id,
+      nestLaunchedThreads(members).map((row) => row.thread),
+    );
   if (groupsFirst)
     return [...groups.values()].flat().concat(threads.filter((thread) => !thread.group));
   const result: T[] = [];

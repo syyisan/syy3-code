@@ -14,6 +14,7 @@ import {
 import {
   ChevronRightIcon,
   DownloadIcon,
+  MessageSquarePlusIcon,
   Trash2Icon,
   WrapTextIcon,
   XIcon,
@@ -37,6 +38,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 
 import { localFileUrl } from "./archiveImageUrl";
+import type { AttachPreviewFile } from "../media/mediaContent";
 import { BinaryFilePreview } from "./BinaryFilePreview";
 import { PreviewImage } from "./PreviewImage";
 import { AudioPreview, browserCanPlayAudio } from "./AudioPreview";
@@ -112,6 +114,7 @@ export function AttachmentFilePreview(props: {
   htmlRender?: boolean;
   threadRef?: ScopedThreadRef;
   origin?: string;
+  onAttachFile?: AttachPreviewFile | undefined;
   onRemove?: () => void;
   onClose?: () => void;
 }) {
@@ -159,6 +162,7 @@ export function AttachmentFilePreview(props: {
   );
   const prepareDownload = useAssetUrlRefresh(props.asset?.environmentId ?? null, downloadResource);
   const [saving, setSaving] = useState(false);
+  const [attaching, setAttaching] = useState(false);
   const [localUrl, setLocalUrl] = useState<{ file: Blob; url: string } | null>(null);
   const [remoteUrl, setRemoteUrl] = useState<string | null>(null);
   const [rendered, setRendered] = useState(true);
@@ -270,17 +274,19 @@ export function AttachmentFilePreview(props: {
     !(delimiter && rendered) &&
     !((kind === "markdown" || kind === "mermaid") && rendered);
 
+  const readFile = async () => {
+    if (props.file) return props.file;
+    const target = await prepareDownload();
+    if (!target) throw new Error(gt("Reconnect to the environment and try again."));
+    const response = await fetch(target);
+    if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
+    return response.blob();
+  };
+
   const save = () => {
     setSaving(true);
     void settlePromise(async () => {
-      let file = props.file;
-      if (!file) {
-        const target = await prepareDownload();
-        if (!target) throw new Error(gt("Reconnect to the environment and try again."));
-        const response = await fetch(target);
-        if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
-        file = await response.blob();
-      }
+      const file = await readFile();
       // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
       const downloadUrl = URL.createObjectURL(file);
       // Scheduled before the click so the URL is revoked even if the click throws.
@@ -510,6 +516,23 @@ export function AttachmentFilePreview(props: {
             onPress={save}
           >
             <DownloadIcon className="size-3.5" />
+          </FileSurfaceAction>
+        ) : null}
+        {props.onAttachFile && url ? (
+          <FileSurfaceAction
+            label={gt("Add to chat")}
+            disabled={attaching}
+            onPress={() => {
+              setAttaching(true);
+              void props
+                .onAttachFile?.(async () => {
+                  const blob = await readFile();
+                  return new File([blob], props.name, { type: props.mimeType });
+                })
+                .finally(() => setAttaching(false));
+            }}
+          >
+            <MessageSquarePlusIcon className="size-3.5" />
           </FileSurfaceAction>
         ) : null}
         {props.onRemove ? (

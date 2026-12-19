@@ -1,5 +1,6 @@
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { adjacentGroupMembers } from "@t3tools/client-runtime/state/thread-groups";
 import { isThreadWorking as isSidebarThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import * as DateTime from "effect/DateTime";
 import { deriveActiveWorkStartedAt } from "../session-logic.ts";
@@ -27,6 +28,7 @@ import {
   shouldRecedeSidebarThread,
   sortInboxThreadsByReturn,
   resolveSidebarDropTarget,
+  pinnedBlockKeys,
   planSidebarThreadDrop,
   applySidebarThreadDrop,
   resolveSidebarReorderableThreadKeys,
@@ -1314,6 +1316,53 @@ describe("Working shelf (beta)", () => {
         ).toEqual({ kind: "none" });
       },
     );
+
+    it("keeps a drop above a group whose launched thread is pinned higher than its launcher", () => {
+      const pin = (id: string, pinOrderKey: string, group?: { id: string; name: string }) =>
+        makeThreadFixture({
+          environmentId: EnvironmentId.make("local"),
+          id: ThreadId.make(id),
+          pinnedAt: "2026-01-01T00:00:00.000Z",
+          pinOrderKey,
+          group: group ?? null,
+        });
+      const group = { id: "g", name: "G" };
+      const launcher = pin("launcher", "t", group);
+      const launched = {
+        ...pin("launched", "f", group),
+        launchedFrom: { environmentId: launcher.environmentId, threadId: launcher.id },
+      };
+      const loose = pin("loose", "w");
+      const list = (threads: readonly (typeof loose)[]) =>
+        adjacentGroupMembers(sortPinnedThreadsForSidebar(threads));
+      const keyOf = (thread: typeof loose) => `${thread.environmentId}:${thread.id}`;
+      const pinned = list([loose, launched, launcher]);
+      expect(pinned).toEqual([launcher, launched, loose]);
+      const plan = planSidebarThreadDrop({
+        activeKey: keyOf(loose),
+        activeSection: "pinned",
+        target: {
+          section: "pinned",
+          pinnedOrder: [loose, launcher, launched].map(keyOf),
+          activeOrder: [],
+        },
+        pinnedOrder: pinned.map(keyOf),
+        pinnedKeysById: new Map(pinned.map((thread) => [keyOf(thread), thread.pinOrderKey])),
+        pinnedBlockKeysById: pinnedBlockKeys(pinned),
+        activeOrder: [],
+        activeKeysById: new Map(),
+      });
+      const written = new Map(
+        plan.kind === "reorder-pinned"
+          ? plan.assignments.map(({ id, orderKey }) => [id, orderKey])
+          : [],
+      );
+      const moved = pinned.map((thread) => ({
+        ...thread,
+        pinOrderKey: written.get(keyOf(thread)) ?? thread.pinOrderKey,
+      }));
+      expect(list(moved).map(({ id }) => id)).toEqual(["loose", "launcher", "launched"]);
+    });
 
     it("arranges the rows it can write when another row's server cannot store an order", () => {
       const plan = planSidebarThreadDrop({

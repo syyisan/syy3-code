@@ -38,6 +38,7 @@ Personal Windows / Linux fork of [M3 Code](https://github.com/MiaAI-Lab/m3code) 
 
 - **貢献ルール（ブランチ・コミット・PR）:** [CONTRIBUTING.md](./CONTRIBUTING.md)
 - **Issue の運用とラベルの見方:** [docs/operations/syy3code-issues.md](./docs/operations/syy3code-issues.md)
+- **作業を頼まれたエージェント向けの注意:** [docs/operations/syy3code-delegate-rules.md](./docs/operations/syy3code-delegate-rules.md)
 - **リリース手順（GitHub Releases / 更新フィード配布）:** [docs/operations/syy3code-release.md](./docs/operations/syy3code-release.md)
 - **ローカル開発・デスクトップビルド手順:** [docs/operations/00_development.md](./docs/operations/00_development.md)（`vp i`、`vp run dev`、`vp run dist:desktop:win`、`vp run dist:desktop:linux`）
 

@@ -137,6 +137,31 @@ describe("ExpandedImageDialog", () => {
     },
   );
 
+  it("adds a timeline image to the chat as a file, and offers nothing without a target", async () => {
+    let attached: File | undefined;
+    const onAttachFile = vi.fn(async (readFile: () => Promise<File>) => {
+      attached = await readFile();
+    });
+    const preview = { images: [{ src: PIXEL, name: "shot.png" }], index: 0 };
+    {
+      await using _screen = await render(
+        <ExpandedImageDialog preview={preview} onClose={() => {}} onAttachFile={onAttachFile} />,
+        { router: false },
+      );
+      await userEvent.click(page.getByRole("button", { name: "Add to chat" }));
+      await vi.waitFor(() => expect(onAttachFile).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(attached?.type).toBe("image/png"));
+      expect(attached?.size).toBeGreaterThan(0);
+    }
+
+    await using _plain = await render(
+      <ExpandedImageDialog preview={preview} onClose={() => {}} />,
+      { router: false },
+    );
+    await expect.element(page.getByRole("button", { name: "Close image preview" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Add to chat" })).not.toBeInTheDocument();
+  });
+
   it("Escape closes a popup opened inside the dialog before the dialog", async () => {
     const onClose = vi.fn();
     await using screen = await render(

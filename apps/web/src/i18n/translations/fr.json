@@ -2721,6 +2721,7 @@
   "f6d1af395ae7bfcb": "Nom de l’onglet de l’appareil",
   "e7ba2fded155ecdd": "{title}, {state}",
   "2906d1220b6a2872": "Ouvrir dans la vue principale",
+  "d49726c0ebc32dae": "Garder ouvert",
   "69ba5155e6e2ef95": "Renommer",
   "feaf5290a4413745": "Dupliquer",
   "7a5864ba348e1f8e": "Fermer les onglets sélectionnés",
@@ -4566,6 +4567,7 @@
   "c0910cc360603b7c": "Modifications",
   "b42b2e806ba09c36": "Serveurs",
   "ba1b076eac28418c": "Lignée",
+  "09735b0e3ab4e5b2": "Tâches de l’agent",
   "dc28386e0a961d4d": "Discussions annexes",
   "16fb3b76d0abbb2e": "Fenêtre de contexte",
   "7bf57d0b2a7d6fa1": "Charge de la machine",
@@ -4626,6 +4628,7 @@
   ],
   "159ddd0d146a0f22": "Surveillance : l’agent se réveille quand les checks se terminent, que quelqu’un commente ou que la branche entre en conflit. Cliquez pour arrêter.",
   "1cbc8b5db51b4c77": "Fusionner",
+  "f55c5e2d516fc269": "Non commencé",
   "a3d040c4ef4fc6e9": "En avance sur le rythme",
   "b16fdf56b16d99c9": "Dans le rythme",
   "90f977e97ae8b6c6": "En dessous du rythme",
@@ -6470,6 +6473,7 @@
     "."
   ],
   "216ab7514aea1d61": "Commencer sans agent",
+  "3ea437f214bc0c1d": "Retour",
   "501ce2d99da8bfd1": "Configurez un agent pour commencer.",
   "f77d000c0710f066": "Activer",
   "4ed27bf946e504db": "Configurer",
@@ -10891,6 +10895,7 @@
   "d549b07e6da417d6": "Bascule cette app et chaque machine connectée dont la base de données est prise en charge par la version cible.",
   "a7963e0a4a243657": "Canal de mise à jour",
   "0dbc9c6e12b33a8f": "Change le canal de version de l’app hébergée.",
+  "54249ccba9ceef5f": "Éléments de navigation",
   "fe5ee6266a8106e0": "Thème",
   "3540317917c8f48b": "Suivre le système",
   "64c8eaaee17ddc77": "Mélange du thème",
@@ -11342,6 +11347,7 @@
   "2e4033be5b956b57": "typographie texte niveaux de gris anticrénelage macos fin",
   "7c5f0666ccc3196e": "lignes longues blocs de code diffs aperçus de fichiers",
   "e854d0e805882190": "combiner dépôts correspondants environnements barre latérale",
+  "d2d5845a736f6a85": "masquer afficher barre latérale onglets pull requests tickets utilisation",
   "c437e0f28c6d4a4b": "trier projets barre latérale manuel créés récents",
   "cb309dc06cf679ae": "reporter préréglages heures plus tard ce soir demain semaine prochaine rappel",
   "6751449c6188912d": "utilisation quota limite de débit réinitialisation réveil récupérer continuer",
@@ -11534,6 +11540,9 @@
   "fed2d32de2b0c566": "Effacer la recherche dans les paramètres",
   "833639e235c97484": "Résultats de la recherche dans les paramètres",
   "be82bbfef472ab44": "Aucun paramètre trouvé",
+  "19d84d988d27ebce": "Afficher tous les éléments de navigation",
+  "609392db74aa1f0a": "Éléments de navigation : {enabled} sur {total} activés",
+  "e164e8883d084536": "Choisissez les liens de la barre latérale. Les paramètres restent toujours visibles. Enregistré sur cet appareil.",
   "4e811ba442250819": "Ajouter un hôte Simlock",
   "0c9fe2452393d9d1": "Modifier l’hôte Simlock",
   "184e65faa37982d1": "Le serveur de chaque environnement sélectionné loue des appareils à votre passerelle Simlock avec son propre jeton d’agent, et les libère à leur fermeture.",
@@ -12846,6 +12855,8 @@
   "2c3bb8ccf6c38078": "Ignorer l’avis de mise à jour du fournisseur",
   "3cef7762c22f5fb1": "Ignorer jusqu’au prochain changement de statut du fournisseur",
   "0f90824868d6c3af": "Nouveau fil ({shortcut})",
+  "aabea71b4b26c4ea": "Recherches récentes",
+  "33407bb997d2b213": "Effacer l'historique de recherche",
   "201317aac48d4d9f": "Effacer la recherche de fils",
   "bcda2ccaa871dc46": "Nouveau fil dans le projet actuel : Shift+clic ({shortcut})",
   "aa5c379423baace1": "Nouveau fil dans le projet actuel : Shift+clic",
@@ -12866,6 +12877,11 @@
   "984b361806ce8d25": "Réveillé",
   "c6e8abc00ae470d2": "Terminé",
   "353b08f4363dbb2c": "En attente",
+  "7342bfc328008926": "En cours",
+  "fae3639874428042": "Tâches",
+  "291bc7eb04e08b2e": "Tout est terminé",
+  "b7c07326bcac9d32": "Replier les tâches, {done} sur {total} terminées",
+  "137bf11a29363d75": "Déplier les tâches, {done} sur {total} terminées",
   "f31a95961de19433": "Ticket {key} : {title}, {state}",
   "2dd9d295c882ef65": "{count, plural, one {{count} ticket lié} other {{count} tickets liés}}",
   "8cf699ae75fd8067": "Épinglés",
@@ -13723,5 +13739,33 @@
   "3d6d6b5ee8c25e90": "Aucun fil archivé correspondant",
   "5cc59723cb0af565": "Essayez un autre titre, projet ou environnement.",
   "055809ec0311d867": "Fil : tour précédent",
-  "70e25247929714ae": "Fil : tour suivant"
+  "70e25247929714ae": "Fil : tour suivant",
+  "1ab92ef5bd900cbe": "Codex n'a pas pu préparer son bac à sable Windows et ne peut donc pas exécuter de commandes",
+  "00dada0db40e89bb": [
+    "Cause possible : votre compte Windows n'est pas propriétaire de ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    ", ou du dossier ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " ou ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    " qu'il contient. Cela se produit lorsque le dossier a été créé depuis un terminal administrateur."
+  ],
+  "4bd61110acbad5ba": "Pour corriger le problème, clonez le projet dans un nouveau dossier depuis un terminal normal (non administrateur) et ajoutez ce dossier comme projet.",
+  "cc71b5005a690269": "Ou devenez propriétaire du dossier : ouvrez un terminal en tant qu'administrateur avec le même compte Windows, exécutez la commande suivante, puis renvoyez votre message."
 }

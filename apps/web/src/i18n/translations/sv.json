@@ -2721,6 +2721,7 @@
   "f6d1af395ae7bfcb": "Namn på enhetsflik",
   "e7ba2fded155ecdd": "{title}, {state}",
   "2906d1220b6a2872": "Öppna i huvudvyn",
+  "d49726c0ebc32dae": "Håll öppen",
   "69ba5155e6e2ef95": "Byt namn",
   "feaf5290a4413745": "Duplicera",
   "7a5864ba348e1f8e": "Stäng markerade flikar",
@@ -4566,6 +4567,7 @@
   "c0910cc360603b7c": "Ändringar",
   "b42b2e806ba09c36": "Servrar",
   "ba1b076eac28418c": "Härkomst",
+  "09735b0e3ab4e5b2": "Agentuppgifter",
   "dc28386e0a961d4d": "Sidochattar",
   "16fb3b76d0abbb2e": "Kontextfönster",
   "7bf57d0b2a7d6fa1": "Datorns belastning",
@@ -4626,6 +4628,7 @@
   ],
   "159ddd0d146a0f22": "Bevakar: agenten vaknar när kontrollerna är klara, någon kommenterar eller grenen får konflikter. Klicka för att sluta.",
   "1cbc8b5db51b4c77": "Merga",
+  "f55c5e2d516fc269": "Inte påbörjad",
   "a3d040c4ef4fc6e9": "Före takten",
   "b16fdf56b16d99c9": "I takt",
   "90f977e97ae8b6c6": "Under takten",
@@ -6470,6 +6473,7 @@
     "."
   ],
   "216ab7514aea1d61": "Starta utan agent",
+  "3ea437f214bc0c1d": "Tillbaka",
   "501ce2d99da8bfd1": "Konfigurera en agent för att starta.",
   "f77d000c0710f066": "Aktivera",
   "4ed27bf946e504db": "Konfigurera",
@@ -10900,6 +10904,7 @@
   "d549b07e6da417d6": "Byter den här appen och varje ansluten dator vars databas målversionen stöder.",
   "a7963e0a4a243657": "Uppdateringsspår",
   "0dbc9c6e12b33a8f": "Byter releasekanal för den webbaserade appen.",
+  "54249ccba9ceef5f": "Navigeringsposter",
   "fe5ee6266a8106e0": "Tema",
   "3540317917c8f48b": "Följ systemet",
   "64c8eaaee17ddc77": "Temablandning",
@@ -11351,6 +11356,7 @@
   "2e4033be5b956b57": "typografi text gråskala kantutjämning macos tunn",
   "7c5f0666ccc3196e": "långa rader kodblock diffar filförhandsvisningar radbrytning",
   "e854d0e805882190": "kombinera matchande repon miljöer sidofält",
+  "d2d5845a736f6a85": "dölj visa sidofält flikar pull requests ärenden användning",
   "c437e0f28c6d4a4b": "sortera projekt sidofält manuellt skapade senaste",
   "cb309dc06cf679ae": "snooza förval tider senare i kväll i morgon nästa vecka påminn snooze",
   "6751449c6188912d": "användning kvot hastighetsbegränsning återställning vakna återhämta fortsätt",
@@ -11543,6 +11549,9 @@
   "fed2d32de2b0c566": "Rensa sökningen i inställningar",
   "833639e235c97484": "Sökresultat i inställningar",
   "be82bbfef472ab44": "Inga inställningar hittades",
+  "19d84d988d27ebce": "Visa alla navigeringsposter",
+  "609392db74aa1f0a": "Navigeringsposter: {enabled} av {total} på",
+  "e164e8883d084536": "Välj länkarna i sidofältet. Inställningar visas alltid. Sparas på den här enheten.",
   "4e811ba442250819": "Lägg till Simlock-värd",
   "0c9fe2452393d9d1": "Redigera Simlock-värd",
   "184e65faa37982d1": "Varje vald miljös server hyr enheter från din Simlock-gateway med sin egen agenttoken och släpper dem när de stängs.",
@@ -12855,6 +12864,8 @@
   "2c3bb8ccf6c38078": "Stäng meddelandet om leverantörsuppdatering",
   "3cef7762c22f5fb1": "Stäng tills leverantörsstatusen ändras",
   "0f90824868d6c3af": "Ny tråd ({shortcut})",
+  "aabea71b4b26c4ea": "Senaste sökningar",
+  "33407bb997d2b213": "Rensa sökhistorik",
   "201317aac48d4d9f": "Rensa trådsökningen",
   "bcda2ccaa871dc46": "Ny tråd i aktuellt projekt: Shift+klick ({shortcut})",
   "aa5c379423baace1": "Ny tråd i aktuellt projekt: Shift+klick",
@@ -12875,6 +12886,11 @@
   "984b361806ce8d25": "Väckt",
   "c6e8abc00ae470d2": "Klar",
   "353b08f4363dbb2c": "Väntar",
+  "7342bfc328008926": "Pågår",
+  "fae3639874428042": "Uppgifter",
+  "291bc7eb04e08b2e": "Allt klart",
+  "b7c07326bcac9d32": "Fäll ihop uppgifter, {done} av {total} slutförda",
+  "137bf11a29363d75": "Fäll ut uppgifter, {done} av {total} slutförda",
   "f31a95961de19433": "Ärende {key}: {title}, {state}",
   "2dd9d295c882ef65": "{count, plural, one {{count} länkat ärende} other {{count} länkade ärenden}}",
   "8cf699ae75fd8067": "Fäst",
@@ -13731,5 +13747,33 @@
   "3d6d6b5ee8c25e90": "Inga matchande arkiverade trådar",
   "5cc59723cb0af565": "Prova en annan titel, ett annat projekt eller en annan miljö.",
   "055809ec0311d867": "Tråd: föregående omgång",
-  "70e25247929714ae": "Tråd: nästa omgång"
+  "70e25247929714ae": "Tråd: nästa omgång",
+  "1ab92ef5bd900cbe": "Codex kunde inte förbereda sin Windows-sandlåda och kan därför inte köra kommandon",
+  "00dada0db40e89bb": [
+    "Möjlig orsak: ditt Windows-konto äger inte ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    ", eller mappen ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " eller ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    " i den. Det händer när mappen skapades från en administratörsterminal."
+  ],
+  "4bd61110acbad5ba": "Åtgärda det genom att klona projektet till en ny mapp från en vanlig terminal (inte som administratör) och lägga till mappen som projekt.",
+  "cc71b5005a690269": "Eller gör dig själv till ägare: öppna en terminal som administratör med samma Windows-konto, kör följande kommando och skicka sedan ditt meddelande igen."
 }
