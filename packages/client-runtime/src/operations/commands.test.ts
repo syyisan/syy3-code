@@ -545,52 +545,65 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
-  it.effect("resends a message past the lost-reply cap until the server answers", () =>
-    Effect.gen(function* () {
-      const commands: OrchestrationV2Command[] = [];
-      const supervisor = yield* makeSupervisor({ commands, projects: [] });
-      const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
-      const flakyClient: WsRpcProtocolClient = {
-        ...healthySession.client,
-        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
-          Effect.gen(function* () {
-            commands.push(command);
-            if (commands.length > 4) return { sequence: 1 };
-            yield* SubscriptionRef.set(
-              supervisor.session,
-              Option.some({ ...healthySession, client: flakyClient }),
-            );
-            return yield* new RpcClientError.RpcClientError({
-              reason: new RpcClientError.RpcClientDefect({
-                message: "socket closed",
-                cause: new Error("socket closed"),
-              }),
-            });
-          }),
-      } as unknown as WsRpcProtocolClient;
-      yield* SubscriptionRef.set(
-        supervisor.session,
-        Option.some({ ...healthySession, client: flakyClient }),
-      );
+  it.effect.each([
+    { answerOn: 5, outcome: "Success" },
+    { answerOn: 6, outcome: "Failure" },
+  ] as const)(
+    "bounds extended retries if the mobile send answers on attempt $answerOn",
+    ({ answerOn, outcome }) =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const supervisor = yield* makeSupervisor({ commands, projects: [] });
+        const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+        const flakyClient: WsRpcProtocolClient = {
+          ...healthySession.client,
+          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+            Effect.gen(function* () {
+              commands.push(command);
+              if (commands.length === answerOn) return { sequence: 1 };
+              yield* SubscriptionRef.set(
+                supervisor.session,
+                Option.some({ ...healthySession, client: flakyClient }),
+              );
+              return yield* new RpcClientError.RpcClientError({
+                reason: new RpcClientError.RpcClientDefect({
+                  message: "socket closed",
+                  cause: new Error("socket closed"),
+                }),
+              });
+            }),
+        } as unknown as WsRpcProtocolClient;
+        yield* SubscriptionRef.set(
+          supervisor.session,
+          Option.some({ ...healthySession, client: flakyClient }),
+        );
 
-      yield* startThreadTurn({
-        commandId: CommandId.make("command-flaky"),
-        threadId: v2ThreadId,
-        message: {
-          messageId: MessageId.make("message-flaky"),
-          role: "user",
-          text: "hello",
-          attachments: [],
-        },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        resendUntilAnswered: true,
-      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+        const exit = yield* startThreadTurn({
+          commandId: CommandId.make("command-flaky"),
+          creationSource: "mobile",
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make("message-flaky"),
+            role: "user",
+            text: "hello",
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          resendUntilAnswered: true,
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.exit,
+        );
 
-      expect(commands.map((command) => command.commandId)).toEqual(
-        Array.from({ length: 5 }, () => "command-flaky"),
-      );
-    }).pipe(Effect.provide(layerTestRandom)),
+        expect(exit._tag).toBe(outcome);
+        expect(commands).toEqual(
+          Array.from({ length: 5 }, () =>
+            expect.objectContaining({ commandId: "command-flaky", creationSource: "mobile" }),
+          ),
+        );
+        if (Exit.isFailure(exit)) expect(isLostTransportCause(exit.cause)).toBe(true);
+      }).pipe(Effect.provide(layerTestRandom)),
   );
 
   it.effect("fails a message dispatch the host never answers on a live socket", () =>
@@ -632,67 +645,87 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
-  it.effect("holds a lost message through reconnect backoff until disconnect", () =>
-    Effect.gen(function* () {
-      const commands: OrchestrationV2Command[] = [];
-      const supervisor = yield* makeSupervisor({ commands, projects: [] });
-      const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
-      const lostClient = {
-        ...healthySession.client,
-        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+  it.effect.each(["available", "blocked", "connected"] as const)(
+    "waits through a long outage and handles the supervisor becoming %s",
+    (nextPhase) =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const supervisor = yield* makeSupervisor({ commands, projects: [] });
+        const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+        const lostClient = {
+          ...healthySession.client,
+          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+            Effect.gen(function* () {
+              commands.push(command);
+              yield* SubscriptionRef.set(supervisor.session, Option.none());
+              return yield* new RpcClientError.RpcClientError({
+                reason: new RpcClientError.RpcClientDefect({
+                  message: "socket closed",
+                  cause: new Error("socket closed"),
+                }),
+              });
+            }),
+        } as unknown as WsRpcProtocolClient;
+        const send = (resendAfterSocketLoss: boolean) =>
           Effect.gen(function* () {
-            commands.push(command);
-            yield* SubscriptionRef.set(supervisor.session, Option.none());
-            return yield* new RpcClientError.RpcClientError({
-              reason: new RpcClientError.RpcClientDefect({
-                message: "socket closed",
-                cause: new Error("socket closed"),
-              }),
-            });
-          }),
-      } as unknown as WsRpcProtocolClient;
-      const send = (resendAfterSocketLoss: boolean) =>
-        Effect.gen(function* () {
-          yield* SubscriptionRef.set(
-            supervisor.session,
-            Option.some({ ...healthySession, client: lostClient }),
-          );
-          return yield* startThreadTurn({
-            commandId: CommandId.make(`command-host-gone-${resendAfterSocketLoss}`),
-            threadId: v2ThreadId,
-            message: {
-              messageId: MessageId.make(`message-host-gone-${resendAfterSocketLoss}`),
-              role: "user",
-              text: "hello",
-              attachments: [],
-            },
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            resendAfterSocketLoss,
-          }).pipe(
-            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-            Effect.flip,
-            Effect.forkChild,
-          );
+            yield* SubscriptionRef.set(
+              supervisor.session,
+              Option.some({ ...healthySession, client: lostClient }),
+            );
+            return yield* startThreadTurn({
+              commandId: CommandId.make(`command-host-gone-${resendAfterSocketLoss}`),
+              threadId: v2ThreadId,
+              message: {
+                messageId: MessageId.make(`message-host-gone-${resendAfterSocketLoss}`),
+                role: "user",
+                text: "hello",
+                attachments: [],
+              },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              resendAfterSocketLoss,
+              resendUntilAnswered: true,
+            }).pipe(
+              Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+              Effect.exit,
+              Effect.forkChild({ startImmediately: true }),
+            );
+          });
+
+        const optedOut = yield* send(false);
+        const optedOutExit = yield* Fiber.join(optedOut);
+        assert(Exit.isFailure(optedOutExit));
+        expect(isLostTransportCause(optedOutExit.cause)).toBe(true);
+
+        const waiting = yield* send(true);
+        yield* SubscriptionRef.set(supervisor.state, {
+          ...CONNECTED_STATE,
+          phase: "offline" as const,
         });
-
-      const optedOut = yield* send(false);
-      expect((yield* Fiber.join(optedOut))._tag).toBe("RpcClientError");
-
-      const waiting = yield* send(true);
-      yield* SubscriptionRef.set(supervisor.state, {
-        ...CONNECTED_STATE,
-        phase: "backoff" as const,
-      });
-      yield* TestClock.adjust("2 minutes");
-      expect(waiting.pollUnsafe()).toBeUndefined();
-      yield* SubscriptionRef.set(supervisor.state, AVAILABLE_CONNECTION_STATE);
-      expect((yield* Fiber.join(waiting))._tag).toBe("RpcClientError");
-      expect(commands.map((command) => command.commandId)).toEqual([
-        "command-host-gone-false",
-        "command-host-gone-true",
-      ]);
-    }).pipe(Effect.provide(layerTestRandom)),
+        yield* TestClock.adjust("2 hours");
+        expect(waiting.pollUnsafe()).toBeUndefined();
+        if (nextPhase === "connected") {
+          yield* SubscriptionRef.set(supervisor.session, Option.some(healthySession));
+        }
+        const nextState: SupervisorConnectionState =
+          nextPhase === "available"
+            ? AVAILABLE_CONNECTION_STATE
+            : { ...CONNECTED_STATE, phase: nextPhase };
+        yield* SubscriptionRef.set(supervisor.state, nextState);
+        const waitingExit = yield* Fiber.join(waiting);
+        if (nextPhase === "connected") {
+          assert(Exit.isSuccess(waitingExit));
+        } else {
+          assert(Exit.isFailure(waitingExit));
+          expect(isLostTransportCause(waitingExit.cause)).toBe(true);
+          yield* SubscriptionRef.set(supervisor.session, Option.some(healthySession));
+        }
+        expect(commands.map((command) => command.commandId)).toEqual([
+          "command-host-gone-false",
+          "command-host-gone-true",
+          ...(nextPhase === "connected" ? ["command-host-gone-true"] : []),
+        ]);
+      }).pipe(Effect.provide(layerTestRandom)),
   );
 
   const turnSends = [

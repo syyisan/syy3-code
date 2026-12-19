@@ -222,8 +222,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
   readonly resendAfterSocketLoss?: boolean;
   /**
-   * Resends a send whose reply was lost on every new socket until the server answers, for a
-   * caller that cannot otherwise learn whether it landed. Stops when the connection stops trying.
+   * Gives a send whose reply was lost up to four resends on replacement sockets, for a caller
+   * that cannot otherwise learn whether it landed. Stops when the connection stops trying.
    */
   readonly resendUntilAnswered?: boolean;
 }
@@ -326,6 +326,7 @@ const dispatch = (command: OrchestrationV2Command) =>
 // waits out reconnect backoff until the supervisor stops trying. The resend cap
 // stops a frame that kills the socket from looping.
 const MAX_LOST_TRANSPORT_RESENDS = 2;
+const MAX_UNCONFIRMED_SEND_RESENDS = 4;
 
 // A live socket can still carry a command the host never answers; the heartbeat
 // alone would leave the send pending forever.
@@ -835,7 +836,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     attachments,
   );
   const resend = input.resendAfterSocketLoss ?? true;
-  const maxResends = input.resendUntilAnswered ? Infinity : undefined;
+  const maxResends = input.resendUntilAnswered ? MAX_UNCONFIRMED_SEND_RESENDS : undefined;
   const bootstrap = input.bootstrap?.createThread;
   const prepareWorktree = input.bootstrap?.prepareWorktree;
   if (bootstrap !== undefined || prepareWorktree !== undefined) {

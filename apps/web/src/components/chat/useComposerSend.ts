@@ -714,6 +714,7 @@ export function useComposerSend(input: ComposerSendInput) {
         return onSideChat(
           {
             attachments,
+            attachmentFiles: snapshot.attachments.map((attachment) => attachment.file),
             ...withMessageContext({
               text: snapshot.messageText || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
               context: buildMessageContext({
