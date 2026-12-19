@@ -18650,12 +18650,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
         }
         yield* threadDispatch
-          .withLock(
-            threadId,
-            finalizeDelegatedCompletionDelivery(threadId, run.id).pipe(
-              Effect.andThen(reopenUnreadDelegatedSteers(threadId, run.id)),
-            ),
-          )
+          .withLock(threadId, finalizeDelegatedCompletionDelivery(threadId, run.id))
           .pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Failed to settle a delegated completion delivery", {
@@ -18697,6 +18692,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }),
+            ),
+          );
+        // After the queue, whose promotion Force stop checks for before it closes the session;
+        // before the parent, which keeps a task open while its child still owes a wake.
+        yield* threadDispatch
+          .withLock(threadId, reopenUnreadDelegatedSteers(threadId, run.id))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to reopen unread delegated completions", {
+                threadId,
+                runId: run.id,
+                cause,
+              }),
             ),
           );
       }
