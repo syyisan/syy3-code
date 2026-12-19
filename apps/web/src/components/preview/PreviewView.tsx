@@ -1007,7 +1007,7 @@ export function PreviewView({
         }
         pictureInPicture={miniPlayerTabId === tabId}
         pictureInPictureDisabled={
-          isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
+          showEmptyState || isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
         }
         onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
         pickActive={pickActive}
