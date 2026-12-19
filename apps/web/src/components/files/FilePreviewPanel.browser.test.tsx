@@ -1,12 +1,14 @@
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
 import appCss from "~/index.css?inline";
 import { isMacPlatform } from "~/lib/utils";
+import { useRightPanelStore } from "~/rightPanelStore";
 import {
   createWorkspaceFocusController,
   startWorkspaceFocus,
@@ -186,6 +188,7 @@ function setup() {
   localStorage.setItem(keys[1]!, "true");
   state.file = null;
   state.optimistic = null;
+  useRightPanelStore.setState({ byThreadKey: {} });
   state.assetUrl = { _tag: "Loading" };
   state.assetResources = [];
   state.openedBrowserUrls = [];
@@ -483,6 +486,89 @@ describe("source file focus", () => {
     await expect
       .element(screen.getByRole("textbox", { name: "Comment on lines L1" }))
       .toBeInTheDocument();
+  });
+
+  it("saves an edit and keeps its preview tab when another file is opened", async () => {
+    using _settings = setup();
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const file = (relativePath: string) => {
+      const contents = "const a = 1;\n";
+      state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+      useRightPanelStore.getState().openFile(threadRef, relativePath, undefined, "preview");
+      return filePreview(relativePath);
+    };
+    const editor = () =>
+      [...document.querySelectorAll("*")]
+        .map((element) => element.shadowRoot?.querySelector<HTMLElement>("[data-content]"))
+        .find((content) => content?.isContentEditable);
+
+    await using screen = await render(file("edited.ts"));
+    await vi.waitFor(() => expect(editor()).toBeDefined());
+    await userEvent.click(editor()!);
+    await userEvent.keyboard("x");
+    await vi.waitFor(() => expect(state.optimistic).not.toBeNull());
+    const edited = state.optimistic!.contents;
+    await screen.rerender(file("next.ts"));
+
+    expect(
+      useRightPanelStore
+        .getState()
+        .byThreadKey[scopedThreadKey(threadRef)]?.surfaces.map((surface) => surface.id),
+    ).toEqual(expect.arrayContaining(["file:edited.ts", "file:next.ts"]));
+    await vi.waitFor(() =>
+      expect(JSON.stringify(state.writeFile.mock.calls)).toContain(JSON.stringify(edited)),
+    );
+  });
+
+  it("keeps an unsent comment and its preview tab when another file is opened", async () => {
+    using _settings = setup();
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const store = useRightPanelStore.getState();
+    const file = (
+      relativePath: string,
+      contents = "const a = 1;\nconst b = 2;\nconst c = 3;\n",
+    ) => {
+      state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+      store.openFile(threadRef, relativePath, undefined, "preview");
+      return filePreview(relativePath);
+    };
+    const lineNumber = (line: number) =>
+      [...document.querySelectorAll("*")]
+        .map((element) =>
+          element.shadowRoot?.querySelector<HTMLElement>(`[data-column-number="${line}"]`),
+        )
+        .find((cell) => cell != null);
+    const noteOn = (range: string) =>
+      page.getByRole("textbox", { name: `Comment on lines ${range}` });
+
+    await using screen = await render(file("draft.ts"));
+    await vi.waitFor(() => expect(lineNumber(3)).toBeDefined());
+    await userEvent.click(lineNumber(3)!);
+    await noteOn("L3").fill("Unsent note");
+
+    await screen.rerender(file("other.ts"));
+    await expect.element(noteOn("L3")).not.toBeInTheDocument();
+    expect(
+      useRightPanelStore
+        .getState()
+        .byThreadKey[scopedThreadKey(threadRef)]?.surfaces.map((surface) => surface.id),
+    ).toEqual(["file:draft.ts", "file:other.ts"]);
+
+    await screen.rerender(file("draft.ts"));
+    await expect.element(noteOn("L3")).toHaveValue("Unsent note");
+
+    // The file can shrink while hidden; the note moves to a line that still exists.
+    await screen.rerender(file("other.ts"));
+    await screen.rerender(file("draft.ts", "const a = 1;"));
+    await expect.element(noteOn("L1")).toHaveValue("Unsent note");
+
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await screen.rerender(file("other.ts"));
+    await screen.rerender(file("draft.ts"));
+    await vi.waitFor(() => expect(lineNumber(3)).toBeDefined());
+    await expect
+      .element(page.getByRole("textbox", { name: /^Comment on lines/ }))
+      .not.toBeInTheDocument();
   });
 });
 
