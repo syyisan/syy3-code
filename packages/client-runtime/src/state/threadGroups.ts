@@ -169,3 +169,13 @@ export function createListedThreadGroupsCache() {
     return previous;
   };
 }
+
+/** A typed group name the contract accepts, or null when nothing is left. */
+export function threadGroupName(raw: string) {
+  const name = raw
+    .replace(/\p{Cc}/gu, " ")
+    .trim()
+    .slice(0, 80)
+    .trim();
+  return name.length > 0 ? name : null;
+}

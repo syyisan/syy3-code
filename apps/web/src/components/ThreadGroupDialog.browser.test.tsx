@@ -119,6 +119,34 @@ it("retries a partly created group under the same id", async () => {
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
+it("saves a group name pasted with a tab", async () => {
+  const before = sent.length;
+
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <ThreadGroupDialogHost />
+    </AppAtomRegistryProvider>,
+  );
+  openThreadGroupDialog({
+    kind: "add",
+    threads: [
+      makeThreadFixture({
+        environmentId: EnvironmentId.make("laptop"),
+        id: ThreadId.make("tab-name"),
+        title: "tab-name",
+      }),
+    ],
+  });
+
+  const dialog = page.getByRole("dialog");
+  const input = dialog.getByRole("textbox", { name: "Group name" });
+  await userEvent.fill(input, "Release\tTrain");
+  await userEvent.type(input, "{Enter}");
+  await expect.poll(() => sent.length).toBe(before + 1);
+  expect(sent.at(-1)?.group?.name).toBe("Release Train");
+  await expect.element(dialog).not.toBeInTheDocument();
+});
+
 it("joins a same-name group that appears after every first write failed", async () => {
   const thread = (id: string, environment: string) =>
     makeThreadFixture({

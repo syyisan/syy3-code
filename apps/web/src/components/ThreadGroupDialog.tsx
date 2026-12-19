@@ -3,6 +3,7 @@ import { randomUUID } from "../lib/utils";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { threadGroupName } from "@t3tools/client-runtime/state/thread-groups";
 import type { EnvironmentId, ThreadGroup } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
@@ -188,10 +189,11 @@ function ThreadGroupDialog({ request }: { request: Request }) {
   );
   const locked = busy || !permitted;
   const removing = request.kind === "dissolve";
+  const groupName = threadGroupName(name);
   // Match only offered groups so typing a name cannot silently reopen a settled group.
   const namedGroup =
     request.kind === "add"
-      ? groups.find((g) => g.name.toLowerCase() === name.trim().toLowerCase())
+      ? groups.find((g) => g.name.toLowerCase() === groupName?.toLowerCase())
       : undefined;
 
   const apply = async (target: ThreadGroup | null) => {
@@ -223,13 +225,13 @@ function ThreadGroupDialog({ request }: { request: Request }) {
   const submit = () => {
     if (locked) return;
     if (removing) return void apply(null);
-    if (!name.trim() || icon === null) return;
+    if (groupName === null || icon === null) return;
     void apply(
       request.kind === "rename"
-        ? { id: request.group.id, name: name.trim(), ...(icon ? { icon } : {}) }
-        : startedGroup?.name.toLowerCase() === name.trim().toLowerCase()
+        ? { id: request.group.id, name: groupName, ...(icon ? { icon } : {}) }
+        : startedGroup?.name.toLowerCase() === groupName.toLowerCase()
           ? startedGroup
-          : (namedGroup ?? { id: randomUUID(), name: name.trim() }),
+          : (namedGroup ?? { id: randomUUID(), name: groupName }),
     );
   };
   return (
@@ -293,7 +295,7 @@ function ThreadGroupDialog({ request }: { request: Request }) {
                   .filter(
                     (g) =>
                       request.threads.some((t) => t.group?.id !== g.id) &&
-                      g.name.toLowerCase().includes(name.trim().toLowerCase()),
+                      g.name.toLowerCase().includes((groupName ?? "").toLowerCase()),
                   )
                   .map((g) => (
                     <button
@@ -321,7 +323,7 @@ function ThreadGroupDialog({ request }: { request: Request }) {
             </Button>
             <Button
               type="submit"
-              disabled={locked || (!removing && (!name.trim() || icon === null))}
+              disabled={locked || (!removing && (groupName === null || icon === null))}
             >
               {removing
                 ? title
