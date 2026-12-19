@@ -4593,6 +4593,7 @@
   "393308c663f983cb": "Datorns belastning",
   "9429f8ff8866edac": "Processor",
   "42a02a4b27828027": "Inte tillgänglig",
+  "7a4d9975f30cad56": "{amount} (delvis)",
   "09d64bd5fdc06a60": "{count, plural, one {{count} processor} other {{count} processorer}}",
   "79a21371b8db96da": "Arbetet väntar på en ledig processor eller på disken, så agenterna går långsamt.",
   "c51c980459a069c6": "Minne",
@@ -13196,9 +13197,8 @@
   "31fd849033990734": "Inga leverantörer",
   "0d4d01729dabc81e": "{count, plural, one {{count} leverantör} other {{count} leverantörer}}",
   "19ace67a44293eba": "Användning",
-  "26f2732fd6317056": [
-    "API-uppskattningen utesluter",
-    " ",
+  "dc3338a346b7a2c4": [
+    "API-uppskattningen utesluter ",
     {
       "i": 1,
       "k": "_gt_value_1",

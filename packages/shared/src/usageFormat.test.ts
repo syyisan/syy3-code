@@ -5,6 +5,7 @@ import type { UsageSource } from "@t3tools/contracts";
 import {
   formatDateTimeShort,
   formatHourShort,
+  formatPercent,
   formatTokens,
   makeWindow,
   usageSourceMessages,

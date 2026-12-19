@@ -341,6 +341,7 @@ const decodeCost = Schema.decodeUnknownEffect(
     Schema.Struct({
       costUsd: Schema.Number,
       unpricedRecords: Schema.Number,
+      cacheSavingsStatus: Schema.String,
       costKind: Schema.String,
     }),
   ),
@@ -453,6 +454,7 @@ describe("syy3code usage", () => {
       const output = yield* decodeCost((yield* TestConsole.logLines).join("\n"));
       assert.equal(output.costUsd, 0);
       assert.equal(output.unpricedRecords, 1);
+      assert.equal(output.cacheSavingsStatus, "unavailable");
       assert.equal(output.costKind, "api-equivalent");
       assert.deepEqual(
         requests.filter((r) => r._tag === "Request").map((r) => r.tag),

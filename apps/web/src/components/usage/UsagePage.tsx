@@ -58,7 +58,11 @@ import {
   formatUsd,
   makeWindow,
 } from "@t3tools/shared/usageFormat";
-import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
+import {
+  formatUsageContractMismatch,
+  formatCacheSavings,
+  usageSourceMessages,
+} from "@t3tools/shared/usageFormatCopy";
 import { Button, InlineButton } from "../ui/button";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import {
@@ -663,6 +667,7 @@ function UsageOverview({
   // Copy the primitive; JSX reads of loading.partial would merge all derivations into one compiler cache
   // scope.
   const loadingPartial = loading.partial === true;
+  const unpricedShare = formatPercent(merged.costQuality.unpricedShare, undefined, locale);
   const loadingProviders = new Set(
     PROVIDER_ORDER.filter((provider) => loading.everyProvider || loading.providers.has(provider)),
   );
@@ -738,11 +743,7 @@ function UsageOverview({
                   </PopoverTrigger>
                   <PopoverPopup side="top" tooltipStyle>
                     <T>
-                      API estimate excludes{" "}
-                      <Var>
-                        {formatPercent(merged.costQuality.unpricedShare, undefined, locale)}
-                      </Var>{" "}
-                      unpriced records.
+                      API estimate excludes <Var>{unpricedShare}</Var> unpriced records.
                     </T>
                   </PopoverPopup>
                 </Popover>
@@ -883,7 +884,7 @@ function UsageOverview({
           <Metric
             loading={loadingPartial}
             label={gt("Cache savings")}
-            value={formatUsd(merged.costQuality.cacheSavingsUsd, locale)}
+            value={formatCacheSavings(merged.costQuality, m, locale)}
           />
         </dl>
       </section>

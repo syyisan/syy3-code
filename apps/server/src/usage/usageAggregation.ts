@@ -108,6 +108,7 @@ interface MutableBucket {
   costUsd: number;
   estimatedCostUsd: number;
   cacheSavingsUsd: number;
+  pricedCachedInputTokens: number;
   categoryCostUsd: UsageCategoryCost | null;
   fastCostUsd: number;
   ultrafastCostUsd: number;
@@ -414,12 +415,13 @@ export class UsageAggregator {
     if (record.speed === "fast") bucket.fastCostUsd += priced.costUsd;
     if (record.speed === "ultrafast") bucket.ultrafastCostUsd += priced.costUsd;
     bucket.speedPremiumUsd += priced.speedPremiumUsd;
-    if (!local) {
-      bucket.cacheSavingsUsd += cacheSavingsUsd(
-        this.#options.rates,
-        record,
-        this.#options.priceOverrides,
-      );
+    // A local run costs nothing, so its savings are known to be zero.
+    const savings = local
+      ? 0
+      : cacheSavingsUsd(this.#options.rates, record, this.#options.priceOverrides);
+    if (savings !== null) {
+      bucket.cacheSavingsUsd += savings;
+      bucket.pricedCachedInputTokens += record.totals.cachedInputTokens;
     }
     bucket.records += 1;
     if (priced.costSource === "unpriced") {
@@ -477,6 +479,7 @@ export class UsageAggregator {
         costUsd: 0,
         estimatedCostUsd: 0,
         cacheSavingsUsd: 0,
+        pricedCachedInputTokens: 0,
         categoryCostUsd: null,
         fastCostUsd: 0,
         ultrafastCostUsd: 0,
@@ -516,6 +519,9 @@ export class UsageAggregator {
         totals: { ...bucket.totals },
         costUsd: bucket.costUsd,
         cacheSavingsUsd: bucket.cacheSavingsUsd,
+        ...(bucket.totals.cachedInputTokens === 0
+          ? {}
+          : { pricedCachedInputTokens: bucket.pricedCachedInputTokens }),
         ...(category === null
           ? {}
           : {

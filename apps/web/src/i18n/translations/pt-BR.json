@@ -4592,6 +4592,7 @@
   "393308c663f983cb": "Carga da máquina",
   "9429f8ff8866edac": "CPU",
   "42a02a4b27828027": "Indisponível",
+  "7a4d9975f30cad56": "{amount} (parcial)",
   "09d64bd5fdc06a60": "{count, plural, one {{count} CPU} other {{count} CPUs}}",
   "79a21371b8db96da": "O trabalho espera por uma CPU livre ou pelo disco, então os agentes ficam lentos.",
   "c51c980459a069c6": "Memória",
@@ -13187,9 +13188,8 @@
   "31fd849033990734": "Nenhum provedor",
   "0d4d01729dabc81e": "{count, plural, one {{count} provedor} other {{count} provedores}}",
   "19ace67a44293eba": "Uso",
-  "26f2732fd6317056": [
-    "A estimativa da API exclui",
-    " ",
+  "dc3338a346b7a2c4": [
+    "A estimativa da API exclui ",
     {
       "i": 1,
       "k": "_gt_value_1",

@@ -4595,6 +4595,7 @@
   "393308c663f983cb": "Rechnerauslastung",
   "9429f8ff8866edac": "CPU",
   "42a02a4b27828027": "Nicht verfügbar",
+  "7a4d9975f30cad56": "{amount} (teilweise)",
   "09d64bd5fdc06a60": "{count, plural, one {{count} CPU} other {{count} CPUs}}",
   "79a21371b8db96da": "Die Arbeit wartet auf eine freie CPU oder auf die Festplatte, daher laufen Agents langsam.",
   "c51c980459a069c6": "Arbeitsspeicher",
@@ -13188,9 +13189,8 @@
   "31fd849033990734": "Keine Anbieter",
   "0d4d01729dabc81e": "{count, plural, one {{count} Anbieter} other {{count} Anbieter}}",
   "19ace67a44293eba": "Nutzung",
-  "26f2732fd6317056": [
-    "Die API-Schätzung schließt",
-    " ",
+  "dc3338a346b7a2c4": [
+    "Die API-Schätzung schließt ",
     {
       "i": 1,
       "k": "_gt_value_1",
