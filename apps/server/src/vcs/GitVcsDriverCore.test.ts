@@ -7279,6 +7279,26 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("polls the same branch base as a full read when GIT_CONFIG names one file", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* commitInitialRepo(cwd, ["--initial-branch=main"]);
+        yield* git(cwd, ["checkout", "-b", "feature"]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "feature work"]);
+        yield* git(cwd, ["branch", "base"]);
+        yield* git(cwd, ["config", "branch.feature.t3-merge-base-ref", "refs/heads/base"]);
+        const other = NodePath.join(yield* makeTmpDir("git-config-env-"), "config");
+        NodeFS.writeFileSync(other, "");
+        vi.stubEnv("GIT_CONFIG", other);
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        const driver = yield* makeGitVcsDriverCore();
+        const full = yield* driver.statusDetailsRemote(cwd, { refreshUpstream: false });
+        assert.equal(full.aheadCount, 1);
+        const poll = yield* driver.readStatusPoll(cwd, "feature", false);
+        assert.deepStrictEqual(poll?.details, full);
+      }),
+    );
+
     it.effect("polls an unborn worktree and declines unproven ref dependencies", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

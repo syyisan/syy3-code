@@ -2,7 +2,9 @@
 import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -498,6 +500,66 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         "github.com/t3tools/included",
         "github.com/t3tools/included",
       ]);
+    }).pipe(Effect.provide(ProcessRunner.layer)),
+  );
+
+  it.effect("retries a no-remote miss when GIT_CONFIG hides an include from the check", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-git-config-",
+      });
+      yield* git(cwd, ["init"]);
+      const included = path.join(cwd, "included.gitconfig");
+      const override = path.join(cwd, "override.gitconfig");
+      yield* fileSystem.writeFileString(included, "");
+      yield* fileSystem.writeFileString(override, "");
+      yield* git(cwd, ["config", "include.path", included]);
+
+      vi.stubEnv("GIT_CONFIG", override);
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      expect(yield* resolver.resolve(cwd)).toBeNull();
+
+      yield* fileSystem.writeFileString(
+        included,
+        '[remote "origin"]\n\turl = git@github.com:T3Tools/t3code.git\n',
+      );
+      yield* TestClock.adjust("2 minutes");
+      expect((yield* resolver.resolve(cwd))?.canonicalKey).toBe("github.com/t3tools/t3code");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
+  it.effect("asks Git without a stamp when a config file's stat never answers", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-stalled-stat-",
+      });
+      yield* git(cwd, ["init"]);
+      const stalled = yield* Deferred.make<void>();
+      let configStats = 0;
+      const resolver = yield* RepositoryIdentityResolver.make().pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          stat: (target) => {
+            if (!target.endsWith(path.join(".git", "config"))) return fileSystem.stat(target);
+            configStats++;
+            return Deferred.succeed(stalled, undefined).pipe(Effect.andThen(Effect.never));
+          },
+        }),
+      );
+      const first = yield* resolver.resolve(cwd).pipe(Effect.forkScoped);
+      yield* Deferred.await(stalled);
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* Fiber.join(first)).toBeNull();
+
+      yield* git(cwd, ["remote", "add", "origin", "git@github.com:T3Tools/t3code.git"]);
+      yield* TestClock.adjust("2 minutes");
+      expect((yield* resolver.resolve(cwd))?.canonicalKey).toBe("github.com/t3tools/t3code");
+      expect(configStats).toBe(1);
     }).pipe(Effect.provide(ProcessRunner.layer)),
   );
 

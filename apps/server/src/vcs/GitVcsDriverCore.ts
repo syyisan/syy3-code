@@ -55,6 +55,7 @@ import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { CHECKPOINT_REFS_PREFIX } from "./VcsDriver.ts";
 import {
   gitConfigEnv,
+  hasGitConfigFileOverride,
   serverGitConfigEnv,
   unsetInheritedRepositoryEnv,
   WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
@@ -3522,17 +3523,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const operation = "GitVcsDriver.readStatusInputs";
       const env = yield* HostProcess.Environment;
       if (env.GIT_REPLACE_REF_BASE || env.GIT_SHALLOW_FILE || env.GIT_GRAFT_FILE) return null;
-      // Only `git config` honors `GIT_CONFIG`; `git remote` reads the full config stack.
-      const configEnv: NodeJS.ProcessEnv =
-        hostPlatform === "win32"
-          ? Object.fromEntries(
-              [
-                ...Object.keys(env).filter((key) => key.toUpperCase() === "GIT_CONFIG"),
-                "GIT_CONFIG",
-              ].map((key) => [key, undefined]),
-            )
-          : { GIT_CONFIG: undefined };
-      const [layout, config] = yield* Effect.all(
+      // With `GIT_CONFIG` set, the full status reads its branch base from that file alone, while
+      // `git remote` still reads every file. Keep the two reads apart so polling agrees with it.
+      const configFileOverride = hasGitConfigFileOverride(env, hostPlatform);
+      const [layout, config, listedRemoteNames] = yield* Effect.all(
         [
           executeGit(operation, cwd, [
             "rev-parse",
@@ -3546,7 +3540,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             "info/grafts",
             ...(branch === null ? ["HEAD"] : []),
           ]),
-          executeGit(operation, cwd, ["config", "--includes", "--list", "-z"], { env: configEnv }),
+          executeGit(operation, cwd, ["config", "--list", "-z"]),
+          configFileOverride ? listRemoteNames(cwd) : Effect.succeed(null),
         ],
         { concurrency: "unbounded" },
       );
@@ -3591,9 +3586,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           remoteNameSet.add(key.slice("remote.".length, lastDot));
         }
       }
-      const remoteNames = [...remoteNameSet].toSorted((left, right) =>
-        Buffer.compare(Buffer.from(left), Buffer.from(right)),
-      );
+      const remoteNames =
+        listedRemoteNames ??
+        [...remoteNameSet].toSorted((left, right) =>
+          Buffer.compare(Buffer.from(left), Buffer.from(right)),
+        );
       const branchConfig = new Map(configRows.filter(([key]) => isCurrentBranchKey(key)));
       const configValue = (key: string) => trimAsciiWhitespace(branchConfig.get(key) ?? "");
       const configuredBaseRef = configValue(`${branchPrefix}t3-merge-base-ref`);

@@ -18,13 +18,18 @@ import * as Schema from "effect/Schema";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
+import {
+  explicitBareRepositoryEnv,
+  hasGitConfigFileOverride,
+  unsetInheritedRepositoryEnv,
+} from "../vcs/VcsProcess.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY = 512;
 // Minute-by-minute sweeps need cached hits; clone, publish and PR discovery force refresh.
 const DEFAULT_POSITIVE_CACHE_TTL = Duration.minutes(15);
 const DEFAULT_NEGATIVE_CACHE_TTL = Duration.minutes(1);
+const CONFIG_STAT_TIMEOUT = Duration.seconds(5);
 
 // A repository without a usable remote. With a stamp of the config files that said so, the miss
 // keeps the positive TTL until one of them changes, so sweeps stop re-running Git for it.
@@ -493,20 +498,39 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
     }),
   );
 
+  // A stat on a stalled mount holds a thread until the mount answers, so after one timeout the
+  // repository keeps the short TTL instead of being stamped again.
+  const stalledRoots = new Set<string>();
+
   // `git config --worktree` writes `config.worktree` once extensions.worktreeConfig is on. A
   // linked worktree's `.git` is a file, so it has no stamp and keeps the short TTL.
   const configStamp = Effect.fnUntraced(function* ({
     rootPath,
     isBare,
   }: RepositoryIdentityCacheKey) {
+    // The include check reads only the `GIT_CONFIG` file, so it says nothing about `git remote`.
+    if (hasGitConfigFileOverride(process.env, yield* HostProcess.Platform)) return undefined;
+    if (stalledRoots.has(rootPath)) return undefined;
+    const stampOf = (file: string) =>
+      statStamp(fileSystem, file).pipe(
+        Effect.timeoutOrElse({
+          duration: CONFIG_STAT_TIMEOUT,
+          orElse: () =>
+            Effect.sync(() => {
+              stalledRoots.add(rootPath);
+              return undefined;
+            }),
+        }),
+      );
     const gitDir = isBare ? rootPath : path.join(rootPath, ".git");
-    const config = yield* statStamp(fileSystem, path.join(gitDir, "config"));
+    const config = yield* stampOf(path.join(gitDir, "config"));
     if (!config?.startsWith("File:")) return undefined;
     const shared = yield* sharedConfigFiles;
     if (shared === undefined) return undefined;
     const stamps = yield* Effect.forEach(
       [path.join(gitDir, "config.worktree"), ...shared],
-      (file) => statStamp(fileSystem, file),
+      stampOf,
+      { concurrency: "unbounded" },
     );
     return stamps.includes(undefined) ? undefined : [config, ...stamps].join("|");
   });

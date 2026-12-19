@@ -191,6 +191,16 @@ export const unsetInheritedRepositoryEnv = (
   return result;
 };
 
+/** Whether `git config` reads only the file `GIT_CONFIG` names, unlike every other Git command. */
+export const hasGitConfigFileOverride = (
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): boolean =>
+  Object.keys(env).some(
+    (key) =>
+      (platform === "win32" ? key.toUpperCase() : key) === "GIT_CONFIG" && env[key] !== undefined,
+  );
+
 const classifyNonZeroExit = (
   stderr: string,
   classifyFailure: VcsProcessInput["classifyFailure"],
