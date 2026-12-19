@@ -66,6 +66,10 @@ const runScript = <A, E, R>(
     readonly failAcceptedFrom?: number;
     // The webhook origin read that follows this bound send attempt (1-based) dies once.
     readonly breakOriginAfterSend?: number;
+    // The broken origin read first deletes the task, as a delete during the run would.
+    readonly deleteTaskAtBrokenOrigin?: true;
+    // The thread takes this bound send attempt (1-based) just after its acceptance was last read.
+    readonly lateAcceptOfSend?: number;
   },
   body: (context: {
     readonly service: ScheduledTaskService.ScheduledTaskService["Service"];
@@ -86,6 +90,8 @@ const runScript = <A, E, R>(
     const outcomeGate = yield* Deferred.make<void>();
     const archived = yield* Ref.make(false);
     const originBroken = yield* Ref.make(false);
+    const lateAcceptCommandId = yield* Ref.make<string | null>(null);
+    const sql = yield* SqlClient.SqlClient;
     const sentCount = yield* Ref.make(0);
     const sendAttempts = yield* Ref.make(0);
     const lastMessage = yield* Ref.make("");
@@ -109,7 +115,12 @@ const runScript = <A, E, R>(
             Ref.getAndSet(originBroken, false).pipe(
               Effect.flatMap((broken) =>
                 broken
-                  ? Effect.die(new Error("origin unavailable"))
+                  ? (options.deleteTaskAtBrokenOrigin === true
+                      ? sql`DELETE FROM scheduled_tasks WHERE task_id = 'task:once'`.pipe(
+                          Effect.orDie,
+                        )
+                      : Effect.void
+                    ).pipe(Effect.andThen(Effect.die(new Error("origin unavailable"))))
                   : Effect.succeed({ relayHookBaseUrl: null }),
               ),
             ),
@@ -147,6 +158,8 @@ const runScript = <A, E, R>(
               Effect.gen(function* () {
                 const attempt = yield* Ref.updateAndGet(sendAttempts, (count) => count + 1);
                 if (attempt === options.breakOriginAfterSend) yield* Ref.set(originBroken, true);
+                if (attempt === options.lateAcceptOfSend)
+                  yield* Ref.set(lateAcceptCommandId, input.commandId);
                 if (attempt >= (options.rejectSendsFrom ?? Infinity)) {
                   return yield* new ThreadManagementService.ThreadManagementThreadArchivedError({
                     threadId: input.threadId,
@@ -178,6 +191,15 @@ const runScript = <A, E, R>(
                 const count = yield* Ref.get(sentCount);
                 const outcome = outcomeFor(count);
                 const run = runFor(count, yield* Ref.get(lastMessage));
+                const lateAccept = yield* Ref.getAndSet(lateAcceptCommandId, null);
+                if (lateAccept !== null) {
+                  // Committed right after this read, as the thread's own transaction would.
+                  yield* sql`
+                    INSERT INTO orchestration_command_receipts
+                      (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error)
+                    VALUES (${lateAccept}, 'thread', 'thread:once', 'thread.send', ${START}, 1, 'accepted', NULL)
+                  `.pipe(Effect.orDie);
+                }
                 return {
                   runs: [run],
                   messages: [],
@@ -615,6 +637,58 @@ it.effect.each([false, true])(
           const failed = yield* only(service);
           assert.equal(failed.lastRunStatus, "failed");
           assert.include(failed.lastRunError ?? "", "origin unavailable");
+          assert.equal(yield* hasScheduledClaim, accepted);
+        }),
+    ),
+);
+
+it.effect(
+  "a send the thread takes after its acceptance was read keeps the original run claimed",
+  () =>
+    runScript(
+      [limited("2026-11-01T12:00:00.000Z")],
+      { settings: { autoResumeLimitedThreads: true }, rejectSendsFrom: 2, lateAcceptOfSend: 2 },
+      ({ service, sends, settled, advanceTo, flush, createOnce }) =>
+        Effect.gen(function* () {
+          yield* createOnce("2026-11-01T07:01:00.000Z");
+          yield* advanceTo("2026-11-01T07:01:00.000Z");
+          yield* Queue.take(sends);
+          yield* Queue.take(settled);
+          yield* flush;
+          assert.isTrue(yield* hasScheduledClaim);
+
+          yield* advanceTo("2026-11-01T12:00:31.000Z");
+          yield* flush;
+          assert.equal((yield* only(service)).lastRunStatus, "failed");
+          // The retry turn is now running there, so the thread must not resume the run as well.
+          assert.isTrue(yield* hasScheduledClaim);
+        }),
+    ),
+);
+
+it.effect.each([false, true])(
+  "a task deleted during a retry that fails before recording hands the run back only if the thread did not take it (accepted: %s)",
+  (accepted) =>
+    runScript(
+      [limited("2026-11-01T12:00:00.000Z")],
+      {
+        settings: { autoResumeLimitedThreads: true },
+        breakOriginAfterSend: 2,
+        deleteTaskAtBrokenOrigin: true,
+        ...(accepted ? { failAcceptedFrom: 2 } : { rejectSendsFrom: 2 }),
+      },
+      ({ service, sends, settled, advanceTo, flush, createOnce }) =>
+        Effect.gen(function* () {
+          yield* createOnce("2026-11-01T07:01:00.000Z");
+          yield* advanceTo("2026-11-01T07:01:00.000Z");
+          yield* Queue.take(sends);
+          yield* Queue.take(settled);
+          yield* flush;
+          assert.isTrue(yield* hasScheduledClaim);
+
+          yield* advanceTo("2026-11-01T12:00:31.000Z");
+          yield* flush;
+          assert.lengthOf((yield* service.list()).tasks, 0);
           assert.equal(yield* hasScheduledClaim, accepted);
         }),
     ),

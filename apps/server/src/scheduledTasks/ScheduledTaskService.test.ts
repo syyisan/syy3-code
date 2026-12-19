@@ -369,6 +369,76 @@ it.effect("a one-time run a restart interrupted before dispatch still sends its 
   }),
 );
 
+it.effect(
+  "a restart checks a bound thread for the saved send without reading its run history",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:test");
+      const startedAt = "2026-09-09T12:00:01.000Z";
+      const messageId = `scheduled-task-message:bound-interrupted:${Date.parse(startedAt)}:scheduled`;
+      yield* insertRow(
+        sql,
+        {
+          id: "bound-interrupted",
+          next: "2026-09-09T13:00:01.000Z",
+          enabled: 1,
+          status: "running",
+          scheduleJson: '{"type":"interval","everyMs":3600000}',
+        },
+        startedAt,
+      );
+      yield* sql`
+      UPDATE scheduled_tasks
+      SET last_run_at = ${startedAt}, pending_outcome_thread_id = 'thread:bound',
+          pending_outcome_message_id = ${messageId}
+      WHERE task_id = 'bound-interrupted'
+    `;
+      yield* TestClock.setTime(Date.parse(startedAt) + 60_000);
+      const filters = yield* Ref.make<ReadonlyArray<unknown>>([]);
+      yield* Effect.scoped(
+        Layer.build(
+          Layer.provideMerge(
+            ScheduledTaskService.layer,
+            Layer.mergeAll(
+              ManagedPolicy.layerTest(),
+              Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                namedProjectsRoot: "/projects",
+                isScratchProject: () => Effect.succeed(false),
+              }),
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: () => Effect.succeed(threadShell(projectId)),
+                // The thread took the message; its run is found through the message.
+                getProjectThreadRecords: (_thread, _fields, filter) =>
+                  Ref.update(filters, (all) => [...all, filter]).pipe(
+                    Effect.as({
+                      runs: [],
+                      messages: [{ id: messageId, runId: null }],
+                      turnItems: [],
+                    } as never),
+                  ),
+              }),
+              ServerSettings.layerTest(),
+              Layer.mock(SecretRequests.SecretRequests)({}),
+              NodeCrypto.layer,
+              Scheduler.layer,
+            ),
+          ),
+        ),
+      );
+      const [row] = yield* sql<{ last_run_status: string }>`
+      SELECT last_run_status FROM scheduled_tasks WHERE task_id = 'bound-interrupted'
+    `;
+      assert.equal(row?.last_run_status, "succeeded");
+      // One run at most is read, never the whole history.
+      assert.deepEqual((yield* Ref.get(filters))[0], {
+        messageIds: [messageId],
+        scheduledRunMessageId: messageId,
+      });
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a one-time run a restart interrupted after dispatch is not sent again", () =>
   Effect.gen(function* () {
     const { launches, row } = yield* restartAfterInterruptedRun(true);
