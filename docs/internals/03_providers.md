@@ -48,6 +48,10 @@ and permission claims match what the protocol can enforce.
   not fake a mode by auto-answering approvals in T3. Unoffered stored modes fall back to Supervised.
   Pass native approval and question option IDs through unchanged, and ensure every request can be
   declined.
+- **Never read typed answer text as an option.** A user can type text that spells an option or a
+  mark an adapter added. Clients list their typed text in `freeformAnswers`, and an adapter whose
+  protocol has a separate field for typed text decides with `userInputAnswerEntries` before it
+  matches option values. Without the field (older clients), keep the old reading of the answer.
 - **Hide plan mode unless it produces proposed-plan cards.**
 - **Startup phases come from real signals.** An adapter reports the step a starting turn is on as
   `startupPhase` on its provider session, and only when the protocol says so: a notification or an

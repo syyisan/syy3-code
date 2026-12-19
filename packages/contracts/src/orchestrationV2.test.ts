@@ -3,6 +3,8 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import {
+  userInputAnswerEntries,
+  OrchestrationV2Command,
   EnvironmentId,
   NodeId,
   RunAttemptId,
@@ -760,5 +762,37 @@ describe("withMessageSenderNote", () => {
     [{ createdBy: "agent", creationSource: "server" }, "Hi", "Hi"],
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);
+  });
+});
+
+describe("user input answers with typed text", () => {
+  const respond = {
+    type: "runtime-request.respond",
+    commandId: "command-1",
+    threadId: "thread-1",
+    requestId: "request-1",
+    answers: { scope: "prod" },
+  };
+  const decode = Schema.decodeUnknownSync(OrchestrationV2Command);
+
+  it("reads a command from a client that does not send freeformAnswers", () => {
+    expect(decode(respond)).toMatchObject({ answers: { scope: "prod" } });
+    expect(decode({ ...respond, freeformAnswers: { scope: ["prod"] } })).toMatchObject({
+      freeformAnswers: { scope: ["prod"] },
+    });
+  });
+
+  it("marks entries typed, chosen, or unknown when the client sent nothing", () => {
+    const answers = { checks: ["a", "b", "a"], scope: "prod" };
+    expect(userInputAnswerEntries(answers, { checks: ["a"] }, "checks")).toEqual([
+      { value: "a", typed: false },
+      { value: "b", typed: false },
+      { value: "a", typed: true },
+    ]);
+    expect(userInputAnswerEntries(answers, {}, "scope")).toEqual([{ value: "prod", typed: false }]);
+    expect(userInputAnswerEntries(answers, undefined, "scope")).toEqual([
+      { value: "prod", typed: undefined },
+    ]);
+    expect(userInputAnswerEntries(answers, {}, "missing")).toEqual([]);
   });
 });

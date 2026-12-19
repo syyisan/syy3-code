@@ -77,6 +77,7 @@ import {
   ProviderInteractionMode,
   ProviderRequestKind,
   ProviderUserInputAnswers,
+  ProviderUserInputFreeformAnswers,
   UserInputAttachments,
   UserInputAttachmentAnswerPayload,
   RuntimeMode,
@@ -3956,6 +3957,7 @@ export const OrchestrationV2Command = Schema.Union([
     decision: Schema.optional(ProviderApprovalDecision),
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
+    freeformAnswers: Schema.optional(ProviderUserInputFreeformAnswers),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
   }),
   Schema.Struct({

@@ -1213,6 +1213,36 @@ describe("XAiAcpExtension", () => {
     });
   });
 
+  it("keeps typed text that spells an option label as a note when the client says so", () => {
+    const params = {
+      sessionId: "session-1",
+      toolCallId: "tool-call-1",
+      mode: "default" as const,
+      questions: [
+        {
+          id: "scope",
+          question: "Which scope should Grok use?",
+          options: [
+            { label: "workspace", description: "Use the current workspace" },
+            { label: "session", description: "Only use this session" },
+          ],
+        },
+      ],
+    };
+
+    expect(
+      makeXAiAskUserQuestionResponse(params, { scope: "session" }, { scope: ["session"] }),
+    ).toEqual({
+      outcome: "accepted",
+      answers: { "Which scope should Grok use?": ["Other"] },
+      annotations: { "Which scope should Grok use?": { notes: "session" } },
+    });
+    expect(makeXAiAskUserQuestionResponse(params, { scope: "session" })).toEqual({
+      outcome: "accepted",
+      answers: { "Which scope should Grok use?": ["session"] },
+    });
+  });
+
   it("does not echo preview annotations for multi-select answers", () => {
     const response = makeXAiAskUserQuestionResponse(
       {

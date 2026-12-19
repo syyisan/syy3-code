@@ -57,23 +57,30 @@ export function normalizeSelectedOptionValues(
   );
 }
 
+function draftCustomAnswer(
+  question: PendingUserInputQuestion,
+  draft: PendingUserInputDraftAnswer | undefined,
+): string | null {
+  return question.allowCustomAnswer === false
+    ? null
+    : question.initialAnswer !== undefined
+      ? (draft?.customAnswer ?? null)
+      : normalizeDraftAnswer(draft?.customAnswer);
+}
+
 /** The answer to submit for one question, or null while it is unanswered. */
 export function resolvePendingUserInputAnswer(
   question: PendingUserInputQuestion,
   draft: PendingUserInputDraftAnswer | undefined,
 ): PendingUserInputAnswer | null {
   if (draft?.attachmentsBlocked) return null;
-  const customAnswer =
-    question.allowCustomAnswer === false
-      ? null
-      : question.initialAnswer !== undefined
-        ? (draft?.customAnswer ?? null)
-        : normalizeDraftAnswer(draft?.customAnswer);
+  const customAnswer = draftCustomAnswer(question, draft);
   const selectedOptionValues = normalizeSelectedOptionValues(question, draft?.selectedOptionValues);
   if (customAnswer !== null && customAnswer.length > 0) {
-    // A multi-select sends typed text as one more entry beside the checked options.
+    // A multi-select sends typed text as one more entry beside the checked options, even when
+    // it spells one of them: `freeformAnswers` says which entry was typed.
     return question.multiSelect && selectedOptionValues.length > 0
-      ? [...new Set([...selectedOptionValues, customAnswer])]
+      ? [...selectedOptionValues, customAnswer]
       : customAnswer;
   }
   if (question.required === false && question.options.length === 0) {
@@ -167,6 +174,27 @@ export function togglePendingUserInputOptionSelection(
     customAnswer: "",
     selectedOptionValues: [resolvedOptionValue],
   };
+}
+
+/**
+ * The typed text inside each answer to submit, keyed by question id: sent beside the answers so
+ * a provider never reads typed text that spells an option as that option.
+ */
+export function buildPendingUserInputFreeformAnswers(
+  questions: ReadonlyArray<PendingUserInputQuestion>,
+  draftAnswers: Record<string, PendingUserInputDraftAnswer>,
+): Record<string, ReadonlyArray<string>> {
+  return Object.fromEntries(
+    questions.flatMap((question) => {
+      const draft = draftAnswers[question.id];
+      const typed = draftCustomAnswer(question, draft);
+      return typed !== null &&
+        typed.length > 0 &&
+        resolvePendingUserInputAnswer(question, draft) !== null
+        ? [[question.id, [typed]] as const]
+        : [];
+    }),
+  );
 }
 
 /**

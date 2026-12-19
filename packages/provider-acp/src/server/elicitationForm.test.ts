@@ -79,6 +79,12 @@ describe("parseElicitationForm", () => {
       q0: "Yes",
       q1__other: "Only on Fridays",
     });
+    // Typed text that spells an option goes to the companion when the client says it was typed.
+    assert.deepStrictEqual(form.content({ q0: "Yes", q1: "No" }, { q1: ["No"] }), {
+      q0: "Yes",
+      q1__other: "No",
+    });
+    assert.deepStrictEqual(form.content({ q0: "Yes", q1: "No" }, {}), { q0: "Yes", q1: "No" });
 
     // A single-underscore `<id>_other` companion folds the same way.
     const singleUnderscore = parseElicitationForm(

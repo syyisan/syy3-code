@@ -93,6 +93,45 @@ export type ProviderApprovalPushHooks = typeof ProviderApprovalPushHooks.Type;
 export const ProviderUserInputAnswers = Schema.Record(Schema.String, Schema.Unknown);
 export type ProviderUserInputAnswers = typeof ProviderUserInputAnswers.Type;
 
+/**
+ * The text typed into a question's free-form field, per question id, exactly as it appears in
+ * `answers`. Absent from older clients: then a provider infers it, and a question missing from
+ * a present field has no typed text.
+ */
+export const ProviderUserInputFreeformAnswers = Schema.Record(
+  Schema.String,
+  Schema.Array(Schema.String),
+);
+export type ProviderUserInputFreeformAnswers = typeof ProviderUserInputFreeformAnswers.Type;
+
+/** One question's answer entries marked typed, chosen, or `undefined` when the client did not say. */
+export function userInputAnswerEntries(
+  answers: Readonly<Record<string, unknown>>,
+  freeformAnswers: ProviderUserInputFreeformAnswers | undefined,
+  questionId: string,
+): ReadonlyArray<{ readonly value: unknown; readonly typed: boolean | undefined }> {
+  const answer = Object.hasOwn(answers, questionId) ? answers[questionId] : undefined;
+  const values: ReadonlyArray<unknown> = Array.isArray(answer)
+    ? answer
+    : answer === undefined
+      ? []
+      : [answer];
+  if (freeformAnswers === undefined) return values.map((value) => ({ value, typed: undefined }));
+  // Clients put typed text last, so an equal chosen entry keeps its place.
+  const remaining = [
+    ...(Object.hasOwn(freeformAnswers, questionId) ? freeformAnswers[questionId]! : []),
+  ];
+  const entries = values.map((value) => ({ value, typed: false }));
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const value = entries[index]!.value;
+    const at = typeof value === "string" ? remaining.indexOf(value) : -1;
+    if (at < 0) continue;
+    remaining.splice(at, 1);
+    entries[index] = { value, typed: true };
+  }
+  return entries;
+}
+
 export const UserInputAttachments = Schema.Record(
   Schema.String,
   Schema.Array(Schema.Union([ChatImageAttachment, ChatFileAttachment])).pipe(

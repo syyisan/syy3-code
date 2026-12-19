@@ -1,7 +1,8 @@
-import type {
-  ProviderApprovalOption,
-  ProviderUserInputAnswers,
-  UserInputQuestion,
+import {
+  userInputAnswerEntries,
+  type ProviderApprovalOption,
+  type ProviderUserInputAnswers,
+  type UserInputQuestion,
 } from "@t3tools/contracts";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
@@ -1077,20 +1078,30 @@ export const extractAntigravityElicitationForm: NonNullable<
   });
   return {
     questions,
-    respond: (answers) => {
+    respond: (answers, freeformAnswers) => {
       const selections: Record<string, unknown> = { ...answers };
       const others: Record<string, string> = {};
       for (const [id, { multiSelect, agyValues }] of withOther) {
         const answer = answers[id];
-        const entries: ReadonlyArray<unknown> = Array.isArray(answer)
-          ? answer
-          : answer === undefined
-            ? []
-            : [answer];
-        const selected = entries.flatMap((entry) => agyValues.get(entry) ?? []);
+        const entries = userInputAnswerEntries(answers, freeformAnswers, id);
+        // A client that says what it typed is believed over the mark: text pasted from the answer
+        // history carries marks and stays text. Older clients get the mark as the only signal.
+        const selected = entries.flatMap((entry) =>
+          entry.typed === true ? [] : (agyValues.get(entry.value) ?? []),
+        );
         // Typed text and attachment references (appended to the answer) go to `qN_other`.
-        const typed = entries.filter((entry) => !agyValues.has(entry));
-        if (typed.length > 0) others[`${id}_other`] = typed.join("\n").replaceAll(CHOICE_MARK, "");
+        const typed = entries.filter(
+          (entry) => entry.typed === true || !agyValues.has(entry.value),
+        );
+        if (typed.length > 0) {
+          others[`${id}_other`] = typed
+            .map((entry) =>
+              entry.typed === true
+                ? String(entry.value)
+                : String(entry.value).replaceAll(CHOICE_MARK, ""),
+            )
+            .join("\n");
+        }
         // An empty list is an explicit "none"; a list of only typed text selects nothing.
         selections[id] = !multiSelect
           ? selected[0]

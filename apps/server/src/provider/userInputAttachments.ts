@@ -1,4 +1,8 @@
-import type { ProviderUserInputAnswers, UserInputAttachments } from "@t3tools/contracts";
+import type {
+  ProviderUserInputAnswers,
+  ProviderUserInputFreeformAnswers,
+  UserInputAttachments,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -67,3 +71,33 @@ export const appendUserInputAttachmentPaths = Effect.fn("appendUserInputAttachme
     return Object.fromEntries(answers);
   },
 );
+
+/**
+ * Keeps the typed-text list in step with answers that gained attachment references: the
+ * references are free text, and typed text they were appended to is now longer. A chosen option
+ * stays chosen; providers already tell it from its references.
+ */
+export function freeformAnswersWithAttachments(input: {
+  before: ProviderUserInputAnswers;
+  after: ProviderUserInputAnswers;
+  freeformAnswers: ProviderUserInputFreeformAnswers | undefined;
+}): ProviderUserInputFreeformAnswers | undefined {
+  if (input.freeformAnswers === undefined) return undefined;
+  const result = new Map(Object.entries(input.freeformAnswers));
+  for (const [questionId, after] of Object.entries(input.after)) {
+    const before = Object.hasOwn(input.before, questionId) ? input.before[questionId] : undefined;
+    if (before === after) continue;
+    const typed = result.get(questionId) ?? [];
+    const references = Array.isArray(after) ? after.at(-1) : after;
+    if (typeof references !== "string") continue;
+    if (Array.isArray(after)) result.set(questionId, [...typed, references]);
+    else if (typeof before !== "string" || before === "") result.set(questionId, [references]);
+    else if (typed.includes(before)) {
+      result.set(
+        questionId,
+        typed.map((entry) => (entry === before ? references : entry)),
+      );
+    }
+  }
+  return Object.fromEntries(result);
+}

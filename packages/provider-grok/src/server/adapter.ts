@@ -241,11 +241,11 @@ const registerGrokAskUserQuestionExtensions = ({
           },
           requestContext,
         ).pipe(
-          Effect.flatMap(({ acknowledgeNativeResponse, answers }) =>
+          Effect.flatMap(({ acknowledgeNativeResponse, answers, freeformAnswers }) =>
             Effect.succeed(
               answers === null
                 ? makeXAiAskUserQuestionCancelledResponse()
-                : makeXAiAskUserQuestionResponse(params, answers),
+                : makeXAiAskUserQuestionResponse(params, answers, freeformAnswers),
             ).pipe(Effect.tap(() => acknowledgeNativeResponse)),
           ),
         );
