@@ -13735,5 +13735,33 @@
   "3d6d6b5ee8c25e90": "No hay hilos archivados que coincidan",
   "5cc59723cb0af565": "Prueba otro título, proyecto o entorno.",
   "055809ec0311d867": "Hilo: turno anterior",
-  "70e25247929714ae": "Hilo: turno siguiente"
+  "70e25247929714ae": "Hilo: turno siguiente",
+  "1ab92ef5bd900cbe": "Codex no pudo preparar su sandbox de Windows, así que no puede ejecutar comandos",
+  "00dada0db40e89bb": [
+    "Posible causa: tu cuenta de Windows no es propietaria de ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " o de la carpeta ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " o ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    " que contiene. Esto ocurre cuando la carpeta se creó desde un terminal de administrador."
+  ],
+  "4bd61110acbad5ba": "Para solucionarlo, clona el proyecto en una carpeta nueva desde un terminal normal (no de administrador) y añade esa carpeta como proyecto.",
+  "cc71b5005a690269": "O hazte propietario: abre un terminal como administrador con la misma cuenta de Windows, ejecuta el siguiente comando y vuelve a enviar tu mensaje."
 }

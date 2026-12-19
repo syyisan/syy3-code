@@ -13747,5 +13747,33 @@
   "3d6d6b5ee8c25e90": "Inga matchande arkiverade trådar",
   "5cc59723cb0af565": "Prova en annan titel, ett annat projekt eller en annan miljö.",
   "055809ec0311d867": "Tråd: föregående omgång",
-  "70e25247929714ae": "Tråd: nästa omgång"
+  "70e25247929714ae": "Tråd: nästa omgång",
+  "1ab92ef5bd900cbe": "Codex kunde inte förbereda sin Windows-sandlåda och kan därför inte köra kommandon",
+  "00dada0db40e89bb": [
+    "Möjlig orsak: ditt Windows-konto äger inte ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    ", eller mappen ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " eller ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    " i den. Det händer när mappen skapades från en administratörsterminal."
+  ],
+  "4bd61110acbad5ba": "Åtgärda det genom att klona projektet till en ny mapp från en vanlig terminal (inte som administratör) och lägga till mappen som projekt.",
+  "cc71b5005a690269": "Eller gör dig själv till ägare: öppna en terminal som administratör med samma Windows-konto, kör följande kommando och skicka sedan ditt meddelande igen."
 }

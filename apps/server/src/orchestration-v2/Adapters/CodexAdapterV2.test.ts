@@ -4919,6 +4919,95 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  it.effect.each([
+    { platform: "win32", notices: 1 },
+    { platform: "linux", notices: 0 },
+  ] as const)(
+    "explains a Windows sandbox setup failure once per turn on $platform",
+    ({ platform, notices }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "sandbox-setup-thread";
+        const nativeTurnId = "sandbox-setup-turn";
+        const prompt = "check the folder";
+        const failedCommand = (id: string): CodexReplay.CodexAppServerReplayEntry => ({
+          type: "emit_inbound",
+          label: `${id} failed`,
+          frame: {
+            method: "item/completed",
+            params: {
+              threadId: nativeThreadId,
+              turnId: nativeTurnId,
+              // Copied from codex-cli 0.179.0 in a folder the user does not own.
+              item: {
+                type: "commandExecution",
+                id,
+                pluginId: null,
+                scriptPath: null,
+                command: "pwsh.exe -Command 'Test-Path .'",
+                cwd: "C:\\work\\project",
+                processId: null,
+                source: "unifiedExecStartup",
+                status: "failed",
+                commandActions: [{ type: "unknown", command: "Test-Path ." }],
+                aggregatedOutput:
+                  "Failed to create unified exec process: helper_unknown_error: setup refresh had errors",
+                exitCode: -1,
+                durationMs: 0,
+              },
+              completedAtMs: 1,
+            },
+          },
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "codex-windows-sandbox-setup-failed",
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+              failedCommand("exec-1"),
+              failedCommand("exec-2"),
+              {
+                type: "emit_inbound",
+                label: "complete",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        const turn = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("sandbox-setup-attempt"),
+          text: prompt,
+        });
+        yield* harness.runtime.startTurn(turn);
+        yield* harness.firstTerminal;
+        const folders = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+            ? [event.turnItem.windowsSandboxSetup?.folder]
+            : [],
+        );
+        assert.deepEqual(folders, Array(notices).fill(turn.runtimePolicy.cwd));
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect("shows a repeated MCP startup failure once per thread until the server recovers", () =>
     Effect.gen(function* () {
       const nativeThreadId = "mcp-startup-repeat-thread";
