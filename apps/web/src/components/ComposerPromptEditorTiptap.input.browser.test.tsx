@@ -296,6 +296,11 @@ it.each([
     expect(textWithMark(editor, "markdownSource")).toEqual(source);
     const depth = undoDepth(editor.state);
     await userEvent.keyboard("{End}");
+    // ProseMirror reads the caret move from a selectionchange event, so the shown
+    // markers collapse back into bold only once the selection has caught up.
+    await vi.waitFor(() =>
+      expect(editor.state.selection.head).toBe(editor.state.doc.content.size - 1),
+    );
     expect(serializeEditorDoc(editor.state.doc).value).toBe(`${prefix}**${word}** it`);
     expect(textWithMark(editor, "bold")).toEqual([word]);
     expect(textWithMark(editor, "code")).toEqual(code);
@@ -1098,10 +1103,13 @@ describe("Markdown markers around styled text", () => {
     if (typeof keys === "string") await userEvent.keyboard(keys);
     else await keys(editor);
     await userEvent.keyboard("{End}");
-    await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
-    for (const name of ["bold", "italic", "code"] as const) {
-      expect(textWithMark(editor, name)).toEqual(marks[name as keyof typeof marks] ?? []);
-    }
+    // The markers collapse into marks only once the selection has left them.
+    await vi.waitFor(() => {
+      expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+      for (const name of ["bold", "italic", "code"] as const) {
+        expect(textWithMark(editor, name)).toEqual(marks[name as keyof typeof marks] ?? []);
+      }
+    });
   });
 
   it("shows nested formatting as Markdown and restores it when the caret leaves", async () => {
