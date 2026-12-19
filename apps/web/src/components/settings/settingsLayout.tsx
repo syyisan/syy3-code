@@ -634,7 +634,7 @@ export function useSettingsControlLock({
               ? gt("Reconnect the selected environment to change this setting.")
               : PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE
         : environmentWide
-          ? gt("Environment-wide setting. Select an environment to change it.")
+          ? gt("Environment-wide setting. Select All projects to change it.")
           : deviceReadOnly
             ? gt("Saved on this device. Select All projects to change it.")
             : undefined);

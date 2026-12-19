@@ -1770,7 +1770,7 @@ export function KeybindingsSettingsPanel() {
           {configPending
             ? gt("Loading…")
             : projectScoped
-              ? gt("Environment-wide setting. Select an environment to change it.")
+              ? gt("Environment-wide setting. Select All projects to change it.")
               : connectedEnvironments.length === 0
                 ? gt("Connect an environment to change keybindings.")
                 : gt("This connection can view keybindings but cannot change them.")}
