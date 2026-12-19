@@ -2954,7 +2954,7 @@ describe("AcpAdapterV2", () => {
         assert.equal(whitespaceCommand.prompt, "  /repro-skill");
         assert.equal(whitespaceCommand.textBlockCount, 1);
         assert.notInclude(whitespaceCommand.prompt, "<t3_code_instructions>");
-        const firstDefault = yield* runTurn(2, defaultPolicy, "First default request.");
+        const firstDefault = yield* runTurn(2, defaultPolicy, "/src/app.ts crashes on startup.");
         assert.equal(firstDefault.textBlockCount, 2);
         assert.include(firstDefault.prompt, "syy3code interaction mode: Default");
         assert.include(firstDefault.prompt, "## syy3code browser");
@@ -14183,7 +14183,7 @@ describe("AcpAdapterV2", () => {
         assert.notInclude(slashTurn.prompt, "external_mcp_app_item-1");
 
         const deliveredTurn = yield* runTurn({
-          text: "What did the app report?",
+          text: "  /tmp/build.log shows a failure.",
           note: "Created Jira issue PROJ-42",
         });
         assert.equal(deliveredTurn.status, "completed");
@@ -14766,7 +14766,7 @@ describe("AcpAdapterV2", () => {
 
         // Next steer with Note B resends it and marks it delivered once accepted.
         steerOutcomes.push({ _tag: "accept" });
-        yield* steer(1, "Retry Note B", "Note B");
+        yield* steer(1, "/src/other.ts too", "Note B");
         assert.include(steeredTexts.at(-1) ?? "", tag("Note B"));
 
         // Repeated steer with Note B omits it.
