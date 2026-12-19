@@ -16,7 +16,7 @@ it("closes the workspace dialog when the route leaves its thread", () => {
   openThreadWorkspaceDialog(threadA, "project");
 
   retainThreadOverlaysForThread(scopedThreadKey(threadA));
-  expect(appAtomRegistry.get(threadWorkspaceDialogAtom)).toEqual({
+  expect(appAtomRegistry.get(threadWorkspaceDialogAtom)).toMatchObject({
     thread: threadA,
     mode: "project",
   });

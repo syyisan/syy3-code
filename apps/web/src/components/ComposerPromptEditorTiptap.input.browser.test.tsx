@@ -22,6 +22,8 @@ import type { Editor } from "@tiptap/core";
 import { redoDepth, undoDepth } from "@tiptap/pm/history";
 import { NodeSelection } from "@tiptap/pm/state";
 import { createElement, createRef, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, userEvent } from "vite-plus/test/browser";
 
@@ -1568,4 +1570,41 @@ it("lets a one-line placeholder's button take clicks and passes the rest to the 
   await vi.waitFor(() => expect(editor.view.hasFocus()).toBe(true));
   await userEvent.click(screen.getByRole("button", { name: "Tab" }));
   expect(onClick).toHaveBeenCalledOnce();
+});
+
+it("applies a cursor-only update to a focused composer in a thread pop-out", async () => {
+  const popoutWindow = window.open("about:blank", "", "popup,width=480,height=320");
+  if (popoutWindow === null) throw new Error("expected pop-out window to open");
+  using _popout = { [Symbol.dispose]: () => popoutWindow.close() };
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const popoutComposer = (cursor: number) =>
+    createPortal(
+      <OwnerWindowContext value={popoutWindow}>
+        <ComposerPromptEditor
+          editorRef={editorRef}
+          value="alpha beta"
+          cursor={cursor}
+          richTextEnabled={false}
+          contextRecords={new Map()}
+          skills={[]}
+          disabled={false}
+          placeholder=""
+          onChange={() => {}}
+          onPaste={() => {}}
+          onCommandKeyDown={() => false}
+        />
+      </OwnerWindowContext>,
+      popoutWindow.document.body,
+    );
+  await using screen = await render(popoutComposer(10));
+  await act(async () => {
+    editorRef.current!.focusAt(10);
+  });
+  await vi.waitFor(() =>
+    expect(popoutWindow.document.activeElement?.getAttribute("contenteditable")).toBe("true"),
+  );
+
+  await screen.rerender(popoutComposer(3));
+
+  expect(editorRef.current!.readSelectionRange()).toEqual({ start: 3, end: 3 });
 });
