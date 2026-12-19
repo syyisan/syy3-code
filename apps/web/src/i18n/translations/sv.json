@@ -4153,47 +4153,6 @@
   "9f53a68da14181e5": "Kunde inte läsa in arbetet. Klicka för att försöka igen.",
   "2e5c8e3a72fe169b": "Läser in arbetshistorik",
   "70267e0b78c1df51": "Skicka ett meddelande för att starta konversationen.",
-  "fcb06624d70ce0f1": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    {
-      "i": 3,
-      "t": "ArrowRightIcon"
-    },
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " token"
-  ],
-  "2f41c67ef702413b": [
-    "Kontexten komprimerades ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    {
-      "i": 2,
-      "t": "ArrowRightIcon"
-    },
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " token"
-  ],
   "5e304d3afa0b58f1": "Avbröts av en omstyrning",
   "60a0764e22592973": "Ny modell",
   "67daabe2b2e6e200": "Ny",
@@ -14055,5 +14014,24 @@
   "d8ce3f7287cadb41": "Sök i filen",
   "4fd62ecdaafad38f": "Komprimering i bakgrunden",
   "5b772ef49cd659d8": "beta komprimera komprimering kontext kontextfönster sammanfatta paus codex claude pi opencode",
-  "91421ad89afb86dd": "Förbered kontexten medan agenten arbetar med {providers}. För {openCode} börjar ändringarna gälla nästa gång {appName} startar servern. I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur."
+  "91421ad89afb86dd": "Förbered kontexten medan agenten arbetar med {providers}. För {openCode} börjar ändringarna gälla nästa gång {appName} startar servern. I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur.",
+  "34cd7ecdba15034c": "Kontexten komprimerades",
+  "0ef507551b6c4248": [
+    "(",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "ArrowRightIcon",
+      "i": 2
+    },
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " token)"
+  ]
 }

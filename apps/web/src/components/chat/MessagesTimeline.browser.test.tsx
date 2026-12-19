@@ -642,7 +642,7 @@ describe("MessagesTimeline work rows", () => {
     );
     await vi.waitFor(() => expect(document.querySelector('[role="separator"]')).not.toBeNull());
     const [done, failed] = [...document.querySelectorAll('[role="separator"]')];
-    expect(done!.textContent).toContain("Context compacted 45.6K");
+    expect(done!.textContent).toContain("Context compacted (45.6K");
     expect(failed!.getAttribute("aria-label")).toBe(
       "Context compaction failed: The provider rejected the request.",
     );

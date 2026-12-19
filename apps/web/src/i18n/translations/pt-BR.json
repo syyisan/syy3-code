@@ -4153,47 +4153,6 @@
   "9f53a68da14181e5": "Não foi possível carregar o trabalho. Clique para tentar novamente.",
   "2e5c8e3a72fe169b": "Carregando o histórico de trabalho",
   "70267e0b78c1df51": "Envie uma mensagem para iniciar a conversa.",
-  "fcb06624d70ce0f1": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    {
-      "i": 3,
-      "t": "ArrowRightIcon"
-    },
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " tokens"
-  ],
-  "2f41c67ef702413b": [
-    "Contexto compactado de ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    {
-      "i": 2,
-      "t": "ArrowRightIcon"
-    },
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " tokens"
-  ],
   "5e304d3afa0b58f1": "Interrompido por um redirecionamento",
   "60a0764e22592973": "Novo modelo",
   "67daabe2b2e6e200": "Novo",
@@ -14047,5 +14006,24 @@
   "d8ce3f7287cadb41": "Localizar no arquivo",
   "4fd62ecdaafad38f": "Compactação em segundo plano",
   "5b772ef49cd659d8": "beta compactar compactação contexto janela de contexto resumir pausa codex claude pi opencode",
-  "91421ad89afb86dd": "Prepara o contexto enquanto o agente trabalha com {providers}. No {openCode}, as alterações entram em vigor na próxima vez que o {appName} iniciar o servidor. Nos testes com o Codex, as pausas caíram de 7–8 segundos para cerca de 20 ms. O Codex requer compactação remota v2 e aplica as alterações no próximo turno."
+  "91421ad89afb86dd": "Prepara o contexto enquanto o agente trabalha com {providers}. No {openCode}, as alterações entram em vigor na próxima vez que o {appName} iniciar o servidor. Nos testes com o Codex, as pausas caíram de 7–8 segundos para cerca de 20 ms. O Codex requer compactação remota v2 e aplica as alterações no próximo turno.",
+  "34cd7ecdba15034c": "Contexto compactado",
+  "0ef507551b6c4248": [
+    "(",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "ArrowRightIcon",
+      "i": 2
+    },
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " tokens)"
+  ]
 }
