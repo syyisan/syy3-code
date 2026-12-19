@@ -102,10 +102,11 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           cause: forkableSourceRunStatusError(sourceRun),
         });
       }
-      // The remote parent delegated the source thread, not its forks.
+      // The remote parent delegated the source thread, not its forks. Nor did an agent launch them.
       // Nor is a fork a step of the run its source was one of.
       const {
         delegatedFrom: _delegatedFrom,
+        launchedFrom: _launchedFrom,
         workflowRun: _workflowRun,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
         group: _group,

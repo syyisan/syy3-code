@@ -192,6 +192,8 @@ export function planPinnedReorder(input: {
   /** Include retained keys from hidden rows; only orderedIds receive writes. */
   readonly keysById: ReadonlyMap<string, string | null | undefined>;
   readonly movedId: string;
+  /** Where a block sorts, by its first row, when a lower row's key holds that place. */
+  readonly blockKeysById?: ReadonlyMap<string, string> | undefined;
 }): ReadonlyArray<{ readonly id: string; readonly orderKey: string }> {
   const { orderedIds, keysById, movedId } = input;
   const visibleIds = new Set(orderedIds);
@@ -203,7 +205,8 @@ export function planPinnedReorder(input: {
   const beforeId = movedIndex > 0 ? orderedIds[movedIndex - 1] : null;
   const afterId = movedIndex < orderedIds.length - 1 ? orderedIds[movedIndex + 1] : null;
   const beforeKey = beforeId != null ? (keysById.get(beforeId) ?? null) : null;
-  const afterKey = afterId != null ? (keysById.get(afterId) ?? null) : null;
+  const afterKey =
+    afterId != null ? (input.blockKeysById?.get(afterId) ?? keysById.get(afterId) ?? null) : null;
   const beforeUsable = beforeId === null || beforeKey != null;
   const afterUsable = afterId === null || afterKey != null;
   if (beforeUsable && afterUsable) {
