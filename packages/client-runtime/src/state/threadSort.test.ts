@@ -1,4 +1,4 @@
-import { RunId } from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -381,7 +381,8 @@ describe("sortActiveThreadsByOrderKey", () => {
 describe("pinned thread groups", () => {
   it("lists a pinned group's unpinned members below its keyed members", () => {
     const thread = (id: string, hour: number, pinOrderKey: string | null, group?: string) => ({
-      id,
+      id: ThreadId.make(id),
+      environmentId: EnvironmentId.make("local"),
       createdAt: `2026-03-09T0${hour}:00:00.000Z`,
       pinnedAt: pinOrderKey === null ? null : "2026-03-10T00:00:00.000Z",
       pinOrderKey,

@@ -4567,6 +4567,7 @@
   "c0910cc360603b7c": "Cambios",
   "b42b2e806ba09c36": "Servidores",
   "ba1b076eac28418c": "Linaje",
+  "09735b0e3ab4e5b2": "Tareas del agente",
   "dc28386e0a961d4d": "Chats laterales",
   "16fb3b76d0abbb2e": "Ventana de contexto",
   "7bf57d0b2a7d6fa1": "Carga del equipo",
@@ -4627,6 +4628,7 @@
   ],
   "159ddd0d146a0f22": "Siguiendo: el agente se activa cuando terminan las comprobaciones, alguien comenta o la rama tiene conflictos. Haz clic para dejar de seguir.",
   "1cbc8b5db51b4c77": "Fusionar",
+  "f55c5e2d516fc269": "Sin empezar",
   "a3d040c4ef4fc6e9": "Por encima del ritmo",
   "b16fdf56b16d99c9": "Al ritmo",
   "90f977e97ae8b6c6": "Por debajo del ritmo",
@@ -6471,6 +6473,7 @@
     "."
   ],
   "216ab7514aea1d61": "Empezar sin agente",
+  "3ea437f214bc0c1d": "Volver",
   "501ce2d99da8bfd1": "Configura un agente para empezar.",
   "f77d000c0710f066": "Activar",
   "4ed27bf946e504db": "Configurar",
@@ -10892,6 +10895,7 @@
   "d549b07e6da417d6": "Cambia esta app y todas las máquinas conectadas cuya base de datos admita la versión de destino.",
   "a7963e0a4a243657": "Canal de actualizaciones",
   "0dbc9c6e12b33a8f": "Cambia el canal de versiones de la app alojada.",
+  "54249ccba9ceef5f": "Elementos de navegación",
   "fe5ee6266a8106e0": "Tema",
   "3540317917c8f48b": "Seguir al sistema",
   "64c8eaaee17ddc77": "Mezcla de temas",
@@ -11343,6 +11347,7 @@
   "2e4033be5b956b57": "tipografía texto escala de grises antialiasing macos fina",
   "7c5f0666ccc3196e": "líneas largas bloques de código diffs vistas previas de archivos",
   "e854d0e805882190": "combinar repositorios coincidentes entornos barra lateral",
+  "d2d5845a736f6a85": "ocultar mostrar barra lateral pestañas solicitudes de incorporación incidencias uso",
   "c437e0f28c6d4a4b": "ordenar proyectos barra lateral manual creados recientes",
   "cb309dc06cf679ae": "posponer valores predefinidos horas más tarde esta noche mañana la próxima semana recordar",
   "6751449c6188912d": "uso cuota límite de uso restablecer reactivar recuperar continuar",
@@ -11535,6 +11540,9 @@
   "fed2d32de2b0c566": "Borrar búsqueda de ajustes",
   "833639e235c97484": "Resultados de búsqueda de ajustes",
   "be82bbfef472ab44": "No se encontraron ajustes",
+  "19d84d988d27ebce": "Mostrar todos los elementos de navegación",
+  "609392db74aa1f0a": "Elementos de navegación: {enabled} de {total} activados",
+  "e164e8883d084536": "Elige qué enlaces aparecen en la barra lateral. Ajustes siempre permanece visible. Se guarda en este dispositivo.",
   "4e811ba442250819": "Añadir host de Simlock",
   "0c9fe2452393d9d1": "Editar host de Simlock",
   "184e65faa37982d1": "El servidor de cada entorno seleccionado alquila dispositivos de tu gateway de Simlock con su propio token de agente y los libera cuando se cierran.",
@@ -12844,6 +12852,8 @@
   "2c3bb8ccf6c38078": "Descartar aviso de actualización del proveedor",
   "3cef7762c22f5fb1": "Descartar hasta que cambie el estado del proveedor",
   "0f90824868d6c3af": "Nuevo hilo ({shortcut})",
+  "aabea71b4b26c4ea": "Búsquedas recientes",
+  "33407bb997d2b213": "Borrar historial de búsqueda",
   "201317aac48d4d9f": "Borrar búsqueda de hilos",
   "bcda2ccaa871dc46": "Nuevo hilo en el proyecto actual: Shift+clic ({shortcut})",
   "aa5c379423baace1": "Nuevo hilo en el proyecto actual: Shift+clic",
@@ -12864,6 +12874,11 @@
   "984b361806ce8d25": "Reactivado",
   "c6e8abc00ae470d2": "Hecho",
   "353b08f4363dbb2c": "Pendiente",
+  "7342bfc328008926": "En curso",
+  "fae3639874428042": "Tareas",
+  "291bc7eb04e08b2e": "Todo listo",
+  "b7c07326bcac9d32": "Contraer tareas, {done} de {total} completadas",
+  "137bf11a29363d75": "Expandir tareas, {done} de {total} completadas",
   "f31a95961de19433": "Incidencia {key}: {title}, {state}",
   "2dd9d295c882ef65": "{count, plural, one {{count} incidencia vinculada} other {{count} incidencias vinculadas}}",
   "8cf699ae75fd8067": "Fijados",
@@ -13721,5 +13736,33 @@
   "3d6d6b5ee8c25e90": "No hay hilos archivados que coincidan",
   "5cc59723cb0af565": "Prueba otro título, proyecto o entorno.",
   "055809ec0311d867": "Hilo: turno anterior",
-  "70e25247929714ae": "Hilo: turno siguiente"
+  "70e25247929714ae": "Hilo: turno siguiente",
+  "1ab92ef5bd900cbe": "Codex no pudo preparar su sandbox de Windows, así que no puede ejecutar comandos",
+  "00dada0db40e89bb": [
+    "Posible causa: tu cuenta de Windows no es propietaria de ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " o de la carpeta ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " o ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    " que contiene. Esto ocurre cuando la carpeta se creó desde un terminal de administrador."
+  ],
+  "4bd61110acbad5ba": "Para solucionarlo, clona el proyecto en una carpeta nueva desde un terminal normal (no de administrador) y añade esa carpeta como proyecto.",
+  "cc71b5005a690269": "O hazte propietario: abre un terminal como administrador con la misma cuenta de Windows, ejecuta el siguiente comando y vuelve a enviar tu mensaje."
 }

@@ -4569,6 +4569,7 @@
   "c0910cc360603b7c": "Changes",
   "b42b2e806ba09c36": "Servers",
   "ba1b076eac28418c": "Lineage",
+  "09735b0e3ab4e5b2": "Agent tasks",
   "dc28386e0a961d4d": "Side chats",
   "16fb3b76d0abbb2e": "Context window",
   "7bf57d0b2a7d6fa1": "Machine load",
@@ -4629,6 +4630,7 @@
   ],
   "159ddd0d146a0f22": "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts. Click to stop.",
   "1cbc8b5db51b4c77": "Merge",
+  "f55c5e2d516fc269": "Pending",
   "a3d040c4ef4fc6e9": "Ahead of pace",
   "b16fdf56b16d99c9": "On pace",
   "90f977e97ae8b6c6": "Under pace",
@@ -6473,6 +6475,7 @@
     "."
   ],
   "216ab7514aea1d61": "Start without an agent",
+  "3ea437f214bc0c1d": "Back",
   "501ce2d99da8bfd1": "Set up one agent to start.",
   "f77d000c0710f066": "Turn on",
   "4ed27bf946e504db": "Set up",
@@ -10904,6 +10907,7 @@
   "d549b07e6da417d6": "Switches this app and every connected machine whose database the target release supports.",
   "a7963e0a4a243657": "Update track",
   "0dbc9c6e12b33a8f": "Switches the hosted app release channel.",
+  "54249ccba9ceef5f": "Navigation entries",
   "fe5ee6266a8106e0": "Theme",
   "3540317917c8f48b": "Follow system",
   "64c8eaaee17ddc77": "Theme mix",
@@ -11355,6 +11359,7 @@
   "2e4033be5b956b57": "typography text grayscale anti aliasing macos thin",
   "7c5f0666ccc3196e": "long lines code blocks diffs file previews",
   "e854d0e805882190": "combine matching repositories environments sidebar",
+  "d2d5845a736f6a85": "hide show sidebar tabs pull requests issues usage",
   "c437e0f28c6d4a4b": "sort projects sidebar manual created recent",
   "cb309dc06cf679ae": "snooze presets times later tonight tomorrow next week remind",
   "6751449c6188912d": "usage quota rate limit reset wake recover continue",
@@ -11547,6 +11552,9 @@
   "fed2d32de2b0c566": "Clear settings search",
   "833639e235c97484": "Settings search results",
   "be82bbfef472ab44": "No settings found",
+  "19d84d988d27ebce": "Show all navigation entries",
+  "609392db74aa1f0a": "Navigation entries: {enabled} of {total} on",
+  "e164e8883d084536": "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device.",
   "4e811ba442250819": "Add Simlock host",
   "0c9fe2452393d9d1": "Edit Simlock host",
   "184e65faa37982d1": "Each selected environment's server leases devices from your Simlock gateway with its own agent token, and releases them when they close.",
@@ -12859,6 +12867,8 @@
   "2c3bb8ccf6c38078": "Dismiss provider update notice",
   "3cef7762c22f5fb1": "Dismiss until provider status changes",
   "0f90824868d6c3af": "New thread ({shortcut})",
+  "aabea71b4b26c4ea": "Recent searches",
+  "33407bb997d2b213": "Clear search history",
   "201317aac48d4d9f": "Clear thread search",
   "bcda2ccaa871dc46": "New thread in current project: Shift+click ({shortcut})",
   "aa5c379423baace1": "New thread in current project: Shift+click",
@@ -12879,6 +12889,11 @@
   "984b361806ce8d25": "Woke",
   "c6e8abc00ae470d2": "Done",
   "353b08f4363dbb2c": "Pending",
+  "7342bfc328008926": "Running",
+  "fae3639874428042": "Tasks",
+  "291bc7eb04e08b2e": "All done",
+  "b7c07326bcac9d32": "Collapse tasks, {done} of {total} completed",
+  "137bf11a29363d75": "Expand tasks, {done} of {total} completed",
   "f31a95961de19433": "Issue {key}: {title}, {state}",
   "2dd9d295c882ef65": "{count, plural, one {{count} linked issue} other {{count} linked issues}}",
   "8cf699ae75fd8067": "Pinned",
@@ -13735,5 +13750,34 @@
   "3d6d6b5ee8c25e90": "No matching archived threads",
   "5cc59723cb0af565": "Try another title, project, or environment.",
   "055809ec0311d867": "Thread: Previous Turn",
-  "70e25247929714ae": "Thread: Next Turn"
+  "70e25247929714ae": "Thread: Next Turn",
+  "1ab92ef5bd900cbe": "Codex could not prepare its Windows sandbox, so it can't run commands",
+  "00dada0db40e89bb": [
+    "Possible cause: your Windows account does not own",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    ", or the ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " or ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    " folder in it. This happens when the folder was created from an administrator terminal."
+  ],
+  "4bd61110acbad5ba": "To fix it, clone the project into a new folder from a normal (not administrator) terminal and add that folder as a project.",
+  "cc71b5005a690269": "Or make yourself the owner: open a terminal as administrator with the same Windows account, run the following command, then send your message again."
 }

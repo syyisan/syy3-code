@@ -131,9 +131,14 @@ const SCAN_LIMIT_MESSAGE = msg(
 export function WelcomePage({
   environmentId,
   onDone,
+  onCancel,
+  reviewProjects = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly onDone: (projectRef?: ScopedProjectRef) => void | Promise<void>;
+  // Leaves without importing or finishing setup, such as back to Settings.
+  readonly onCancel?: (() => void) | undefined;
+  readonly reviewProjects?: boolean;
 }) {
   const { environments } = useEnvironments();
   const gt = useGT();
@@ -269,6 +274,19 @@ export function WelcomePage({
     projectImport.setSelectedKeys(new Set(selected.map((candidate) => candidate.key)));
     void projectImport.runImport(selected);
   };
+  const cancelable = onCancel !== undefined;
+  const cancel = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    if (isImporting || holdPageRef.current) return;
+    onCancel?.();
+  });
+  // On window so popups and the sign-in terminal, which handle Escape on document, go first.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for Escape anywhere on the page, including with nothing focused
+  useEffect(() => {
+    if (!cancelable) return;
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [cancelable]);
 
   return (
     <SidebarInset
@@ -302,11 +320,14 @@ export function WelcomePage({
                 isPrimary={isPrimary}
                 onImportSourceEnabled={() => scans[0]?.refresh()}
               />
-              <ProjectsSection
-                scan={scans[0]}
-                projectImport={projectImport}
-                isImporting={isImporting}
-              />
+              <div id={`projects:${environmentId}`}>
+                <ProjectsSection
+                  scan={scans[0]}
+                  projectImport={projectImport}
+                  isImporting={isImporting}
+                  initiallyReviewing={reviewProjects}
+                />
+              </div>
               {showPhone ? <PhoneSection environmentId={environmentId} /> : null}
             </div>
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
@@ -318,6 +339,11 @@ export function WelcomePage({
                 </Button>
               )}
               <div className="flex items-center gap-3">
+                {onCancel === undefined ? null : (
+                  <Button variant="ghost-muted" disabled={isImporting} onClick={onCancel}>
+                    <T context="verb, leaves without importing">Back</T>
+                  </Button>
+                )}
                 {agentReady ? null : (
                   <span className="text-xs text-muted-foreground">
                     <T>Set up one agent to start.</T>
@@ -784,15 +810,17 @@ function ProjectsSection({
   scan,
   projectImport,
   isImporting,
+  initiallyReviewing,
 }: {
   readonly scan: ReturnType<typeof useProjectScans>[number] | undefined;
   readonly projectImport: ReturnType<typeof useProjectImport>;
   readonly isImporting: boolean;
+  readonly initiallyReviewing: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
   const importSourcesLabel = useImportSourcesLabel();
-  const [reviewing, setReviewing] = useState(false);
+  const [reviewing, setReviewing] = useState(initiallyReviewing);
   const {
     canWrite,
     candidates,

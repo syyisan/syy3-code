@@ -4570,6 +4570,7 @@
   "c0910cc360603b7c": "Änderungen",
   "b42b2e806ba09c36": "Server",
   "ba1b076eac28418c": "Abstammung",
+  "09735b0e3ab4e5b2": "Aufgaben des Agenten",
   "dc28386e0a961d4d": "Nebenchats",
   "16fb3b76d0abbb2e": "Kontextfenster",
   "7bf57d0b2a7d6fa1": "Rechnerauslastung",
@@ -4630,6 +4631,7 @@
   ],
   "159ddd0d146a0f22": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat. Klicke zum Beenden.",
   "1cbc8b5db51b4c77": "Mergen",
+  "f55c5e2d516fc269": "Nicht begonnen",
   "a3d040c4ef4fc6e9": "Über dem Tempo",
   "b16fdf56b16d99c9": "Im Tempo",
   "90f977e97ae8b6c6": "Unter dem Tempo",
@@ -6470,6 +6472,7 @@
     " wird eingerichtet."
   ],
   "216ab7514aea1d61": "Ohne Agenten starten",
+  "3ea437f214bc0c1d": "Zurück",
   "501ce2d99da8bfd1": "Richte einen Agenten ein, um zu starten.",
   "f77d000c0710f066": "Aktivieren",
   "4ed27bf946e504db": "Einrichten",
@@ -10893,6 +10896,7 @@
   "d549b07e6da417d6": "Stellt diese App und jeden verbundenen Rechner um, dessen Datenbank die Ziel-Version unterstützt.",
   "a7963e0a4a243657": "Update-Kanal",
   "0dbc9c6e12b33a8f": "Stellt den Release-Kanal der gehosteten App um.",
+  "54249ccba9ceef5f": "Navigationseinträge",
   "fe5ee6266a8106e0": "Design",
   "3540317917c8f48b": "System folgen",
   "64c8eaaee17ddc77": "Design-Mischung",
@@ -11344,6 +11348,7 @@
   "2e4033be5b956b57": "typografie text graustufen kantenglättung macos dünn",
   "7c5f0666ccc3196e": "lange zeilen codeblöcke diffs dateivorschauen umbruch",
   "e854d0e805882190": "gleiche repositorys zusammenfassen umgebungen seitenleiste",
+  "d2d5845a736f6a85": "ausblenden anzeigen Seitenleiste Tabs Pull Requests Issues Nutzung",
   "c437e0f28c6d4a4b": "projekte sortieren seitenleiste manuell erstellt zuletzt",
   "cb309dc06cf679ae": "zurückstellen vorlagen zeiten später heute abend morgen nächste woche erinnern",
   "6751449c6188912d": "nutzung kontingent rate limit zurücksetzen aufwecken wiederherstellen fortsetzen",
@@ -11536,6 +11541,9 @@
   "fed2d32de2b0c566": "Einstellungssuche leeren",
   "833639e235c97484": "Suchergebnisse in den Einstellungen",
   "be82bbfef472ab44": "Keine Einstellungen gefunden",
+  "19d84d988d27ebce": "Alle Navigationseinträge anzeigen",
+  "609392db74aa1f0a": "Navigationseinträge: {enabled} von {total} an",
+  "e164e8883d084536": "Wähle die Links für die Seitenleiste. Einstellungen bleibt immer sichtbar. Auf diesem Gerät gespeichert.",
   "4e811ba442250819": "Simlock-Host hinzufügen",
   "0c9fe2452393d9d1": "Simlock-Host bearbeiten",
   "184e65faa37982d1": "Der Server jeder ausgewählten Umgebung leiht Geräte mit seinem eigenen Agent-Token von deinem Simlock-Gateway und gibt sie beim Schließen frei.",
@@ -12849,6 +12857,8 @@
   "2c3bb8ccf6c38078": "Hinweis zum Anbieter-Update schließen",
   "3cef7762c22f5fb1": "Ausblenden, bis sich der Anbieterstatus ändert",
   "0f90824868d6c3af": "Neuer Thread ({shortcut})",
+  "aabea71b4b26c4ea": "Letzte Suchanfragen",
+  "33407bb997d2b213": "Suchverlauf löschen",
   "201317aac48d4d9f": "Thread-Suche leeren",
   "bcda2ccaa871dc46": "Neuer Thread im aktuellen Projekt: Shift+Klick ({shortcut})",
   "aa5c379423baace1": "Neuer Thread im aktuellen Projekt: Shift+Klick",
@@ -12869,6 +12879,11 @@
   "984b361806ce8d25": "Aufgeweckt",
   "c6e8abc00ae470d2": "Fertig",
   "353b08f4363dbb2c": "Ausstehend",
+  "7342bfc328008926": "Läuft",
+  "fae3639874428042": "Aufgaben",
+  "291bc7eb04e08b2e": "Alles erledigt",
+  "b7c07326bcac9d32": "Aufgaben einklappen, {done} von {total} erledigt",
+  "137bf11a29363d75": "Aufgaben ausklappen, {done} von {total} erledigt",
   "f31a95961de19433": "Issue {key}: {title}, {state}",
   "2dd9d295c882ef65": "{count, plural, one {{count} verknüpftes Issue} other {{count} verknüpfte Issues}}",
   "8cf699ae75fd8067": "Angeheftet",
@@ -13724,5 +13739,33 @@
   "3d6d6b5ee8c25e90": "Keine passenden archivierten Threads",
   "5cc59723cb0af565": "Versuch einen anderen Titel, ein anderes Projekt oder eine andere Umgebung.",
   "055809ec0311d867": "Thread: Vorherige Runde",
-  "70e25247929714ae": "Thread: Nächste Runde"
+  "70e25247929714ae": "Thread: Nächste Runde",
+  "1ab92ef5bd900cbe": "Codex konnte seine Windows-Sandbox nicht vorbereiten und kann deshalb keine Befehle ausführen",
+  "00dada0db40e89bb": [
+    "Mögliche Ursache: Dein Windows-Konto ist nicht Besitzer von ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " oder dem darin enthaltenen Ordner ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " oder ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    ". Das passiert, wenn der Ordner in einem Administrator-Terminal erstellt wurde."
+  ],
+  "4bd61110acbad5ba": "Klone das Projekt zur Behebung in einem normalen Terminal (nicht als Administrator) in einen neuen Ordner und füge diesen Ordner als Projekt hinzu.",
+  "cc71b5005a690269": "Oder mach dich selbst zum Besitzer: Öffne mit demselben Windows-Konto ein Terminal als Administrator, führe den folgenden Befehl aus und sende deine Nachricht erneut."
 }

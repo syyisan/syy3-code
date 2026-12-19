@@ -65,6 +65,10 @@ in place.
 
 See [images and videos](#images-and-videos-in-messages) for previewing and saving media.
 
+While you preview an image from the conversation, or a file in the right panel,
+select **Add to chat** to attach it to the current draft without closing the
+preview. The button is hidden when the thread cannot take attachments.
+
 ## Send while the agent is working
 
 On web and desktop, choose **Settings → Chat → Follow-up behavior** to queue

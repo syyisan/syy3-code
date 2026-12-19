@@ -2,13 +2,14 @@
 
 `syy3code` は複数の人と AI エージェントが並行して開発している。衝突や手戻りを防ぐためのルールの入口がこのページ。
 
-| 知りたいこと                               | 読む場所                                                              |
-| ------------------------------------------ | --------------------------------------------------------------------- |
-| 言語・ブランチ・コミット・PR・禁止事項     | このページ                                                            |
-| CI/CD（いつ何が動くか）                    | このページの [CI/CD](#ci-cd)                                          |
-| issue の状態・ラベル・着手・マイルストーン | [syy3code-issues.md](docs/operations/syy3code-issues.md)              |
-| リリース手順と初回セットアップ             | [syy3code-release.md](docs/operations/syy3code-release.md)            |
-| 開発環境のセットアップとコマンド           | [00_development.md](docs/operations/00_development.md#first-checkout) |
+| 知りたいこと                               | 読む場所                                                                 |
+| ------------------------------------------ | ------------------------------------------------------------------------ |
+| 言語・ブランチ・コミット・PR・禁止事項     | このページ                                                               |
+| CI/CD（いつ何が動くか）                    | このページの [CI/CD](#ci-cd)                                             |
+| issue の状態・ラベル・着手・マイルストーン | [syy3code-issues.md](docs/operations/syy3code-issues.md)                 |
+| リリース手順と初回セットアップ             | [syy3code-release.md](docs/operations/syy3code-release.md)               |
+| 作業を頼まれたエージェント向けの注意       | [syy3code-delegate-rules.md](docs/operations/syy3code-delegate-rules.md) |
+| 開発環境のセットアップとコマンド           | [00_development.md](docs/operations/00_development.md#first-checkout)    |
 
 <a id="language"></a>
 

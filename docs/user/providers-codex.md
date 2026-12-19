@@ -188,6 +188,36 @@ over to new threads. Custom models do not offer it. If Codex rejects a turn
 because your login lacks the program, switch Cyber Access back to Standard or
 sign in to Codex with an account that has it.
 
+## Codex can't run commands on Windows
+
+If commands fail with `helper_unknown_error: setup refresh had errors`, Codex could
+not prepare its Windows sandbox. The thread shows a notice with the possible cause
+and the steps to fix it.
+
+Outside **Full access**, Codex changes the permissions of the project folder before
+it runs a command, so your Windows account must own that folder and the `.git` and
+`.agents` folders in it. A folder created from an administrator terminal can belong
+to the Administrators group instead. To see the owner, run this in PowerShell:
+
+```powershell
+(Get-Acl "C:\path\to\project").Owner
+```
+
+If the owner is not you, use one of these fixes:
+
+- Clone the project into a new folder from a normal terminal, not one opened as
+  administrator, and add that folder as a project.
+- Open a terminal as administrator with the same Windows account and make yourself
+  the owner of the folder and everything in it:
+
+  ```powershell
+  takeown /F "C:\path\to\project" /R /SKIPSL
+  ```
+
+syy3code never changes the owner or permissions for you. If you already own the
+folder, look for the failing path in the newest `sandbox.*.log` file in the
+`.sandbox` folder of your Codex home.
+
 ## Codex says I hit a usage limit
 
 When Codex stops on a usage limit, the thread names the window that ran out and

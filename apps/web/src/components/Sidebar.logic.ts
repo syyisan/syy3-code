@@ -45,6 +45,7 @@ import {
   toSortableTimestamp,
   type ThreadSortInput,
 } from "@t3tools/client-runtime/state/thread-sort";
+import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import type { SidebarThreadSummary, Thread } from "../types";
 import { normalizeSearchText } from "../lib/utils";
 import { isLatestRunSettled } from "../session-logic";
@@ -326,6 +327,28 @@ type SidebarThreadDropPlan =
     }
   | { readonly kind: "settle" };
 
+/**
+ * The key that places each pinned group, by its first row. A launched thread can hold its group's
+ * place while its launcher lists first, and a drop above the group must sort above that key.
+ */
+export function pinnedBlockKeys(
+  pinned: readonly Pick<SidebarThreadSummary, "environmentId" | "id" | "group" | "pinOrderKey">[],
+): ReadonlyMap<string, string> {
+  return new Map(
+    [...threadGroups(pinned).values()].flatMap((members) => {
+      const keys = members.flatMap((thread) => thread.pinOrderKey ?? []);
+      if (keys.length === 0) return [];
+      const first = members[0]!;
+      return [
+        [
+          scopedThreadKey(scopeThreadRef(first.environmentId, first.id)),
+          keys.reduce((least, key) => (key < least ? key : least)),
+        ] as const,
+      ];
+    }),
+  );
+}
+
 export type SidebarDropVerb = "pin" | "unpin" | "settle" | "unsettle" | "wake";
 
 export function resolveSidebarDropVerb(
@@ -398,6 +421,7 @@ export function planSidebarThreadDrop(input: {
   readonly target: SidebarDropTarget;
   readonly pinnedOrder: readonly string[];
   readonly pinnedKeysById: ReadonlyMap<string, string | null | undefined>;
+  readonly pinnedBlockKeysById?: ReadonlyMap<string, string>;
   readonly reorderableKeys?: ReadonlySet<string>;
   readonly activeOrder: readonly string[];
   readonly activeKeysById: ReadonlyMap<string, string | null | undefined>;
@@ -425,13 +449,16 @@ export function planSidebarThreadDrop(input: {
     order: readonly string[],
     keysById: ReadonlyMap<string, string | null | undefined>,
     writable: ReadonlySet<string> | undefined,
+    blockKeysById?: ReadonlyMap<string, string>,
   ) => {
-    if (!writable) return planPinnedReorder({ orderedIds: order, keysById, movedId: activeKey });
+    if (!writable)
+      return planPinnedReorder({ orderedIds: order, keysById, movedId: activeKey, blockKeysById });
     if (!writable.has(activeKey)) return null;
     const assignments = planPinnedReorder({
       orderedIds: order.filter((key) => writable.has(key) || keysById.get(key) != null),
       keysById,
       movedId: activeKey,
+      blockKeysById,
     });
     if (assignments.some(({ id }) => !writable.has(id))) return null;
 
@@ -500,7 +527,12 @@ export function planSidebarThreadDrop(input: {
       ) {
         return { kind: "none" };
       }
-      const assignments = arrange(order, pinnedKeysById, reorderableKeys);
+      const assignments = arrange(
+        order,
+        pinnedKeysById,
+        reorderableKeys,
+        input.pinnedBlockKeysById,
+      );
       if (assignments === null) return { kind: "none" };
       if (activeSection === "pinned") {
         return assignments.length === 0
