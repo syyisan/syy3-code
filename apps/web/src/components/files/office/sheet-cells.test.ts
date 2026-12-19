@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { coverMerges } from "./sheet-cells";
+import { selectionAt, selectionKeyReducer } from "@betteroffice/xlsx/headless";
+
+import { coverMerges, skipHidden } from "./sheet-cells";
 
 describe("coverMerges", () => {
   it.each([false, true])("expands a long merge chain (reversed: %s)", (reversed) => {
@@ -36,5 +38,29 @@ describe("coverMerges", () => {
       left: 0,
       right: 0,
     });
+  });
+});
+
+describe("skipHidden", () => {
+  it("keeps a Ctrl+Arrow jump inside the used range when its last row or column is hidden", () => {
+    const limits = { rows: 3, cols: 3, rowsPerPage: 10 };
+    const a1 = selectionAt({ row: 0, col: 0 });
+    const lastHidden = [{ start: 2, end: 2 }];
+    const jump = (key: string, hidden: Parameters<typeof skipHidden>[2]) => {
+      const action = selectionKeyReducer(
+        a1,
+        { key, shiftKey: false, ctrlKey: true, metaKey: false },
+        limits,
+      );
+      if (action.type !== "move") throw new Error(`expected a move for ${key}`);
+      return skipHidden(a1.focus, action.selection, hidden, {
+        row: limits.rows - 1,
+        col: limits.cols - 1,
+      });
+    };
+
+    // The jump cannot land on the hidden edge, so it stays put rather than passing the used range.
+    expect(jump("ArrowRight", { rows: [], columns: lastHidden })).toEqual(a1);
+    expect(jump("ArrowDown", { rows: lastHidden, columns: [] })).toEqual(a1);
   });
 });
