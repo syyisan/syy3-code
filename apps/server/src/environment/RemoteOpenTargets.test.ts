@@ -31,11 +31,16 @@ interface CommandResult {
   readonly stdout: string;
 }
 
-const layerSpawner = (input: { readonly status: CommandResult; readonly prefs: CommandResult }) =>
+const layerSpawner = (input: {
+  readonly status: CommandResult;
+  readonly prefs: CommandResult;
+  readonly calls?: Array<ReadonlyArray<unknown>>;
+}) =>
   Layer.succeed(
     ChildProcessSpawner.ChildProcessSpawner,
     ChildProcessSpawner.make((command) => {
       const args = ChildProcess.isStandardCommand(command) ? command.args : [];
+      input.calls?.push(args);
       const result = args[0] === "debug" ? input.prefs : input.status;
       return Effect.succeed(
         ChildProcessSpawner.makeHandle({
@@ -77,14 +82,22 @@ const layerNet = (input: {
 
 const resolveTargets = (input: {
   readonly sshd: { readonly ipv4: boolean; readonly ipv6: boolean; readonly tailnet?: boolean };
-  readonly tailscale: { readonly status: CommandResult; readonly prefs: CommandResult };
+  readonly tailscale: {
+    readonly status: CommandResult;
+    readonly prefs: CommandResult;
+    readonly calls?: Array<ReadonlyArray<unknown>>;
+  };
   readonly hostname: string;
   readonly username?: string | null;
 }) => resolveDiscovery(input).pipe(Effect.map((discovery) => discovery.targets));
 
 const resolveDiscovery = (input: {
   readonly sshd: { readonly ipv4: boolean; readonly ipv6: boolean; readonly tailnet?: boolean };
-  readonly tailscale: { readonly status: CommandResult; readonly prefs: CommandResult };
+  readonly tailscale: {
+    readonly status: CommandResult;
+    readonly prefs: CommandResult;
+    readonly calls?: Array<ReadonlyArray<unknown>>;
+  };
   readonly hostname: string;
   readonly username?: string | null;
   readonly platform?: NodeJS.Platform;
@@ -118,6 +131,13 @@ const prefsJson = (prefs: { readonly RunSSH: boolean; readonly WantRunning: bool
 const STATUS_UP = { exitCode: 0, stdout: TAILSCALE_STATUS_JSON };
 const TAILSCALE_UP = { status: STATUS_UP, prefs: prefsJson({ RunSSH: false, WantRunning: true }) };
 const TAILSCALE_SSH = { status: STATUS_UP, prefs: prefsJson({ RunSSH: true, WantRunning: true }) };
+const TAILSCALE_NO_MAGIC_DNS = {
+  status: {
+    exitCode: 0,
+    stdout: JSON.stringify({ BackendState: "Running", Self: { TailscaleIPs: ["100.64.1.2"] } }),
+  },
+  prefs: prefsJson({ RunSSH: false, WantRunning: true }),
+};
 const TAILSCALE_DOWN = { status: { exitCode: 1, stdout: "" }, prefs: { exitCode: 1, stdout: "" } };
 
 const NO_ROUTE = {
@@ -276,6 +296,18 @@ describe("RemoteOpenTargets", () => {
         "tailscale-ssh-unsupported-on-windows",
       ],
     },
+    {
+      name: "Tailscale running without MagicDNS",
+      tailscale: TAILSCALE_NO_MAGIC_DNS,
+      platform: "linux" as const,
+      reasons: ["sshd-not-listening"],
+    },
+    {
+      name: "a Windows host with Tailscale running without MagicDNS",
+      tailscale: TAILSCALE_NO_MAGIC_DNS,
+      platform: "win32" as const,
+      reasons: ["sshd-not-listening", "tailscale-ssh-unsupported-on-windows"],
+    },
   ])("says why nothing is advertised with $name", ({ tailscale, platform, reasons }) =>
     Effect.gen(function* () {
       const discovery = yield* resolveDiscovery({
@@ -286,6 +318,20 @@ describe("RemoteOpenTargets", () => {
         platform,
       });
       expect(discovery).toEqual({ targets: [], unavailableReasons: reasons });
+    }),
+  );
+
+  it.effect("does not ask Tailscale for its SSH setting on a Windows host", () =>
+    Effect.gen(function* () {
+      const calls: Array<ReadonlyArray<unknown>> = [];
+      yield* resolveDiscovery({
+        sshd: { ipv4: false, ipv6: false },
+        tailscale: { ...TAILSCALE_SSH, calls },
+        hostname: "bb-1",
+        username: "t3-user",
+        platform: "win32",
+      });
+      expect(calls.some((args) => args[0] === "debug")).toBe(false);
     }),
   );
 

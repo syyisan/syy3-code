@@ -46,6 +46,8 @@ export type RemoteOpenMode = RemoteOpenState["mode"];
 export interface RemoteOpenResolution {
   readonly state: RemoteOpenState;
   readonly isResolved: boolean;
+  /** Whether the state came from a saved SSH route, which the user can delete. */
+  readonly hasSavedSshRoute?: boolean;
 }
 
 const LOCAL_EXEC: RemoteOpenState = { mode: "local-exec" };
@@ -141,11 +143,14 @@ function matchingSshConfigAlias(
 ): string | null {
   // Full names only: a bare machine name can be another machine's alias, and taking it
   // would also drop the advertised username.
-  const names = new Set(advertised.map(({ host }) => host.toLowerCase()));
-  const match = sshConfigHosts.find(
-    (host) => names.has(host.alias.toLowerCase()) || names.has(host.hostname.toLowerCase()),
-  );
-  return match?.alias ?? null;
+  for (const { host: name } of advertised) {
+    const lower = name.toLowerCase();
+    const match = sshConfigHosts.find(
+      (host) => host.alias.toLowerCase() === lower || host.hostname.toLowerCase() === lower,
+    );
+    if (match !== undefined) return match.alias;
+  }
+  return null;
 }
 
 /**
@@ -156,8 +161,10 @@ export function retainKnownRemoteOpenState(
   previous: RemoteOpenState | null,
   next: RemoteOpenState,
   probed: boolean,
+  savedSshRouteRemoved = false,
 ): RemoteOpenState {
   if (probed || previous === null || next.mode !== "remote-unavailable") return next;
+  if (savedSshRouteRemoved && previous.mode === "remote-links") return next;
   if (previous.mode === "remote-links") return previous;
   return previous.mode === "remote-unavailable" && previous.confirmed ? previous : next;
 }
@@ -193,12 +200,14 @@ const remoteOpenResolutionAtom = Atom.family((environmentId: EnvironmentId) =>
     const remoteOpenTargets = serverConfig?.remoteOpenTargets;
     const isDesktopRenderer = window.desktopBridge !== undefined;
     const previous = Option.getOrNull(get.self<RemoteOpenResolution>());
+    const routes = connectionRoutes(entry);
+    const hasSavedSshRoute = firstSshTarget(routes) !== null;
     const next: RemoteOpenResolution = {
       state: retainKnownRemoteOpenState(
         previous?.isResolved === true ? previous.state : null,
         resolveRemoteOpenState({
           target: entry.target,
-          routes: connectionRoutes(entry),
+          routes,
           remoteOpenTargets,
           remoteOpenStatus:
             serverConfig === null
@@ -213,11 +222,14 @@ const remoteOpenResolutionAtom = Atom.family((environmentId: EnvironmentId) =>
           hostEnvironmentId: get(hostEnvironmentIdAtom),
         }),
         serverConfig?.remoteOpenStatus?.resolved === true,
+        previous?.hasSavedSshRoute === true && !hasSavedSshRoute,
       ),
       isResolved: true,
+      hasSavedSshRoute,
     };
     return previous !== null &&
       previous.isResolved &&
+      previous.hasSavedSshRoute === next.hasSavedSshRoute &&
       remoteOpenStatesEqual(previous.state, next.state)
       ? previous
       : next;

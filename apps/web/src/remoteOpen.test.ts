@@ -271,6 +271,15 @@ describe("resolveRemoteOpenState", () => {
     });
   });
 
+  it("keeps the advertised order when several SSH config Hosts match", () => {
+    expect(
+      resolveWithSshConfig([
+        { alias: "win-lan", hostname: "windows-host.local" },
+        { alias: "win-tailnet", hostname: "windows-host.tail1234.ts.net" },
+      ]),
+    ).toEqual({ mode: "remote-links", host: { kind: "ssh-alias", host: "win-tailnet" } });
+  });
+
   it("uses a saved SSH route's alias when a Tailscale route is preferred", () => {
     const target = new BearerConnectionTarget({
       environmentId,
@@ -337,6 +346,15 @@ describe("retainKnownRemoteOpenState", () => {
 
   it("drops the route once a finished probe finds none", () => {
     expect(retainKnownRemoteOpenState(links, none, true)).toBe(none);
+  });
+
+  it("forgets a saved SSH route that was removed before the host answered", () => {
+    const saved: RemoteOpenState = {
+      mode: "remote-links",
+      host: { kind: "ssh-alias", host: "sol-alias" },
+    };
+    expect(retainKnownRemoteOpenState(saved, unknown, false, true)).toBe(unknown);
+    expect(retainKnownRemoteOpenState(saved, unknown, false, false)).toBe(saved);
   });
 
   it("shows the unknown state until the first probe answers", () => {
