@@ -1,9 +1,13 @@
-import { CommandId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const UnconfirmedSideChatFork = Schema.fromJsonString(
-  Schema.Struct({ targetThreadId: ThreadId, commandId: CommandId }),
+  Schema.Struct({
+    targetThreadId: ThreadId,
+    commandId: CommandId,
+    initialMessage: Schema.optional(Schema.Struct({ commandId: CommandId, messageId: MessageId })),
+  }),
 );
 export type UnconfirmedSideChatFork = typeof UnconfirmedSideChatFork.Type;
 const decode = Schema.decodeOption(UnconfirmedSideChatFork);
@@ -23,8 +27,8 @@ export const sideChatHasStarted = (shell: {
 }) => shell.latestRun !== null || shell.latestUserMessageAt !== null;
 
 /**
- * Per parent thread, the fork a side chat start sent without learning whether it landed. The next
- * start resends the same command, so a fork the server made is reused instead of doubled.
+ * Per parent thread, the fork or first message a side chat start has yet to confirm. Resending
+ * the original command lets the server replay its receipt even if the side chat already started.
  * Storage carries it across a reload; what this run wrote wins, so storage that fails partway
  * cannot bring back an older record.
  */
@@ -53,13 +57,13 @@ export function makeUnconfirmedSideChatForks(storage: () => UnconfirmedSideChatF
     }
   };
 
-  /** The stored fork, unless its side chat is known here to have started; that one is dropped. */
+  /** Skip a fork that already has work unless we still need to confirm its first message. */
   const readReusable = (
     parent: ScopedThreadRef,
     readShell: (targetThreadId: ThreadId) => Parameters<typeof sideChatHasStarted>[0] | null,
   ) => {
     const stored = read(parent);
-    if (stored === null) return null;
+    if (stored === null || stored.initialMessage !== undefined) return stored;
     const shell = readShell(stored.targetThreadId);
     if (shell === null || !sideChatHasStarted(shell)) return stored;
     write(parent, null);
