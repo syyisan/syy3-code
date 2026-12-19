@@ -20,6 +20,7 @@ import {
   type LinkedThreadView,
 } from "../linkedThread.ts";
 import { request, subscribe } from "../rpc/client.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
@@ -235,6 +236,13 @@ export const threadAwaitsAdoption = (thread: {
 /** A thread can start a move unless one is waiting, under way or done. */
 export const threadCanStartHandoff = (handoff: ThreadHandoff | null | undefined): boolean =>
   handoff == null || handoff.state === "failed";
+
+export const threadCanChangeProject = (
+  thread: Pick<EnvironmentThreadShell, "lineage" | "handoff">,
+): boolean =>
+  thread.lineage.sideChat !== true &&
+  thread.lineage.relationshipToParent !== "subagent" &&
+  threadCanStartHandoff(thread.handoff);
 
 /**
  * The machine a move starts on before the user picks: `preferred` while it can take the thread,

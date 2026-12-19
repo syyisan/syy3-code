@@ -15385,6 +15385,34 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         creationSource: "web",
       });
       const target = { type: "project", projectId: newProjectId } as const;
+      const sideId = ThreadId.make("workspace-move-side");
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("workspace-move-side"),
+        sourceThreadId: threadId,
+        targetThreadId: sideId,
+        sourcePoint: { type: "latest_stable" },
+        sideChat: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const refused = yield* workspace
+        .moveWorkspace({ threadId: sideId, target })
+        .pipe(Effect.flip);
+      assert.match(refused.message, /Side chats cannot change projects/);
+      const direct = yield* orchestrator
+        .dispatch({
+          type: "thread.workspace.move",
+          commandId: CommandId.make("workspace-move-side-direct"),
+          threadId: sideId,
+          projectId: newProjectId,
+          worktreePath: null,
+          expectedProjectId: SCRATCH_PROJECT_ID,
+          expectedWorktreePath: folder,
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(direct, Orchestrator.OrchestratorDispatchError);
+      assert.equal(direct.cause, refused.message);
       const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const release = yield* tracker.holdWorkspace(threadId);
       const blocked = yield* workspace.moveWorkspace({ threadId, target }).pipe(Effect.flip);
@@ -15393,6 +15421,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       yield* tracker.failWorkspace(threadId, "Worktree creation failed.");
       yield* release;
       const moved = yield* workspace.moveWorkspace({ threadId, target });
+      assert.equal((yield* shellOf(sideId))?.projectId, SCRATCH_PROJECT_ID);
       assert.deepEqual(moved, { projectId: newProjectId, cwd: destination });
       const shell = yield* shellOf(threadId);
       assert.equal(shell?.id, threadId);
