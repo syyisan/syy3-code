@@ -352,13 +352,13 @@ const decodeKnownMarketplace = Schema.decodeUnknownOption(
 const MarketplaceManifest = Schema.fromJsonString(
   Schema.Struct({ plugins: Schema.Array(Schema.Unknown) }),
 );
-const decodeMarketplaceEntry = Schema.decodeUnknownOption(
-  Schema.Struct({
-    name: Schema.String,
-    source: Schema.Unknown,
-    skills: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
-  }),
-);
+const MarketplaceEntry = Schema.Struct({
+  name: Schema.String,
+  source: Schema.Unknown,
+  skills: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+});
+type MarketplaceEntry = typeof MarketplaceEntry.Type;
+const decodeMarketplaceEntry = Schema.decodeUnknownOption(MarketplaceEntry);
 
 const SyncedPlugins = Schema.fromJsonString(
   Schema.Struct({ plugins: Schema.Array(Schema.Unknown) }),
@@ -610,7 +610,7 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
       Effect.flatMap(Schema.decodeUnknownEffect(KnownMarketplaces)),
       Effect.orElseSucceed((): Record<string, unknown> => ({})),
     );
-  const marketplaceEntries = new Map<string, ReadonlyArray<unknown>>();
+  const marketplaceEntries = new Map<string, ReadonlyMap<string, MarketplaceEntry>>();
   // Claude applies an entry's skills list only when the entry's source is the marketplace root.
   const readRootEntrySkills = Effect.fnUntraced(function* (marketplace: string, plugin: string) {
     if (!marketplaceEntries.has(marketplace)) {
@@ -626,11 +626,14 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
                 Effect.flatMap(Schema.decodeUnknownEffect(MarketplaceManifest)),
                 Effect.orElseSucceed(() => undefined),
               );
-      marketplaceEntries.set(marketplace, manifest?.plugins ?? []);
+      const decoded = new Map<string, MarketplaceEntry>();
+      for (const candidate of manifest?.plugins ?? []) {
+        const entry = Option.getOrUndefined(decodeMarketplaceEntry(candidate));
+        if (entry !== undefined && !decoded.has(entry.name)) decoded.set(entry.name, entry);
+      }
+      marketplaceEntries.set(marketplace, decoded);
     }
-    const entry = (marketplaceEntries.get(marketplace) ?? [])
-      .flatMap((candidate) => Option.toArray(decodeMarketplaceEntry(candidate)))
-      .find((candidate) => candidate.name === plugin);
+    const entry = marketplaceEntries.get(marketplace)?.get(plugin);
     if (
       entry?.skills === undefined ||
       typeof entry.source !== "string" ||
