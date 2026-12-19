@@ -353,41 +353,93 @@ const LOCK_STALE_MS = 60_000;
 // Longer than LOCK_STALE_MS so a waiter can outlast and reclaim an abandoned lock.
 const LOCK_WAIT_MS = LOCK_STALE_MS + 30_000;
 
+// Windows reports a lock file that another process is deleting or still holding open as EPERM
+// (sometimes EBUSY or EACCES) instead of EEXIST. Retry briefly; a real permission error keeps failing and surfaces.
+const TRANSIENT_WINDOWS_LOCK_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+const TRANSIENT_RETRY_LIMIT = 20;
+const LOCK_POLL_MS = 25;
+
+export interface SdkDirLockEnv {
+  readonly fs: Pick<typeof NodeFS, "openSync" | "closeSync" | "statSync" | "rmSync">;
+  readonly platform: NodeJS.Platform;
+  readonly sleep: (ms: number) => void;
+  readonly now: () => number;
+}
+
+const defaultLockEnv: SdkDirLockEnv = {
+  fs: NodeFS,
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Install hook runs before the Effect runtime exists; tests pass the platform explicitly.
+  platform: process.platform,
+  sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+  now: () => Date.now(),
+};
+
+function isTransientLockError(error: unknown, env: SdkDirLockEnv): boolean {
+  return (
+    env.platform === "win32" &&
+    TRANSIENT_WINDOWS_LOCK_CODES.has(String((error as NodeJS.ErrnoException).code))
+  );
+}
+
+function rmLockFile(lockPath: string, env: SdkDirLockEnv): void {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      env.fs.rmSync(lockPath, { force: true });
+      return;
+    } catch (error) {
+      if (!isTransientLockError(error, env) || attempt >= TRANSIENT_RETRY_LIMIT) {
+        throw error;
+      }
+      env.sleep(LOCK_POLL_MS);
+    }
+  }
+}
+
 /** Serialize concurrent postinstall hooks targeting the same pnpm store directory. */
-function withSdkDirLock<T>(sdkDir: string, fn: () => T): T {
+export function withSdkDirLock<T>(
+  sdkDir: string,
+  fn: () => T,
+  env: SdkDirLockEnv = defaultLockEnv,
+): T {
   const lockPath = NodePath.join(sdkDir, ".t3-patch.lock");
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = env.now() + LOCK_WAIT_MS;
+  let transientAttempts = 0;
   for (;;) {
     try {
-      const fd = NodeFS.openSync(lockPath, "wx");
-      NodeFS.closeSync(fd);
+      const fd = env.fs.openSync(lockPath, "wx");
+      env.fs.closeSync(fd);
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-        throw error;
-      }
-      try {
-        const stat = NodeFS.statSync(lockPath);
-        if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
-          NodeFS.rmSync(lockPath, { force: true });
+        if (isTransientLockError(error, env) && transientAttempts < TRANSIENT_RETRY_LIMIT) {
+          transientAttempts += 1;
+          env.sleep(LOCK_POLL_MS);
           continue;
         }
+        throw error;
+      }
+      let stale = false;
+      try {
+        stale = env.now() - env.fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS;
       } catch {
         continue;
       }
-      if (Date.now() >= deadline) {
+      if (stale) {
+        rmLockFile(lockPath, env);
+        continue;
+      }
+      if (env.now() >= deadline) {
         throw new Error(`Timed out waiting for @cursor/sdk patch lock at ${lockPath}`, {
           cause: error,
         });
       }
-      Atomics.wait(waitBuf, 0, 0, 25);
+      env.sleep(LOCK_POLL_MS);
     }
   }
   try {
     return fn();
   } finally {
-    NodeFS.rmSync(lockPath, { force: true });
+    rmLockFile(lockPath, env);
   }
 }
 
