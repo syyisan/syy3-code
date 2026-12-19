@@ -702,7 +702,7 @@ function ProcessTable({
 function HistoryProcessTable({
   processes,
 }: {
-  processes: ReadonlyArray<ResourceMonitorProcessSummary>;
+  processes: ReadonlyArray<ResourceMonitorProcessSummary> | null;
 }) {
   const messages = useMessages();
   return (
@@ -757,14 +757,14 @@ function HistoryProcessTable({
             </tr>
           </thead>
           <tbody className="divide-y divide-border/50">
-            {processes.length === 0 ? (
+            {processes !== null && processes.length === 0 ? (
               <tr>
                 <td colSpan={9} className="px-4 py-5 text-xs text-muted-foreground sm:px-5">
                   <T>No retained process samples in this window.</T>
                 </td>
               </tr>
             ) : null}
-            {processes.map((process) => (
+            {processes?.map((process) => (
               <tr key={processIdentityKey(process)} className="hover:bg-muted/20">
                 <td className="px-4 py-2 sm:pl-5">
                   <Tooltip>
@@ -813,7 +813,11 @@ function HistoryProcessTable({
   );
 }
 
-function AttributionTable({ entries }: { entries: ReadonlyArray<ResourceAttributionEntry> }) {
+function AttributionTable({
+  entries,
+}: {
+  entries: ReadonlyArray<ResourceAttributionEntry> | null;
+}) {
   return (
     <div className="overflow-x-auto border-t border-border/60">
       <table className="w-full min-w-[720px] table-fixed text-left text-xs">
@@ -848,14 +852,14 @@ function AttributionTable({ entries }: { entries: ReadonlyArray<ResourceAttribut
           </tr>
         </thead>
         <tbody className="divide-y divide-border/50">
-          {entries.length === 0 ? (
+          {entries !== null && entries.length === 0 ? (
             <tr>
               <td colSpan={6} className="px-4 py-5 text-xs text-muted-foreground sm:px-5">
                 <T>No instrumented application I/O has been recorded yet.</T>
               </td>
             </tr>
           ) : null}
-          {entries.map((entry) => (
+          {entries?.map((entry) => (
             <tr key={`${entry.component}:${entry.operation}`} className="hover:bg-muted/20">
               <td className="truncate px-4 py-2 font-medium text-foreground sm:pl-5">
                 {entry.component}
@@ -1391,7 +1395,7 @@ function ResourceMonitorDiagnosticsBody({
             </div>
           ) : null}
           <ResourceHistoryChart buckets={history.data?.buckets ?? []} />
-          <HistoryProcessTable processes={history.data?.topProcesses ?? []} />
+          <HistoryProcessTable processes={history.data?.topProcesses ?? null} />
         </div>
       </SettingsSection>
 
@@ -1435,7 +1439,7 @@ function ResourceMonitorDiagnosticsBody({
               correlated with specific persistence and logging paths.
             </T>
           </div>
-          <AttributionTable entries={snapshot?.attribution.entries ?? []} />
+          <AttributionTable entries={snapshot?.attribution.entries ?? null} />
         </div>
       </SettingsSection>
     </>
