@@ -9343,6 +9343,24 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect(
+    "drops a finished detached command from pendingBackgroundTasks when its wake ends without starting",
+    () =>
+      Effect.gen(function* () {
+        const agy = yield* openDetachedCommand();
+        yield* agy.commandExits;
+        assert.lengthOf(agy.offers, 1);
+        // While the wake is still pending, the roster keeps holding the thread until it runs.
+        assert.deepEqual(yield* agy.threads, []);
+
+        // The queued continuation ends before starting, so no wake turn will clear the roster.
+        yield* agy.offers[0]!.onRunEndedWithoutStarting!();
+        const abandoned = (yield* agy.threads).at(-1);
+        assert.equal(abandoned?.status, "idle");
+        assert.deepEqual(abandoned?.pendingBackgroundTasks, []);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   // Guard: do not detach a running command when the native log still records pending tool calls.
   it.effect("keeps an open prompt running when PLANNER_RESPONSE still has pending tool calls", () =>
     Effect.gen(function* () {
