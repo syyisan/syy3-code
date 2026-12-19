@@ -1087,6 +1087,101 @@ it.effect("terminates HTTP MCP sessions with DELETE", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+// regression: #254 a local traffic filter corrupts /mcp responses that declare their length
+it.effect("sends every MCP response chunked, after compression has seen its length", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const token = "providerTokenWithoutDots";
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: "provider-session",
+        thread: {
+          threadId: ThreadId.make("thread-provider"),
+          providerSessionId: "provider-session",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const description = "Describes itself at length. ".repeat(100);
+      const VerboseToolkit = Toolkit.make(
+        Tool.make("verbose", { description, success: Schema.Void }),
+      );
+      const layerServer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          VerboseToolkit,
+          McpToolAccess.toLayer(VerboseToolkit, {
+            verbose: McpToolAccess.reads(() => Effect.void),
+          }),
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: (presented) =>
+              Effect.succeed(
+                presented === token
+                  ? (scope as McpInvocationContext.McpThreadInvocationScope)
+                  : undefined,
+              ),
+          }),
+        ),
+        Layer.provide(ServerHttp.layerHttpCompression),
+      );
+      yield* HttpRouter.serve(layerServer, {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(Layer.build);
+      const httpClient = yield* HttpClient.HttpClient;
+      const post = Effect.fnUntraced(function* (
+        message: string,
+        headers: Record<string, string> = {},
+      ) {
+        const response = yield* httpClient.post("/mcp", {
+          headers: {
+            accept: "application/json, text/event-stream",
+            "accept-encoding": "gzip",
+            authorization: `Bearer ${token}`,
+            ...headers,
+          },
+          body: HttpBody.text(message, "application/json"),
+        });
+        return {
+          status: response.status,
+          length: response.headers["content-length"],
+          framing: response.headers["transfer-encoding"],
+          encoding: response.headers["content-encoding"],
+          sessionId: response.headers["mcp-session-id"],
+          text: yield* response.text,
+        };
+      });
+      const chunked = { length: undefined, framing: "chunked", encoding: undefined };
+
+      const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcp-test","version":"1.0.0"}}}`;
+      const initialized = yield* post(initialize);
+      expect(initialized).toMatchObject({ ...chunked, status: 200 });
+      expect(initialized.text).toContain('"protocolVersion":"2025-06-18"');
+
+      const session = { "mcp-session-id": initialized.sessionId! };
+      expect(
+        yield* post(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, session),
+      ).toMatchObject({ ...chunked, status: 202, text: "" });
+
+      const listTools = `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`;
+      const compressed = yield* post(listTools, session);
+      expect(compressed).toMatchObject({ ...chunked, status: 200, encoding: "gzip" });
+      expect(compressed.text).toContain(description);
+      const plain = yield* post(listTools, { ...session, "accept-encoding": "identity" });
+      expect(plain).toMatchObject({ ...chunked, status: 200, text: compressed.text });
+
+      const rejected = yield* post(initialize, { authorization: "Bearer unknown" });
+      expect(rejected).toMatchObject({ ...chunked, status: 401 });
+      expect(rejected.text).toContain("invalid_mcp_credential");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect(
   "a tool asks a sessionless client for approval and reads the answer on the next call",
   () =>
