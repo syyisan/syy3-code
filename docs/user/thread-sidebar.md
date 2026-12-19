@@ -66,6 +66,12 @@ on Windows and Linux to start a new thread and immediately open another draft. T
 next draft keeps the workspace mode and base branch you selected. With **New
 worktree**, each background submission creates its own worktree.
 
+### Send and go to the next thread
+
+In an existing idle thread, the same `Cmd+Enter` or `Ctrl+Enter` sends the message
+and opens the next thread in the list. After the last thread it opens a new thread.
+If your send shortcut already requires `mod+Enter`, add `Shift`.
+
 To send the same prompt to several models on web or desktop, **Shift-click** models
 in a new thread's model picker to add or remove them. A regular click returns to a
 single model. Choose a base branch and send. Each selection starts a separate thread

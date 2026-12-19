@@ -150,7 +150,8 @@ function resolveShortcutForComposerModifier(
   if (
     requiresModifier &&
     (binding.command === "composer.sendAlternate" ||
-      binding.command === "composer.sendBackground") &&
+      binding.command === "composer.sendBackground" ||
+      binding.command === "composer.sendAndNextThread") &&
     shortcut.key === "enter" &&
     shortcut.modKey &&
     !shortcut.metaKey &&
