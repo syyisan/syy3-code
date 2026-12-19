@@ -85,6 +85,8 @@ const PARAGRAPH_SCOPE = new Set([
   "button",
 ]);
 
+const TABLE_PARTS = new Set("caption col colgroup tbody td tfoot th thead tr".split(" "));
+
 type RenderOptions = Omit<WordsRenderOptions, "frontmatter">;
 
 const decoder = new TextDecoder();
@@ -113,6 +115,7 @@ function properties(source: string | undefined, inSvg: boolean): Element["proper
   for (const match of source.matchAll(ATTRIBUTE)) {
     const name = match[1]!;
     const info = find(inSvg ? svgSchema : htmlSchema, inSvg ? name : name.toLowerCase());
+    if (Object.hasOwn(result, info.property)) continue;
     const raw = match[2] ?? match[3] ?? match[4];
     if (raw === undefined) {
       result[info.property] = info.boolean || info.overloadedBoolean ? true : "";
@@ -148,6 +151,8 @@ function tokenize(html: string, offsetOf: (byte: number) => number): Tokenized {
   let last = 0;
   // rehypePreserveBareAnchorPlaceholders: an `<a>` with no attributes that never closes is text.
   const anchors: Array<{ element: Element; parent: Root | Element; tag: string } | null> = [];
+  // Bare anchors never closed: each opening tag stays as text.
+  const unclosed = new Map<Element, { tag: string; parent: Root | Element }>();
   const text = (end: number) => {
     if (end <= last) return;
     const parent = stack.at(-1)!;
@@ -161,7 +166,9 @@ function tokenize(html: string, offsetOf: (byte: number) => number): Tokenized {
     last = match.index + match[0].length;
     const tagName = match[2]?.toLowerCase();
     if (!tagName) continue;
-    if (match[1]) {
+    // An HTML parser reads `</br>` as `<br>`, without its attributes.
+    const endBreak = Boolean(match[1]) && tagName === "br" && svgDepth === 0;
+    if (match[1] && !endBreak) {
       if (tagName === "a") anchors.pop();
       if (tagName === "p" && openParagraph(stack) < 0) {
         // A stray `</p>` is an empty paragraph to an HTML parser.
@@ -183,14 +190,23 @@ function tokenize(html: string, offsetOf: (byte: number) => number): Tokenized {
       continue;
     }
     const inSvg = svgDepth > 0 || tagName === "svg";
+    // Table parts outside a table are ignored, as in an HTML parser; keeping them traps </p>.
+    if (
+      !inSvg &&
+      TABLE_PARTS.has(tagName) &&
+      !stack.some((node) => node.type === "element" && node.tagName === "table")
+    ) {
+      continue;
+    }
     if (!inSvg && CLOSES_PARAGRAPH.has(tagName)) {
       const paragraph = openParagraph(stack);
       if (paragraph > 0) stack.length = paragraph;
     }
     const element: Element = {
       type: "element",
-      tagName: inSvg ? match[2]! : tagName,
-      properties: properties(match[3], inSvg),
+      // SVG keeps its children's camelCase names; the svg element itself is `svg` in any case.
+      tagName: inSvg && tagName !== "svg" ? match[2]! : tagName,
+      properties: properties(endBreak ? undefined : match[3], inSvg),
       children: [],
     };
     const sourcepos = element.properties.dataSourcepos;
@@ -216,11 +232,30 @@ function tokenize(html: string, offsetOf: (byte: number) => number): Tokenized {
   }
   text(html.length);
   for (const anchor of anchors) {
-    if (!anchor) continue;
-    const siblings = anchor.parent.children as ElementContent[];
-    const at = siblings.indexOf(anchor.element);
-    if (at >= 0)
-      siblings.splice(at, 1, { type: "text", value: anchor.tag }, ...anchor.element.children);
+    if (anchor) unclosed.set(anchor.element, anchor);
+  }
+  // One pass per outermost placeholder, so a long chain of them moves each child once.
+  for (const [element, { tag, parent }] of unclosed) {
+    if (parent.type === "element" && unclosed.has(parent)) continue;
+    const flat: ElementContent[] = [{ type: "text", value: tag }];
+    const pending = element.children.toReversed();
+    element.children = [];
+    for (let node = pending.pop(); node; node = pending.pop()) {
+      const nested = node.type === "element" ? unclosed.get(node) : undefined;
+      if (node.type !== "element" || !nested) {
+        flat.push(node);
+        continue;
+      }
+      flat.push({ type: "text", value: nested.tag });
+      for (let index = node.children.length - 1; index >= 0; index--) {
+        pending.push(node.children[index]!);
+      }
+      node.children = [];
+    }
+    const siblings = parent.children as ElementContent[];
+    const at = siblings.indexOf(element);
+    // Not `splice(...flat)`: a long chain passes more arguments than a call allows.
+    if (at >= 0) parent.children = siblings.slice(0, at).concat(flat, siblings.slice(at + 1));
   }
   normalizeRawTables(root);
   // Words ends each block with a newline; hast from remark has none after the last.
@@ -378,6 +413,7 @@ interface Walk {
   readonly render: (markdown: string, indent: number) => Root;
   readonly source: string;
   readonly options: WordsHastOptions;
+  readonly mathEnabled: boolean;
   readonly math: Map<string, Element>;
   /** A per-render id prefix for math placeholders, which authored ids cannot share. */
   readonly mathKey: string;
@@ -639,7 +675,7 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
     const { tagName, properties: props } = child;
     if (tagName === "svg") {
       // Sanitizing drops SVG, so math waits under a placeholder until after it.
-      const clean = walk.options.math && child.position ? sanitizeMath(child) : null;
+      const clean = walk.mathEnabled && child.position ? sanitizeMath(child) : null;
       if (clean) {
         const key = `${walk.mathKey}-${walk.math.size}`;
         walk.math.set(key, clean);
@@ -794,7 +830,7 @@ function breakLines(paragraph: Element, breaks: boolean) {
     lines.forEach((line, index) => {
       // A hard break's own line ending follows its <br>, and adds no second one;
       // structural line endings around a list item's block children stay breaks between blocks.
-      const afterHardBreak = index === 1 && isElement(items[at - 1], "br");
+      const afterHardBreak = index === 1 && lines[0] === "" && isElement(items[at - 1], "br");
       const blockBoundary =
         (index === 1 && lines[0] === "" && afterBlock) ||
         (index === lines.length - 1 && line === "" && beforeBlock);
@@ -1118,10 +1154,11 @@ function makeInert(node: Root | Element) {
 /** ChatMarkdown's sanitized hast for `text`, rendered by Words. */
 export function wordsHast(text: string, options: WordsHastOptions): Root {
   const { extensions } = options;
+  const mathEnabled = options.math && !extensions.userMessage;
   const renderOptions: RenderOptions = {
-    math: options.math,
+    math: mathEnabled,
     // llm-math's `\(…\)` and `\[…\]`, which agents write as often as `$`.
-    texDelimiters: options.math,
+    texDelimiters: mathEnabled,
     autolinkBoundaries: true,
     // CommonMark's flanking rules leave `**文本。**后续` unclosed; this lets CJK emphasis close.
     cjk: true,
@@ -1146,6 +1183,7 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
       }),
     source,
     options,
+    mathEnabled,
     math: new Map(),
     mathKey: `t3-math-${Math.random().toString(36).slice(2)}`,
     insightMarker: insights?.marker ?? null,
@@ -1259,6 +1297,22 @@ export function markdownMathRanges(text: string): Array<{ start: number; end: nu
   };
   visit(parse(text, { math: true, texDelimiters: true }));
   return ranges;
+}
+
+// Backslashes before a `*` are doubled too, or `\\*` would leave the `*` unescaped.
+// The lookbehind starts each match at a run's first backslash, keeping long runs linear.
+const escapeAsterisks = (text: string) => text.replace(/(?<!\\)(\\*)\*/g, "$1$1\\*");
+
+/** Text whose emphasis is already resolved, for a Markdown preview: `*` stays literal, formulas stay math. */
+export function escapeAsterisksOutsideMath(text: string): string {
+  if (!text.includes("*")) return text;
+  let escaped = "";
+  let from = 0;
+  for (const { start, end } of markdownMathRanges(text)) {
+    escaped += escapeAsterisks(text.slice(from, start)) + text.slice(start, end);
+    from = end;
+  }
+  return escaped + escapeAsterisks(text.slice(from));
 }
 
 /** The HTML comments Words reads as raw HTML in `markdown`, not as code or text, as source offsets. */
