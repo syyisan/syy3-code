@@ -1020,25 +1020,34 @@ it.effect("waits for the latest checkpoint after cancelling a queued follow-up",
     const readForkSource = orchestrator
       .getThreadProjection(forkId)
       .pipe(Effect.map((fork) => fork.contextTransfers[0]?.sourcePoint.runId));
-    const fork = yield* orchestrator
-      .dispatch({
-        type: "thread.fork",
-        commandId: CommandId.make("fork-capture-fork"),
-        sourceThreadId: parentId,
-        targetThreadId: forkId,
-        sourcePoint: { type: "latest_stable" },
-        createdBy: "user",
-        creationSource: "web",
-      })
-      .pipe(Effect.forkChild({ startImmediately: true }));
+    const dispatchFork = orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("fork-capture-fork"),
+      sourceThreadId: parentId,
+      targetThreadId: forkId,
+      sourcePoint: { type: "latest_stable" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const fork = yield* dispatchFork.pipe(
+      Effect.timeout("11 minutes"),
+      Effect.flip,
+      Effect.forkChild({ startImmediately: true }),
+    );
     assert.equal(
       yield* Effect.raceFirst(
         Deferred.await(waiting),
-        Fiber.join(fork).pipe(Effect.andThen(readForkSource)),
+        Fiber.join(fork).pipe(Effect.map((error) => error.message)),
       ),
       captureEffectId,
       "Fork chose a source run before the latest checkpoint settled",
     );
+    yield* TestClock.adjust("11 minutes");
+    assert.include(
+      (yield* Fiber.join(fork)).message,
+      "Timed out waiting for the latest checkpoint",
+    );
+    assert.isNull(yield* orchestrator.getThreadShell(forkId));
     yield* eventSink.write({
       events: [
         {
@@ -1057,7 +1066,7 @@ it.effect("waits for the latest checkpoint after cancelling a queued follow-up",
       reason: "Checkpoint committed by fixture",
     });
     yield* outbox.signalCancellations(settled);
-    yield* Fiber.join(fork);
+    yield* dispatchFork;
     assert.equal(yield* readForkSource, latest.id);
   }).pipe(Effect.scoped, Effect.provide(forkCases[0]!.layer)),
 );
