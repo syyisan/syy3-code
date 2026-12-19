@@ -25,7 +25,15 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { msg, useGT, useMessages } from "gt-react";
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 
 import { type ComposerSlashCommand, type ComposerTriggerKind } from "../../composer-logic";
 import { observeResize } from "~/lib/observeResize";
@@ -109,6 +117,7 @@ export type ComposerCommandItem =
 
 export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   listId: string;
+  composerFormRef: RefObject<HTMLFormElement | null>;
   items: ComposerCommandItem[];
   resolvedTheme: "light" | "dark";
   isLoading: boolean;
@@ -117,6 +126,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   activeItemId: string | null;
   onHighlightedItemChange: (itemId: string | null) => void;
   onSelect: (item: ComposerCommandItem) => void;
+  onDismiss: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -130,6 +140,24 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
     );
     el?.scrollIntoView({ block: "nearest" });
   }, [props.activeItemId]);
+
+  const onOutsidePointerDown = useEffectEvent((event: PointerEvent) => {
+    const path = event.composedPath();
+    const list = listRef.current;
+    const composerForm = props.composerFormRef.current;
+    if ((list && path.includes(list)) || (composerForm && path.includes(composerForm))) return;
+    props.onDismiss();
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses the drawer on a pointer down outside the composer
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const doc = list.ownerDocument;
+    const onPointerDown = (event: PointerEvent) => onOutsidePointerDown(event);
+    doc.addEventListener("pointerdown", onPointerDown, { capture: true });
+    return () => doc.removeEventListener("pointerdown", onPointerDown, { capture: true });
+  }, []);
 
   return (
     <Command
