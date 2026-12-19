@@ -13738,5 +13738,33 @@
   "3d6d6b5ee8c25e90": "Nenhuma thread arquivada correspondente",
   "5cc59723cb0af565": "Tente outro título, projeto ou ambiente.",
   "055809ec0311d867": "Thread: turno anterior",
-  "70e25247929714ae": "Thread: próximo turno"
+  "70e25247929714ae": "Thread: próximo turno",
+  "1ab92ef5bd900cbe": "O Codex não conseguiu preparar o sandbox do Windows e por isso não pode executar comandos",
+  "00dada0db40e89bb": [
+    "Possível causa: sua conta do Windows não é proprietária de ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " ou da pasta ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " ou ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    " dentro dela. Isso acontece quando a pasta foi criada em um terminal de administrador."
+  ],
+  "4bd61110acbad5ba": "Para corrigir, clone o projeto em uma nova pasta usando um terminal normal (não de administrador) e adicione essa pasta como projeto.",
+  "cc71b5005a690269": "Ou torne-se o proprietário: abra um terminal como administrador com a mesma conta do Windows, execute o comando a seguir e envie sua mensagem novamente."
 }

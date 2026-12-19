@@ -13748,5 +13748,34 @@
   "3d6d6b5ee8c25e90": "No matching archived threads",
   "5cc59723cb0af565": "Try another title, project, or environment.",
   "055809ec0311d867": "Thread: Previous Turn",
-  "70e25247929714ae": "Thread: Next Turn"
+  "70e25247929714ae": "Thread: Next Turn",
+  "1ab92ef5bd900cbe": "Codex could not prepare its Windows sandbox, so it can't run commands",
+  "00dada0db40e89bb": [
+    "Possible cause: your Windows account does not own",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    ", or the ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " or ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    " folder in it. This happens when the folder was created from an administrator terminal."
+  ],
+  "4bd61110acbad5ba": "To fix it, clone the project into a new folder from a normal (not administrator) terminal and add that folder as a project.",
+  "cc71b5005a690269": "Or make yourself the owner: open a terminal as administrator with the same Windows account, run the following command, then send your message again."
 }

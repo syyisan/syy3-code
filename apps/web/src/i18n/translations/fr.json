@@ -13738,5 +13738,33 @@
   "3d6d6b5ee8c25e90": "Aucun fil archivé correspondant",
   "5cc59723cb0af565": "Essayez un autre titre, projet ou environnement.",
   "055809ec0311d867": "Fil : tour précédent",
-  "70e25247929714ae": "Fil : tour suivant"
+  "70e25247929714ae": "Fil : tour suivant",
+  "1ab92ef5bd900cbe": "Codex n'a pas pu préparer son bac à sable Windows et ne peut donc pas exécuter de commandes",
+  "00dada0db40e89bb": [
+    "Cause possible : votre compte Windows n'est pas propriétaire de ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    ", ou du dossier ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " ou ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    " qu'il contient. Cela se produit lorsque le dossier a été créé depuis un terminal administrateur."
+  ],
+  "4bd61110acbad5ba": "Pour corriger le problème, clonez le projet dans un nouveau dossier depuis un terminal normal (non administrateur) et ajoutez ce dossier comme projet.",
+  "cc71b5005a690269": "Ou devenez propriétaire du dossier : ouvrez un terminal en tant qu'administrateur avec le même compte Windows, exécutez la commande suivante, puis renvoyez votre message."
 }

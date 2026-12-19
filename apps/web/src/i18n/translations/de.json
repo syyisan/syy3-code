@@ -13737,5 +13737,33 @@
   "3d6d6b5ee8c25e90": "Keine passenden archivierten Threads",
   "5cc59723cb0af565": "Versuch einen anderen Titel, ein anderes Projekt oder eine andere Umgebung.",
   "055809ec0311d867": "Thread: Vorherige Runde",
-  "70e25247929714ae": "Thread: Nächste Runde"
+  "70e25247929714ae": "Thread: Nächste Runde",
+  "1ab92ef5bd900cbe": "Codex konnte seine Windows-Sandbox nicht vorbereiten und kann deshalb keine Befehle ausführen",
+  "00dada0db40e89bb": [
+    "Mögliche Ursache: Dein Windows-Konto ist nicht Besitzer von ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "k": "_gt_value_2",
+        "v": "v"
+      }
+    },
+    " oder dem darin enthaltenen Ordner ",
+    {
+      "t": "code",
+      "i": 3,
+      "c": ".git"
+    },
+    " oder ",
+    {
+      "t": "code",
+      "i": 4,
+      "c": ".agents"
+    },
+    ". Das passiert, wenn der Ordner in einem Administrator-Terminal erstellt wurde."
+  ],
+  "4bd61110acbad5ba": "Klone das Projekt zur Behebung in einem normalen Terminal (nicht als Administrator) in einen neuen Ordner und füge diesen Ordner als Projekt hinzu.",
+  "cc71b5005a690269": "Oder mach dich selbst zum Besitzer: Öffne mit demselben Windows-Konto ein Terminal als Administrator, führe den folgenden Befehl aus und sende deine Nachricht erneut."
 }
