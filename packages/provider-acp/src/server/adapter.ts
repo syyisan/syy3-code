@@ -2335,6 +2335,15 @@ export function acpCompletedTurnShouldTerminalizeTool(
   return flavor.extractSubagentUpdate?.(tool) === undefined;
 }
 
+const ACP_HOLD_EXPIRED_COMMAND_LIMIT = 16;
+const ACP_HOLD_EXPIRED_COMMAND_MAX_AGE = Duration.hours(6);
+
+interface HoldExpiredCommand {
+  readonly toolCallId: string;
+  readonly owner: ActiveAcpTurn;
+  ended: boolean;
+}
+
 interface ActiveAcpSubagent {
   task: OrchestrationV2Subagent;
   readonly rootSessionId: string;
@@ -3769,6 +3778,71 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }
             return next;
           });
+        // Commands whose post-settle hold expired, by tool call id. The agent still runs them and
+        // may report their exit, which belongs on the row of the turn that started them. Ended ones
+        // stay, bounded, so a repeated report starts neither a second row nor a second wake.
+        const holdExpiredCommands = new Map<string, HoldExpiredCommand>();
+        const hasRunningHoldExpiredCommand = Effect.sync(() =>
+          [...holdExpiredCommands.values()].some(({ ended }) => !ended),
+        );
+        const endHoldExpiredCommand = Effect.fnUntraced(function* (
+          command: HoldExpiredCommand,
+          status: "completed" | "failed" | "interrupted",
+        ) {
+          if (command.ended) return;
+          command.ended = true;
+          const tool = command.owner.tools.get(command.toolCallId);
+          if (tool !== undefined) yield* emitTool(command.owner, tool, status);
+        });
+        const endHoldExpiredCommands = Effect.fnUntraced(function* (
+          status: "failed" | "interrupted",
+        ) {
+          const commands = [...holdExpiredCommands.values()];
+          holdExpiredCommands.clear();
+          yield* Effect.forEach(commands, (command) => endHoldExpiredCommand(command, status), {
+            discard: true,
+          });
+        });
+        const trackHoldExpiredCommands = Effect.fnUntraced(function* (
+          owner: ActiveAcpTurn,
+          tools: ReadonlyArray<AcpToolCallState>,
+        ) {
+          const added = tools.map(({ toolCallId }): HoldExpiredCommand => ({
+            toolCallId,
+            owner,
+            ended: false,
+          }));
+          const replaced: Array<HoldExpiredCommand> = [];
+          for (const command of added) {
+            const previous = holdExpiredCommands.get(command.toolCallId);
+            if (previous !== undefined) replaced.push(previous);
+            holdExpiredCommands.delete(command.toolCallId);
+            holdExpiredCommands.set(command.toolCallId, command);
+          }
+          const oldestFirst = [...holdExpiredCommands.values()].sort(
+            (left, right) => Number(right.ended) - Number(left.ended),
+          );
+          const excess = Math.max(0, oldestFirst.length - ACP_HOLD_EXPIRED_COMMAND_LIMIT);
+          for (const command of oldestFirst.slice(0, excess)) {
+            holdExpiredCommands.delete(command.toolCallId);
+            replaced.push(command);
+          }
+          yield* Effect.sleep(ACP_HOLD_EXPIRED_COMMAND_MAX_AGE).pipe(
+            Effect.andThen(
+              Effect.forEach(added, (command) => endHoldExpiredCommand(command, "completed"), {
+                discard: true,
+              }),
+            ),
+            Effect.forkIn(sessionScope),
+          );
+          yield* Effect.forEach(
+            replaced,
+            (command) => endHoldExpiredCommand(command, "completed"),
+            {
+              discard: true,
+            },
+          );
+        });
         // Tombstones prevent mid-stream exit_code 0 and stale monitor events from resurrecting ended tasks.
         const endedBackgroundTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
         const endedBackgroundTaskIdLimit = 128;
@@ -3945,6 +4019,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const endReleasedTools = Effect.fnUntraced(function* (
           terminalStatus: "failed" | "interrupted",
         ) {
+          yield* endHoldExpiredCommands(terminalStatus);
           const owners = new Map<string, ActiveAcpTurn>();
           for (const [taskId, owner] of yield* Ref.getAndSet(
             detachedBackgroundCommands,
@@ -7394,6 +7469,53 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return true;
         });
 
+        /** `ended` is a report to wake on; `handled` needs nothing more. */
+        const projectHoldExpiredCommand = Effect.fnUntraced(function* (
+          notification: EffectAcpSchema.SessionNotification,
+          active: ActiveAcpTurn | null,
+        ) {
+          const update = notification.update;
+          if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+            return "unrelated" as const;
+          }
+          const command = holdExpiredCommands.get(update.toolCallId);
+          if (command === undefined || (yield* Ref.get(stoppedRunQuarantine))) {
+            return "unrelated" as const;
+          }
+          if (
+            notification.sessionId !== command.owner.nativeThreadId ||
+            (active !== null && active !== command.owner && active.tools.has(update.toolCallId))
+          ) {
+            return "unrelated" as const;
+          }
+          const reports = parseSessionUpdateEvent(notification).events.flatMap((event) =>
+            event._tag === "ToolCallUpdated" ? [event.toolCall] : [],
+          );
+          const isRunning = (tool: AcpToolCallState) => {
+            const status = toolStatus(tool.status);
+            return status === "pending" || status === "running";
+          };
+          // An agent can announce another command under an id it used before.
+          const knownInput = command.owner.tools.get(update.toolCallId)?.data.rawInput;
+          const reused =
+            update.sessionUpdate === "tool_call" &&
+            reports.some(
+              (report) =>
+                (command.ended && isRunning(report)) ||
+                (report.data.rawInput !== undefined &&
+                  !Equal.equals(report.data.rawInput, knownInput)),
+            );
+          if (reused) {
+            holdExpiredCommands.delete(update.toolCallId);
+            yield* endHoldExpiredCommand(command, "completed");
+            return "unrelated" as const;
+          }
+          if (command.ended) return "handled" as const;
+          command.ended = reports.some((report) => !isRunning(report));
+          for (const report of reports) yield* emitTool(command.owner, report);
+          return command.ended ? ("ended" as const) : ("handled" as const);
+        });
+
         const bufferPostSettleWake = Effect.fnUntraced(function* (
           notification: EffectAcpSchema.SessionNotification,
         ) {
@@ -7789,6 +7911,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             return;
           if (yield* projectAgentTerminalUpdate(notification, context)) return;
           if (yield* projectDetachedBackgroundCommand(notification, context)) return;
+          const holdExpired = yield* projectHoldExpiredCommand(notification, context);
+          if (holdExpired === "handled" || (holdExpired === "ended" && context !== null)) {
+            // The agent answers a finished command, also when a wake replays its report.
+            if (
+              context?.finalized === false &&
+              context.nativeThreadId === notification.sessionId &&
+              "toolCallId" in update &&
+              holdExpiredCommands.get(update.toolCallId)?.ended === true
+            ) {
+              if (flavor.replyEndsWithUsageUpdate === true) context.replyOpen = true;
+              yield* rearmDeferredFinalize(context);
+            }
+            return;
+          }
           if (flavor.replyEndsWithUsageUpdate === true) {
             if (context === null) {
               // A reply can end before its continuation run starts; replay its end with its output.
@@ -10204,6 +10340,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             pendingWirePrompts.size > 0 ||
             (yield* Ref.get(runtimeRestartRequired)) ||
             (yield* sessionHasPendingBackgroundWork) ||
+            (yield* hasRunningHoldExpiredCommand) ||
             (yield* hasRunningDetachedCommand)
           ) {
             const replacement = yield* startReplacementAcpRuntime(threadId, (candidate) => {
@@ -10789,6 +10926,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             if (!acpCompletedTurnShouldTerminalizeTool(tool, { ...flavor, extractSubagentUpdate }))
               continue;
             if (options?.unstartedOnly === true && tool.status !== "pending") continue;
+            if (
+              status === "completed" &&
+              holdExpiredCommands.get(tool.toolCallId)?.owner === context
+            )
+              continue;
             yield* emitTool(context, tool, status);
           }
         });
@@ -10820,6 +10962,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
         const quarantineStoppedRun = Effect.fnUntraced(function* () {
           for (const pending of pendingWirePrompts) pending.stopped = true;
+          yield* endHoldExpiredCommands("interrupted");
           yield* continuationPermit.withPermit(
             Effect.gen(function* () {
               yield* Ref.update(continuationGeneration, (value) => value + 1);
@@ -11197,6 +11340,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   context.tools.values().some(isRunningCommand) &&
                   !hasDeferredBackgroundWork(context, isRunningCommand)
                 ) {
+                  if (
+                    !context.interrupted &&
+                    (context.promptSettledStatus ?? "completed") === "completed"
+                  ) {
+                    // No longer waited on, but still running: its row ends with its own exit.
+                    yield* trackHoldExpiredCommands(
+                      context,
+                      [...context.tools.values()].filter(isRunningCommand),
+                    );
+                  }
                   yield* finalizeTurn(context, context.promptSettledStatus ?? "completed");
                   return;
                 }
@@ -12639,6 +12792,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 },
               }),
           hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
+          ...(flavor.postSettleCommandHold === undefined
+            ? {}
+            : { hasRunningDetachedCommand: hasRunningHoldExpiredCommand }),
           // Root-subscription probe: only T3's own trailing transcript reads. Replacement checks
           // (includeSubagents) keep the session-wide answer they used before this probe existed.
           hasPendingBackgroundWorkForThread: (providerThread, options) =>
@@ -13094,7 +13250,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           context === null &&
                           !hardRestart &&
                           turnInput.requestRuntimeRestart === true &&
-                          (yield* sessionHasPendingBackgroundWork);
+                          ((yield* sessionHasPendingBackgroundWork) ||
+                            (yield* hasRunningHoldExpiredCommand));
                         yield* Effect.logWarning(
                           containOrphanRuntime
                             ? "ACP Stop raced a soft interrupt that cleared the turn; containing the orphan runtime"
