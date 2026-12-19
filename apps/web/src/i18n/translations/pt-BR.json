@@ -2291,7 +2291,7 @@
   "e5032445ef2250ec": "Esta ação vai fazer push dos commits locais e criar {term, select, mr {um merge request} cr {uma solicitação de alteração} other {um pull request}} em \"{branch}\". Você pode continuar nesta ref ou criar uma ref de feature e executar a mesma ação nela.",
   "28037ad2b89449f0": "Não há alterações para fazer commit, então não é possível nomear um branch de feature. Crie um branch você mesmo ou continue em {branch}.",
   "e08efa9a4aa14c9e": "Esta ação não faz commit das suas alterações, então não é possível nomear um branch de feature. Crie um branch você mesmo ou continue em {branch}.",
-  "d1b4b0b8e0088463": "O Git não conseguiu atualizar o índice após o commit. Confira o git status antes do próximo commit.",
+  "c5c7cd2f44744aa8": "Commit criado, mas o índice do Git está fora de sincronia: as alterações preparadas podem desfazer este commit. Execute git restore --staged nos arquivos commitados antes de fazer outro commit.",
   "aa7e0308a397c6bc": "Status do provedor indisponível. Abra Configurações -> Controle de versão e issues e verifique novamente.",
   "4cc8b8150c559ddf": "{provider} não está autenticado. Abra Configurações -> Controle de versão e issues para ver as instruções de configuração.",
   "3724ff240986c6da": "Fazer commit das alterações",
