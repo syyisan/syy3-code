@@ -649,6 +649,24 @@ const isUsageLimit = (error: {
   error.type === "provider.rate-limit" ||
   claudeUsageLimit(error.message) !== undefined;
 
+const decodeChatGptUsageLimit = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.Struct({
+        type: Schema.Literal("usage_limit_reached"),
+        resets_at: Schema.Finite,
+      }),
+    }),
+  ),
+);
+
+const chatGptUsageLimitResetAt = (body: string | undefined) =>
+  decodeChatGptUsageLimit(body).pipe(
+    Option.flatMap(({ error }) => DateTime.make(error.resets_at * 1000)),
+    Option.map(DateTime.formatIso),
+    Option.getOrNull,
+  );
+
 const INTERRUPT_TIMEOUT = 10_000;
 const INSTRUCTIONS_KEY = "t3-code";
 const RECONNECT_ATTEMPTS = 5;
@@ -3100,7 +3118,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               message: readableProviderErrorMessage(message, status, response?.body),
               code: type,
               class: isUsageLimit(event.data.error) ? "usage_limit" : "provider_error",
-              resetAt: claudeUsageLimit(message)?.resetAt ?? null,
+              resetAt:
+                claudeUsageLimit(message)?.resetAt ??
+                (status === 429 ? chatGptUsageLimitResetAt(response?.body) : null),
             }),
           });
         }
