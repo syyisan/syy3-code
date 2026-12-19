@@ -1,5 +1,14 @@
-import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
+import {
+  isClearComposerCommand,
+  isForkComposerCommand,
+  parseSideChatCommand,
+} from "@t3tools/shared/composerTrigger";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
+import { msg } from "gt-i18n";
+
+export const FORK_UNAVAILABLE = msg("Cannot fork from the last response.");
+
+export type ForkLatest = (consumeCommand: () => boolean) => Promise<void>;
 
 export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart";
 export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto">;
@@ -60,11 +69,13 @@ export function composerRunsDraftLocally(input: {
   readonly sideChat: boolean;
   readonly usageLimits: boolean;
   readonly freshSession: boolean;
+  readonly fork: boolean;
 }): boolean {
   if (input.sideChat && parseSideChatCommand(input.text) !== null) return true;
   if (!input.holdsOnlyText) return false;
   return (
     (input.usageLimits && isUsageLimitsCommand(input.text)) ||
+    (input.fork && isForkComposerCommand(input.text)) ||
     (input.freshSession && isClearComposerCommand(input.text))
   );
 }
