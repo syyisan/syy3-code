@@ -2657,6 +2657,69 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
+  it.live("resends an edited only message in a fresh session without an empty handoff", () =>
+    Effect.gen(function* () {
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const failResumeOnce = yield* Ref.make(false);
+      yield* unverifiedReplacementHarness(
+        "edited-only-message",
+        [
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            failResumeOnce,
+            nativeThreadGeneration: yield* Ref.make(0),
+            rollback: "truncates",
+          }),
+        ],
+        ({ orchestrator, worker, dispatchRequest, awaitSettled }) =>
+          Effect.gen(function* () {
+            yield* dispatchRequest(1, CLAUDE_MODEL_SELECTION);
+            yield* awaitSettled(1);
+            const before = yield* orchestrator.getThreadProjection(threadId);
+            const start = before.checkpoints.find((record) => record.ordinalWithinScope === 0)!;
+            yield* orchestrator.dispatch({
+              type: "checkpoint.rollback",
+              commandId: CommandId.make("edited-only-message:rollback"),
+              threadId,
+              checkpointId: start.id,
+              scopeId: start.scopeId,
+              restoreFiles: false,
+            });
+            yield* worker.drain();
+            const rewound = yield* orchestrator.getThreadProjection(threadId);
+            assert.equal(rewound.runs[0]?.status, "rolled_back");
+            const providerSessionId = rewound.providerThreads.find(
+              (thread) => thread.id === rewound.thread.activeProviderThreadId,
+            )?.providerSessionId;
+            if (providerSessionId != null) {
+              yield* orchestrator.dispatch({
+                type: "provider-session.detach",
+                commandId: CommandId.make("edited-only-message:detach"),
+                threadId,
+                providerSessionId,
+              });
+              yield* worker.drain();
+            }
+            yield* Ref.set(failResumeOnce, true);
+            yield* dispatchRequest(2, CLAUDE_MODEL_SELECTION);
+            yield* awaitSettled(2);
+
+            assert.isFalse(yield* Ref.get(failResumeOnce));
+            const after = yield* orchestrator.getThreadProjection(threadId);
+            assert.equal(after.runs.at(-1)?.status, "completed");
+            assert.equal((yield* Ref.get(capturedTurns)).at(-1)?.text, "Request 2");
+            assert.isEmpty(after.contextHandoffs);
+            assert.isFalse(after.turnItems.some((item) => item.type === "handoff"));
+          }),
+      );
+    }),
+  );
+
   it.live("fails without retrying when a failed resume's replacement reuses the session", () =>
     Effect.gen(function* () {
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
