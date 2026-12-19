@@ -839,10 +839,31 @@ function linkText(value: string, walk: Walk): ElementContent[] | null {
   return parts.length === 1 && parts[0]!.type === "text" ? null : parts;
 }
 
+// Copy untouched runs only when the next expansion arrives, so intervening edits stay visible.
+function expandChildren(children: ElementContent[]) {
+  const output: ElementContent[] = [];
+  let next = 0;
+  function copyUntil(end: number) {
+    while (next < end) output.push(children[next++]!);
+  }
+  return {
+    replace(index: number, parts: ElementContent[]) {
+      copyUntil(index);
+      next = index + 1;
+      for (const part of parts) output.push(part);
+    },
+    finish() {
+      copyUntil(children.length);
+      return output;
+    },
+  };
+}
+
 function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: boolean) {
   let loose: boolean | undefined;
   const listIsLoose = () => (loose ??= isLooseList(node, walk.source));
   const children = node.children as ElementContent[];
+  let expanded: ReturnType<typeof expandChildren> | undefined;
   for (let index = 0; index < children.length; index++) {
     const child = children[index]!;
     if (child.type === "text") {
@@ -853,8 +874,8 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
       if (inLink) continue;
       const parts = linkText(child.value, walk);
       if (!parts) continue;
-      children.splice(index, 1, ...parts);
-      index += parts.length - 1;
+      if (parts.length === 1) children[index] = parts[0]!;
+      else (expanded ??= expandChildren(children)).replace(index, parts);
       continue;
     }
     if (child.type !== "element") continue;
@@ -1020,6 +1041,7 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
       inCode || tagName === "code" || tagName === "pre",
     );
   }
+  if (expanded) node.children = expanded.finish();
 }
 
 /**
@@ -1044,6 +1066,7 @@ const isBlockElement = (node: ElementContent | undefined) =>
 
 function breakLines(paragraph: Element, breaks: boolean) {
   const items = paragraph.children;
+  let expanded: ReturnType<typeof expandChildren> | undefined;
   for (let at = 0; at < items.length; at++) {
     const item = items[at]!;
     if (
@@ -1092,9 +1115,10 @@ function breakLines(paragraph: Element, breaks: boolean) {
       if (part.type === "text" && previous?.type === "text") previous.value += part.value;
       else merged.push(part);
     }
-    items.splice(at, 1, ...merged);
-    at += merged.length - 1;
+    if (merged.length === 1) items[at] = merged[0]!;
+    else (expanded ??= expandChildren(items)).replace(at, merged);
   }
+  if (expanded) paragraph.children = expanded.finish();
 }
 
 /**
@@ -1360,12 +1384,14 @@ function flattenPreview(tree: Root, preview: NonNullable<MarkdownExtensions["pre
 /** Links become their text, images their alt text, inline code plain text, Mermaid plain code. */
 function makeInert(node: Root | Element) {
   const children = node.children as ElementContent[];
+  let expanded: ReturnType<typeof expandChildren> | undefined;
   for (let index = 0; index < children.length; index++) {
     const child = children[index]!;
     if (child.type !== "element") continue;
     if (child.tagName === "a") {
-      children.splice(index, 1, ...child.children);
-      index--;
+      makeInert(child);
+      if (child.children.length === 1) children[index] = child.children[0]!;
+      else (expanded ??= expandChildren(children)).replace(index, child.children);
       continue;
     }
     if (child.tagName === "img") {
@@ -1384,6 +1410,7 @@ function makeInert(node: Root | Element) {
     }
     makeInert(child);
   }
+  if (expanded) node.children = expanded.finish();
 }
 
 /** ChatMarkdown's sanitized hast for `text`, rendered by Words. */
