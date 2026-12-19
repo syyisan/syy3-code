@@ -1,4 +1,5 @@
 import type { Editor, EditorEvents } from "@tiptap/core";
+import { Selection } from "@tiptap/pm/state";
 import {
   flatToMarkdown,
   flatToPm,
@@ -92,11 +93,15 @@ export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey:
         content.unshift(editor.schema.text(" "));
       const replaceEnd = flatToPm(map, markdownToFlat(map, edit.end));
       const tr = editor.state.tr.replaceWith(from, replaceEnd, content);
+      const end = tr.mapping.map(replaceEnd, 1);
+      if (editor.state.selection.from === from && editor.state.selection.to === to) {
+        tr.setSelection(Selection.near(tr.doc.resolve(end), -1));
+      }
       editor.view.dispatch(
         markAsClipboardEdit(tr, "paste").setMeta(INSERTION_ORDER_META, {
           order,
           from,
-          end: tr.mapping.map(replaceEnd, 1),
+          end,
         }),
       );
       return true;
