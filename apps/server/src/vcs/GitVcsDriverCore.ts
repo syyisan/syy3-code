@@ -5,6 +5,7 @@ import * as NodeFS from "node:fs";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
@@ -110,6 +111,10 @@ const isAliasOfUpstreamHead = (branch: string, upstreamBranch: string, upstreamR
   branch === upstreamBranch ||
   (branch.endsWith(`/${upstreamBranch}`) && upstreamRef.endsWith(`/${branch}`));
 const gitProcesses = Semaphore.makeUnsafe(8);
+const reviewDiffGitProcesses = Semaphore.makeUnsafe(4);
+const ReviewDiffGitWork = Context.Reference<boolean>("t3/vcs/ReviewDiffGitWork", {
+  defaultValue: () => false,
+});
 const backgroundGitProcesses = Semaphore.makeUnsafe(2);
 // The fetch before `git worktree add` downloads everything the remote gained since
 // the last fetch; on busy repositories that alone outlasts the 30s default.
@@ -1787,10 +1792,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         input.timeoutMs === null || (input.timeoutMs ?? DEFAULT_TIMEOUT_MS) > DEFAULT_TIMEOUT_MS
           ? execution
           : Effect.gen(function* () {
-              const lane = (yield* GitVcsDriver.BackgroundGitWork)
-                ? backgroundGitProcesses
-                : gitProcesses;
-              return yield* lane.withPermits(1)(execution);
+              if (yield* GitVcsDriver.BackgroundGitWork) {
+                return yield* backgroundGitProcesses.withPermit(execution);
+              }
+              // Wait for a review slot before taking a shared slot so queued previews
+              // leave four slots for interactive commands.
+              const bounded = gitProcesses.withPermit(execution);
+              const review = yield* ReviewDiffGitWork;
+              return yield* review ? reviewDiffGitProcesses.withPermit(bounded) : bounded;
             }),
       Effect.withSpan(input.operation, {
         kind: "client",
@@ -10000,7 +10009,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     readRangeContext,
     getReviewBranchCommits,
-    getReviewDiffPreview,
+    getReviewDiffPreview: Effect.fnUntraced(function* (input) {
+      return yield* getReviewDiffPreview(input).pipe(
+        Effect.provideService(ReviewDiffGitWork, true),
+      );
+    }),
     getReviewDiffFileContents,
     readConfigValue,
     readBranchBase,
