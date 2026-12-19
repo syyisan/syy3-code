@@ -7,12 +7,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Runtime from "effect/Runtime";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
@@ -219,6 +221,29 @@ describe("server ownership", () => {
         const statePath = path.join(root, "server-runtime.json");
         const lockPath = path.join(root, "server-owner.sqlite");
         const replacement = path.join(root, "replacement.sqlite");
+        // The monitor stats off the event loop, so the clock alone does not say when a check is
+        // done. A macrotask later its continuation has run, and the check shows in the log.
+        const checked = yield* Queue.unbounded<void>();
+        const stat = NodeFS.promises.stat;
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            vi.spyOn(NodeFS.promises, "stat").mockImplementation(((
+              target: never,
+              ...rest: never[]
+            ) =>
+              (stat as (...args: unknown[]) => Promise<unknown>)(target, ...rest).finally(() => {
+                if (target === lockPath) setImmediate(() => Queue.offerUnsafe(checked, undefined));
+              })) as never),
+          ),
+          (spy) => Effect.sync(() => spy.mockRestore()),
+        );
+        // Whether a monitor is still polling, so a clock step is followed by one check.
+        let polling = operation !== "during acquisition" && operation !== "first acquisition";
+        const step = (duration: Duration.Input) =>
+          Effect.gen(function* () {
+            yield* TestClock.adjust(duration);
+            if (polling) yield* Queue.take(checked);
+          });
         if (operation === "during acquisition" || operation === "first acquisition") {
           if (operation === "during acquisition") yield* fs.writeFileString(lockPath, "");
           yield* fs.writeFileString(replacement, "");
@@ -245,17 +270,17 @@ describe("server ownership", () => {
         }
         if (operation === "stat error") {
           yield* fs.chmod(root, 0);
-          yield* TestClock.adjust("15 seconds").pipe(
-            Effect.ensuring(fs.chmod(root, 0o700).pipe(Effect.orDie)),
-          );
+          yield* step("15 seconds").pipe(Effect.ensuring(fs.chmod(root, 0o700).pipe(Effect.orDie)));
           assert.deepEqual(warnings, [
             [`Cannot check server ownership lock at ${lockPath} (EACCES).`],
           ]);
-          yield* TestClock.adjust("5 seconds");
+          yield* step("5 seconds");
           assert.deepEqual(messages, []);
           yield* fs.remove(lockPath);
         }
-        yield* TestClock.adjust("5 seconds");
+        yield* step("5 seconds");
+        // A lost lock ends the monitor.
+        if (operation !== "unchanged") polling = false;
         const expected =
           operation === "unchanged"
             ? []
@@ -269,7 +294,7 @@ describe("server ownership", () => {
           yield* fs.remove(`${lockPath}-journal`, { force: true });
           yield* Effect.scoped(ServerOwnership.acquireServerOwnership(statePath));
         }
-        yield* TestClock.adjust("15 seconds");
+        yield* step("15 seconds");
         assert.deepEqual(messages, expected);
         assert.lengthOf(warnings, operation === "stat error" ? 1 : 0);
       }).pipe(
