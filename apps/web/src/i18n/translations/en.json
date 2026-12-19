@@ -13873,5 +13873,7 @@
   "391827e2ecaa3170": "Couldn't insert skill instructions. Choose a complete, readable local skill file.",
   "4c9831cf4c1c7b39": "Still inserting skill instructions into this message.",
   "8f9a7ffd7b224c5c": "Send again once they appear in the draft.",
-  "7a3e1434021a96ad": "Owner"
+  "7a3e1434021a96ad": "Owner",
+  "fe099d9be146c2af": "{count, plural, one {Unpin {count} thread?} other {Unpin {count} threads?}}",
+  "53ea14bd731b00dd": "This will move these threads out of your pinned section."
 }

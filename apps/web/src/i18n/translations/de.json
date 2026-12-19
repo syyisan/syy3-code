@@ -13861,5 +13861,7 @@
   "391827e2ecaa3170": "Die Skill-Anweisungen konnten nicht eingefügt werden. Wähle eine vollständige, lesbare lokale Skill-Datei.",
   "4c9831cf4c1c7b39": "Die Skill-Anweisungen werden noch in diese Nachricht eingefügt.",
   "8f9a7ffd7b224c5c": "Sende erneut, sobald sie im Entwurf erscheinen.",
-  "7a3e1434021a96ad": "Besitzer"
+  "7a3e1434021a96ad": "Besitzer",
+  "fe099d9be146c2af": "{count, plural, one {{count} Thread loslösen?} other {{count} Threads loslösen?}}",
+  "53ea14bd731b00dd": "Dadurch werden diese Threads aus deinem Bereich „Angeheftet“ entfernt."
 }

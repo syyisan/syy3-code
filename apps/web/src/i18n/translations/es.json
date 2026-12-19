@@ -13858,5 +13858,7 @@
   "391827e2ecaa3170": "No se pudieron insertar las instrucciones de la habilidad. Elige un archivo de habilidad local completo y legible.",
   "4c9831cf4c1c7b39": "Aún se están insertando las instrucciones de la habilidad en este mensaje.",
   "8f9a7ffd7b224c5c": "Vuelve a enviar cuando aparezcan en el borrador.",
-  "7a3e1434021a96ad": "Propietario"
+  "7a3e1434021a96ad": "Propietario",
+  "fe099d9be146c2af": "{count, plural, one {¿Desfijar {count} hilo?} other {¿Desfijar {count} hilos?}}",
+  "53ea14bd731b00dd": "Esto sacará estos hilos de tu sección de fijados."
 }

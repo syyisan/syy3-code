@@ -13862,5 +13862,7 @@
   "391827e2ecaa3170": "Impossible d'insérer les instructions de la compétence. Choisissez un fichier de compétence local complet et lisible.",
   "4c9831cf4c1c7b39": "Insertion des instructions de la compétence dans ce message en cours.",
   "8f9a7ffd7b224c5c": "Renvoyez quand elles apparaissent dans le brouillon.",
-  "7a3e1434021a96ad": "Propriétaire"
+  "7a3e1434021a96ad": "Propriétaire",
+  "fe099d9be146c2af": "{count, plural, one {Désépingler {count} fil ?} other {Désépingler {count} fils ?}}",
+  "53ea14bd731b00dd": "Ces fils seront retirés de votre section des épinglés."
 }
