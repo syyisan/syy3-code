@@ -2,6 +2,8 @@
 
 T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り込んだ変更を [upstream-ledger/](upstream-ledger/) に記録する。取り込みとマイグレーションの基本ルールは [CONTRIBUTING.md](../../CONTRIBUTING.md#3-コミットと本家からの取り込み) を参照。
 
+- [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
+
 ## 台帳の書き方
 
 取り込み PR ごとに `docs/operations/upstream-ledger/<issue番号>.md` を 1 ファイル追加する。ファイル名には取り込み issue の番号、表には実際に取り込んだ PR の番号を使う。`misc.md` は取り込み issue を特定できなかった既存記録を収める。
