@@ -13,6 +13,8 @@ import {
   applyCursorSdkReplacements,
   patchCursorSdkDirectory,
   patchCursorSdkInRoot,
+  withSdkDirLock,
+  type SdkDirLockEnv,
   type CursorSdkFilePatchSpec,
 } from "./patch-cursor-sdk.ts";
 
@@ -402,5 +404,167 @@ describe("patch-cursor-sdk", () => {
       expect(result.patchedFiles).toEqual([]);
       expect(result.alreadyPatchedFiles).toHaveLength(CURSOR_SDK_FILE_PATCHES.length);
     }
+  });
+});
+
+describe("withSdkDirLock Windows transient errors", () => {
+  const errno = (code: string) => Object.assign(new Error(code), { code });
+
+  function makeEnv(overrides: Partial<SdkDirLockEnv> & { platform: NodeJS.Platform }) {
+    const calls: string[] = [];
+    const env: SdkDirLockEnv = {
+      fs: {
+        openSync: () => {
+          calls.push("open");
+          return 3;
+        },
+        closeSync: () => {},
+        statSync: () => {
+          throw errno("ENOENT");
+        },
+        rmSync: () => {
+          calls.push("rm");
+        },
+      } as unknown as SdkDirLockEnv["fs"],
+      sleep: () => {
+        calls.push("sleep");
+      },
+      now: () => 0,
+      ...overrides,
+    };
+    return { env, calls };
+  }
+
+  it("retries a transient EPERM from openSync on win32 and then acquires the lock", () => {
+    let opens = 0;
+    const { env, calls } = makeEnv({
+      platform: "win32",
+      fs: {
+        openSync: () => {
+          opens += 1;
+          if (opens <= 3) throw errno(opens === 1 ? "EPERM" : opens === 2 ? "EBUSY" : "EACCES");
+          return 3;
+        },
+        closeSync: () => {},
+        statSync: () => {
+          throw errno("ENOENT");
+        },
+        rmSync: () => {},
+      } as unknown as SdkDirLockEnv["fs"],
+    });
+    expect(withSdkDirLock("sdk", () => "ok", env)).toBe("ok");
+    expect(opens).toBe(4);
+    expect(calls.filter((c) => c === "sleep")).toHaveLength(3);
+  });
+
+  it("retries a transient EPERM while releasing the lock on win32", () => {
+    let rms = 0;
+    const { env } = makeEnv({
+      platform: "win32",
+      fs: {
+        openSync: () => 3,
+        closeSync: () => {},
+        statSync: () => {
+          throw errno("ENOENT");
+        },
+        rmSync: () => {
+          rms += 1;
+          if (rms <= 2) throw errno("EPERM");
+        },
+      } as unknown as SdkDirLockEnv["fs"],
+    });
+    expect(withSdkDirLock("sdk", () => "ok", env)).toBe("ok");
+    expect(rms).toBe(3);
+  });
+
+  it("gives up after a bounded number of attempts and rethrows the original error", () => {
+    let opens = 0;
+    const failure = errno("EPERM");
+    const { env, calls } = makeEnv({
+      platform: "win32",
+      fs: {
+        openSync: () => {
+          opens += 1;
+          throw failure;
+        },
+        closeSync: () => {},
+        statSync: () => {
+          throw errno("ENOENT");
+        },
+        rmSync: () => {},
+      } as unknown as SdkDirLockEnv["fs"],
+    });
+    expect(() => withSdkDirLock("sdk", () => "ok", env)).toThrow(failure);
+    expect(opens).toBeLessThanOrEqual(25);
+    expect(calls.filter((c) => c === "sleep").length).toBeLessThanOrEqual(25);
+  });
+
+  it("does not retry EPERM on other platforms", () => {
+    let opens = 0;
+    const failure = errno("EPERM");
+    const { env, calls } = makeEnv({
+      platform: "linux",
+      fs: {
+        openSync: () => {
+          opens += 1;
+          throw failure;
+        },
+        closeSync: () => {},
+        statSync: () => {
+          throw errno("ENOENT");
+        },
+        rmSync: () => {},
+      } as unknown as SdkDirLockEnv["fs"],
+    });
+    expect(() => withSdkDirLock("sdk", () => "ok", env)).toThrow(failure);
+    expect(opens).toBe(1);
+    expect(calls).not.toContain("sleep");
+  });
+
+  it("does not retry unrelated errors on win32", () => {
+    let opens = 0;
+    const failure = errno("ENOSPC");
+    const { env } = makeEnv({
+      platform: "win32",
+      fs: {
+        openSync: () => {
+          opens += 1;
+          throw failure;
+        },
+        closeSync: () => {},
+        statSync: () => {
+          throw errno("ENOENT");
+        },
+        rmSync: () => {},
+      } as unknown as SdkDirLockEnv["fs"],
+    });
+    expect(() => withSdkDirLock("sdk", () => "ok", env)).toThrow(failure);
+    expect(opens).toBe(1);
+  });
+
+  it("still waits on EEXIST and reclaims a stale lock whose removal is transiently denied", () => {
+    let opens = 0;
+    let rms = 0;
+    let clock = 100_000;
+    const { env } = makeEnv({
+      platform: "win32",
+      now: () => clock,
+      fs: {
+        openSync: () => {
+          opens += 1;
+          if (opens === 1) throw errno("EEXIST");
+          return 3;
+        },
+        closeSync: () => {},
+        statSync: () => ({ mtimeMs: 0 }),
+        rmSync: () => {
+          rms += 1;
+          if (rms === 1) throw errno("EPERM");
+        },
+      } as unknown as SdkDirLockEnv["fs"],
+    });
+    expect(withSdkDirLock("sdk", () => "ok", env)).toBe("ok");
+    expect(opens).toBe(2);
+    expect(rms).toBe(3);
   });
 });
