@@ -6,6 +6,7 @@ import {
   ServerConfigStreamEvent,
   UsageLimitSourceId,
   type ServerProviderUsageWindow,
+  type ServerSettings as ServerSettingsValue,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -13,6 +14,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -186,6 +188,93 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
     ]),
   );
 });
+
+const countHttpQuotaReadsAfterProfileSwitch = (
+  from: "performance" | "battery-saver",
+  to: "performance" | "battery-saver",
+) => {
+  let requests = 0;
+  const client = HttpClient.make((request) =>
+    Effect.sync(() => {
+      requests += 1;
+      return HttpClientResponse.fromWeb(
+        request,
+        Response.json({
+          version: 1,
+          accounts: [
+            {
+              id: "account",
+              label: "External plan",
+              windows: [{ id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 35 }],
+            },
+          ],
+        }),
+      );
+    }),
+  );
+  return Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const updates = yield* Queue.unbounded<ServerSettingsValue>();
+    const seen = yield* Queue.unbounded<void>();
+    const select = (profile: "performance" | "battery-saver") =>
+      settings.updateSettings({ backgroundActivity: { profile, schemaVersion: 1, overrides: {} } });
+    yield* select(from);
+    const changes = Stream.fromQueue(updates).pipe(Stream.tap(() => Queue.offer(seen, undefined)));
+    const sources = yield* UsageLimitSources.make.pipe(
+      Effect.provideService(ServerSettings.ServerSettingsService, {
+        ...settings,
+        streamChanges: changes,
+        subscribeChanges: Effect.succeed(changes),
+      }),
+    );
+    yield* sources.streamChanges.pipe(
+      Stream.filter((rows) => rows.length > 0),
+      Stream.runHead,
+    );
+    yield* TestClock.adjust("10 seconds");
+    yield* Queue.offer(updates, yield* select(to));
+    yield* Queue.take(seen);
+    yield* TestClock.adjust("65 seconds");
+    return requests;
+  }).pipe(
+    Effect.provide([
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      ServerSettings.layerTest({
+        usageLimitSources: {
+          [UsageLimitSourceId.make("quota")]: {
+            kind: "http",
+            url: "https://quota.test/v1",
+            managementKey: "test-token",
+            enabled: true,
+          },
+        },
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(true),
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ]),
+  );
+};
+
+it.effect("an HTTP quota refresh moves to the shorter interval when the profile speeds up", () =>
+  Effect.gen(function* () {
+    // Battery Saver (15 min) to Performance (1 min) at 10s: the next read lands by 75s.
+    expect(yield* countHttpQuotaReadsAfterProfileSwitch("battery-saver", "performance")).toBe(2);
+  }),
+);
+
+it.effect("an HTTP quota refresh drops the old shorter timer when the profile slows down", () =>
+  Effect.gen(function* () {
+    // Performance to Battery Saver at 10s: the old one-minute timer must not read at 60s.
+    expect(yield* countHttpQuotaReadsAfterProfileSwitch("performance", "battery-saver")).toBe(1);
+  }),
+);
 
 it.effect("names an anonymous HTTP quota source by its exact path", () =>
   Effect.gen(function* () {

@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -269,23 +270,50 @@ export const make = Effect.gen(function* () {
     return result;
   }, refreshLock.withPermits(1));
 
-  yield* settingsService.streamChanges.pipe(
-    Stream.map((settings) => settings.usageLimitSources),
+  const intervalOf = (settings: ServerSettings) =>
+    resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval;
+  const interval = settingsService.getSettings.pipe(
+    Effect.map(intervalOf),
+    Effect.orElseSucceed(() => DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL),
+  );
+  const settingsChanges = yield* settingsService.subscribeChanges;
+  const intervalChanges = yield* Queue.sliding<void>(1);
+  const lastInterval = yield* Ref.make(Duration.toMillis(yield* interval));
+  yield* Stream.concat(
+    Stream.fromEffect(
+      settingsService.getSettings.pipe(
+        Effect.map((settings) => settings.usageLimitSources),
+        Effect.orElseSucceed(() => ({}) as ServerSettings["usageLimitSources"]),
+      ),
+    ),
+    settingsChanges.pipe(
+      Stream.tap((settings) => {
+        const next = Duration.toMillis(intervalOf(settings));
+        return Ref.getAndSet(lastInterval, next).pipe(
+          Effect.flatMap((previous) =>
+            previous === next
+              ? Effect.void
+              : Queue.offer(intervalChanges, undefined).pipe(Effect.asVoid),
+          ),
+        );
+      }),
+      Stream.map((settings) => settings.usageLimitSources),
+    ),
+  ).pipe(
     Stream.changes,
     Stream.runForEach(() => refresh),
     Effect.forkScoped,
   );
 
-  const interval = settingsService.getSettings.pipe(
-    Effect.map(
-      (settings) => resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval,
-    ),
-    Effect.orElseSucceed(() => DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL),
-  );
   yield* Effect.forever(
     interval.pipe(
-      Effect.flatMap((wait) => Effect.sleep(Duration.isPositive(wait) ? wait : "60 seconds")),
-      Effect.andThen(interval),
+      Effect.flatMap((wait) =>
+        Effect.raceFirst(
+          Effect.sleep(Duration.isPositive(wait) ? wait : "60 seconds").pipe(Effect.as(true)),
+          Queue.take(intervalChanges).pipe(Effect.as(false)),
+        ),
+      ),
+      Effect.flatMap((elapsed) => (elapsed ? interval : Effect.succeed(Duration.zero))),
       Effect.flatMap((current) =>
         Duration.isPositive(current)
           ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
@@ -295,8 +323,6 @@ export const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     ),
   ).pipe(Effect.forkScoped);
-
-  yield* refresh.pipe(Effect.forkScoped);
 
   return {
     current: Ref.get(stateRef),
