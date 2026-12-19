@@ -290,10 +290,14 @@ it.layer(layerTest)("ThreadSearch", (it) => {
   it.effect("reads the newest hits without sorting all of them", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      for (const match of ['"needle"', null]) {
+      for (const [match, cjkMatch] of [
+        ['"needle"', null],
+        [null, '"部署"'],
+        [null, null],
+      ] as const) {
         const plan = yield* sql<{
           readonly detail: string;
-        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]" })}`;
+        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, cjkMatch, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]" })}`;
         assert.isFalse(
           plan.some((row) => row.detail.includes("TEMP B-TREE")),
           plan.map((row) => row.detail).join("\n"),
@@ -1062,7 +1066,7 @@ it.effect.each([true, false])(
     }).pipe(Effect.provide(layerTest)),
 );
 
-// A two-character CJK word is too short for the index, so it scans even with the index.
+// A two-character CJK word reads the pair index instead of the trigram one; without both it scans.
 it.effect.each([true, false])(
   "ThreadSearch finds a curly apostrophe for a straight one and back (indexed: %s)",
   (indexed) =>
@@ -1089,6 +1093,7 @@ it.effect.each([true, false])(
         yield* sql`DROP TRIGGER orchestration_v2_message_search_update`;
         yield* sql`DROP TRIGGER orchestration_v2_message_search_delete`;
         yield* sql`DROP TABLE orchestration_v2_message_search`;
+        yield* sql`DROP TABLE orchestration_v2_message_cjk_search`;
       }
       const threadIds = (query: string) =>
         search.search({ query }).pipe(Effect.map(({ matches }) => matches.map((m) => m.threadId)));
@@ -1207,8 +1212,9 @@ it.layer(layerTest)("ThreadSearch across scripts and without the index", (it) =>
             [trust, true],
           ],
         );
-        // Without the index (an SQLite build without FTS5 trigrams) search scans instead.
+        // Without the indexes (an SQLite build without those FTS5 options) search scans instead.
         yield* sql`DROP TABLE orchestration_v2_message_search`;
+        yield* sql`DROP TABLE orchestration_v2_message_cjk_search`;
         assert.deepEqual(yield* threadIds("検索"), [threadId]);
         assert.deepEqual(yield* threadIds("fts"), [threadId]);
       }),
@@ -1556,6 +1562,160 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
         ),
         ["Clean up auth tokens"],
       );
+    }),
+  );
+
+  it.effect("finds a two-character CJK word in any message, however many newer ones hold it", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("project:cjk-index");
+      yield* createProject(project);
+      const zh = ThreadId.make("thread:cjk-zh");
+      const ko = ThreadId.make("thread:cjk-ko");
+      const crowd = ThreadId.make("thread:cjk-crowd");
+      yield* Effect.forEach(
+        [
+          thread(zh, project),
+          message(zh, "cjk-zh", "user", "把服务部署到生产环境 deploy pipeline"),
+          thread(ko, project),
+          message(ko, "cjk-ko", "user", "검색 기능을 빠르게 개선"),
+          thread(crowd, project),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      // More newer messages holding only the pair than any limit on hits or scanned rows, in a
+      // thread search shows: the word beside the pair is checked before hits are cut off.
+      yield* sql`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25000)
+        INSERT INTO orchestration_v2_projection_messages (
+          message_id, thread_id, role, streaming, created_at, updated_at, payload_json, cjk_bigrams
+        )
+        SELECT 'cjk-crowd-' || i, ${crowd}, 'user', 0,
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '{"text":"部署"}', '部署'
+        FROM n
+      `;
+      const threadIds = (query: string) =>
+        search.search({ query }).pipe(Effect.map(({ matches }) => matches.map((m) => m.threadId)));
+
+      assert.deepEqual(yield* threadIds("部署"), [crowd]);
+      assert.deepEqual(yield* threadIds("검색"), [ko]);
+      assert.deepEqual(yield* threadIds("deploy 部署"), [zh]);
+      // Longer CJK words read the pair index too when a query also holds a two-character one.
+      assert.deepEqual(yield* threadIds("生产环境 服务"), [zh]);
+      assert.deepEqual(yield* threadIds("pipeline 검색"), []);
+
+      // A message is found once it settles, and by its new text only after an edit.
+      const ja = ThreadId.make("thread:cjk-ja");
+      yield* projections.apply(thread(ja, project));
+      yield* projections.apply(message(ja, "cjk-ja", "assistant", "人々の", { streaming: true }));
+      assert.deepEqual(yield* threadIds("人々"), []);
+      yield* projections.apply(message(ja, "cjk-ja", "assistant", "人々の画面"));
+      assert.deepEqual(yield* threadIds("人々"), [ja]);
+      yield* projections.apply(message(ja, "cjk-ja", "assistant", "利用者の設定"));
+      assert.deepEqual(yield* threadIds("人々"), []);
+      assert.deepEqual(yield* threadIds("設定"), [ja]);
+
+      // The pair index follows a thread out of and back into search, and a rebuild refills it.
+      yield* projections.apply(thread(zh, project, { archivedAt: at(3) }));
+      assert.deepEqual(yield* threadIds("deploy 部署"), []);
+      yield* projections.apply(thread(zh, project));
+      assert.deepEqual(yield* threadIds("deploy 部署"), [zh]);
+      yield* sql`
+        INSERT INTO orchestration_v2_message_cjk_search (orchestration_v2_message_cjk_search)
+        VALUES ('delete-all')
+      `;
+      assert.deepEqual(yield* threadIds("검색"), []);
+      yield* rebuildMessageSearch(sql);
+      assert.deepEqual(yield* threadIds("검색"), [ko]);
+    }),
+  );
+
+  it.effect("finds two-character words with 々, 〆 and 〇 inside a run of letters", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:cjk-marks");
+      yield* createProject(project);
+      const texts = { 〆切: "提出〆切の通知", 〇〇: "担当の〇〇さん", 人々: "村の人々の声" };
+      for (const [query, text] of Object.entries(texts)) {
+        const id = ThreadId.make(`thread:cjk-marks-${query}`);
+        yield* projections.apply(thread(id, project));
+        yield* projections.apply(message(id, `cjk-marks-${query}`, "user", text));
+        const { matches } = yield* search.search({ query });
+        assert.deepEqual(
+          matches.map((match) => [match.threadId, match.snippet]),
+          [[id, text]],
+          query,
+        );
+      }
+    }),
+  );
+
+  it.effect("a rebuild repairs the pairs of messages an older build wrote", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("project:cjk-older-build");
+      const id = ThreadId.make("thread:cjk-older-build");
+      yield* createProject(project);
+      yield* projections.apply(thread(id, project));
+      yield* projections.apply(message(id, "older-edited", "user", "古い鉱脈"));
+      yield* projections.apply(message(id, "older-cleared", "user", "灯台"));
+      yield* projections.apply(message(id, "older-untouched", "user", "氷河"));
+      // The upsert of a build before migration 156, which does not know cjk_bigrams.
+      const upsert = (messageId: string, text: string) => sql`
+        INSERT INTO orchestration_v2_projection_messages (
+          message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at,
+          payload_json, search_text
+        ) VALUES (
+          ${messageId}, ${id}, NULL, NULL, 'user', 0, ${DateTime.formatIso(at(5))},
+          ${DateTime.formatIso(at(5))}, json_object('text', ${text}, 'createdBy', 'user'), NULL
+        )
+        ON CONFLICT(message_id) DO UPDATE SET
+          thread_id = excluded.thread_id, run_id = excluded.run_id, node_id = excluded.node_id,
+          role = excluded.role, streaming = excluded.streaming, created_at = excluded.created_at,
+          updated_at = excluded.updated_at, payload_json = excluded.payload_json,
+          search_text = excluded.search_text
+      `;
+      yield* upsert("older-inserted", "新しい温泉");
+      yield* upsert("older-edited", "新しい渓谷");
+      yield* upsert("older-cleared", "lighthouse");
+      const found = (query: string) =>
+        search.search({ query }).pipe(Effect.map(({ matches }) => matches.map((m) => m.messageId)));
+      assert.deepEqual(yield* found("温泉"), []);
+      assert.deepEqual(yield* found("渓谷"), []);
+
+      yield* sql`CREATE TEMP TABLE pair_writes (message_id TEXT)`;
+      yield* sql`
+        CREATE TEMP TRIGGER log_pair_writes
+        AFTER UPDATE ON main.orchestration_v2_projection_messages
+        BEGIN INSERT INTO pair_writes VALUES (new.message_id); END
+      `;
+      yield* rebuildMessageSearch(sql);
+      yield* sql`DROP TRIGGER log_pair_writes`;
+      assert.deepEqual(yield* found("温泉"), [MessageId.make("older-inserted")]);
+      assert.deepEqual(yield* found("渓谷"), [MessageId.make("older-edited")]);
+      assert.deepEqual(yield* found("鉱脈"), []);
+      assert.deepEqual(yield* found("氷河"), [MessageId.make("older-untouched")]);
+      assert.deepEqual(
+        yield* sql`SELECT cjk_bigrams FROM orchestration_v2_projection_messages
+          WHERE message_id = 'older-cleared'`,
+        [{ cjk_bigrams: null }],
+      );
+      assert.deepEqual(yield* sql`SELECT message_id FROM pair_writes ORDER BY message_id`, [
+        { message_id: "older-cleared" },
+        { message_id: "older-edited" },
+        { message_id: "older-inserted" },
+      ]);
+
+      // The index still follows messages written after the rebuild.
+      yield* projections.apply(message(id, "older-edited", "user", "次の砂丘"));
+      assert.deepEqual(yield* found("砂丘"), [MessageId.make("older-edited")]);
+      assert.deepEqual(yield* found("渓谷"), []);
     }),
   );
 });

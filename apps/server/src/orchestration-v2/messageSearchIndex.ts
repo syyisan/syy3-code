@@ -1,6 +1,8 @@
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
+import { CJK_LETTERS } from "@t3tools/shared/paletteSearch";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 // SQLite's ltrim needs the characters matched by isAttachmentOnlyBootstrapPrompt's \s explicitly.
@@ -101,6 +103,25 @@ const indexedText = Effect.fn("MessageSearchIndex.indexedText")(function* (
     : (row: string) => indexedMessageText(sql, `${row}.payload_json`);
 });
 
+const CJK_WORD = new RegExp(`^[${CJK_LETTERS}]{2,}$`);
+const CJK_PAIRS = new RegExp(`(?=([${CJK_LETTERS}]{2}))`, "g");
+// Decomposed Hangul starts at U+1100; nothing below it is or composes to a CJK letter.
+const MAY_HOLD_CJK = /[\u1100-\uffff]/;
+
+/** Whether `token` is made of the letters the CJK pair index holds, so its pairs can be looked up. */
+export const isCjkWord = (token: string) => CJK_WORD.test(token);
+
+/**
+ * Every two adjacent CJK letters of `text`, each once and space-separated, or null when it has
+ * none. Trigrams cannot find a two-character word, which is a common one in these scripts, so
+ * the pair index holds these instead. Queries are NFC, so the text is read that way too.
+ */
+export const cjkSearchPairs = (text: string): string | null => {
+  if (!MAY_HOLD_CJK.test(text)) return null;
+  const pairs = new Set(Array.from(text.normalize("NFC").matchAll(CJK_PAIRS), (found) => found[1]));
+  return pairs.size === 0 ? null : Array.from(pairs).join(" ");
+};
+
 export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createTriggers")(
   function* (sql: SqlClient.SqlClient) {
     const text = yield* indexedText(sql);
@@ -149,49 +170,181 @@ export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createT
   },
 );
 
-/** Replaces the search triggers with their current definition, where the index exists. */
+const hasTable = (sql: SqlClient.SqlClient, name: string) =>
+  sql`SELECT 1 FROM sqlite_master WHERE name = ${name}`.pipe(Effect.map((rows) => rows.length > 0));
+
+/**
+ * Keeps the CJK pair index in step with settled messages' cjk_bigrams, under the same
+ * conditions as the trigram index. Messages without CJK text never touch it.
+ */
+const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.createCjkTriggers")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_cjk_search_insert`;
+  yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_cjk_search_update`;
+  yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_cjk_search_delete`;
+  yield* sql`
+      CREATE TRIGGER orchestration_v2_message_cjk_search_insert
+      AFTER INSERT ON orchestration_v2_projection_messages
+      WHEN new.cjk_bigrams IS NOT NULL AND ${indexedMessageCondition(sql, "new")}
+      BEGIN
+        INSERT INTO orchestration_v2_message_cjk_search (rowid, text)
+        VALUES (new.rowid, new.cjk_bigrams);
+      END
+    `;
+  yield* sql`
+      CREATE TRIGGER orchestration_v2_message_cjk_search_update
+      AFTER UPDATE ON orchestration_v2_projection_messages
+      WHEN (old.cjk_bigrams IS NOT NULL OR new.cjk_bigrams IS NOT NULL)
+        AND (
+          old.cjk_bigrams IS NOT new.cjk_bigrams
+          OR old.streaming IS NOT new.streaming
+          OR old.role IS NOT new.role
+          OR NOT (json_valid(old.payload_json) AND json_valid(new.payload_json))
+          OR json_extract(old.payload_json, '$.createdBy')
+            IS NOT json_extract(new.payload_json, '$.createdBy')
+        )
+      BEGIN
+        DELETE FROM orchestration_v2_message_cjk_search
+        WHERE rowid = old.rowid AND old.cjk_bigrams IS NOT NULL;
+        INSERT INTO orchestration_v2_message_cjk_search (rowid, text)
+        SELECT new.rowid, new.cjk_bigrams
+        WHERE new.cjk_bigrams IS NOT NULL AND ${indexedMessageCondition(sql, "new")};
+      END
+    `;
+  yield* sql`
+      CREATE TRIGGER orchestration_v2_message_cjk_search_delete
+      AFTER DELETE ON orchestration_v2_projection_messages
+      WHEN old.cjk_bigrams IS NOT NULL
+      BEGIN
+        DELETE FROM orchestration_v2_message_cjk_search WHERE rowid = old.rowid;
+      END
+    `;
+});
+
+/** Replaces the search triggers with their current definition, for each index that exists. */
 export const recreateMessageSearchTriggers = Effect.fn("MessageSearchIndex.recreateTriggers")(
   function* (sql: SqlClient.SqlClient) {
-    const index = yield* sql`
-      SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search'
-    `;
-    if (index.length === 0) return;
-    yield* sql`DROP TRIGGER orchestration_v2_message_search_insert`;
-    yield* sql`DROP TRIGGER orchestration_v2_message_search_update`;
-    yield* sql`DROP TRIGGER orchestration_v2_message_search_delete`;
-    yield* createMessageSearchTriggers(sql);
+    if (yield* hasTable(sql, "orchestration_v2_message_search")) {
+      yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_search_insert`;
+      yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_search_update`;
+      yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_search_delete`;
+      yield* createMessageSearchTriggers(sql);
+    }
+    if (yield* hasTable(sql, "orchestration_v2_message_cjk_search")) {
+      yield* createMessageCjkSearchTriggers(sql);
+    }
   },
 );
 
+// Each message's rowid, as text, and its pairs: a page binds as one parameter.
+const encodePairsPage = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.NullOr(Schema.String)]))),
+);
+
 /**
- * Refills the search index from the messages table. The index is keyed by
+ * Recomputes cjk_bigrams where a settled message's text reads differently, as a build from before
+ * migration 156 leaves it, then refills the pair index. Runs in the caller's transaction.
+ */
+export const fillMessageCjkSearch = Effect.fn("MessageSearchIndex.fillCjk")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  // The index is refilled below, and the trigram trigger would compare the text of every message
+  // written here although its index holds no pairs. Both are recreated at the end. Without
+  // `main.`, a trigger already gone there would resolve to a dev copy's attached source.
+  yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_search_update`;
+  yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_cjk_search_update`;
+
+  const pageSize = 500;
+  // Read in table order. A text cursor preserves all 64 bits of SQLite's rowid.
+  let afterRowid: string | undefined;
+  while (true) {
+    // Only text longer in bytes than in characters can hold a CJK letter; the rest is
+    // skipped without parsing its JSON, unless it has pairs to clear.
+    const rows = yield* sql<{
+      readonly cursor: string;
+      readonly text: string;
+      readonly stored: string | null;
+    }>`
+      SELECT CAST(rowid AS TEXT) AS cursor,
+             COALESCE(search_text, json_extract(payload_json, '$.text')) AS text,
+             cjk_bigrams AS stored
+      FROM orchestration_v2_projection_messages
+      WHERE message_id > ''
+        ${afterRowid === undefined ? sql`` : sql`AND rowid > CAST(${afterRowid} AS INTEGER)`}
+        AND streaming = 0
+        AND (
+          cjk_bigrams IS NOT NULL
+          OR length(CAST(COALESCE(search_text, payload_json) AS BLOB))
+            > length(COALESCE(search_text, payload_json))
+        )
+        AND json_valid(payload_json)
+        AND json_type(payload_json, '$.text') = 'text'
+      ORDER BY rowid
+      LIMIT ${pageSize}
+    `;
+    const changed = rows.flatMap((row) => {
+      const pairs = cjkSearchPairs(row.text);
+      return pairs === row.stored ? [] : [[row.cursor, pairs] as const];
+    });
+    if (changed.length > 0) {
+      yield* sql`
+        UPDATE orchestration_v2_projection_messages
+        SET cjk_bigrams = json_extract(page.value, '$[1]')
+        FROM json_each(${yield* encodePairsPage(changed)}) AS page
+        WHERE orchestration_v2_projection_messages.rowid
+          = CAST(json_extract(page.value, '$[0]') AS INTEGER)
+      `;
+    }
+    if (rows.length < pageSize) break;
+    afterRowid = rows.at(-1)!.cursor;
+  }
+
+  yield* sql`
+    INSERT INTO orchestration_v2_message_cjk_search (orchestration_v2_message_cjk_search)
+    VALUES ('delete-all')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_message_cjk_search (rowid, text)
+    SELECT messages.rowid, messages.cjk_bigrams
+    FROM orchestration_v2_projection_messages AS messages
+    WHERE messages.cjk_bigrams IS NOT NULL
+      AND ${indexedMessageCondition(sql)}
+  `;
+  yield* recreateMessageSearchTriggers(sql);
+});
+
+/**
+ * Refills the search indexes from the messages table. They are keyed by
  * message rowid, so anything that may renumber or copy rows (VACUUM, a dev
- * database copy) rebuilds it instead of trusting it. Databases from before
- * migration 69, or on an SQLite without FTS5 trigrams, have no index.
+ * database copy) rebuilds them instead of trusting them. Databases from before
+ * the migration that adds one, or on an SQLite without FTS5 support for it, lack it.
  */
 export const rebuildMessageSearch = Effect.fn("MessageSearchIndex.rebuild")(function* (
   sql: SqlClient.SqlClient,
 ) {
-  const index = yield* sql`
-    SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search'
-  `;
-  if (index.length === 0) return;
-  const text = yield* indexedText(sql);
+  const text = (yield* hasTable(sql, "orchestration_v2_message_search"))
+    ? yield* indexedText(sql)
+    : null;
+  const hasCjkIndex = yield* hasTable(sql, "orchestration_v2_message_cjk_search");
   // One transaction: an interrupt between clear and refill would leave an
   // empty index that nothing repairs, since search only checks the table exists.
   yield* sql.withTransaction(
     Effect.gen(function* () {
-      yield* sql`
-        INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search)
-        VALUES ('delete-all')
-      `;
-      yield* sql`
-        INSERT INTO orchestration_v2_message_search (rowid, text)
-        SELECT messages.rowid, ${text("messages")}
-        FROM orchestration_v2_projection_messages AS messages
-        WHERE ${indexedMessageCondition(sql)}
-          AND json_extract(messages.payload_json, '$.text') IS NOT NULL
-      `;
+      if (text !== null) {
+        yield* sql`
+          INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search)
+          VALUES ('delete-all')
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_message_search (rowid, text)
+          SELECT messages.rowid, ${text("messages")}
+          FROM orchestration_v2_projection_messages AS messages
+          WHERE ${indexedMessageCondition(sql)}
+            AND json_extract(messages.payload_json, '$.text') IS NOT NULL
+        `;
+      }
+      if (hasCjkIndex) yield* fillMessageCjkSearch(sql);
     }),
   );
 });

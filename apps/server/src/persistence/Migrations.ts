@@ -150,6 +150,7 @@ import Migration152 from "./Migrations/152_ScheduledRunPromptIndex.ts";
 import Migration153 from "./Migrations/153_RunRestartContinuationIndex.ts";
 import Migration154 from "./Migrations/154_StripStoredToolOutputImageBytes.ts";
 import Migration155 from "./Migrations/155_ActiveThreadGroupIndex.ts";
+import Migration156 from "./Migrations/156_ThreadMessageCjkSearch.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -290,6 +291,7 @@ const migrationEntries = [
   [153, "RunRestartContinuationIndex", Migration153],
   [154, "StripStoredToolOutputImageBytes", Migration154],
   [155, "ActiveThreadGroupIndex", Migration155],
+  [156, "ThreadMessageCjkSearch", Migration156],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -298,7 +300,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // on a 10 GB database while the rest took milliseconds. Startup screens warn before these, so tag
 // new ones. The numbers are the fork's, which differ from upstream's past 80.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
-  60, 62, 64, 66, 68, 69, 72, 73, 103, 104, 107, 108, 110, 114, 116, 117, 121, 154,
+  60, 62, 64, 66, 68, 69, 72, 73, 103, 104, 107, 108, 110, 114, 116, 117, 121, 154, 156,
 ]);
 
 const makeMigrationLoader = (throughId?: number) =>

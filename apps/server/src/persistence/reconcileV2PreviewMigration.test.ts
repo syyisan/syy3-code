@@ -114,6 +114,7 @@ describe("V2 preview upgrade", () => {
         [153, "RunRestartContinuationIndex"],
         [154, "StripStoredToolOutputImageBytes"],
         [155, "ActiveThreadGroupIndex"],
+        [156, "ThreadMessageCjkSearch"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -271,6 +272,7 @@ describe("V2 preview upgrade", () => {
         [153, "RunRestartContinuationIndex"],
         [154, "StripStoredToolOutputImageBytes"],
         [155, "ActiveThreadGroupIndex"],
+        [156, "ThreadMessageCjkSearch"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
