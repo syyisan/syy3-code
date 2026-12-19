@@ -81,6 +81,7 @@ import {
   type ProviderSessionId,
   RunId,
   RuntimeMode,
+  SIDE_CHAT_BUSY_REFUSAL,
   ThreadLinkedPullRequest,
   ThreadId,
   TurnItemId,
@@ -160,6 +161,7 @@ import {
   delegatedTaskAwaitsWork,
   delegatedTaskResultRun,
   delegatedTaskRuns,
+  delegatedWakeRetryDelayMs,
   isRestartContinuationSource,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
@@ -733,6 +735,20 @@ function startedByUser(command: OrchestrationV2ServerCommand): boolean {
     command.type === "queued-run.start" ||
     (command.type === "queue.resume" && command.autoRetry === undefined)
   );
+}
+
+/** Whether promoting the side chat is all the command asks for. */
+function isPromotionOnly({
+  type: _type,
+  commandId: _commandId,
+  threadId: _threadId,
+  promoteSideChat,
+  expectedWorktreePath: _expectedWorktreePath,
+  expectedBranch: _expectedBranch,
+  expectedEmpty: _expectedEmpty,
+  ...changes
+}: Extract<OrchestrationV2ServerCommand, { type: "thread.metadata.update" }>): boolean {
+  return promoteSideChat === true && Object.values(changes).every((value) => value === undefined);
 }
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
@@ -2261,7 +2277,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const offerDelegatedCompletionDelivery =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-    Effect.fnUntraced(function* (threadId: ThreadId, parentRunId: RunId) {
+    Effect.fnUntraced(function* (threadId: ThreadId, parentRunId: RunId, delayMs?: number) {
       const controls = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
         runIds: [parentRunId],
       });
@@ -2311,6 +2327,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         driver: providerThread.driver,
         detail: null,
         delivery: "message_text",
+        ...(delayMs === undefined ? {} : { delayMs }),
         delegatedCompletion: {
           parentRunId,
           generation: delivery.generation,
@@ -4959,12 +4976,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         )
       ) {
-        // The web client recognizes this refusal by its start and explains it in the user's language.
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause:
-            "A side chat cannot be promoted while a turn is running or its checkpoint is pending. Finish or stop its active work and clear its queue first.",
+          cause: SIDE_CHAT_BUSY_REFUSAL,
         });
       }
       // The first message hands the parent's context over with the side chat's framing; a
@@ -4990,6 +5005,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: `Thread ${command.threadId} is no longer empty.`,
         });
+    }
+    if (
+      command.type === "thread.metadata.update" &&
+      thread.lineage.sideChat === false &&
+      isPromotionOnly(command)
+    ) {
+      return;
     }
     if (command.type === "thread.archive" && thread.archivedAt !== null) {
       return yield* new OrchestratorDispatchError({
@@ -8058,12 +8080,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
       const limited = latestRootProviderFailure(source ?? null, projection.turnItems);
+      const wake = projection.messages.find(
+        (message) => message.id === source?.userMessageId,
+      )?.delegatedCompletion;
+      const cohort = projection.runs.find(
+        (run) => run.id === wake?.parentRunId,
+      )?.delegatedCompletion;
       if (
         command.dispatchMode.type !== "start_immediately" ||
         source === undefined ||
         (source.status !== "interrupted" &&
           !(source.status === "failed" && limited?.class === "usage_limit")) ||
         latestExecutedRun(projection.runs)?.id !== source.id ||
+        // This wake's retry is already reserved, and resuming would send it as well.
+        (wake !== undefined &&
+          cohort?.disposition === "open" &&
+          cohort.delivery != null &&
+          cohort.delivery.generation > wake.generation &&
+          cohort.delivery.taskIds.some((taskId) => wake.taskIds.includes(taskId))) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
         projection.runtimeRequests.some((request) => request.status === "pending")
@@ -17073,6 +17107,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
 
+    const retryDelayMs =
+      (deliveryRun.status === "failed" || deliveryRun.status === "interrupted") &&
+      cohort.disposition === "open" &&
+      projection.thread.archivedAt === null &&
+      projection.thread.deletedAt === null &&
+      !(yield* projectionStore.hasRunInterruptRequest(threadId, runId))
+        ? delegatedWakeRetryDelayMs(deliveryRun, messageOwnership, {
+            ...(yield* projectionStore.getThreadRecords(threadId, [
+              "runs",
+              "attempts",
+              "providerTurns",
+            ])),
+            ...(yield* projectionStore.getThreadRecords(threadId, ["messages", "turnItems"], {
+              messageRoles: ["user"],
+              delegatedTaskMessagesOnly: true,
+              turnItemTypes: ["error"],
+              turnItemRunIds: [runId],
+            })),
+          })
+        : undefined;
     const now = yield* DateTime.now;
     const nextTaskStates = new Map<
       OrchestrationV2Subagent["id"],
@@ -17088,7 +17142,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       nextTaskStates.set(task.id, {
-        state: deliveryRun.status === "cancelled" ? "pending" : "delivered",
+        state:
+          deliveryRun.status === "cancelled" || retryDelayMs !== undefined
+            ? "pending"
+            : "delivered",
         observedByRunId: null,
       });
     }
@@ -17173,7 +17230,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ]);
     if (nextDelivery !== null) {
-      yield* offerDelegatedCompletionDelivery(threadId, parentRun.id);
+      yield* offerDelegatedCompletionDelivery(threadId, parentRun.id, retryDelayMs);
     }
   });
 
@@ -18007,6 +18064,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          // Another client already promoted the side chat.
+          (command.type === "thread.metadata.update" && isPromotionOnly(command)) ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

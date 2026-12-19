@@ -678,6 +678,59 @@ it("keeps listing archived side chats under an archived parent", async () => {
   await expect.element(screen.getByText("Side chat archived", { exact: true })).toBeVisible();
 });
 
+const agentShell = (id: string, extra: Record<string, unknown> = {}) => ({
+  ...sideChatShell(id),
+  title: `Agent ${id}`,
+  lineage: {
+    parentThreadId: threadId,
+    relationshipToParent: "subagent",
+    rootThreadId: threadId,
+  },
+  ...extra,
+});
+
+it("leaves archived finished agents out of the list and keeps the ones at work", async () => {
+  setup();
+  state.relatedShells = [agentShell("active")];
+  state.archivedThreads = [
+    agentShell("archived", { archivedAt }),
+    agentShell("archived-failed", { archivedAt, status: "failed" }),
+    agentShell("archived-running", {
+      archivedAt,
+      activityRunStatus: "running",
+      status: "running",
+    }),
+  ];
+  await using screen = await renderPanel();
+  await expect.element(screen.getByText("Agent archived-running", { exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  await expect.element(screen.getByText("Agent active", { exact: true })).toBeVisible();
+  for (const name of ["Agent archived", "Agent archived-failed"]) {
+    await expect.element(screen.getByText(name, { exact: true })).not.toBeInTheDocument();
+  }
+});
+
+it("lists an unarchived agent even while the archive still holds a stale copy", async () => {
+  setup();
+  state.archivedThreads = [agentShell("returning", { archivedAt })];
+  state.relatedShells = [agentShell("returning")];
+  await using screen = await renderPanel();
+  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  await expect.element(screen.getByText("Agent returning", { exact: true })).toBeVisible();
+});
+
+it("keeps listing archived agents under an archived parent", async () => {
+  setup();
+  state.projection = {
+    ...(state.projection as { thread: Record<string, unknown> }),
+    thread: { ...(state.projection as { thread: Record<string, unknown> }).thread, archivedAt },
+  };
+  state.archivedThreads = [agentShell("archived", { archivedAt })];
+  await using screen = await renderPanel();
+  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  await expect.element(screen.getByText("Agent archived", { exact: true })).toBeVisible();
+});
+
 it("shows no status for an idle side chat and a status only when it says something", async () => {
   setup();
   state.relatedShells = [

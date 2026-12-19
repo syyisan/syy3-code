@@ -243,6 +243,16 @@ export const isListedThreadLineage = (lineage: OrchestrationV2AppThreadLineage):
   lineage.sideChat !== true &&
   lineage.workflowStep !== true;
 
+// Installed clients match this start, so its wording is part of the wire contract.
+const SIDE_CHAT_BUSY_REFUSAL_START = "A side chat cannot be promoted while";
+
+/** Why a server refuses to promote a side chat whose turn runs, queues or awaits its checkpoint. */
+export const SIDE_CHAT_BUSY_REFUSAL = `${SIDE_CHAT_BUSY_REFUSAL_START} a turn is running or its checkpoint is pending. Finish or stop its active work and clear its queue first.`;
+
+/** Matches any server version's busy refusal: only the start of the text is stable. */
+export const isSideChatBusyRefusal = (message: string): boolean =>
+  message.startsWith(SIDE_CHAT_BUSY_REFUSAL_START);
+
 export const OrchestrationV2ContextTransferType = Schema.Literals([
   "fork",
   "provider_handoff",
@@ -1888,6 +1898,8 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
   retryable: Schema.NullOr(Schema.Boolean),
   resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   verificationUrl: Schema.optionalKey(GoogleAccountVerificationUrl),
+  /** The provider certainly never received the prompt, so sending it again repeats nothing. */
+  promptUnsent: Schema.optionalKey(Schema.Literal(true)),
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 

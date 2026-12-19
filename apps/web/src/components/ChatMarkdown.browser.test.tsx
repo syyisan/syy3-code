@@ -683,6 +683,25 @@ describe("ChatMarkdown workspace file opens", () => {
     );
   });
 
+  // regression: a side chat's panel is its parent's, which reads relative paths elsewhere
+  it("opens a side chat's own file under the side chat's folder in the parent's panel", async () => {
+    setup();
+    const parentThread = { ...threadRef, threadId: ThreadId.make("parent-thread") };
+    const sideThread = { ...threadRef, threadId: ThreadId.make("side-thread") };
+    threadWorktrees.set(parentThread.threadId, "/repo-parent");
+    threadWorktrees.set(sideThread.threadId, "/scratch/side");
+    using _hosted = { [Symbol.dispose]: hostRightPanel(sideThread, parentThread) };
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await renderText("[example](/scratch/side/example.txt:10)", {
+      cwd: "/scratch/side",
+      threadRef: sideThread,
+    });
+    await act(async () => screen.container.querySelector("a")!.click());
+
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+    expect(openFile.mock.lastCall?.slice(1)).toEqual(["/scratch/side/example.txt", 10]);
+  });
+
   it.each([
     ["its own panel", "thread-own-panel", false],
     ["its parent's panel from a side chat", "thread-side-chat", true],

@@ -6,6 +6,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   ProviderInstanceId,
   RunId,
+  SIDE_CHAT_BUSY_REFUSAL,
   ThreadId,
   WS_METHODS,
   type IssueDetail,
@@ -1140,14 +1141,12 @@ it.each(["completed", "running", "waiting", "queued"] as const)(
   },
 );
 
-const unfinishedTurnRefusal =
-  "A side chat cannot be promoted while a turn is running or its checkpoint is pending. Finish or stop its active work and clear its queue first.";
 const unknownRefusal = "Thread side chat was deleted on another device.";
 
 it.each([
   {
     name: "an unfinished turn in the client's words",
-    reason: unfinishedTurnRefusal,
+    reason: SIDE_CHAT_BUSY_REFUSAL,
     shown: "Wait for the side chat's turn to finish, then try again.",
   },
   { name: "any other reason as the server gave it", reason: unknownRefusal, shown: unknownRefusal },

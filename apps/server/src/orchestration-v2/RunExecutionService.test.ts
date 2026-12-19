@@ -3285,6 +3285,39 @@ it.effect("records a provider's input rejection at turn start in the terminal er
   }),
 );
 
+it.effect.each([
+  ["rejected turn/start", true, { operation: "receive-response" }],
+  // Codex answered, so the turn may be running even though its answer was unreadable.
+  ["sent an unreadable turn/start answer", undefined, { operation: "decode-payload" }],
+] as const)("records whether the prompt went unsent when Codex %s", ([, expected, detail]) =>
+  Effect.gen(function* () {
+    const { written } = yield* captureRootRunTermination({
+      key: `start-failure:prompt-${detail.operation}`,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      events: () => Stream.never,
+      afterStart: (closed) => Deferred.succeed(closed, undefined),
+      startTurn: (turnInput) =>
+        Effect.fail(
+          new ProviderAdapter.ProviderAdapterTurnStartError({
+            driver,
+            threadId: turnInput.threadId,
+            providerThreadId: turnInput.providerThread.id,
+            runId: turnInput.runId,
+            cause: new CodexAppServerRequestError({
+              code: -32600,
+              errorMessage: "invalid request",
+              method: "turn/start",
+              ...detail,
+            }),
+          }),
+        ),
+    });
+    const error = written.find((item) => item.type === "error");
+    assert.isDefined(error);
+    assert.equal(error?.failure.promptUnsent, expected);
+  }),
+);
+
 it.effect("tells the user why /compact failed on a provider without compaction", () =>
   Effect.gen(function* () {
     const { written } = yield* captureRootRunTermination({

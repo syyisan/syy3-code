@@ -51,6 +51,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { PROVIDER_STOP_REASON_SIGNAL } from "@t3tools/provider-core/server/subagentProjection";
+import { startLeftPromptUnsent } from "./promptDelivery.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import type { ProjectionStoreV2Error } from "./ProjectionStore.ts";
 import {
@@ -1191,6 +1192,8 @@ export const layer: Layer.Layer<
                     cause: Cause.squash(cause),
                     message: "Run preparation failed.",
                     class: "unknown",
+                    // A resumed turn sent its prompt before this start.
+                    promptUnsent: input.resume !== true,
                   }),
                   input.providerTurnOrdinal * 100 + 1,
                 ),
@@ -2378,6 +2381,10 @@ export const layer: Layer.Layer<
                             makeProviderFailure({
                               cause: Cause.squash(cause),
                               class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
+                              promptUnsent:
+                                input.resume !== true &&
+                                (Exit.isFailure(shouldStart) ||
+                                  startLeftPromptUnsent(Cause.squash(cause))),
                             }),
                             latestItemOrdinal + 1,
                           ),

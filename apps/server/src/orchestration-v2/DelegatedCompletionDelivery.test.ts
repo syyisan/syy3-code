@@ -2158,6 +2158,202 @@ it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
     }),
   );
 
+  const failWake = Effect.fn("failWake")(function* (
+    wake: OrchestrationV2Run,
+    extra: Partial<OrchestrationV2Run> = {},
+  ) {
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const afterSequence = yield* sink.latestSequence();
+    const origin = wakeOrigin(wake.threadId);
+    yield* sink.write({
+      events: [
+        {
+          ...runEvent({
+            threadId: wake.threadId,
+            runId: wake.id,
+            ordinal: wake.ordinal,
+            status: "failed",
+            now,
+          }),
+          payload: { ...wake, status: "failed" as const, completedAt: now, ...extra },
+        },
+      ],
+    });
+    // Settling the delivery writes the parent run that owns it.
+    yield* sink.stream({ afterSequence, eventType: "run.updated" }).pipe(
+      Stream.filter(
+        (stored) => stored.event.type === "run.updated" && stored.event.payload.id === origin,
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+    );
+  });
+  const wakeOrigin = (threadId: ThreadId) => RunId.make(`${threadId}-origin`);
+  const startFirstWake = Effect.fn("startFirstWake")(function* (key: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make(key);
+    const originRunId = wakeOrigin(threadId);
+    const taskId = NodeId.make(`${key}-task`);
+    yield* seedParentWithTerminalTask({
+      threadId,
+      projectId: ProjectId.make(`${key}-project`),
+      runId: originRunId,
+      rootNodeId: NodeId.make(`${key}-root`),
+      taskId,
+      deliveryState: "claimed",
+      deliveryTaskIds: [taskId],
+      parentRunStatus: "completed",
+      completionWake: "always",
+      now: yield* DateTime.now,
+    });
+    const delivery = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!
+      .delegatedCompletion!.delivery!;
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      createdBy: "agent",
+      creationSource: "server",
+      commandId: CommandId.make(`${key}-wake`),
+      threadId,
+      messageId: delivery.messageId,
+      text: "Delegated task completed",
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "queue_after_active" },
+      delegatedCompletion: {
+        parentRunId: originRunId,
+        generation: delivery.generation,
+        taskIds: delivery.taskIds,
+      },
+    });
+    return { threadId, taskId };
+  });
+  const readWakes = Effect.fn("readWakes")(function* (threadId: ThreadId) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    const wakes = projection.messages.flatMap((message) => message.delegatedCompletion ?? []);
+    return {
+      latest: projection.runs.at(-1)!,
+      generations: wakes.map((wake) => wake.generation),
+      taskIds: wakes.at(-1)!.taskIds,
+      deliveryState: projection.subagents[0]!.completionDelivery?.state,
+      delivery: projection.runs[0]!.delegatedCompletion!.delivery,
+    };
+  });
+  const awaitWake = Effect.fn("awaitWake")(function* (afterSequence: number, threadId: ThreadId) {
+    const sink = yield* EventSink.EventSinkV2;
+    yield* sink.stream({ afterSequence, eventType: "run.created" }).pipe(
+      Stream.filter((stored) => stored.event.threadId === threadId),
+      Stream.take(1),
+      Stream.runDrain,
+    );
+  });
+
+  it.effect("sends a wake that never started again after a delay, and gives up after two", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const { threadId, taskId } = yield* startFirstWake("wake-retry");
+      const first = yield* readWakes(threadId);
+      assert.deepEqual(first.generations, [1]);
+
+      yield* failWake(first.latest);
+      // Reserved, so the parent still counts as waiting, but not sent before its delay ends.
+      const waiting = yield* readWakes(threadId);
+      assert.equal(waiting.deliveryState, "claimed");
+      assert.equal(waiting.delivery?.generation, 2);
+      yield* TestClock.adjust("4 seconds");
+      assert.deepEqual((yield* readWakes(threadId)).generations, [1]);
+
+      let before = yield* sink.latestSequence();
+      yield* TestClock.adjust("1 second");
+      yield* awaitWake(before, threadId);
+      const second = yield* readWakes(threadId);
+      assert.deepEqual(second.generations, [1, 2]);
+      assert.deepEqual(second.taskIds, [taskId]);
+
+      yield* failWake(second.latest);
+      before = yield* sink.latestSequence();
+      yield* TestClock.adjust("30 seconds");
+      yield* awaitWake(before, threadId);
+      const third = yield* readWakes(threadId);
+      assert.deepEqual(third.generations, [1, 2, 3]);
+
+      yield* failWake(third.latest);
+      const givenUp = yield* readWakes(threadId);
+      assert.equal(givenUp.deliveryState, "delivered");
+      assert.isNull(givenUp.delivery);
+      yield* TestClock.adjust("1 hour");
+      assert.deepEqual((yield* readWakes(threadId)).generations, [1, 2, 3]);
+    }),
+  );
+
+  it.effect("refuses to resume a dropped wake while its retry is reserved", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const { threadId } = yield* startFirstWake("wake-dropped-resume");
+      const { latest: wake } = yield* readWakes(threadId);
+      const now = yield* DateTime.now;
+      const providerTurnId = ProviderTurnId.make("wake-dropped-resume-turn");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("wake-dropped-resume-turn"),
+            type: "provider-turn.updated",
+            threadId,
+            runId: wake.id,
+            driver,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: {
+              id: providerTurnId,
+              providerThreadId: wake.providerThreadId!,
+              nodeId: wake.rootNodeId!,
+              runAttemptId: wake.activeAttemptId!,
+              nativeTurnRef: null,
+              ordinal: 2,
+              status: "interrupted",
+              startedAt: now,
+              completedAt: now,
+              promptDropped: true,
+            },
+          },
+        ],
+      });
+      yield* failWake(wake, { status: "interrupted", startedAt: now });
+      assert.equal((yield* readWakes(threadId)).delivery?.generation, 2);
+
+      const refused = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("wake-dropped-resume"),
+          threadId,
+          messageId: MessageId.make("wake-dropped-resume"),
+          text: "Continue",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          manualContinuationOfRunId: wake.id,
+        })
+        .pipe(Effect.flip);
+      assert.equal(refused.cause, "This thread can no longer be resumed from that run.");
+    }),
+  );
+
+  it.effect("never repeats a wake the provider may have received", () =>
+    Effect.gen(function* () {
+      const { threadId } = yield* startFirstWake("wake-maybe-received");
+      const { latest } = yield* readWakes(threadId);
+      yield* failWake(latest, { startedAt: yield* DateTime.now });
+      yield* TestClock.adjust("1 hour");
+      const after = yield* readWakes(threadId);
+      assert.deepEqual(after.generations, [1]);
+      assert.equal(after.deliveryState, "delivered");
+      assert.isNull(after.delivery);
+    }),
+  );
+
   it.effect("cancelling a queued completion wake keeps its other siblings", () =>
     Effect.gen(function* () {
       const {

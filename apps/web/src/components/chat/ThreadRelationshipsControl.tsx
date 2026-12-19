@@ -598,6 +598,11 @@ export function ThreadRelationshipsPanel(props: {
     const thread = graph.nodes.get(threadId)?.thread;
     return thread?.lineage.sideChat === true && thread.archivedAt != null;
   };
+  // An archived agent leaves with its thread, unless it is still at work.
+  const isArchivedFinishedAgent = ({ threadId, edge }: ThreadRelationshipWalkRow) =>
+    edge.kind === "subagent" &&
+    graph.nodes.get(threadId)?.thread?.archivedAt != null &&
+    isFinishedAgentStatus(edge.status);
   const relationshipRows = orderWebThreadLineageRows({
     graph,
     rows: immediateThreadRelationships(graph, props.threadId),
@@ -621,7 +626,13 @@ export function ThreadRelationshipsPanel(props: {
       return workflowGroup === undefined
         ? row
         : { ...row, edge: { ...row.edge, status: workflowGroup.workflow.status } };
-    });
+    })
+    .filter(
+      (row) =>
+        parentArchived ||
+        isParentThreadRelationship(row.edge, props.threadId) ||
+        !isArchivedFinishedAgent(row),
+    );
   const canMerge = mergeTargetThreadId !== null && latestMergeBackRun !== null;
   const unlistedThreadIds = relationshipRows
     .filter(

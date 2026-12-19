@@ -13,6 +13,7 @@ import * as DateTime from "effect/DateTime";
 import {
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
+  delegatedWakeRetryDelayMs,
   isAwaitedWork,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
@@ -366,4 +367,122 @@ it("reads each attempt once when looking for stopped delegated tasks", () => {
     compactionMessageIds: new Set(),
   });
   assert.isAtMost(runIdReads, attempts.length);
+});
+
+const wakeParentId = RunId.make("run:1");
+const taskA = NodeId.make("task:a");
+const taskB = NodeId.make("task:b");
+
+/** Wake runs 2, 3, ... of one parent run, each carrying the given tasks; the last one is judged. */
+function wakeRetryDelay(input: {
+  readonly taskIds: ReadonlyArray<ReadonlyArray<NodeId>>;
+  readonly last?: Partial<OrchestrationV2Run>;
+  readonly turns?: ReadonlyArray<{ readonly attempt: string; readonly promptDropped?: true }>;
+  readonly extraAttempts?: ReadonlyArray<string>;
+  readonly laterRuns?: ReadonlyArray<OrchestrationV2Run>;
+  readonly failure?: { readonly class?: string; readonly promptUnsent?: true };
+}) {
+  const runs = input.taskIds.map((_, index) =>
+    run(index + 2, codexThread, {
+      status: "failed",
+      startedAt: null,
+      rootNodeId: NodeId.make(`root:${index + 2}`),
+      ...(index === input.taskIds.length - 1 ? input.last : {}),
+    }),
+  );
+  const messages = input.taskIds.map((taskIds, index) => ({
+    id: MessageId.make(`message:${index + 2}`),
+    delegatedCompletion: { parentRunId: wakeParentId, generation: index + 1, taskIds },
+  }));
+  const last = runs.at(-1)!;
+  return delegatedWakeRetryDelayMs(last, messages.at(-1)!.delegatedCompletion, {
+    runs: [run(1, codexThread), ...runs, ...(input.laterRuns ?? [])],
+    messages,
+    attempts: [
+      ...runs.map((source) => ({ id: source.activeAttemptId!, runId: source.id })),
+      ...(input.extraAttempts ?? []).map((id) => ({ id: RunAttemptId.make(id), runId: last.id })),
+    ],
+    providerTurns: (input.turns ?? []).map(({ attempt, ...turn }) => ({
+      runAttemptId: RunAttemptId.make(attempt),
+      ...turn,
+    })),
+    turnItems:
+      input.failure === undefined
+        ? []
+        : [
+            {
+              id: "error",
+              type: "error",
+              status: "failed",
+              runId: last.id,
+              nodeId: last.rootNodeId,
+              ordinal: 1,
+              updatedAt: DateTime.makeUnsafe("2026-12-19T00:00:00.000Z"),
+              failure: { class: "provider_error", ...input.failure },
+            } as never,
+          ],
+  });
+}
+
+const started = DateTime.makeUnsafe("2026-12-19T00:00:00.000Z");
+
+it("retries a wake that never reached the provider twice, then lets it fail", () => {
+  assert.equal(wakeRetryDelay({ taskIds: [[taskA]] }), 5_000);
+  assert.equal(wakeRetryDelay({ taskIds: [[taskA], [taskA]] }), 30_000);
+  assert.isUndefined(wakeRetryDelay({ taskIds: [[taskA], [taskA], [taskA]] }));
+  // A task that finished meanwhile still has its own retries, and the wake repeats whole.
+  assert.equal(wakeRetryDelay({ taskIds: [[taskA], [taskA], [taskA, taskB]] }), 5_000);
+  assert.isUndefined(
+    wakeRetryDelay({ taskIds: [[taskA], [taskA], [taskA, taskB], [taskA, taskB], [taskA, taskB]] }),
+  );
+});
+
+it("retries a started wake only with proof that the provider never received it", () => {
+  const ran = { taskIds: [[taskA]], last: { startedAt: started } };
+  const dropped = [{ attempt: "attempt:2", promptDropped: true as const }];
+  assert.equal(wakeRetryDelay({ ...ran, failure: { promptUnsent: true } }), 5_000);
+  assert.equal(wakeRetryDelay({ ...ran, turns: dropped }), 5_000);
+  assert.equal(
+    wakeRetryDelay({
+      ...ran,
+      last: { startedAt: started, status: "interrupted" },
+      turns: dropped,
+    }),
+    5_000,
+  );
+  // The provider may have accepted a prompt it never answered.
+  assert.isUndefined(wakeRetryDelay(ran));
+  assert.isUndefined(wakeRetryDelay({ ...ran, failure: {} }));
+  assert.isUndefined(
+    wakeRetryDelay({ ...ran, last: { startedAt: started, status: "interrupted" } }),
+  );
+  assert.isUndefined(
+    wakeRetryDelay({ ...ran, failure: { promptUnsent: true }, turns: [{ attempt: "attempt:2" }] }),
+  );
+  // The attempt before a steer delivered it.
+  assert.isUndefined(
+    wakeRetryDelay({
+      ...ran,
+      turns: [{ attempt: "attempt:steered" }, ...dropped],
+      extraAttempts: ["attempt:steered"],
+    }),
+  );
+});
+
+it("leaves a wake alone when a retry would fail again or something else carries it", () => {
+  for (const failureClass of ["usage_limit", "permission_error", "validation_error"])
+    assert.isUndefined(
+      wakeRetryDelay({ taskIds: [[taskA]], failure: { class: failureClass } }),
+      failureClass,
+    );
+  assert.isUndefined(wakeRetryDelay({ taskIds: [[taskA]], last: { status: "cancelled" } }));
+  assert.isUndefined(
+    wakeRetryDelay({ taskIds: [[taskA]], last: { restartContinuationOfRunId: wakeParentId } }),
+  );
+  assert.isUndefined(
+    wakeRetryDelay({
+      taskIds: [[taskA]],
+      laterRuns: [run(9, codexThread, { restartContinuationOfRunId: RunId.make("run:2") })],
+    }),
+  );
 });

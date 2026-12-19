@@ -203,6 +203,45 @@ describe("ProviderContinuationService", () => {
     });
   });
 
+  it.effect.each(["open", "stopped"] as const)(
+    "holds a delayed delegated completion, then dispatches it once while its cohort is %s",
+    (dispositionAfterDelay) =>
+      Effect.gen(function* () {
+        const dispatched = yield* Queue.unbounded<{ readonly messageId: MessageId }>();
+        const current = yield* Ref.make(delegatedProjection());
+        const offer = {
+          threadId,
+          providerThreadId,
+          driver,
+          detail: null,
+          delivery: "message_text" as const,
+          delegatedCompletion: { parentRunId, generation: 1, messageId: delegatedMessageId },
+        };
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          yield* requests.offer({ ...offer, delayMs: 5_000 });
+          // Recovery offers the same delivery again, with and without its delay.
+          yield* requests.offer(offer);
+          yield* requests.offer({ ...offer, delayMs: 5_000 });
+          yield* TestClock.adjust("4999 millis");
+          assert.equal(yield* Queue.size(dispatched), 0);
+
+          yield* Ref.set(current, delegatedProjection(dispositionAfterDelay));
+          yield* TestClock.adjust("1 millis");
+          yield* TestClock.adjust("1 minute");
+          assert.equal(yield* Queue.size(dispatched), dispositionAfterDelay === "open" ? 1 : 0);
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              dispatched: dispatched as Queue.Queue<unknown>,
+              getThreadRecords: () => Ref.get(current),
+            }),
+          ),
+          Effect.scoped,
+        );
+      }),
+  );
+
   it.effect("dispatches a current delegated completion as one server-owned queued message", () => {
     return Effect.gen(function* () {
       const dispatched = yield* Queue.unbounded<unknown>();
