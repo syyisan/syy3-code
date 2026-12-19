@@ -6,18 +6,22 @@ import { commands, page, userEvent } from "vite-plus/test/browser";
 
 import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
 import type { RightPanelSurface } from "~/rightPanelStore";
-import { render, stubGlobal } from "../../test/render";
+import { act, render, stubGlobal } from "../../test/render";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { RightPanelTabs, type RightPanelTabsProps } from "./RightPanelTabs";
 import { subscribePreviewAction } from "./preview/previewActionBus";
 
 const navigateHistory = vi.hoisted(() => vi.fn());
-const showContextMenu = vi.hoisted(() => vi.fn());
+const contextMenu = vi.hoisted(() => ({ show: undefined as unknown }));
 vi.mock("../navigationHistory", () => ({ canNavigateHistory: () => true, navigateHistory }));
-vi.mock(import("../localApi"), async (original) => ({
-  ...(await original()),
-  readLocalApi: () => ({ contextMenu: { show: showContextMenu } }) as never,
-}));
+// Only a test that sets `contextMenu.show` replaces the real menu.
+vi.mock(import("../localApi"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    readLocalApi: () => (contextMenu.show ? ({ contextMenu } as never) : actual.readLocalApi()),
+  };
+});
 
 // Chromium starts a gesture scroll, and Electron reports its begin, only for a
 // wheel event the page did not preventDefault; it then scrolls the latched scroller.
@@ -456,7 +460,9 @@ it("stops taking empty panel shortcuts while it closes", async () => {
 
 describe("preview file tab context menu", () => {
   it("offers Keep open on preview file tabs and omits it on kept file tabs", async () => {
-    showContextMenu.mockReset();
+    const showContextMenu = vi.fn();
+    contextMenu.show = showContextMenu;
+    using _menu = { [Symbol.dispose]: () => (contextMenu.show = undefined) };
     const previewFile: RightPanelSurface = {
       id: "file:src/preview.ts",
       kind: "file",
