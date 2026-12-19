@@ -9,8 +9,8 @@ change your permission mode, branch, or worktree. Your own defaults apply.
 ## Make a link
 
 Open the command palette and choose **Copy prompt link**. It copies the draft in the composer.
-When the project is on GitHub, **Copy prompt link with repo and model** also adds the repository
-and the model you picked. Sent messages have a **Copy prompt link** button too.
+In a project on a recognized source control host, **Copy prompt link with repo and model** also adds
+the repository and the model you picked. Sent messages have a **Copy prompt link** button too.
 
 You can also write a link by hand:
 
@@ -23,10 +23,10 @@ https://app.t3.codes/new?pr=owner/name/123&prompt=Fix%20the%20failing%20check
 | Parameter  | Meaning                                                                       |
 | ---------- | ----------------------------------------------------------------------------- |
 | `prompt`   | The prompt. Required, except on pull request links. At most 8,000 characters. |
-| `repo`     | A GitHub repository, as `owner/name` or its URL.                              |
+| `repo`     | A repository: `owner/name` on GitHub, or a repository URL.                    |
 | `provider` | A provider such as `codex` or `claude`.                                       |
 | `model`    | A model of that provider, by its id or name.                                  |
-| `pr`       | A GitHub pull request, as `owner/name/123` or its URL.                        |
+| `pr`       | A pull request: `owner/name/123` on GitHub, or a pull request URL.            |
 
 Encode the prompt for a URL. In JavaScript, use `encodeURIComponent`.
 
@@ -50,6 +50,10 @@ this step next time.
 A thread link with a prompt, such as `https://app.t3.codes/<environment>/<thread>?prompt=…`,
 puts the prompt in that thread's composer. If you already typed a draft there, syy3code asks
 before it replaces it.
+
+`repo` and `pr` URLs work on any source control host syy3code supports, such as GitLab or
+Bitbucket Cloud. Links to other hosts are refused, and a repository off GitHub is always shown
+with its host.
 
 syy3code removes characters you cannot see, such as zero-width and hidden tag characters, because
 they can hide instructions for the agent. When a prompt had them, syy3code warns you that it may be

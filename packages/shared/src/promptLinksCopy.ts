@@ -9,6 +9,7 @@ import {
   PROMPT_LINK_MAX_PROMPT_LENGTH,
   type PromptLinkError,
   type PromptLinkResult,
+  type PromptLinkSourceControl,
 } from "./promptLinks.ts";
 import { APP_NAME } from "./appIdentity.ts";
 
@@ -44,9 +45,12 @@ function promptLinkErrorMessage(error: PromptLinkError, resolve: MFunctionType):
 /** @public */
 export function parseNewThreadLink(
   search: string,
+  sourceControl: PromptLinkSourceControl,
   resolve: MFunctionType = mFallback,
 ): PromptLinkResult<NewThreadLink> {
-  return parseNewThreadLinkWith(search, (error) => promptLinkErrorMessage(error, resolve));
+  return parseNewThreadLinkWith(search, sourceControl, (error) =>
+    promptLinkErrorMessage(error, resolve),
+  );
 }
 
 /** @public */
