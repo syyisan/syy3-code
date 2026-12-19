@@ -28870,6 +28870,56 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
     );
 
+    it.effect("keeps /goal active when Claude's Stop-hook block cap ends the turn", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const condition = "The file never.txt exists";
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("goal-cap-attempt"),
+            text: `/goal ${condition}`,
+            attachments: [],
+          }),
+        );
+        for (const frame of [
+          syntheticFrame("goal-cap-set", `Goal set: ${condition}`),
+          makeAssistantTextFrame({ uuid: "goal-cap-work-1", text: "The file does not exist." }),
+          stopHookFeedback("goal-cap-check-1", condition, "The file is missing."),
+          makeAssistantTextFrame({ uuid: "goal-cap-work-2", text: "The file is still missing." }),
+          stopHookFeedback("goal-cap-check-2", condition, "The file is still missing."),
+          claudeSdkFrame({
+            type: "system",
+            subtype: "notification",
+            key: "stop-hook-block-cap",
+            text: "A hook blocked the turn from ending 2 consecutive times — overriding and ending turn.",
+            priority: "high",
+            color: "warning",
+            uuid: "goal-cap-notice",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+          makeResultFrame({ uuid: "goal-cap-result", result: "The file is still missing." }),
+        ]) {
+          yield* Queue.offer(harness.sdkMessages, frame);
+        }
+        const terminal = yield* Queue.take(harness.terminalReceipts);
+        assert.equal(terminal.status, "completed");
+        assert.equal(goalStatuses(harness.events).at(-1)?.status, "active");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
     it.effect("ends a goal check without re-prompting while T3 work will wake the thread", () =>
       Effect.gen(function* () {
         const harness = yield* makeWakeHarness;

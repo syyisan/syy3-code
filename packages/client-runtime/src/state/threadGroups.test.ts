@@ -10,6 +10,7 @@ import {
 import {
   createListedThreadGroupsCache,
   listedThreadGroups,
+  threadGroupName,
   threadGroupPullRequestCount,
 } from "./threadGroups.ts";
 
@@ -72,5 +73,13 @@ describe("threadGroupPullRequestCount", () => {
       branchPullRequest: null,
     });
     expect(threadGroupPullRequestCount([member([link(1)]), member([link(1), link(2)])])).toBe(2);
+  });
+});
+
+describe("threadGroupName", () => {
+  it("turns control characters into spaces and keeps what the contract accepts", () => {
+    expect(threadGroupName("  Release\tTrain\n")).toBe("Release Train");
+    expect(threadGroupName("\t \n")).toBeNull();
+    expect(threadGroupName("x".repeat(100))).toBe("x".repeat(80));
   });
 });

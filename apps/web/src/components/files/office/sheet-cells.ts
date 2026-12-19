@@ -167,10 +167,11 @@ export function skipHidden(
   from: CellAddr,
   selection: Selection,
   hidden: { readonly rows: readonly Span[]; readonly columns: readonly Span[] },
+  bounds: CellAddr = lastCell,
 ): Selection {
   const focus = {
-    row: clear(from.row, selection.focus.row, hidden.rows, lastCell.row),
-    col: clear(from.col, selection.focus.col, hidden.columns, lastCell.col),
+    row: clear(from.row, selection.focus.row, hidden.rows, bounds.row),
+    col: clear(from.col, selection.focus.col, hidden.columns, bounds.col),
   };
 
   if (focus.row === selection.focus.row && focus.col === selection.focus.col) return selection;

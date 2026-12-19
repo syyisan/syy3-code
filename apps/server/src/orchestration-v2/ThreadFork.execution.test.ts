@@ -1259,6 +1259,47 @@ it.effect("a side chat of a busy parent points history recovery at the parent", 
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
 
+it.effect("a regular fork of a busy parent points history recovery at the fork", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const parentId = ThreadId.make("fork-recovery-parent");
+    const forkId = ThreadId.make("fork-recovery-child");
+    yield* createParent(parentId);
+    yield* writeParentRun({
+      threadId: parentId,
+      runId: RunId.make("fork-recovery-stable-run"),
+      ordinal: 1,
+      status: "completed",
+      text: "Earlier parent history",
+      stable: true,
+    });
+    yield* writeParentRun({
+      threadId: parentId,
+      runId: RunId.make("fork-recovery-busy-run"),
+      ordinal: 2,
+      status: "running",
+      text: "Parent work in progress",
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("fork-recovery-fork"),
+      sourceThreadId: parentId,
+      targetThreadId: forkId,
+      sourcePoint: { type: "latest_stable" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* askSideChat(forkId, "fork-recovery-first-message");
+
+    const started = yield* orchestrator.getThreadProjection(forkId);
+    const handoff = started.contextHandoffs.find((item) => item.strategy === "full_thread_summary");
+    const coverage = handoff?.history?.coverage ?? "";
+    // The fork shows the parent's earlier history itself, so it stays readable once the parent is deleted.
+    assert.include(coverage, `t3_thread_read({threadId:"${forkId}"`);
+    assert.notInclude(coverage, `threadId:"${parentId}"`);
+  }).pipe(Effect.provide(forkCases[0]!.layer)),
+);
+
 it.effect("a side chat of an idle parent still starts with the framing note", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

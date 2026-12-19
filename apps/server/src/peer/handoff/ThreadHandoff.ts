@@ -1044,10 +1044,12 @@ const make = Effect.gen(function* () {
         yield* threads.streamDomainEvents.pipe(
           Stream.filter(
             (event) =>
-              event.type === "run.updated" &&
-              ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
-                event.payload.status,
-              ),
+              (event.type === "run.updated" &&
+                ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
+                  event.payload.status,
+                )) ||
+              // The sweep above skips archived threads, so their moves resume once unarchived.
+              event.type === "thread.unarchived",
           ),
           Stream.map((event) => event.threadId),
           Stream.merge(
