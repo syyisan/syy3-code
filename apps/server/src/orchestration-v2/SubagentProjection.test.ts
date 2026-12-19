@@ -8,6 +8,7 @@ import {
   RunAttemptId,
   MessageId,
   EventId,
+  IssueTrackerKind,
   TurnItemId,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
@@ -87,7 +88,7 @@ function makeParentThread(): OrchestrationV2AppThread {
   };
 }
 
-it("resets a subagent child's snooze, title job and remote delegation but keeps its workspace", () => {
+it("keeps the parent's thread-specific state off a subagent child", () => {
   const parentThread: OrchestrationV2AppThread = {
     ...makeParentThread(),
     titleRegeneration: { requestId: CommandId.make("command:parent-title"), startedAt: snoozedAt },
@@ -100,6 +101,27 @@ it("resets a subagent child's snooze, title job and remote delegation but keeps 
       environmentId: EnvironmentId.make("linked-environment"),
       threadId: ThreadId.make("linked-launcher"),
     },
+    handoff: {
+      state: "failed",
+      handoffId: "handoff:parent",
+      environmentId: EnvironmentId.make("linked-environment"),
+      label: "Linked environment",
+      lastError: "Project has no commit.",
+    },
+    issues: [
+      {
+        tracker: IssueTrackerKind.make("github"),
+        host: "github.com",
+        scope: "acme/widgets",
+        key: "42",
+        projectId: ProjectId.make("project:subagent-snooze"),
+        url: "https://github.com/acme/widgets/issues/42",
+        source: "agent",
+        linkedAt: "2026-07-24T09:01:00.000Z",
+        displayKey: "#42",
+        title: "Parent's issue",
+      },
+    ],
   };
   const childProviderThreadId = ProviderThreadId.make("provider-thread:subagent-awake-child");
   const parentNodeId = NodeId.make("node:subagent-parent");
@@ -121,6 +143,8 @@ it("resets a subagent child's snooze, title job and remote delegation but keeps 
   assert.isNull(childThread.titleRegeneration);
   assert.isUndefined(childThread.delegatedFrom);
   assert.isUndefined(childThread.launchedFrom);
+  assert.isUndefined(childThread.handoff);
+  assert.deepEqual(childThread.issues ?? [], []);
   assert.equal(childThread.projectId, parentThread.projectId);
   assert.equal(childThread.runtimeMode, parentThread.runtimeMode);
   assert.equal(childThread.interactionMode, parentThread.interactionMode);
