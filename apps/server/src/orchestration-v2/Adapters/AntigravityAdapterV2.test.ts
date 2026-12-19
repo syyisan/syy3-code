@@ -2597,6 +2597,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     rawInput: { CommandLine: "node fetch_throughput.mjs", ...commandInput },
   } as const;
   let cancels = 0;
+  let spawns = 0;
   const prompts: Array<{
     readonly prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>;
     readonly released: Deferred.Deferred<void> | undefined;
@@ -2618,6 +2619,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     continuationRequests: { offer: (request) => Effect.sync(() => void offers.push(request)) },
     makeRuntime: (input) => {
       terminate = input.onTermination;
+      spawns += 1;
       return makeAntigravityAcpRuntime({
         ...input,
         childProcessSpawner,
@@ -2887,6 +2889,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         ? Effect.die("the adapter must handle permission requests")
         : requestPermission(...args),
     cancels: () => cancels,
+    spawns: () => spawns,
     prompts,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
     runtimeDies: Effect.suspend(
@@ -3051,7 +3054,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
   // an empty pending list and a finished reply above Stop.
   it.effect("settles a silent background command after the post-settle hold timeout", () =>
     Effect.gen(function* () {
-      const { command, offers, startTurn, until, throughPromptSettled } =
+      const { session, command, offers, startTurn, until, throughPromptSettled } =
         yield* openSessionWithRunningCommand({ WaitMsBeforeAsync: 10000 });
       yield* startTurn(1, false);
       const prompt = yield* throughPromptSettled;
@@ -3075,8 +3078,12 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
       );
       assert.isTrue(
-        commandItem?.type === "turn_item.updated" && commandItem.turnItem.status === "completed",
-        "the silent command is no longer left as live activity on a settled run",
+        commandItem?.type === "turn_item.updated" && commandItem.turnItem.status === "running",
+        "the command still runs in agy; its own exit settles the row",
+      );
+      assert.isFalse(
+        yield* session.hasPendingBackgroundWork!,
+        "an exit that may never come must not pin the session",
       );
     }).pipe(Effect.provide(layerSession)),
   );
@@ -9358,6 +9365,58 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         const abandoned = (yield* agy.threads).at(-1);
         assert.equal(abandoned?.status, "idle");
         assert.deepEqual(abandoned?.pendingBackgroundTasks, []);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  // regression: a command started by a wake must survive a follow-up after the wake's hold expires
+  it.effect(
+    "keeps agy running for a wake's command after its hold expires and a follow-up ends",
+    () =>
+      Effect.gen(function* () {
+        const followUpUsageSent = yield* Deferred.make<void>();
+        const agy = yield* openDetachedCommand(
+          (databasePath) =>
+            ({ send }) =>
+              Effect.gen(function* () {
+                yield* send({
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "The long build is still running." },
+                });
+                writePlannerStep(databasePath, 2, { status: 3 });
+                yield* send({ sessionUpdate: "usage_update", used: 9000, size: 1048576 });
+                yield* Deferred.succeed(followUpUsageSent, undefined);
+                return undefined;
+              }),
+        );
+        yield* agy.commandExits;
+        yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+        yield* agy.startTurn(2, true);
+        yield* agy.send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_long_build",
+          kind: "execute",
+          title: "node long_build.mjs",
+          rawInput: { CommandLine: "node long_build.mjs", WaitMsBeforeAsync: 5000 },
+          status: "in_progress",
+        });
+        yield* agy.send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Started the long build in the background." },
+        });
+        writePlannerStep(agy.databasePath, 1, { status: 3 });
+        yield* agy.send(agy.usage);
+        yield* TestClock.adjust("31 minutes");
+        yield* agy.throughTerminal;
+
+        yield* agy.startTurn(3, false);
+        yield* Deferred.await(followUpUsageSent);
+        yield* TestClock.adjust("11 seconds");
+        const followUp = (yield* agy.throughTerminal).at(-1);
+        assert.equal(followUp?.type === "turn.terminal" && followUp.status, "completed");
+        // A recycle after the follow-up kills agy and with it the long build; the next send respawns it.
+        yield* agy.startTurn(4, false);
+        yield* TestClock.adjust("11 seconds");
+        assert.equal(agy.spawns(), 1, "agy was restarted while the long build still ran");
       }).pipe(Effect.provide(layerSession)),
   );
 
