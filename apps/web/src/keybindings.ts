@@ -40,6 +40,8 @@ export function shortcutKeyFromEvent(
 
 export interface ShortcutEventLike extends SharedShortcutEventLike {
   target?: EventTarget | null;
+  isComposing?: boolean;
+  keyCode?: number;
 }
 
 export interface ShortcutMatchContext {
@@ -261,6 +263,9 @@ export function resolveShortcutCommand(
   keybindings: ResolvedKeybindingsConfig,
   options?: ShortcutResolveOptions,
 ): KeybindingCommand | null {
+  // The IME owns a composing keydown (Chromium reports key "Process", keyCode 229), whose
+  // physical code would otherwise match a binding.
+  if (event.isComposing || event.keyCode === 229) return null;
   const { keys, matches: matchesEvent } = createKeybindingShortcutMatcher(
     event,
     resolvePlatform(options),

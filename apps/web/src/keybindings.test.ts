@@ -660,6 +660,29 @@ describe("resolveChatShortcutCommand", () => {
 });
 
 describe("resolveShortcutCommand", () => {
+  it.each([
+    { key: "Process", code: "KeyK", keyCode: 229 },
+    { key: "k", code: "KeyK", isComposing: true },
+  ])("leaves a composing keydown to the IME: %o", (composition) => {
+    const options = { platform: "Win32", context: { terminalFocus: false } };
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ ctrlKey: true, ...composition }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        options,
+      ),
+      null,
+    );
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: "k", code: "KeyK", ctrlKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        options,
+      ),
+      "commandPalette.toggle",
+    );
+  });
+
   it("routes mod+w to the terminal while focused and to the right panel otherwise", () => {
     const closeEvent = event({ key: "w", metaKey: true });
     assert.strictEqual(
