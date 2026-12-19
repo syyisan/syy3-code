@@ -105,6 +105,8 @@ const PI_UNSOLICITED_ACTIVITY_ERROR =
   "Pi started agent work outside an active T3 turn. The session was stopped to prevent invisible tool execution.";
 const SETTLE_PROBE_MAX_ATTEMPTS = 3;
 const SETTLE_PROBE_RETRY_DELAY = Duration.millis(100);
+// pi-subagents batches an idle parent's completion wake for up to 1 s by default.
+const PI_ASYNC_COMPLETION_WAKE_GRACE = Duration.seconds(5);
 
 const PiProviderCapabilitiesV2 = {
   runtimePolicy: { enforcement: "client-boundary" },
@@ -366,6 +368,12 @@ type PiMessageTokenUsage = Pick<
   "inputTokens" | "cachedInputTokens" | "outputTokens"
 >;
 
+interface OpenPiSubagentTask {
+  readonly agent: string;
+  readonly task: string;
+  readonly model: string | null;
+}
+
 interface ActivePiTurn {
   readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
   readonly providerTurn: OrchestrationV2ProviderTurn;
@@ -375,6 +383,7 @@ interface ActivePiTurn {
   messageOrdinal: number;
   readonly streamItems: Map<string, PiStreamItemState>;
   readonly toolArgs: Map<string, unknown>;
+  readonly openSubagentTasks: Map<string, Map<string, OpenPiSubagentTask>>;
   readonly toolStartedAt: Map<string, DateTime.Utc>;
   readonly commandOutputBytes: Map<string, number>;
   interrupted: boolean;
@@ -665,6 +674,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           readonly toolCallId: string;
           readonly emitted: Map<string, string>;
         }
+      >();
+      // Keep the coordinator alive between its last async run settling and Pi waking it.
+      const asyncCompletionWakeHolds = new Map<
+        OrchestrationV2ProviderTurn["id"],
+        OrchestrationV2ProviderThread["id"]
       >();
       // The launch snapshot arrives before the tool result that names its run.
       let latestAsyncSnapshotRuns: ReadonlyArray<unknown> = [];
@@ -1540,6 +1554,18 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         });
         if (toolName === "subagent") {
           yield* emitSubagentTasks(turn, toolCallId, resultRecord, completed);
+          if (completed) {
+            const open = turn.openSubagentTasks.get(toolCallId);
+            turn.openSubagentTasks.delete(toolCallId);
+            // A thrown call can end with only error text and no structured results.
+            for (const [taskKey, task] of open ?? []) {
+              yield* emitSubagent(turn, toolCallId, taskKey, {
+                ...task,
+                status,
+                result: isError && outputText.length > 0 ? outputText.slice(0, 10_000) : null,
+              });
+            }
+          }
         }
       });
 
@@ -1566,10 +1592,20 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             !interrupted &&
             ((recordNumber(result, "exitCode") ?? 0) !== 0 || stopReason === "error");
           const outputText = piSubagentOutput(result);
-          yield* emitSubagent(turn, toolCallId, `${recordNumber(result, "step") ?? index}`, {
+          const taskKey = `${recordNumber(result, "step") ?? index}`;
+          const model = recordString(result, "model") ?? null;
+          if (finished) {
+            turn.openSubagentTasks.get(toolCallId)?.delete(taskKey);
+          } else {
+            const open =
+              turn.openSubagentTasks.get(toolCallId) ?? new Map<string, OpenPiSubagentTask>();
+            open.set(taskKey, { agent, task, model });
+            turn.openSubagentTasks.set(toolCallId, open);
+          }
+          yield* emitSubagent(turn, toolCallId, taskKey, {
             agent,
             task,
-            model: recordString(result, "model") ?? null,
+            model,
             status: interrupted
               ? "interrupted"
               : failed
@@ -1712,12 +1748,38 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         for (const other of piAsyncRuns.values()) {
           if (other.turn.providerTurn.id === providerTurnId) return;
         }
+        if (threadState?.activeTurn === null && !closed) {
+          asyncCompletionWakeHolds.set(providerTurnId, tracked.turn.turnInput.providerThread.id);
+          yield* Effect.sleep(PI_ASYNC_COMPLETION_WAKE_GRACE).pipe(
+            Effect.andThen(
+              sessionEventPermit.withPermits(1)(releaseAsyncCompletionWakeHolds(providerTurnId)),
+            ),
+            Effect.forkIn(scope),
+          );
+          return;
+        }
         yield* emit({
           type: "background_work.updated",
           driver: PI_PROVIDER,
           providerTurnId,
           pending: false,
         });
+      });
+
+      const releaseAsyncCompletionWakeHolds = Effect.fnUntraced(function* (
+        only?: OrchestrationV2ProviderTurn["id"],
+      ) {
+        for (const providerTurnId of asyncCompletionWakeHolds.keys()) {
+          if (only !== undefined && providerTurnId !== only) continue;
+          asyncCompletionWakeHolds.delete(providerTurnId);
+          if (closed) continue;
+          yield* emit({
+            type: "background_work.updated",
+            driver: PI_PROVIDER,
+            providerTurnId,
+            pending: false,
+          });
+        }
       });
 
       const updateAsyncSubagents = Effect.fnUntraced(function* (event: PiRpcRecord) {
@@ -2350,6 +2412,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                         pendingWake === wake && threadState === state && !closed
                           ? dispatch.pipe(
                               Effect.asSome,
+                              Effect.tap(() => releaseAsyncCompletionWakeHolds()),
                               Effect.tapError(() => stopPendingWake(wake)),
                             )
                           : Effect.succeedNone,
@@ -2912,6 +2975,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 state.activeTurn === null &&
                 pendingWake === null &&
                 piAsyncRuns.size === 0 &&
+                asyncCompletionWakeHolds.size === 0 &&
                 pendingPrompts.size === 0 &&
                 !nativeCompacting &&
                 !registrationInProgress &&
@@ -3415,15 +3479,18 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         events: Stream.fromQueue(events),
         backgroundTasksEndWithProcess: true,
         // An async pi-subagents run dies with the Pi process, so the session stays loaded for it.
-        hasPendingBackgroundWork: Effect.sync(() => pendingWake !== null || piAsyncRuns.size > 0),
+        hasPendingBackgroundWork: Effect.sync(
+          () => pendingWake !== null || piAsyncRuns.size > 0 || asyncCompletionWakeHolds.size > 0,
+        ),
         hasPendingBackgroundWorkForThread: (providerThread, probe) =>
           Effect.sync(
             () =>
               (pendingWake !== null && pendingWake.state.providerThread.id === providerThread.id) ||
               (probe?.includeSubagents === true &&
-                [...piAsyncRuns.values()].some(
+                ([...piAsyncRuns.values()].some(
                   (run) => run.turn.turnInput.providerThread.id === providerThread.id,
-                )),
+                ) ||
+                  [...asyncCompletionWakeHolds.values()].includes(providerThread.id))),
           ),
         getModelContextWindow: (selection) => {
           if (selection.instanceId !== options.instanceId) return undefined;
@@ -3550,6 +3617,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               messageOrdinal: 0,
               streamItems: new Map(),
               toolArgs: new Map(),
+              openSubagentTasks: new Map(),
               toolStartedAt: new Map(),
               commandOutputBytes: new Map(),
               interrupted: false,
@@ -3597,6 +3665,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 };
                 state.activeTurn = activeTurn;
                 activeTurn.adoptedWake = wake !== null && !continuation;
+                yield* releaseAsyncCompletionWakeHolds();
                 if (compactCommand !== null) {
                   yield* connection.send(compactRpcRecord(compactCommand));
                   pendingCompactResponses.push({
