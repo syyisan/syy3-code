@@ -36,6 +36,29 @@ describe("usage pricing", () => {
     speed,
   });
 
+  it("keeps cache savings unknown when the cache read price is unpublished", () => {
+    const unpublished = parseRateTable({ "example-model": rate(1e-6) });
+    const fullPrice = parseRateTable({ "example-model": rate(1e-6, 1e-6) });
+    expect(priceUsage(unpublished, record("example-model", 2)).costUsd).toBe(2);
+    expect(priceUsage(unpublished, record("example-model")).costUsd).toBe(8);
+    expect(cacheSavingsUsd(unpublished, record("example-model"))).toBeNull();
+    expect(cacheSavingsUsd(fullPrice, record("example-model"))).toBe(0);
+  });
+
+  it("merges aliases that differ only in whether the cache read price is published", () => {
+    for (const document of [
+      { "provider-a/mixed": rate(1e-6), "provider-b/mixed": rate(1e-6, 1e-6) },
+      { "provider-b/mixed": rate(1e-6, 1e-6), "provider-a/mixed": rate(1e-6) },
+    ]) {
+      const table = parseRateTable(document);
+      expect(priceUsage(table, record("mixed"))).toMatchObject({
+        costUsd: 8,
+        costSource: "modelPriced",
+      });
+      expect(cacheSavingsUsd(table, record("mixed"))).toBeNull();
+    }
+  });
+
   it("uses custom token rates ahead of public and provider-reported costs", () => {
     const table = parseRateTable({ "example-model": rate(1) });
     const overrides = createOverrideRateTable({
@@ -177,7 +200,7 @@ describe("usage pricing", () => {
 
     expect(cost("claude-opus-5-5", "fast")).toBeCloseTo(2 * cost("claude-opus-5-5", "standard"));
     expect(cacheSavingsUsd(table, record("claude-opus-5-5", null, "fast"))).toBeCloseTo(
-      2 * cacheSavingsUsd(table, record("claude-opus-5-5")),
+      2 * cacheSavingsUsd(table, record("claude-opus-5-5"))!,
     );
     expect(cost("claude-fable-5-1", "fast")).toBe(cost("claude-fable-5-1", "standard"));
     expect(cost("claude-opus-5-5", "fast", overrides)).toBe(
@@ -238,7 +261,7 @@ describe("usage pricing", () => {
     expect(cost("gpt-6-astra", "fast")).toBeCloseTo(2 * standard);
     expect(cost("gpt-6-astra", "ultrafast")).toBeCloseTo(6 * standard);
     expect(cacheSavingsUsd(table, record("gpt-6-astra", null, "ultrafast"))).toBeCloseTo(
-      6 * cacheSavingsUsd(table, record("gpt-6-astra")),
+      6 * cacheSavingsUsd(table, record("gpt-6-astra"))!,
     );
     expect(cost("gpt-6-sol", "ultrafast")).toBe(cost("gpt-6-sol", "standard"));
   });
@@ -352,9 +375,9 @@ describe("usage pricing", () => {
       const table = parseRateTable(Object.fromEntries(entries));
 
       expect(lookupRate(table, "claude-fable-5")?.cacheReadCostPerToken).toBe(1e-6);
-      expect(lookupRate(table, "deepinfra/anthropic/claude-fable-5")?.cacheReadCostPerToken).toBe(
-        1e-5,
-      );
+      expect(
+        lookupRate(table, "deepinfra/anthropic/claude-fable-5")?.cacheReadCostPerToken,
+      ).toBeNull();
       expect(lookupRate(table, "other/claude-fable-5")).toBeNull();
     }
   });
