@@ -126,6 +126,10 @@ import {
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
 import {
+  OPEN_REMOTE_DELEGATED_TASK,
+  REMOTE_DELEGATED_TASK_CONDITION,
+} from "./remoteDelegatedTask.ts";
+import {
   isFoldableWorkItem,
   isThreadHistoryHumanUserMessage,
   isThreadHistoryUserTurn,
@@ -10280,17 +10284,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readonly subagent_id: string;
     }>`
       SELECT thread_id, subagent_id FROM orchestration_v2_projection_subagents
-      WHERE origin = 'app_owned'
-        AND child_thread_id IS NULL
-        AND json_type(payload_json, '$.remoteChild') = 'object'
-        AND (
-          json_type(payload_json, '$.result') = 'null'
-          OR (
-            json_extract(payload_json, '$.status') IN ('cancelled', 'interrupted')
-            AND json_type(payload_json, '$.remoteChild.stoppedThere') IS NOT 'true'
-          )
-          OR json_type(payload_json, '$.remoteChild.stoppedThere') = 'false'
-        )
+        INDEXED BY orchestration_v2_projection_subagents_remote_idx
+      WHERE ${sql.literal(REMOTE_DELEGATED_TASK_CONDITION)}
+        AND ${sql.literal(OPEN_REMOTE_DELEGATED_TASK)} = 1
     `.pipe(
       Effect.map((rows) =>
         rows.map((row) => ({
@@ -10980,13 +10976,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               )
               ELSE 0 END
           ) AS may_be_live,
-          -- One list for the whole read, found through the child_thread_id index. A lookup per
-          -- thread would parse the payload of every subagent row.
+          -- One list for the whole read, from the partial index alone. Pinned: SQLite otherwise
+          -- picks child_thread_idx and parses every remote task's payload.
           t.thread_id IN (
-            SELECT subagent.thread_id FROM orchestration_v2_projection_subagents subagent
-            WHERE subagent.origin = 'app_owned'
-              AND subagent.child_thread_id IS NULL
-              AND json_type(subagent.payload_json, '$.remoteChild') = 'object'
+            SELECT thread_id FROM orchestration_v2_projection_subagents
+              INDEXED BY orchestration_v2_projection_subagents_remote_idx
+            WHERE ${sql.literal(REMOTE_DELEGATED_TASK_CONDITION)}
           ) AS has_remote_tasks
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
