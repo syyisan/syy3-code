@@ -61,6 +61,39 @@ export function remapFileCommentAnnotations(
   }));
 }
 
+// Lone CR breaks lines too, as the editor and resolveRevealLine count them.
+export function fileLineCount(contents: string): number {
+  return contents.split(/\r\n|\r|\n/).length;
+}
+
+/** Moves a draft whose line is gone up to the file's last line, so its text stays in view. */
+export function moveDraftsIntoFile(
+  annotations: ReadonlyArray<FileCommentLineAnnotation>,
+  lineCount: number,
+): FileCommentLineAnnotation[] {
+  const moved: FileCommentAnnotationEntry[] = [];
+  const result = annotations.flatMap((annotation) => {
+    if (annotation.lineNumber <= lineCount) return [annotation];
+    const entries = annotation.metadata.entries.filter((entry) => {
+      if (entry.kind !== "draft") return true;
+      moved.push({ ...entry, startLine: Math.min(entry.startLine, lineCount), endLine: lineCount });
+      return false;
+    });
+    return entries.length > 0 ? [{ ...annotation, metadata: { entries } }] : [];
+  });
+  if (moved.length === 0) return result;
+  const last = result.findIndex((annotation) => annotation.lineNumber === lineCount);
+  if (last < 0) return [...result, { lineNumber: lineCount, metadata: { entries: moved } }];
+  return result.map((annotation, index) =>
+    index === last
+      ? {
+          ...annotation,
+          metadata: { entries: [...annotation.metadata.entries, ...moved] },
+        }
+      : annotation,
+  );
+}
+
 /** Drafts and the comments still in the prompt; sent or removed ones are not shown or re-added. */
 export function promptFileCommentEntries(
   entries: ReadonlyArray<FileCommentAnnotationEntry>,

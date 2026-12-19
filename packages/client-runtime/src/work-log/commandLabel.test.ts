@@ -21,6 +21,9 @@ describe("commandProgramName", () => {
     ['cmd /c "node_modules\\.bin\\vitest run"', "vitest"],
     // POSIX shells read `\` as an escape, not a path separator
     ["bash -c 'my\\tool --version'", "mytool"],
+    // Bash's `-O` takes a shopt name; zsh's is a flag
+    ["bash -O extglob -c 'git status'", "git"],
+    ["zsh -O -c 'git status'", "git"],
   ])("unwraps shell scripts without executing them: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
@@ -124,6 +127,7 @@ describe("commandProgramName", () => {
     ["script -q -a /dev/null git status", "git"],
     [`script --quiet --return -c "git status" /dev/null`, "git"],
     [`script -qc"npm test" /dev/null`, "npm"],
+    ["time -p -- git status", "git"],
   ])("unwraps process-launch wrappers: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
@@ -146,6 +150,22 @@ describe("commandProgramName", () => {
   ])("does not hide legitimate or case-distinct program names: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
+
+  it.each([
+    ['>"" git status', "git"],
+    ["2>'' git status", "git"],
+    ['nohup >"" git status', "git"],
+    ['command sudo >"" git status', "git"],
+    ["command nohup 2>err git status", "git"],
+    ["command nohup > out git status", "git"],
+    ['command <<<"" -p git status', "git"],
+    ['builtin <<<"" -- echo hi', "echo"],
+  ])(
+    "skips redirections, including empty quoted targets, before the program: %s",
+    (command, program) => {
+      expect(commandProgramName(command)).toBe(program);
+    },
+  );
 
   it("uses the command after leading shell comments", () => {
     expect(commandProgramName("# first comment\n  # second comment\ngit status")).toBe("git");

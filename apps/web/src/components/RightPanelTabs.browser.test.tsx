@@ -6,13 +6,22 @@ import { commands, page, userEvent } from "vite-plus/test/browser";
 
 import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
 import type { RightPanelSurface } from "~/rightPanelStore";
-import { render, stubGlobal } from "../../test/render";
+import { act, render, stubGlobal } from "../../test/render";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { RightPanelTabs, type RightPanelTabsProps } from "./RightPanelTabs";
 import { subscribePreviewAction } from "./preview/previewActionBus";
 
 const navigateHistory = vi.hoisted(() => vi.fn());
+const contextMenu = vi.hoisted(() => ({ show: undefined as unknown }));
 vi.mock("../navigationHistory", () => ({ canNavigateHistory: () => true, navigateHistory }));
+// Only a test that sets `contextMenu.show` replaces the real menu.
+vi.mock(import("../localApi"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    readLocalApi: () => (contextMenu.show ? ({ contextMenu } as never) : actual.readLocalApi()),
+  };
+});
 
 // Chromium starts a gesture scroll, and Electron reports its begin, only for a
 // wheel event the page did not preventDefault; it then scrolls the latched scroller.
@@ -447,4 +456,64 @@ it("stops taking empty panel shortcuts while it closes", async () => {
   await userEvent.keyboard("f");
   expect(onAddFiles).toHaveBeenCalledTimes(1);
   expect(document.querySelector("[data-surface-launcher-keys]")).toBeNull();
+});
+
+describe("preview file tab context menu", () => {
+  it("offers Keep open on preview file tabs and omits it on kept file tabs", async () => {
+    const showContextMenu = vi.fn();
+    contextMenu.show = showContextMenu;
+    using _menu = { [Symbol.dispose]: () => (contextMenu.show = undefined) };
+    const previewFile: RightPanelSurface = {
+      id: "file:src/preview.ts",
+      kind: "file",
+      relativePath: "src/preview.ts",
+      revealLine: null,
+      revealRequestId: 1,
+      tabMode: "preview",
+    };
+    const keptFile: RightPanelSurface = {
+      id: "file:src/kept.ts",
+      kind: "file",
+      relativePath: "src/kept.ts",
+      revealLine: null,
+      revealRequestId: 2,
+    };
+    const onKeepFile = vi.fn();
+    await using screen = await render(
+      <RightPanelTabs
+        {...(panel(previewFile).props as RightPanelTabsProps)}
+        surfaces={[previewFile, keptFile]}
+        activeSurfaceId={previewFile.id}
+        onKeepFile={onKeepFile}
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    showContextMenu.mockResolvedValueOnce("keep-open");
+    await act(async () => {
+      screen
+        .getByRole("button", { name: "preview.ts" })
+        .element()
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => {
+      expect(onKeepFile).toHaveBeenCalledWith("src/preview.ts");
+    });
+    const previewItems = showContextMenu.mock.calls[0]?.[0] as Array<{ id: string; label: string }>;
+    expect(previewItems).toContainEqual({ id: "keep-open", label: "Keep open" });
+
+    showContextMenu.mockResolvedValueOnce(null);
+    await act(async () => {
+      screen
+        .getByRole("button", { name: "kept.ts" })
+        .element()
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => {
+      expect(showContextMenu).toHaveBeenCalledTimes(2);
+    });
+    const keptItems = showContextMenu.mock.calls[1]?.[0] as Array<{ id: string; label: string }>;
+    expect(keptItems.some((item) => item.id === "keep-open")).toBe(false);
+  });
 });

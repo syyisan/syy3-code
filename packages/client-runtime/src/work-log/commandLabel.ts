@@ -221,7 +221,9 @@ function shellCommandArgumentIndex(
       inline = true;
     }
 
-    if (SHELL_OPTIONS_WITH_VALUE.has(option)) {
+    // zsh's `-O` is the CORRECT_ALL flag, not Bash's shopt `-O name`.
+    const isZshFlag = shell === "zsh" && option === "-O";
+    if (SHELL_OPTIONS_WITH_VALUE.has(option) && !isZshFlag) {
       index += 1;
     } else if (/^[-+][a-zA-Z]+$/u.test(option)) {
       index += attachesName
@@ -242,7 +244,14 @@ const COMMAND_WRAPPER_FLAGS: Record<CommandWrapper, ReadonlySet<string>> = {
   sudo: new Set(["-A", "--askpass", "-b", "--background", "-E", "-H", "-i", "-n", "-S"]),
 };
 
-function tokenizeShellCommand(command: string): string[] | null {
+// What a redirection token holds before its next `<` or `>`.
+const REDIRECTION_TOKEN_PREFIX = /^(?:(?:\d+|\*|\{[A-Za-z_][A-Za-z0-9_]*\})?[<>]*|&>?)$/u;
+
+/** Records each redirection token's index in `redirections`, with whether it holds quotes. */
+function tokenizeShellCommand(
+  command: string,
+  redirections?: Map<number, boolean>,
+): string[] | null {
   const input = command.trim();
   const tokens: string[] = [];
   let current = "";
@@ -252,6 +261,13 @@ function tokenizeShellCommand(command: string): string[] | null {
   let substitutionDepth = 0;
   let parameterExpansionDepth = 0;
   let tokenStarted = false;
+  let tokenHasQuotes = false;
+  const pushToken = () => {
+    if (tokenHasQuotes && redirections?.has(tokens.length)) {
+      redirections.set(tokens.length, true);
+    }
+    tokens.push(current);
+  };
 
   for (let index = 0; index < input.length; index += 1) {
     const character = input[index]!;
@@ -259,6 +275,7 @@ function tokenizeShellCommand(command: string): string[] | null {
       current += character;
       escaping = false;
       tokenStarted = true;
+      tokenHasQuotes = true;
       continue;
     }
     if (character === "\\" && quote !== "'") {
@@ -343,7 +360,18 @@ function tokenizeShellCommand(command: string): string[] | null {
     if (character === '"' || character === "'") {
       quote = character;
       tokenStarted = true;
+      tokenHasQuotes = true;
       continue;
+    }
+    if (
+      redirections &&
+      (character === "<" || character === ">") &&
+      substitutionDepth === 0 &&
+      parameterExpansionDepth === 0 &&
+      !tokenHasQuotes &&
+      REDIRECTION_TOKEN_PREFIX.test(current)
+    ) {
+      redirections.set(tokens.length, false);
     }
     if (/\s/u.test(character)) {
       if (substitutionDepth > 0 || parameterExpansionDepth > 0) {
@@ -352,9 +380,10 @@ function tokenizeShellCommand(command: string): string[] | null {
         continue;
       }
       if (tokenStarted) {
-        tokens.push(current);
+        pushToken();
         current = "";
         tokenStarted = false;
+        tokenHasQuotes = false;
       }
       continue;
     }
@@ -371,7 +400,7 @@ function tokenizeShellCommand(command: string): string[] | null {
   ) {
     return null;
   }
-  if (tokenStarted) tokens.push(current);
+  if (tokenStarted) pushToken();
   return tokens;
 }
 
@@ -687,19 +716,47 @@ function withoutShellLineContinuations(command: string): string {
 }
 
 const SHELL_REDIRECTION_OPERATOR =
-  /^(?:(?:(?:\d+|\*|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<-|<<|<>|>>|>\||<&|>&|<|>))|&>>|&>)(.*)$/u;
+  /^((?:(?:\d+|\*|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<-|<<|<>|>>|>\||<&|>&|<|>))|&>>|&>)(.*)$/su;
 
-function indexAfterShellRedirection(tokens: ReadonlyArray<string>, index: number): number | null {
+function indexAfterShellRedirection(
+  tokens: ReadonlyArray<string>,
+  index: number,
+  redirections: ReadonlyMap<number, boolean>,
+): number | null {
+  const hasQuotedOperand = redirections.get(index);
+  if (hasQuotedOperand === undefined) return null;
   const token = tokens[index];
   if (!token || /^[<>]\(/u.test(token)) return null;
   const match = token.match(SHELL_REDIRECTION_OPERATOR);
   if (!match) return null;
-  if (match[1]) return index + 1;
+  if (match[2] || hasQuotedOperand) return index + 1;
   return tokens[index + 1] === undefined ? tokens.length + 1 : index + 2;
 }
 
-function serializeShellTokens(tokens: ReadonlyArray<string>): string {
-  return tokens.map((token) => `'${token.replaceAll("'", "'\\''")}'`).join(" ");
+function quoteShellWord(word: string): string {
+  return `'${word.replaceAll("'", "'\\''")}'`;
+}
+
+// Redirection operators stay unquoted so re-tokenizing the result keeps them
+// distinct from literal words such as a quoted '>out'.
+function serializeShellTokens(
+  tokens: ReadonlyArray<string>,
+  start: number,
+  redirections: ReadonlyMap<number, boolean>,
+): string {
+  return tokens
+    .slice(start)
+    .map((token, offset) => {
+      const hasQuotedOperand = redirections.get(start + offset);
+      const match =
+        hasQuotedOperand === undefined || /^[<>]\(/u.test(token)
+          ? null
+          : token.match(SHELL_REDIRECTION_OPERATOR);
+      if (!match) return quoteShellWord(token);
+      const operand = match[2]!;
+      return `${match[1]}${operand || hasQuotedOperand ? quoteShellWord(operand) : ""}`;
+    })
+    .join(" ");
 }
 
 // util-linux `script [file] -c CMD` (options may follow the file) runs CMD in the
@@ -985,12 +1042,14 @@ function literalCommandAliasProgramName(command: string): string | null {
     const commandWithoutComments = commandWithoutLeadingShellComments(remainingCommand);
     if (commandWithoutComments === null) return null;
     const commandSplit = splitFirstShellCommand(commandWithoutComments);
-    const tokens = tokenizeShellCommand(withoutShellLineContinuations(commandSplit.firstCommand));
+    const redirections = new Map<number, boolean>();
+    const firstCommand = withoutShellLineContinuations(commandSplit.firstCommand);
+    const tokens = tokenizeShellCommand(firstCommand, redirections);
     if (tokens === null) return null;
 
     let commandIndex = tokens[0] === "do" || tokens[0] === "then" ? 1 : 0;
     while (commandIndex < tokens.length) {
-      const indexAfterRedirection = indexAfterShellRedirection(tokens, commandIndex);
+      const indexAfterRedirection = indexAfterShellRedirection(tokens, commandIndex, redirections);
       if (indexAfterRedirection !== null && indexAfterRedirection <= tokens.length) {
         commandIndex = indexAfterRedirection;
         continue;
@@ -1047,16 +1106,31 @@ function literalCommandAliasProgramName(command: string): string | null {
 function wrappedShellCommandProgramName(
   wrapper: string,
   tokens: ReadonlyArray<string>,
+  redirections: ReadonlyMap<number, boolean>,
   start: number,
   depth: number,
   remainingCommand: string | null,
   segmentsRemaining: number,
 ): string | null {
   let index = start;
+  const skipRedirections = (from: number): number | null => {
+    let next = from;
+    while (next < tokens.length) {
+      const after = indexAfterShellRedirection(tokens, next, redirections);
+      if (after === null) break;
+      if (after > tokens.length) return null;
+      next = after;
+    }
+    return next;
+  };
 
   if (wrapper === "command") {
     while (index < tokens.length) {
-      const option = tokens[index]!;
+      const afterRedirections = skipRedirections(index);
+      if (afterRedirections === null) return null;
+      index = afterRedirections;
+      const option = tokens[index];
+      if (option === undefined) break;
       if (option === "--") {
         index += 1;
         break;
@@ -1066,10 +1140,19 @@ function wrappedShellCommandProgramName(
       index += 1;
     }
   } else if (wrapper === "builtin") {
+    const afterRedirections = skipRedirections(index);
+    if (afterRedirections === null) return null;
+    index = afterRedirections;
     if (tokens[index] === "--") index += 1;
     else if (tokens[index]?.startsWith("-")) return null;
   } else if (wrapper === "exec") {
     while (index < tokens.length) {
+      const indexAfterRedirection = indexAfterShellRedirection(tokens, index, redirections);
+      if (indexAfterRedirection !== null) {
+        if (indexAfterRedirection > tokens.length) return null;
+        index = indexAfterRedirection;
+        continue;
+      }
       const option = tokens[index]!;
       if (option === "--") {
         index += 1;
@@ -1089,19 +1172,14 @@ function wrappedShellCommandProgramName(
     }
   }
 
-  const wrappedTokens = tokens.slice(index);
-  if (wrappedTokens.length === 0) return null;
-  let targetIndex = 0;
-  while (targetIndex < wrappedTokens.length) {
-    const indexAfterRedirection = indexAfterShellRedirection(wrappedTokens, targetIndex);
-    if (indexAfterRedirection === null || indexAfterRedirection > wrappedTokens.length) break;
-    targetIndex = indexAfterRedirection;
-  }
-  const target = wrappedTokens[targetIndex];
-  if (target && /^[A-Za-z_][A-Za-z0-9_]*\+?=/u.test(target)) return null;
+  const targetIndex = skipRedirections(index);
+  if (targetIndex === null) return null;
+  const target = tokens[targetIndex];
+  if (target === undefined) return null;
+  if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/u.test(target)) return null;
 
   const wrappedProgram = commandProgramNameInternal(
-    serializeShellTokens(wrappedTokens),
+    serializeShellTokens(tokens, targetIndex, redirections),
     depth + 1,
     wrapper === "exec" ? "exec" : "shell",
     segmentsRemaining,
@@ -1167,7 +1245,11 @@ function parseCommandProgramName(
       ? commandSplit.firstCommand.match(/^\s*([\w.-]+(?:\\[\w.-]+)+)(?![^\s;|&<>])/u)?.[1]
       : undefined);
   if (windowsPath) return staticProgramName(windowsPath);
-  const tokens = tokenizeShellCommand(withoutShellLineContinuations(commandSplit.firstCommand));
+  const redirections = new Map<number, boolean>();
+  const tokens = tokenizeShellCommand(
+    withoutShellLineContinuations(commandSplit.firstCommand),
+    redirections,
+  );
   if (tokens === null) return null;
   const firstCharacter = commandSplit.firstCommand.trimStart()[0];
   if (
@@ -1194,7 +1276,7 @@ function parseCommandProgramName(
   while (index < tokens.length) {
     const token = tokens[index];
     if (!token) return null;
-    const indexAfterRedirection = indexAfterShellRedirection(tokens, index);
+    const indexAfterRedirection = indexAfterShellRedirection(tokens, index, redirections);
     if (indexAfterRedirection !== null) {
       if (indexAfterRedirection > tokens.length) return null;
       sawRedirection = true;
@@ -1330,6 +1412,7 @@ function parseCommandProgramName(
     ) {
       index += 1;
       if (tokenProgram === "time" && tokens[index] === "-p") index += 1;
+      if (tokenProgram === "time" && tokens[index] === "--") index += 1;
       if (tokens[index]?.startsWith("-")) return null;
       continue;
     }
@@ -1348,7 +1431,7 @@ function parseCommandProgramName(
       const targetIndex = transparentWrapperCommandIndex(tokenProgram, tokens, index);
       if (targetIndex !== null) {
         const wrappedProgram = commandProgramNameInternal(
-          serializeShellTokens(tokens.slice(targetIndex)),
+          serializeShellTokens(tokens, targetIndex, redirections),
           depth + 1,
           "exec",
           segmentsRemaining,
@@ -1360,6 +1443,7 @@ function parseCommandProgramName(
       return wrappedShellCommandProgramName(
         tokenProgram,
         tokens,
+        redirections,
         index + 1,
         depth,
         commandSplit.remainingCommand,

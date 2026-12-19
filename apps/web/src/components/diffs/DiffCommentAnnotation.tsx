@@ -1,4 +1,5 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { trimMessageText } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
 import { reviewCommentRangeText } from "~/lib/composerContextRecords";
 import { MessageCircle, Trash2 } from "lucide-react";
@@ -117,7 +118,7 @@ export function DiffCommentAnnotation({
     allowEmpty = false,
   ) => {
     const finish = (value: string) => {
-      if (!pending && (allowEmpty || value.trim())) action(value.trim());
+      if (!pending && (allowEmpty || value.trim())) action(trimMessageText(value));
     };
     if (speech) speech.submitAfterDictation(finish);
     else finish(displayedText);
