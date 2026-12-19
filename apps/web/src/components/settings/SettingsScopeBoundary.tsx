@@ -2,6 +2,7 @@ import { useLocation } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 
+import { Spinner } from "../ui/spinner";
 import { useEnvironments } from "../../state/environments";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
@@ -24,7 +25,7 @@ export function SettingsScopeBoundary({
   pathname: string;
   children: ReactNode;
 }) {
-  const { scope, connectedEnvironments } = useSettingsScope();
+  const { scope, connectedEnvironments, configPending } = useSettingsScope();
   const { environments } = useEnvironments();
   const gt = useGT();
   const m = useMessages();
@@ -38,6 +39,7 @@ export function SettingsScopeBoundary({
     : null;
   if (
     scope.kind !== "unavailable" &&
+    !configPending &&
     searchTarget &&
     targetAvailability &&
     !targetAvailability.isTargetAvailable
@@ -92,6 +94,16 @@ export function SettingsScopeBoundary({
         <p className="text-sm text-muted-foreground">{scope.message}</p>
       </SettingsPageContainer>
     );
+  if (scope.kind === "environment" && configPending) {
+    return (
+      <SettingsPageContainer>
+        <p role="status" className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner size="sm" tone="muted" aria-hidden />
+          <T>Loading…</T>
+        </p>
+      </SettingsPageContainer>
+    );
+  }
   if (scope.kind === "environment" && connectedEnvironments.length === 0) {
     return (
       <SettingsPageContainer>
