@@ -533,6 +533,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     }
   });
 
+  const setSetupOpen = useStableCallback((open: boolean) =>
+    setSetup((current) => ({ ...current, open })),
+  );
+
   const destinationReady =
     grantId === null
       ? Boolean(destination.offerFirstRunSetup) && input.offerSetup !== false
@@ -552,7 +556,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     transcriptionEnvironmentLabel: destination.label,
     setup: {
       ...setup,
-      setOpen: (open: boolean) => setSetup((current) => ({ ...current, open })),
+      setOpen: setSetupOpen,
       retryCatalog:
         setup.open && setup.catalogFailed && prepared && currentStatus?.supported
           ? () =>
