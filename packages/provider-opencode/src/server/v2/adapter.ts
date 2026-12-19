@@ -544,9 +544,15 @@ const formAnswer = (form: NativeForm, answers: Readonly<Record<string, unknown>>
   const answer: Record<string, string | ReadonlyArray<string>> = {};
   for (const field of form.fields) {
     const raw = answers[field.key];
-    const values = (Array.isArray(raw) ? raw : [raw]).filter(
-      (value): value is string => typeof value === "string" && value.trim().length > 0,
-    );
+    // The native list has one slot for chosen and typed values, so typed text that spells a
+    // chosen option is the same value.
+    const values = [
+      ...new Set(
+        (Array.isArray(raw) ? raw : [raw]).filter(
+          (value): value is string => typeof value === "string" && value.trim().length > 0,
+        ),
+      ),
+    ];
     // An explicit empty list answers an optional multiselect with "none".
     if (field.type === "multiselect" && (Array.isArray(raw) || values.length > 0)) {
       answer[field.key] = values;

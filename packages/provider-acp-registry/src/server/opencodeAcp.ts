@@ -1,4 +1,8 @@
-import { type OrchestrationV2UserInputQuestion, TrimmedNonEmptyString } from "@t3tools/contracts";
+import {
+  type OrchestrationV2UserInputQuestion,
+  TrimmedNonEmptyString,
+  userInputAnswerEntries,
+} from "@t3tools/contracts";
 import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -101,14 +105,16 @@ export const extractOpenCodeElicitationForm: NonNullable<
   if (choices === 0) return undefined;
   return {
     questions,
-    respond: (answers) => {
+    respond: (answers, freeformAnswers) => {
       const content: Record<string, string> = {};
       for (const question of questions) {
         const answer = Object.hasOwn(answers, question.id) ? answers[question.id] : undefined;
         if (answer === undefined) continue;
         if (!Predicate.isString(answer)) return { action: "cancel" };
         const companionId = `${question.id}${companionSuffix}`;
-        const exact = findChoice(question.options, answer);
+        // Text the user typed is never a choice, even when it spells one.
+        const typedText = userInputAnswerEntries(answers, freeformAnswers, question.id)[0]?.typed;
+        const exact = typedText === true ? undefined : findChoice(question.options, answer);
         if (exact !== undefined) {
           content[question.id] = answer;
           continue;
@@ -116,7 +122,9 @@ export const extractOpenCodeElicitationForm: NonNullable<
         if (answer.trim().length === 0) return { action: "cancel" };
         const split = splitAttachments(answer);
         const attached =
-          split === undefined ? undefined : findChoice(question.options, split.prefix);
+          split === undefined || typedText === true
+            ? undefined
+            : findChoice(question.options, split.prefix);
         if (withCompanion.has(question.id)) {
           if (attached !== undefined && split !== undefined) {
             content[question.id] = split.prefix;

@@ -13026,6 +13026,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.decision === undefined ? {} : { decision: command.decision }),
             ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
             ...(answers === undefined ? {} : { answers }),
+            ...(command.freeformAnswers === undefined
+              ? {}
+              : { freeformAnswers: command.freeformAnswers }),
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);

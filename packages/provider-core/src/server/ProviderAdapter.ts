@@ -26,6 +26,7 @@ import {
   ProviderMcpSignInError,
   PositiveInt,
   ProviderUserInputAnswers,
+  ProviderUserInputFreeformAnswers,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -653,6 +654,7 @@ export interface ProviderAdapterV2RuntimeRequestResponseInput {
   readonly decision?: ProviderApprovalDecision;
   readonly feedback?: string;
   readonly answers?: ProviderUserInputAnswers;
+  readonly freeformAnswers?: ProviderUserInputFreeformAnswers;
 }
 
 export interface ProviderAdapterV2ThreadSnapshot {

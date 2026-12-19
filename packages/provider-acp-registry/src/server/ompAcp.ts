@@ -1,4 +1,8 @@
-import { type OrchestrationV2UserInputQuestion, TrimmedNonEmptyString } from "@t3tools/contracts";
+import {
+  type OrchestrationV2UserInputQuestion,
+  TrimmedNonEmptyString,
+  userInputAnswerEntries,
+} from "@t3tools/contracts";
 import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
 import * as Schema from "effect/Schema";
 
@@ -50,13 +54,14 @@ export const extractOmpElicitationForm: NonNullable<
     return undefined;
   return {
     questions,
-    respond: (answers) => {
+    respond: (answers, freeformAnswers) => {
       const content: Record<string, string> = {};
       for (const question of questions) {
         const answer = Object.hasOwn(answers, question.id) ? answers[question.id] : undefined;
         if (answer === undefined) continue;
         if (typeof answer !== "string" || !answer.trim()) return { action: "cancel" };
-        if (question.options.some((option) => option.value === answer))
+        const typedText = userInputAnswerEntries(answers, freeformAnswers, question.id)[0]?.typed;
+        if (typedText !== true && question.options.some((option) => option.value === answer))
           content[question.id] = answer;
         else content[`${question.id}__other`] = answer;
       }

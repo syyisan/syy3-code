@@ -22,7 +22,10 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as NodeZlib from "node:zlib";
-import { appendUserInputAttachmentPaths } from "./userInputAttachments.ts";
+import {
+  appendUserInputAttachmentPaths,
+  freeformAnswersWithAttachments,
+} from "./userInputAttachments.ts";
 
 vi.mock("node:child_process", { spy: true });
 
@@ -1772,4 +1775,37 @@ describe("question answer paths", () => {
       expect(result._tag).toBe("Failure");
     }).pipe(Effect.provide(layer)),
   );
+});
+
+describe("freeformAnswersWithAttachments", () => {
+  const refs = 'Attached file "a.txt": "/tmp/a.txt"';
+
+  it("sends nothing for a client that sent no typed text list", () => {
+    expect(
+      freeformAnswersWithAttachments({
+        before: { q: "x" },
+        after: { q: `x\n\n${refs}` },
+        freeformAnswers: undefined,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("follows typed text and attachment references, and leaves a chosen option chosen", () => {
+    expect(
+      freeformAnswersWithAttachments({
+        before: { typed: "prod", chosen: "dev", empty: "", many: ["a", "prod"] },
+        after: {
+          typed: `prod\n\n${refs}`,
+          chosen: `dev\n\n${refs}`,
+          empty: refs,
+          many: ["a", "prod", refs],
+        },
+        freeformAnswers: { typed: ["prod"], many: ["prod"] },
+      }),
+    ).toEqual({
+      typed: [`prod\n\n${refs}`],
+      empty: [refs],
+      many: ["prod", refs],
+    });
+  });
 });

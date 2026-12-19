@@ -580,6 +580,9 @@ export const layerExecutor: Layer.Layer<
                 ...(effect.request.answers === undefined
                   ? {}
                   : { answers: effect.request.answers }),
+                ...(effect.request.freeformAnswers === undefined
+                  ? {}
+                  : { freeformAnswers: effect.request.freeformAnswers }),
               })
               .pipe(
                 Effect.tapCause((cause) =>

@@ -1,4 +1,9 @@
-import type { ProviderUserInputAnswers, UserInputQuestion } from "@t3tools/contracts";
+import {
+  userInputAnswerEntries,
+  type ProviderUserInputAnswers,
+  type ProviderUserInputFreeformAnswers,
+  type UserInputQuestion,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1194,22 +1199,19 @@ interface NormalizedXAiAnswer {
   readonly annotation?: XAiAskUserQuestionAnnotation;
 }
 
-function answerValues(answer: unknown): ReadonlyArray<string> {
-  if (Array.isArray(answer)) {
-    return answer.flatMap((entry) => {
-      const text = typeof entry === "string" ? trimmed(entry) : undefined;
-      return text ? [text] : [];
-    });
-  }
-  const text = typeof answer === "string" ? trimmed(answer) : undefined;
-  return text ? [text] : [];
+function answerValues(entries: ReturnType<typeof userInputAnswerEntries>) {
+  return entries.flatMap(({ value, typed }) => {
+    const text = typeof value === "string" ? trimmed(value) : undefined;
+    return text ? [{ text, typed }] : [];
+  });
 }
 
 function normalizeAnswerForXAi(
   question: XAiAskUserQuestionRequestParams["questions"][number],
   answer: unknown,
+  entries: ReturnType<typeof userInputAnswerEntries>,
 ): NormalizedXAiAnswer | undefined {
-  const values = answerValues(answer);
+  const values = answerValues(entries);
   if (values.length === 0) {
     return question.multiSelect === true && Array.isArray(answer)
       ? { questionText: question.question, selectedLabels: [] }
@@ -1217,9 +1219,10 @@ function normalizeAnswerForXAi(
   }
 
   const optionByLabel = new Map(question.options.map((option) => [option.label, option]));
-  const resolvedValues = values.map((value) => ({
-    value,
-    option: optionByLabel.get(value),
+  // Text the user typed is a note, even when it spells an option's label.
+  const resolvedValues = values.map(({ text, typed }) => ({
+    value: text,
+    option: typed === true ? undefined : optionByLabel.get(text),
   }));
   const selectedLabels = resolvedValues.flatMap(({ option }) => (option ? [option.label] : []));
   const notes = resolvedValues.flatMap(({ option, value }) => (option ? [] : [value]));
@@ -1243,21 +1246,29 @@ function normalizeAnswerForXAi(
   };
 }
 
-function findQuestionAnswer(
+function findQuestionAnswerKey(
   answers: ProviderUserInputAnswers,
   question: XAiAskUserQuestionRequestParams["questions"][number],
-): unknown {
+): string {
   const key = question.id ?? question.question;
-  return answers[key] ?? answers[question.question];
+  return answers[key] === undefined && answers[question.question] !== undefined
+    ? question.question
+    : key;
 }
 
 export function makeXAiAskUserQuestionResponse(
   params: XAiAskUserQuestionRequest,
   answers: ProviderUserInputAnswers,
+  freeformAnswers?: ProviderUserInputFreeformAnswers,
 ): XAiAskUserQuestionAcceptedResponse {
   const questions = unwrapAskUserQuestionParams(params).questions;
   const normalized = questions.flatMap((question) => {
-    const entry = normalizeAnswerForXAi(question, findQuestionAnswer(answers, question));
+    const key = findQuestionAnswerKey(answers, question);
+    const entry = normalizeAnswerForXAi(
+      question,
+      answers[key],
+      userInputAnswerEntries(answers, freeformAnswers, key),
+    );
     return entry ? [entry] : [];
   });
   const annotations = Object.fromEntries(

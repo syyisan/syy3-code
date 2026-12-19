@@ -28,6 +28,7 @@ import {
   type ProviderRequestKind,
   type ProviderThreadId,
   type ProviderUserInputAnswers,
+  type ProviderUserInputFreeformAnswers,
   type RuntimeMode,
   type RuntimeRequestId,
   type ThreadTokenUsageSnapshot,
@@ -337,6 +338,7 @@ export interface AcpAdapterV2ExtensionContext {
     {
       readonly acknowledgeNativeResponse: Effect.Effect<void, EffectAcpErrors.AcpError>;
       readonly answers: ProviderUserInputAnswers | null;
+      readonly freeformAnswers?: ProviderUserInputFreeformAnswers | undefined;
     },
     EffectAcpErrors.AcpError
   >;
@@ -595,6 +597,7 @@ export interface AcpAdapterV2Flavor {
         readonly question: OrchestrationV2UserInputQuestion;
         readonly respond: (
           answers: ProviderUserInputAnswers,
+          freeformAnswers?: ProviderUserInputFreeformAnswers,
         ) => EffectAcpSchema.RequestPermissionResponse | undefined;
       }
     | undefined;
@@ -2498,7 +2501,10 @@ type PendingRuntimeRequest = {
     }
   | {
       readonly type: "user_input";
-      readonly answers: Deferred.Deferred<ProviderUserInputAnswers | null>;
+      readonly answers: Deferred.Deferred<{
+        readonly answers: ProviderUserInputAnswers;
+        readonly freeformAnswers?: ProviderUserInputFreeformAnswers | undefined;
+      } | null>;
     }
 );
 
@@ -7887,7 +7893,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             providerTurnId: context.providerTurnId,
             nativeRequestId: request.nativeRequestId,
           });
-          const answers = yield* Deferred.make<ProviderUserInputAnswers | null>();
+          const answers = yield* Deferred.make<{
+            readonly answers: ProviderUserInputAnswers;
+            readonly freeformAnswers?: ProviderUserInputFreeformAnswers | undefined;
+          } | null>();
           const nativeResponseAcknowledgement = yield* Deferred.make<
             void,
             EffectAcpErrors.AcpError
@@ -8032,7 +8041,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                                 generation,
                                 transportRequestId,
                               ),
-                              answers: checked.value,
+                              answers: checked.value?.answers ?? null,
+                              freeformAnswers: checked.value?.freeformAnswers,
                             })
                           : Effect.never,
                       ),
@@ -8786,7 +8796,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 const response =
                   userInput.answers === null
                     ? undefined
-                    : permissionQuestion.respond(userInput.answers);
+                    : permissionQuestion.respond(userInput.answers, userInput.freeformAnswers);
                 yield* userInput.acknowledgeNativeResponse;
                 return response ?? ({ outcome: { outcome: "cancelled" } } as const);
               }
@@ -9115,8 +9125,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     ? undefined
                     : {
                         questions: parsedForm.questions,
-                        respond: (answers) => {
-                          const content = parsedForm.content(answers);
+                        respond: (answers, freeformAnswers) => {
+                          const content = parsedForm.content(answers, freeformAnswers);
                           return content === undefined
                             ? { action: "cancel" }
                             : { action: "accept", content };
@@ -9145,7 +9155,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const response =
                 userInput.answers === null
                   ? ({ action: "cancel" } as const)
-                  : form.respond(userInput.answers);
+                  : form.respond(userInput.answers, userInput.freeformAnswers);
               yield* userInput.acknowledgeNativeResponse;
               return response;
             }).pipe(holdingAgentRequest(handlerGeneration)),
@@ -12501,7 +12511,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                   const settled =
                     pending.type === "user_input"
-                      ? yield* Deferred.succeed(pending.answers, requestInput.answers ?? null)
+                      ? yield* Deferred.succeed(
+                          pending.answers,
+                          requestInput.answers === undefined
+                            ? null
+                            : {
+                                answers: requestInput.answers,
+                                freeformAnswers: requestInput.freeformAnswers,
+                              },
+                        )
                       : requestInput.decision === undefined
                         ? yield* new ProviderAdapter.ProviderAdapterProtocolError({
                             driver,

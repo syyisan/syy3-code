@@ -1,5 +1,8 @@
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
-import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments.ts";
+import {
+  appendUserInputAttachmentPaths,
+  freeformAnswersWithAttachments,
+} from "../provider/userInputAttachments.ts";
 import {
   AuthProvidersManageScope,
   type ChatAttachment,
@@ -185,12 +188,20 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
               (cause) => new AttachmentClaims.AttachmentClaimError({ message: cause.issue }),
             ),
           );
-      return { answers, attachmentsByQuestionId };
+      const freeformAnswers = freeformAnswersWithAttachments({
+        before: command.answers ?? {},
+        after: answers,
+        freeformAnswers: command.freeformAnswers,
+      });
+      return { answers, freeformAnswers, attachmentsByQuestionId };
     }).pipe(Effect.onError(() => AttachmentClaims.releaseClaimedAttachments(claimedPaths)));
     return yield* threads
       .dispatch({
         ...command,
         answers: prepared.answers,
+        ...(prepared.freeformAnswers === undefined
+          ? {}
+          : { freeformAnswers: prepared.freeformAnswers }),
         attachmentsByQuestionId: prepared.attachmentsByQuestionId,
       })
       .pipe(
