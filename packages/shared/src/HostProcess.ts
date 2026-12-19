@@ -141,6 +141,11 @@ export const Addresses = Context.Reference<Effect.Effect<ReadonlySet<string>>>(
   },
 );
 
+export const AvailableMemoryBytes = Context.Reference<() => number>(
+  "@t3tools/shared/HostProcess/AvailableMemoryBytes",
+  { defaultValue: () => process.availableMemory },
+);
+
 export const TotalMemoryBytes = Context.Reference<() => number>(
   "@t3tools/shared/HostProcess/TotalMemoryBytes",
   {

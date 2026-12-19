@@ -1,11 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
 import * as Logger from "effect/Logger";
 import * as Console from "effect/Console";
@@ -275,6 +279,77 @@ describe("runMigrations", () => {
         migrationManifest.filter(([id]) => id <= 106),
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect.each([
+    // A quarter of the file in each of four readers.
+    { platform: "linux", availableMiB: 4096, reads: [0, 33, 66, 99].map((skip) => [skip, 33]) },
+    // Three quarters of 64 MiB, so the file does not push itself out of the cache.
+    { platform: "linux", availableMiB: 64, reads: [0, 12, 24, 36].map((skip) => [skip, 12]) },
+    { platform: "darwin", availableMiB: 4096, reads: [[0, 64]] },
+    { platform: "win32", availableMiB: 4096, reads: [] },
+  ] as const)(
+    "reads a large database ahead of its scans on $platform with $availableMiB MiB free",
+    ({ platform, availableMiB, reads }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "migrations-prefetch-" });
+        const filename = path.join(dir, "state.sqlite");
+        const MiB = 1024 ** 2;
+        const progress = yield* DatabaseMigrationProgress.DatabaseMigrationProgress;
+        const spawned: Array<{ args: ReadonlyArray<string>; step: Progress | null }> = [];
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (command._tag !== "StandardCommand") return yield* Effect.die("unexpected pipe");
+            assert.equal(command.command, "/bin/dd");
+            spawned.push({ args: command.args, step: yield* Ref.get(progress.current) });
+            return ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.empty,
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            });
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* runMigrations({ toMigrationInclusive: 153 });
+          yield* sql`CREATE TABLE padding(value BLOB)`;
+          yield* sql`INSERT INTO padding VALUES (zeroblob(${130 * MiB}))`;
+          yield* runMigrations({ toMigrationInclusive: 154 });
+          // Nothing left reads every row, so the next start does not read the file again.
+          yield* runMigrations({ toMigrationInclusive: 155 });
+        }).pipe(
+          Effect.provide(NodeSqliteClient.layer({ filename })),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(HostProcess.Platform, platform),
+          Effect.provideService(HostProcess.AvailableMemoryBytes, () => availableMiB * MiB),
+          Effect.provideService(HostProcess.TotalMemoryBytes, () => 128 * MiB),
+        );
+        assert.deepStrictEqual(
+          spawned.map(({ args }) => args),
+          reads.map(([skip, count]) => [
+            `if=${filename}`,
+            "of=/dev/null",
+            `bs=${MiB}`,
+            `skip=${skip}`,
+            `count=${count}`,
+          ]),
+        );
+        if (platform === "linux") {
+          for (const { step } of spawned) {
+            assert.deepStrictEqual(step, { current: 1, total: 1, long: true });
+          }
+        }
+      }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, DatabaseMigrationProgress.layer])),
   );
 
   it.effect("reapplies peer link migrations whose ledger rows are missing", () =>
