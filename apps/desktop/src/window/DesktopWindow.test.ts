@@ -2430,6 +2430,51 @@ describe("DesktopWindow", () => {
     }),
   );
 
+  it.effect("gives a pop-out the app's Ctrl+wheel zoom and Cmd+W handling", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const popout = makeFakeBrowserWindow();
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        fakeWindow.webContentsListeners.get("did-create-window")!(popout.window, {
+          frameName: "t3-thread-popout:1",
+        });
+
+        const zoomChanged = popout.webContentsListeners.get("zoom-changed");
+        if (!zoomChanged) return yield* Effect.die("popout zoom-changed was not registered");
+        popout.setZoomLevel.mockClear();
+        zoomChanged({}, "in");
+        assert.deepEqual(fakeWindow.setZoomLevel.mock.calls, [[0.5]]);
+        assert.deepEqual(popout.setZoomLevel.mock.calls, [[0.5]]);
+
+        const beforeInput = popout.webContentsListeners.get("before-input-event")!;
+        const preventDefault = vi.fn();
+        const input = {
+          type: "keyDown",
+          isAutoRepeat: false,
+          key: "w",
+          meta: true,
+          control: false,
+          alt: false,
+          shift: false,
+        };
+        beforeInput({ preventDefault }, input);
+        assert.equal(preventDefault.mock.calls.length, 0);
+        beforeInput({ preventDefault }, { ...input, isAutoRepeat: true });
+        assert.equal(preventDefault.mock.calls.length, 1);
+        beforeInput({ preventDefault }, { ...input, key: "r" });
+        assert.deepEqual(popout.setIgnoreMenuShortcuts.mock.calls, [[true], [true], [false]]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
   it.effect("conceals pop-out windows with the main window during hold-to-quit", () =>
     Effect.gen(function* () {
       vi.useFakeTimers();

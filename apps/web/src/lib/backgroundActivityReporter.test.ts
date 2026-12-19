@@ -1,5 +1,5 @@
 import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
-import { EnvironmentId, WS_METHODS } from "@t3tools/contracts";
+import { type ClientActivityReportInput, EnvironmentId, WS_METHODS } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -8,11 +8,22 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
+import { useThreadPopoutStore, type ThreadPopout } from "../threadPopoutStore.ts";
 import {
   layer,
   observeBackgroundActivitySubscription,
   retainedBackgroundScopes,
 } from "./backgroundActivityReporter.ts";
+
+const reports = vi.hoisted(() => [] as Array<ClientActivityReportInput>);
+vi.mock(import("@t3tools/client-runtime/rpc"), async (importOriginal) => {
+  const { sync } = await import("effect/Effect");
+  return {
+    ...(await importOriginal()),
+    request: ((_method: string, input: ClientActivityReportInput) =>
+      sync(() => void reports.push(input))) as never,
+  };
+});
 
 describe("wasRecentlyInteracted", () => {
   it.effect("retains an observed subscription until its returned finalizer runs", () =>
@@ -75,11 +86,13 @@ describe("layer", () => {
       addEventListener: target.addEventListener.bind(target),
       removeEventListener: target.removeEventListener.bind(target),
     };
+    const document = { ...listeners, visibilityState: "visible", hasFocus: () => true };
     vi.stubGlobal("window", {
       ...listeners,
+      document,
       localStorage: { getItem: () => "client", setItem: () => undefined },
     });
-    vi.stubGlobal("document", { ...listeners, visibilityState: "visible", hasFocus: () => true });
+    vi.stubGlobal("document", document);
   });
 
   afterEach(() => {
@@ -134,6 +147,52 @@ describe("layer", () => {
 
       yield* TestClock.adjust("25 seconds");
       expect(calls).toBe(2);
+    }),
+  );
+
+  it.effect("counts focus and input in a thread pop-out until it closes", () =>
+    Effect.gen(function* () {
+      const view = new EventTarget();
+      const popout = {
+        window: Object.assign(view, {
+          document: Object.assign(new EventTarget(), {
+            visibilityState: "visible",
+            hasFocus: () => true,
+          }),
+        }),
+      } as unknown as ThreadPopout;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => useThreadPopoutStore.setState({ popouts: [] })),
+      );
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      reports.length = 0;
+      const entries = yield* SubscriptionRef.make(
+        new Map([[EnvironmentId.make("environment-reporter-test"), {}]]),
+      );
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+        run: (_environmentId: EnvironmentId, effect: Effect.Effect<void>) => effect,
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+      yield* Layer.build(
+        layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
+      );
+      // Past the recent-interaction window, and between two scheduled reports.
+      yield* TestClock.adjust("60 seconds");
+      expect(reports.at(-1)).toMatchObject({ focused: false, recentlyInteracted: false });
+
+      useThreadPopoutStore.setState({ popouts: [popout] });
+      yield* TestClock.adjust("1 second");
+      expect(reports.at(-1)).toMatchObject({ focused: true, recentlyInteracted: false });
+
+      view.dispatchEvent(new Event("keydown"));
+      yield* TestClock.adjust("1 second");
+      expect(reports.at(-1)).toMatchObject({ focused: true, recentlyInteracted: true });
+
+      useThreadPopoutStore.setState({ popouts: [] });
+      yield* TestClock.adjust("75 seconds");
+      view.dispatchEvent(new Event("keydown"));
+      yield* TestClock.adjust("1 second");
+      expect(reports.at(-1)).toMatchObject({ focused: false, recentlyInteracted: false });
     }),
   );
 });

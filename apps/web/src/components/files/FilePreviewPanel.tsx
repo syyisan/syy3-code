@@ -1274,7 +1274,7 @@ function selectRenderedContentOnSelectAll(event: ReactKeyboardEvent<HTMLElement>
     return;
   }
   event.preventDefault();
-  window.getSelection()?.selectAllChildren(event.currentTarget);
+  event.currentTarget.ownerDocument.getSelection()?.selectAllChildren(event.currentTarget);
 }
 
 function RenderedMarkdownSurface({

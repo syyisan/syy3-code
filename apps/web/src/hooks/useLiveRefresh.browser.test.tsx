@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { openTestPopout } from "../../test/popoutWindow";
 import { act, fakeTimers, render } from "../../test/render";
 import { LIVE_REFRESH_MIN_INTERVAL_MS, useLiveRefresh } from "./useLiveRefresh";
 
@@ -61,5 +62,30 @@ describe("useLiveRefresh", () => {
 
     expect(periodic).toHaveBeenCalledTimes(5);
     expect(untimed).not.toHaveBeenCalled();
+  });
+
+  it("keeps refreshing while the user works in a thread pop-out, until it closes", async () => {
+    const refresh = vi.fn();
+    using _timers = fakeTimers({ now: 1_000_000 });
+    using popout = openTestPopout();
+    await using _screen = await render(
+      <Probe refresh={refresh} viewKey="popout" intervalMs={60_000} />,
+      // A bare hook probe; nothing here navigates.
+      { router: false },
+    );
+    const workInPopout = async (minutes: number) => {
+      for (let minute = 0; minute < minutes; minute += 1) {
+        popout.document.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+        await act(() => vi.advanceTimersByTime(60_000));
+      }
+    };
+
+    await workInPopout(10);
+    expect(refresh).toHaveBeenCalledTimes(10);
+
+    popout.close();
+    await workInPopout(10);
+    // Only the five minutes before the idle cutoff still refresh.
+    expect(refresh).toHaveBeenCalledTimes(14);
   });
 });

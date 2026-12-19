@@ -197,9 +197,10 @@ function PendingSecretRequestForm(props: {
       onClick={(event) => {
         if (!(event.target instanceof Element)) return;
         if (event.target.closest("input, button, a")) return;
-        if (window.getSelection()?.isCollapsed === false) return;
+        const { ownerDocument } = event.currentTarget;
+        if (ownerDocument.getSelection()?.isCollapsed === false) return;
         const empty = inputs.findIndex((input) => !secretRequestValue(values, input.key).trim());
-        document.getElementById(inputId(Math.max(empty, 0)))?.focus();
+        ownerDocument.getElementById(inputId(Math.max(empty, 0)))?.focus();
       }}
     >
       <div className="flex min-w-0 flex-col gap-1">

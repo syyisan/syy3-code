@@ -2,6 +2,7 @@ import { StrictMode, useRef, useState } from "react";
 import { expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { openTestPopout } from "../../../test/popoutWindow";
 import { act, render } from "../../../test/render";
 import { Dialog, DialogPopup } from "../ui/dialog";
 import { ComposerStashMenu } from "./ComposerStashMenu";
@@ -293,4 +294,43 @@ it("leaves modified arrows in the composer alone while the stash is open", async
   await expect.element(editor()).toHaveValue("first prompt");
   await press("{Enter}");
   await expect.element(editor()).toHaveValue("first prompt\n");
+});
+
+it("takes its keys, focus and outside clicks from the thread pop-out it is drawn in", async () => {
+  using popout = openTestPopout();
+  await using _screen = await render(popout.draw(<Composer initialOpen={false} />));
+  const { document: doc, window: view } = popout;
+  const textbox = doc.querySelector("textarea")!;
+  const timeline = doc.querySelector<HTMLElement>('[role="region"]')!;
+  const drawer = () => doc.querySelector('[data-composer-stash-drawer="true"]');
+  const toggle = () =>
+    act(async () => doc.querySelector<HTMLElement>("[data-prompt-stash-badge]")!.click());
+  const key = async (target: Element, init: KeyboardEventInit) => {
+    const event = new view.KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+    await act(async () => void target.dispatchEvent(event));
+    return event;
+  };
+
+  // Opening from outside the composer moves focus into it, and Escape puts it back.
+  timeline.focus();
+  await toggle();
+  expect(doc.activeElement).toBe(textbox);
+  await key(textbox, { key: "Escape" });
+  expect(drawer()).toBeNull();
+  expect(doc.activeElement).toBe(timeline);
+
+  await toggle();
+  await act(
+    async () =>
+      void timeline.dispatchEvent(new view.PointerEvent("pointerdown", { bubbles: true })),
+  );
+  expect(drawer()).toBeNull();
+
+  await toggle();
+  await key(doc.body, { key: "ArrowDown" });
+  await key(doc.body, { key: "Enter" });
+  expect(textbox.value).toBe("second prompt");
+  // The held Enter that restored the prompt must not send it.
+  expect((await key(textbox, { key: "Enter", repeat: true })).defaultPrevented).toBe(true);
+  textbox.dispatchEvent(new view.KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
 });

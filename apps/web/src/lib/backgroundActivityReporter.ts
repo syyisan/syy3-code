@@ -19,6 +19,7 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import { isAnyAppWindowFocused, isAnyAppWindowVisible, watchAppWindows } from "./appWindows";
 import { randomUUID } from "./utils";
 
 const CLIENT_ID_STORAGE_KEY = "t3.backgroundActivity.clientId";
@@ -95,14 +96,15 @@ function createActivityReport(
       scopes.push(entry.scope);
     }
   }
+  const visible = isAnyAppWindowVisible();
   return {
     environmentId,
     clientId: getClientId(),
     clientKind: resolveClientKind(),
-    visible: document.visibilityState === "visible",
-    focused: document.hasFocus(),
+    visible,
+    focused: isAnyAppWindowFocused(),
     recentlyInteracted: wasRecentlyInteracted(lastInteractionAtMs, observedAtMs),
-    appState: document.visibilityState === "visible" ? "active" : "background",
+    appState: visible ? "active" : "background",
     scopes,
     ttlMs: LEASE_TTL_MS,
     observedAt: DateTime.makeUnsafe(observedAtMs),
@@ -215,29 +217,39 @@ export const layer = Layer.effectDiscard(
       );
     }).pipe(Effect.withSpan("web.backgroundActivity.report"));
 
+    // A pop-out that opens or closes can change whether the app has focus without an event here.
+    const watchWindow = (view: Window) => {
+      view.document.addEventListener("visibilitychange", requestReport);
+      view.addEventListener("focus", requestReport);
+      view.addEventListener("blur", requestReport);
+      view.addEventListener("pointermove", recordInteraction);
+      view.addEventListener("keydown", recordInteraction);
+      view.addEventListener("wheel", recordInteraction, passiveListenerOptions);
+      view.addEventListener("touchstart", recordInteraction, passiveListenerOptions);
+      requestReport();
+      return () => {
+        view.document.removeEventListener("visibilitychange", requestReport);
+        view.removeEventListener("focus", requestReport);
+        view.removeEventListener("blur", requestReport);
+        view.removeEventListener("pointermove", recordInteraction);
+        view.removeEventListener("keydown", recordInteraction);
+        view.removeEventListener("wheel", recordInteraction);
+        view.removeEventListener("touchstart", recordInteraction);
+        requestReport();
+      };
+    };
+
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         retainedScopeListeners.add(requestReport);
-        document.addEventListener("visibilitychange", requestReport);
-        window.addEventListener("focus", requestReport);
-        window.addEventListener("blur", requestReport);
         window.addEventListener("online", requestReport);
-        window.addEventListener("pointermove", recordInteraction);
-        window.addEventListener("keydown", recordInteraction);
-        window.addEventListener("wheel", recordInteraction, passiveListenerOptions);
-        window.addEventListener("touchstart", recordInteraction, passiveListenerOptions);
+        return watchAppWindows(watchWindow);
       }),
-      () =>
+      (stopWatchingWindows) =>
         Effect.sync(() => {
           retainedScopeListeners.delete(requestReport);
-          document.removeEventListener("visibilitychange", requestReport);
-          window.removeEventListener("focus", requestReport);
-          window.removeEventListener("blur", requestReport);
           window.removeEventListener("online", requestReport);
-          window.removeEventListener("pointermove", recordInteraction);
-          window.removeEventListener("keydown", recordInteraction);
-          window.removeEventListener("wheel", recordInteraction);
-          window.removeEventListener("touchstart", recordInteraction);
+          stopWatchingWindows();
         }),
     );
 

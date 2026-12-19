@@ -5,7 +5,6 @@ import { create } from "zustand";
 
 import { isElectron } from "./env";
 import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
-import { randomUUID } from "./lib/utils";
 
 export interface ThreadPopout {
   readonly key: string;
@@ -47,6 +46,10 @@ export interface ThreadPopoutCitation {
 }
 
 export const threadPopoutsSupported = isElectron;
+
+// `window.open` reuses a window that has the same name, and a closing window keeps its name for a
+// moment. A fresh name for each pop-out always makes a new window.
+let openedPopouts = 0;
 
 function findThreadPopout(threadRef: ScopedThreadRef): ThreadPopout | undefined {
   const key = scopedThreadKey(threadRef);
@@ -278,7 +281,8 @@ export async function openThreadPopout(
   };
   cancelPendingOpens.add(cancel);
   try {
-    const name = `t3-thread-popout:${randomUUID()}`;
+    openedPopouts += 1;
+    const name = `t3-thread-popout:${openedPopouts}`;
     await window.desktopBridge?.allowThreadPopout(name);
     if (cancelled) return true;
     const child = window.open("about:blank", name, "popup");
