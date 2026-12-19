@@ -14,6 +14,9 @@ import { m } from "../i18n/messages";
 
 const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 
+/** A track can mute for a moment (a device renegotiating) and recover with the take intact. */
+const MUTE_GRACE_MS = 1_000;
+
 type PreparedBrowserTranscription = PreparedVoiceTranscription & {
   readonly streaming?: VoiceStreamingSession & { readonly feed: (pcm: Float32Array) => void };
 };
@@ -39,6 +42,7 @@ export function createBrowserPcmCapture(
   let signal: AbortSignal | undefined;
   let stopAcceptingAudio: (() => void) | undefined;
   let feed: ((pcm: Float32Array) => void) | undefined;
+  let muteTimeout: ReturnType<typeof setTimeout> | undefined;
   let stopped:
     | { readonly resolve: () => void; readonly reject: (error: Error) => void }
     | undefined;
@@ -46,6 +50,8 @@ export function createBrowserPcmCapture(
   const cleanupCapture = () => {
     if (durationTimer) clearTimeout(durationTimer);
     durationTimer = undefined;
+    clearTimeout(muteTimeout);
+    muteTimeout = undefined;
     worklet?.disconnect();
     worklet?.port.close();
     worklet = undefined;
@@ -126,19 +132,35 @@ export function createBrowserPcmCapture(
           stopped?.reject(new Error(m(msg("Microphone processing failed."))));
           input.onError(m(msg("Microphone processing failed.")), "microphone-failed");
         };
-        for (const track of captured.getTracks())
-          track.addEventListener(
-            "ended",
-            () => input.onError(m(msg("The microphone disconnected.")), "microphone-disconnected"),
-            {
-              once: true,
-            },
-          );
+        const onTrackSilenced = () => {
+          clearTimeout(muteTimeout);
+          muteTimeout = undefined;
+          input.onError(m(msg("The microphone disconnected.")), "microphone-disconnected");
+        };
+        for (const track of captured.getTracks()) {
+          track.addEventListener("ended", onTrackSilenced, { once: true });
+          // A muted track stays live but delivers only silence.
+          track.addEventListener("mute", () => {
+            muteTimeout ??= setTimeout(onTrackSilenced, MUTE_GRACE_MS);
+          });
+          track.addEventListener("unmute", () => {
+            clearTimeout(muteTimeout);
+            muteTimeout = undefined;
+          });
+        }
         context.createMediaStreamSource(captured).connect(node);
         // The processor emits silence, keeping the graph active without microphone playback.
         node.connect(context.destination);
         await context.resume();
         captureSignal.throwIfAborted();
+        // Registered after resume so only a context that later leaves "running" is reported;
+        // the identity check skips the "closed" change from our own cleanup.
+        context.addEventListener("statechange", () => {
+          if (audioContext !== context || context.state === "running") return;
+          const message = m(msg("Microphone processing failed."));
+          stopped?.reject(new Error(message));
+          input.onError(message, "microphone-failed");
+        });
       } catch (error) {
         cleanupCapture();
         throw error;
