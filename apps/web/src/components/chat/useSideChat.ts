@@ -34,6 +34,7 @@ import { readThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { fingerprintSideChatMessage } from "./sideChatMessageFingerprint";
 
 const unconfirmedForks = makeUnconfirmedSideChatForks(() => window.sessionStorage);
 const isRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
@@ -42,7 +43,7 @@ const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
 export type SideChatMessage = Pick<
   StartThreadTurnInput["message"],
   "text" | "attachments" | "context"
-> & { readonly titleSeed: string };
+> & { readonly titleSeed: string; readonly attachmentFiles: ReadonlyArray<Blob | null> };
 
 /**
  * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the
@@ -85,13 +86,15 @@ export function useSideChat(input: {
     fork: UnconfirmedSideChatFork,
     message: SideChatMessage,
     { runtimeMode, modelSelection }: ReturnType<typeof input.readSettings>,
+    fingerprint: string | null,
   ): Promise<boolean> => {
+    const { titleSeed, attachmentFiles: _attachmentFiles, ...content } = message;
     const initialMessage = fork.initialMessage ?? {
       commandId: CommandId.make(randomUUID()),
       messageId: newMessageId(),
+      ...(fingerprint === null ? {} : { fingerprint }),
     };
     unconfirmedForks.write(threadRef, { ...fork, initialMessage });
-    const { titleSeed, ...content } = message;
     const turn = await startThreadTurn({
       environmentId: threadRef.environmentId,
       input: {
@@ -131,21 +134,23 @@ export function useSideChat(input: {
   ): Promise<boolean> => {
     const { runtimeMode, modelSelection: defaultSelection } = input.readSettings();
     const modelSelection = override ?? defaultSelection;
+    const settings = { runtimeMode, modelSelection };
+    const fingerprint = message
+      ? await fingerprintSideChatMessage(message, message.attachmentFiles)
+      : null;
     const reused = reuseUnconfirmed
-      ? unconfirmedForks.readReusable(threadRef, (targetThreadId) =>
-          readThreadShell(scopeThreadRef(threadRef.environmentId, targetThreadId)),
+      ? unconfirmedForks.readReusable(
+          threadRef,
+          (targetThreadId) =>
+            readThreadShell(scopeThreadRef(threadRef.environmentId, targetThreadId)),
+          {
+            fingerprint,
+            onDiscard: (targetThreadId) => discard(threadRef, targetThreadId),
+          },
         )
       : null;
-    if (reused?.initialMessage !== undefined) {
-      if (message)
-        return sendInitialMessage(threadRef, reused, message, { runtimeMode, modelSelection });
-      const targetRef = scopeThreadRef(threadRef.environmentId, reused.targetThreadId);
-      if (!(await waitForThreadShell(targetRef))) {
-        input.onError(m(msg("The side chat is no longer available.")));
-        return false;
-      }
-      useRightPanelStore.getState().openThread(threadRef, reused.targetThreadId);
-      return true;
+    if (reused?.initialMessage !== undefined && message !== undefined) {
+      return sendInitialMessage(threadRef, reused, message, settings, fingerprint);
     }
     const forkRequest = reused ?? {
       targetThreadId: newThreadId(),
@@ -202,7 +207,7 @@ export function useSideChat(input: {
     }
     // Send before showing the tab: closing a tab whose side chat has no run deletes it.
     if (message) {
-      return sendInitialMessage(threadRef, forkRequest, message, { runtimeMode, modelSelection });
+      return sendInitialMessage(threadRef, forkRequest, message, settings, fingerprint);
     }
     if (modelSelection !== undefined) {
       useComposerDraftStore.getState().setModelSelection(targetRef, modelSelection);

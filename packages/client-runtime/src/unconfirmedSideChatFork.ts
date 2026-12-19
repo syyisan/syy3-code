@@ -6,7 +6,13 @@ const UnconfirmedSideChatFork = Schema.fromJsonString(
   Schema.Struct({
     targetThreadId: ThreadId,
     commandId: CommandId,
-    initialMessage: Schema.optional(Schema.Struct({ commandId: CommandId, messageId: MessageId })),
+    initialMessage: Schema.optional(
+      Schema.Struct({
+        commandId: CommandId,
+        messageId: MessageId,
+        fingerprint: Schema.optional(Schema.String),
+      }),
+    ),
   }),
 );
 export type UnconfirmedSideChatFork = typeof UnconfirmedSideChatFork.Type;
@@ -57,12 +63,23 @@ export function makeUnconfirmedSideChatForks(storage: () => UnconfirmedSideChatF
     }
   };
 
-  /** Skip a fork that already has work unless we still need to confirm its first message. */
+  /** A caller supplying a fingerprint can only recover the same first message. */
   const readReusable = (
     parent: ScopedThreadRef,
     readShell: (targetThreadId: ThreadId) => Parameters<typeof sideChatHasStarted>[0] | null,
+    firstMessage?: { readonly fingerprint: string | null; onDiscard(id: ThreadId): void },
   ) => {
     const stored = read(parent);
+    if (
+      stored?.initialMessage !== undefined &&
+      firstMessage !== undefined &&
+      (firstMessage.fingerprint === null ||
+        firstMessage.fingerprint !== stored.initialMessage.fingerprint)
+    ) {
+      write(parent, null);
+      firstMessage.onDiscard(stored.targetThreadId);
+      return null;
+    }
     if (stored === null || stored.initialMessage !== undefined) return stored;
     const shell = readShell(stored.targetThreadId);
     if (shell === null || !sideChatHasStarted(shell)) return stored;
