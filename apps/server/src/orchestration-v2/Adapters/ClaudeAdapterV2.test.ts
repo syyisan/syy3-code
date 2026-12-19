@@ -16856,6 +16856,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* harness.hasPendingBackgroundWork,
         "a session cron that has not fired must keep the session from being released",
       );
+      // Listed as a command, so Stop can end it, without holding the thread Working between runs.
+      const roster =
+        providerThreadRosterEvents(harness.events).at(-1)?.providerThread.pendingBackgroundTasks ??
+        [];
+      assert.deepStrictEqual(
+        roster.map((task) => ({ taskId: task.taskId, kind: task.kind })),
+        [{ taskId: `claude-session-cron:${cron.id}`, kind: "command" }],
+      );
+      assert.isFalse(backgroundWorkHoldsCompletion(roster));
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
