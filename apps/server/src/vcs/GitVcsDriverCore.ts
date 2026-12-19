@@ -629,6 +629,18 @@ function gitFailureDetail(reason: GitCommandFailureReason | null): string {
   );
 }
 
+// On Windows a Git that opens a config file while another Git replaces it is refused. It dies
+// loading config, before it acts, with only these two lines. A real permission problem prints
+// the same, so the retry is short.
+const CONFIG_READ_DENIED_PATTERN =
+  /^warning: unable to access '[^'\n]+': Permission denied\r?\nfatal: unknown error occurred while reading the configuration files\r?\n?$/;
+const CONFIG_READ_RETRIES = 10;
+const CONFIG_READ_RETRY_DELAY = "50 millis";
+
+function isConfigReadDenied(stderr: string): boolean {
+  return CONFIG_READ_DENIED_PATTERN.test(stderr);
+}
+
 // Existing non-commit objects share the missing-ref fatal diagnostic; Git
 // distinguishes them with a separate error line.
 const GIT_NOT_A_COMMIT_PATTERN = /^error: .+(?:, not a commit|expected commit type)/im;
@@ -1397,7 +1409,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
       const appendTruncationMarker = input.appendTruncationMarker ?? false;
 
-      const runGitCommand = Effect.fn("runGitCommand")(function* () {
+      const runGitAttempt = Effect.fn("runGitAttempt")(function* () {
         const trace2Monitor = yield* createTrace2Monitor(commandInput, input.progress).pipe(
           Effect.provideService(Path.Path, path),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1504,29 +1516,41 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { concurrency: "unbounded" },
         ).pipe(Effect.map(([stdout, stderr, exitCode]) => [stdout, stderr, exitCode] as const));
         yield* trace2Monitor.flush;
-
-        if (!input.allowNonZeroExit && exitCode !== 0) {
-          const reason = classifyGitFailure(stderr.text);
-          return yield* new GitCommandError({
-            ...gitCommandContext(commandInput),
-            ...(reason === null ? {} : { reason }),
-            detail: gitFailureDetail(reason),
-            exitCode,
-            stdoutLength: stdout.text.length,
-            stderrLength: stderr.text.length,
-          });
-        }
-
-        return {
-          exitCode,
-          stdout: stdout.text,
-          stderr: stderr.text,
-          stdoutTruncated: stdout.truncated,
-          stderrTruncated: stderr.truncated,
-        } satisfies GitVcsDriver.ExecuteGitResult;
+        return { stdout, stderr, exitCode };
       });
 
-      const execution = runGitCommand().pipe(Effect.scoped);
+      const runGitCommand = Effect.fn("runGitCommand")(function* () {
+        for (let attempt = 0; ; attempt++) {
+          const { stdout, stderr, exitCode } = yield* runGitAttempt().pipe(Effect.scoped);
+          // Only a run that died reading its config, before it could act, repeats safely.
+          if (exitCode !== 0 && attempt < CONFIG_READ_RETRIES && isConfigReadDenied(stderr.text)) {
+            yield* Effect.sleep(CONFIG_READ_RETRY_DELAY);
+            continue;
+          }
+
+          if (!input.allowNonZeroExit && exitCode !== 0) {
+            const reason = classifyGitFailure(stderr.text);
+            return yield* new GitCommandError({
+              ...gitCommandContext(commandInput),
+              ...(reason === null ? {} : { reason }),
+              detail: gitFailureDetail(reason),
+              exitCode,
+              stdoutLength: stdout.text.length,
+              stderrLength: stderr.text.length,
+            });
+          }
+
+          return {
+            exitCode,
+            stdout: stdout.text,
+            stderr: stderr.text,
+            stdoutTruncated: stdout.truncated,
+            stderrTruncated: stderr.truncated,
+          } satisfies GitVcsDriver.ExecuteGitResult;
+        }
+      });
+
+      const execution = runGitCommand();
       if (timeoutMs === null) {
         return yield* execution;
       }
