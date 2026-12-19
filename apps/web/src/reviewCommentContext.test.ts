@@ -39,6 +39,17 @@ describe("review comment context parsing", () => {
       `\`\`\`\`ts\n${contents}\n\`\`\`\``,
     );
   });
+  it("keeps the first line's indentation in a file comment", () => {
+    const comment = buildFileReviewComment({
+      id: "comment-indent",
+      filePath: "src/a.ts",
+      startLine: 1,
+      endLine: 1,
+      text: "\n    if (a) {\n      b();\n    }\n",
+      contents: "const a = 1;\n",
+    });
+    expect(comment.text).toBe("    if (a) {\n      b();\n    }");
+  });
   it("does not render a file comment on a .diff file as a patch", () => {
     const comment = buildFileReviewComment({
       id: "comment-patch-file",

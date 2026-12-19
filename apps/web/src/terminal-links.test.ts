@@ -178,6 +178,15 @@ describe("extractTerminalLinks", () => {
     ]);
   });
 
+  it("links a spaced path after the closing quote of a wrapped field", () => {
+    const path = String.raw`C:\Program Files\foo.ts`;
+    const line = `tail of a wrapped field","${path}"`;
+    const start = line.indexOf(path);
+    expect(extractTerminalLinks(line)).toEqual([
+      { kind: "path", text: path, start, end: start + path.length },
+    ]);
+  });
+
   it("finds a local Markdown destination after a URL label", () => {
     expect(extractTerminalLinks("[https://example.com](./src/main.ts:12)")).toEqual([
       { kind: "url", text: "https://example.com", start: 1, end: 20 },

@@ -21,6 +21,12 @@ describe("liveThoughtLine", () => {
     },
   );
 
+  it("strips bold between code spans and keeps the asterisks inside each one", () => {
+    expect(liveThoughtLine("`a` **b** `c**d` and `e` `**f**` **g** `h`")).toBe(
+      "a b c**d and e **f** g h",
+    );
+  });
+
   it("strips emphasis without removing spaced underscores", () => {
     expect(liveThoughtLine("*em* and _a b_ leave _ these _ alone.")).toBe(
       "em and a b leave _ these _ alone.",

@@ -12,6 +12,7 @@ import {
   guessThreadLinkRef,
   hostedThreadLink,
   parseThreadLinkHref,
+  replaceThreadLinks,
   threadLinkCandidates,
   threadLinkLabelText,
   threadLinkRefs,
@@ -384,6 +385,24 @@ describe("hosted thread links", () => {
       ref("there", "t:1"),
     ]);
     expect(threadLinkRefs("|a|\n|-|\n|https://app.t3.codes/threads/local/t1|", local)).toEqual([
+      ref("local", "t1"),
+    ]);
+  });
+
+  it("ends a hosted link at the end of a sentence but not inside a longer URL", () => {
+    const hosted = "https://app.t3.codes/threads/local/t1";
+    for (const tail of ["?項目=値", "?é=1", "?.項目", "?１=a", `${"_".repeat(20)}.json`]) {
+      expect(threadLinkRefs(hosted + tail, local), tail).toEqual([]);
+    }
+    for (const tail of ["?」と", "?”", "?。次", "。次", "? 項目"]) {
+      expect(threadLinkRefs(hosted + tail, local), tail).toEqual([ref("local", "t1")]);
+    }
+  });
+
+  it("reads a bracket inside a label's code span as code", () => {
+    const link = "[Use `a[b]` here](t3-thread://v2/local/t1)";
+    expect(replaceThreadLinks(link, (_link, label) => `<${label}>`)).toBe("<Use `a[b]` here>");
+    expect(threadLinkRefs("[`[` [x](t3-thread://v2/local/t1)", local)).toEqual([
       ref("local", "t1"),
     ]);
   });

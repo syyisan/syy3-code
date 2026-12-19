@@ -1,8 +1,9 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
-import type {
-  FileCommentAnnotationEntry,
-  FileCommentLineAnnotation,
+import {
+  moveDraftsIntoFile,
+  type FileCommentAnnotationEntry,
+  type FileCommentLineAnnotation,
 } from "./fileCommentAnnotations";
 
 // An unsent file comment lives in the editor surface, which unmounts whenever another file or
@@ -45,8 +46,8 @@ export function restoreFileCommentDraft(
 ): FileCommentLineAnnotation[] {
   const draft = drafts.get(key);
   if (!draft) return [];
-  const endLine = Math.min(draft.endLine, lineCount);
-  const entry = { ...draft, startLine: Math.min(draft.startLine, endLine), endLine };
-  drafts.set(key, entry);
-  return [{ lineNumber: endLine, metadata: { entries: [entry] } }];
+  return moveDraftsIntoFile(
+    [{ lineNumber: draft.endLine, metadata: { entries: [draft] } }],
+    lineCount,
+  );
 }

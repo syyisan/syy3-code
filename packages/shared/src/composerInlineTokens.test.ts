@@ -64,6 +64,11 @@ describe("collectComposerInlineTokens", () => {
     expect(collectComposerInlineTokens("Limit is $1e6 here")).toEqual([]);
   });
 
+  it("finds a file link after an unclosed one in text without spaces", () => {
+    const text = "参照：[broken](未完成。[b.md](b.md)。次";
+    expect(collectComposerInlineTokens(text).map(({ source }) => source)).toEqual(["[b.md](b.md)"]);
+  });
+
   it("does not convert incomplete trailing tokens", () => {
     expect(collectComposerInlineTokens("Use $ui")).toEqual([]);
     expect(collectComposerInlineTokens("Inspect @AGENTS.md")).toEqual([]);

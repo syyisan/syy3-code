@@ -862,6 +862,7 @@ function stripBoldMarkers(text: string): string {
     unclosed: boolean;
   }> = [];
   let scanned = 0;
+  let span = 0;
   // A thought is read while it streams, so bold that has not closed yet is still bold.
   const endParagraph = () => {
     for (const opener of openers) if (opener.unclosed) removed.add(opener.index);
@@ -875,7 +876,8 @@ function stripBoldMarkers(text: string): string {
   for (const match of text.matchAll(/(?<!\*)\*{2,3}(?!\*)/g)) {
     const index = match.index;
     const end = index + match[0].length;
-    if (codeSpans.some(([start, stop]) => index > start && index < stop)) continue;
+    while (span < codeSpans.length && codeSpans[span]![1] <= index) span += 1;
+    if (span < codeSpans.length && codeSpans[span]![0] < index) continue;
     if (/\n[ \t]*\n/.test(text.slice(scanned, index))) endParagraph();
     scanned = end;
     const prev = text[index - 1] ?? "";

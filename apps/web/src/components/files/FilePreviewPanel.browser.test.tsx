@@ -225,6 +225,7 @@ function filePreview(
   relativePath: string,
   workspaceMutationId: string | null = null,
   reveal: { line: number; requestId: number } | null = null,
+  thread = threadRef,
 ) {
   return (
     <FilePreviewPanel
@@ -232,8 +233,8 @@ function filePreview(
       cwd="/workspace"
       projectName="Project"
       relativePath={relativePath}
-      threadRef={threadRef}
-      composerDraftTarget={threadRef}
+      threadRef={thread}
+      composerDraftTarget={thread}
       keybindings={[]}
       availableEditors={[]}
       openInShortcutEnabled={false}
@@ -456,7 +457,7 @@ describe("source file focus", () => {
     expectVisiblePanelControl();
   });
 
-  it("drops a comment draft whose line a reload from disk removed, so lines can be commented again", async () => {
+  it("moves a comment draft off a line a reload from disk removed, so lines can be commented again", async () => {
     using _settings = setup();
     await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
     const file = (contents: string) => {
@@ -481,11 +482,70 @@ describe("source file focus", () => {
     await screen.getByRole("textbox", { name: "Comment on lines L3" }).fill("Unsent note");
 
     await screen.rerender(file("const a = 1;\n"));
-    await vi.waitFor(() => expect(lineNumber(3)).toBeUndefined());
+    const moved = page.getByRole("textbox", { name: "Comment on lines L2" });
+    await expect.element(moved).toHaveValue("Unsent note");
+
+    // Passing through another file brings it back on the same line.
+    const contents = "const a = 1;\n";
+    state.file = { relativePath: "b.ts", contents, byteLength: 13, truncated: false };
+    await screen.rerender(filePreview("b.ts"));
+    await expect.element(moved).not.toBeInTheDocument();
+    await screen.rerender(file(contents));
+    await expect.element(moved).toHaveValue("Unsent note");
+
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await vi.waitFor(() => expect(lineNumber(1)).toBeDefined());
     await userEvent.click(lineNumber(1)!);
     await expect
       .element(screen.getByRole("textbox", { name: "Comment on lines L1" }))
       .toBeInTheDocument();
+  });
+
+  it("keeps a comment draft and an edit with the thread they were made in", async () => {
+    using _settings = setup();
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const contents = "const a = 1;\nconst b = 2;\nconst c = 3;\n";
+    state.file = { relativePath: "shared.ts", contents, byteLength: 39, truncated: false };
+    const otherRef = { environmentId, threadId: ThreadId.make("other-thread") };
+    const inThread = (ref: typeof threadRef) => filePreview("shared.ts", null, null, ref);
+    const surface = <T extends HTMLElement>(selector: string) =>
+      [...document.querySelectorAll("*")]
+        .map((element) => element.shadowRoot?.querySelector<T>(selector))
+        .find((match) => match != null);
+    const line = (number: number) => surface(`[data-column-number="${number}"]`);
+    const noteOn = (range: string) =>
+      page.getByRole("textbox", { name: `Comment on lines ${range}` });
+
+    await using screen = await render(inThread(threadRef));
+    await vi.waitFor(() => expect(line(3)).toBeDefined());
+    await userEvent.click(line(3)!);
+    await noteOn("L3").fill("Note in A");
+
+    await screen.rerender(inThread(otherRef));
+    await expect.element(noteOn("L3")).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(line(2)).toBeDefined());
+    await userEvent.click(line(2)!);
+    await noteOn("L2").fill("Note in B");
+
+    await screen.rerender(inThread(threadRef));
+    await expect.element(noteOn("L3")).toHaveValue("Note in A");
+    await expect.element(noteOn("L2")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    await screen.rerender(inThread(otherRef));
+    await expect.element(noteOn("L2")).toHaveValue("Note in B");
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    await vi.waitFor(() => expect(surface("[data-content]")?.isContentEditable).toBe(true));
+    await userEvent.click(surface("[data-content]")!);
+    await userEvent.keyboard("x");
+    await vi.waitFor(() => expect(state.optimistic).not.toBeNull());
+    const edited = state.optimistic!;
+    state.file = edited;
+    await screen.rerender(inThread(threadRef));
+    await vi.waitFor(() =>
+      expect(JSON.stringify(state.writeFile.mock.calls)).toContain(JSON.stringify(edited.contents)),
+    );
   });
 
   it("saves an edit and keeps its preview tab when another file is opened", async () => {

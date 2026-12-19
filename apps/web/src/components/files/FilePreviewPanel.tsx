@@ -113,7 +113,9 @@ import {
   type FileCommentAnnotationEntry,
   type FileCommentAnnotationGroup,
   type FileCommentLineAnnotation,
+  fileLineCount,
   formatFileCommentRange,
+  moveDraftsIntoFile,
   nextFileCommentId,
   normalizeFileCommentRange,
   remapFileCommentAnnotations,
@@ -978,7 +980,7 @@ function EditableFileSurface({
     ).map((comment) => comment.id),
   );
   const [lineAnnotations, setLineAnnotations] = useState<FileCommentLineAnnotation[]>(() =>
-    restoreFileCommentDraft(commentDraftKey, contents.split(/\r\n|\r|\n/).length),
+    restoreFileCommentDraft(commentDraftKey, fileLineCount(contents)),
   );
   const [selectionOverride, setSelectionOverride] = useState<FileSelectionOverride | null>(null);
   const selectedRange =
@@ -1000,16 +1002,9 @@ function EditableFileSurface({
     setEditedContents(null);
     // A reload from disk can remove the line a comment draft sits on; the draft would stay
     // hidden yet keep line selection and the comment button off for the whole file.
-    // Lone CR breaks lines too, as the editor and resolveRevealLine count them.
-    const lineCount = contents.split(/\r\n|\r|\n/).length;
+    const lineCount = fileLineCount(contents);
     if (lineAnnotations.some((annotation) => annotation.lineNumber > lineCount)) {
-      setLineAnnotations(
-        lineAnnotations.flatMap((annotation) => {
-          if (annotation.lineNumber <= lineCount) return [annotation];
-          const entries = annotation.metadata.entries.filter((entry) => entry.kind !== "draft");
-          return entries.length > 0 ? [{ ...annotation, metadata: { entries } }] : [];
-        }),
-      );
+      setLineAnnotations(moveDraftsIntoFile(lineAnnotations, lineCount));
     }
   }
   const { ready: editable, onPostRender: onEditablePostRender } =
@@ -2046,7 +2041,7 @@ export default function FilePreviewPanel({
             ) : (
               <DiffWorkerPoolProvider>
                 <EditableFileSurface
-                  key={`${relativePath}:${resolvedTheme}`}
+                  key={`${fileCommentDraftKey(threadRef, cwd, relativePath)}:${resolvedTheme}`}
                   environmentId={environmentId}
                   projectId={projectId}
                   cwd={cwd}

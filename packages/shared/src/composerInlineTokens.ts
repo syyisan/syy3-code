@@ -46,10 +46,11 @@ const FILE_LINK_OPEN_REGEX = new RegExp(
   "gu",
 );
 const FILE_LINK_DESTINATION_REGEX = new RegExp(
-  `([^)\\s]+)\\)(?=[${FILE_LINK_TRAILING_CHARS}]*(?:\\s|${SCRIPT_PUNCTUATION.source}))`,
+  `((?:(?!\\]\\()[^)\\s])+)\\)(?=[${FILE_LINK_TRAILING_CHARS}]*(?:\\s|${SCRIPT_PUNCTUATION.source}))`,
   "uy",
 );
-const FILE_LINK_DESTINATION_RUN_REGEX = /[^)\s]*/y;
+// A `](` inside a destination belongs to the next link, so an unclosed link does not swallow it.
+const FILE_LINK_DESTINATION_RUN_REGEX = /(?:(?!\]\()[^)\s])*/y;
 // One class, disjoint from SCRIPT_PUNCTUATION, so the repetition cannot backtrack exponentially.
 const TRAILING_TOKEN_DELIMITER_REGEX = new RegExp(
   `^(?:[${FILE_LINK_TRAILING_CHARS}]|${SCRIPT_PUNCTUATION.source})*$`,

@@ -163,11 +163,17 @@ function* quotedPathCandidates(line: string): Generator<LinkCandidate> {
 
     if (opener && (escaped || !opener.escaped) && (!isBlank(before) || isBlank(after))) {
       const path = line.slice(opener.index + 1, escaped && opener.escaped ? index - 1 : index);
-      if (!QUOTED_PATH_CONTENT_PATTERN.test(path)) continue;
-      POSITION_AFTER_QUOTE_PATTERN.lastIndex = index + 1;
-      const position = opener.escaped ? "" : (POSITION_AFTER_QUOTE_PATTERN.exec(line)?.[0] ?? "");
-      yield { 0: quote + path + quote + position, index: opener.index, groups: { path, position } };
-      continue;
+      if (QUOTED_PATH_CONTENT_PATTERN.test(path)) {
+        POSITION_AFTER_QUOTE_PATTERN.lastIndex = index + 1;
+        const position = opener.escaped ? "" : (POSITION_AFTER_QUOTE_PATTERN.exec(line)?.[0] ?? "");
+        yield {
+          0: quote + path + quote + position,
+          index: opener.index,
+          groups: { path, position },
+        };
+        continue;
+      }
+      // What it closed was not a path, so it may open one: a wrapped `…field","C:\My Dir\a.ts"`.
     }
 
     const isApostrophe =
