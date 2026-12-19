@@ -1,5 +1,6 @@
 import { readHtmlRenderContentHeight } from "@t3tools/shared/htmlRender";
 
+import { isElementOfAnyWindow } from "../../lib/ownerWindow";
 import { isInSideChatPane } from "../../lib/sideChatPane";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import {
@@ -110,7 +111,7 @@ export function attachTimelineViewport(
     if (
       direction === null ||
       consumed ||
-      !(event.target instanceof Node) ||
+      !isElementOfAnyWindow(event.target) ||
       (!scrollNode.contains(event.target) &&
         ((event.target !== doc.body && event.target !== doc.documentElement) ||
           isInSideChatPane(scrollNode))) ||
@@ -138,7 +139,7 @@ export function attachTimelineViewport(
   // the reader's: the browser clamps scrollTop when content briefly shrinks.
   const frameHasInput = () =>
     scrollNode.querySelector("iframe:hover") !== null ||
-    (doc.activeElement instanceof HTMLIFrameElement && scrollNode.contains(doc.activeElement));
+    (doc.activeElement?.localName === "iframe" && scrollNode.contains(doc.activeElement));
   const handleScroll = () => {
     if (
       scrolledUp({

@@ -6,6 +6,7 @@ import { StyledDiffCodeView } from "~/components/diffs/StyledDiffCodeView";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useRenderedAppearance } from "~/hooks/useTheme";
 import { resolveDiffThemeName } from "~/lib/diffRendering";
+import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 
 import { FILE_LINK_REVEAL_UNSAFE_CSS } from "./fileSurfaceChrome";
@@ -73,10 +74,9 @@ export default function ReadOnlySourcePreview(props: {
     };
   }, [selection, text]);
   const copySelection = (event: ClipboardEvent<HTMLDivElement>) => {
-    const root =
-      event.target instanceof Element
-        ? event.target.closest("diffs-container")?.shadowRoot
-        : undefined;
+    const root = isElementOfAnyWindow(event.target)
+      ? event.target.closest("diffs-container")?.shadowRoot
+      : undefined;
     const copied = root ? selection.copy(root, text) : undefined;
     if (copied === undefined) return;
     event.clipboardData.setData("text/plain", copied);
@@ -108,7 +108,9 @@ export default function ReadOnlySourcePreview(props: {
       className="contents"
       onCopy={copySelection}
       onPointerDown={(event) => {
-        if (event.target instanceof Element && event.target.closest("[data-search-panel]")) return;
+        if (isElementOfAnyWindow(event.target) && event.target.closest("[data-search-panel]")) {
+          return;
+        }
         selection.press(event.button !== 0 || event.shiftKey);
       }}
       // Scrolling unmounts rows, and a selection made in the same task has not been reported yet.

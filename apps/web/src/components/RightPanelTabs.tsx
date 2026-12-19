@@ -1112,6 +1112,7 @@ function RightPanelTab(
                     ? gt("Unmute {title}", { title })
                     : gt("Mute {title}", { title })
                 }
+                onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
                   event.stopPropagation();
                   void previewBridge

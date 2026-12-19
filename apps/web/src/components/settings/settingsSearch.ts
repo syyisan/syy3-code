@@ -222,6 +222,7 @@ const KEYBINDING_SEARCH_ITEMS = STATIC_KEYBINDING_COMMANDS.toSorted((left, right
     to: "/settings/keybindings" as const,
     searchTerms: [command, ...defaultKeys],
     secondary: true,
+    desktopOnly: command === "thread.popout",
     ...(defaultKeys.length === 0 ? { targetId: "keybindings" } : {}),
   };
 });

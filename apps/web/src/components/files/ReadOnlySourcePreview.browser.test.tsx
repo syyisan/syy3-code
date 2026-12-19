@@ -1,10 +1,12 @@
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { render } from "../../../test/render";
 
+import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
 
 // The pool starts its workers before showing any code, which can outlast a cold CI browser.
@@ -285,5 +287,60 @@ describe("ReadOnlySourcePreview", () => {
     expect(copiedText(rows()[0]!)).toBe(
       text.slice(text.indexOf("line 3\n"), text.indexOf(`${lastLine}\n`)),
     );
+  });
+
+  it("copies selected text from a read-only source preview rendered in a pop-out window", async () => {
+    const source = `${Array.from({ length: 80 }, (_, index) => `line ${index + 1}`).join("\n")}\n`;
+    await getSyntaxHighlighterPromise("text");
+
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    using _frame = { [Symbol.dispose]: () => frame.remove() };
+    const popoutWin = frame.contentWindow!;
+    const popoutDoc = frame.contentDocument!;
+    popoutDoc.body.style.margin = "0";
+    popoutDoc.body.style.overflow = "hidden";
+    // A resize after the selection is made dismisses its actions, so sizing has to settle first.
+    void popoutWin.innerWidth;
+    const resized = new Promise((resolve) => {
+      popoutWin.addEventListener("resize", resolve, { once: true });
+    });
+    frame.style.width = "360px";
+    frame.style.height = "320px";
+    await resized;
+
+    await using _screen = await render(
+      createPortal(
+        <OwnerWindowContext value={popoutWin}>
+          <div style={{ display: "flex", flexDirection: "column", height: "320px" }}>
+            <ReadOnlySourcePreview name="popout.txt" text={source} wordWrap={false} />
+          </div>
+        </OwnerWindowContext>,
+        popoutDoc.body,
+      ),
+    );
+
+    const root = await vi.waitFor(() => {
+      const shadow = popoutDoc.querySelector("diffs-container")?.shadowRoot;
+      expect(shadow).toBeTruthy();
+      return shadow!;
+    });
+    const rows = () => root.querySelectorAll<HTMLElement>("[data-line]");
+    await vi.waitFor(() => expect(rows()[0]?.textContent).toBe("line 1"));
+
+    popoutDoc.getSelection()!.selectAllChildren(root.querySelector("pre")!);
+    popoutDoc.dispatchEvent(new Event("selectionchange"));
+
+    const clipboardData = new DataTransfer();
+    const handled = !rows()[0]!.dispatchEvent(
+      new ClipboardEvent("copy", {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      }),
+    );
+    expect(handled).toBe(true);
+    expect(clipboardData.getData("text/plain")).toBe(source);
   });
 });
