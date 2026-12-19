@@ -2437,6 +2437,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       !Object.entries(store.draftThreadsByThreadKey).some(
         ([draftKey, session]) =>
           session.promotedTo == null &&
+          !excludedEnvironmentIds.has(session.environmentId) &&
           (scopedProjectKeys === null ||
             scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
           (draftTerminalLabel(session, draftTerminalLabels) !== null ||
@@ -4040,6 +4041,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <T>Show all projects</T>
                   </button>
                 </>
+              ) : hasEnvironmentFilter ? (
+                <>
+                  <span>
+                    <T>No threads in the selected environments</T>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => changeEnvironmentFilter(new Set())}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                  >
+                    <T>Show all environments</T>
+                  </button>
+                </>
               ) : (
                 <T>No threads yet</T>
               )}
@@ -4571,29 +4585,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 </SidebarSortableContext>
               </DndContext>
             </TooltipProvider>
-          ) : null}
-          {showEmptyState && settledCount === 0 ? (
-            <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
-              {projects.length === 0 ? (
-                <>
-                  <span>{gt("No projects yet")}</span>
-                  <button
-                    type="button"
-                    onClick={openAddProjectDialog}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                  >
-                    <PlusIcon className="-mx-0.5 size-3" />
-                    {gt("Add project")}
-                  </button>
-                </>
-              ) : scopedProjectGroups.length > 1 ? (
-                gt("No threads in these projects yet")
-              ) : scopedProjectGroups[0] ? (
-                gt("No threads in {project} yet", { project: scopedProjectGroups[0].displayName })
-              ) : (
-                gt("No threads yet")
-              )}
-            </div>
           ) : null}
         </SidebarGroup>
       </SidebarContent>
