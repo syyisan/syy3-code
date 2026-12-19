@@ -62,7 +62,7 @@ import {
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
 } from "./threadHistoryPaging.ts";
 import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
-import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 
@@ -9834,6 +9834,21 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           (row) => row.id === threadId,
         ),
       );
+      const pendingResume = {
+        ...recoveryOptions,
+        threadId,
+        includePendingResumes: true,
+      };
+      assert.deepEqual(
+        (yield* store.getLimitRecoveryCandidates(pendingResume)).map((row) => row.id),
+        [threadId],
+      );
+      // A thread moved to another provider instance does not wait for the old one's reset.
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET provider_instance_id = 'another-instance' WHERE thread_id = ${threadId}`;
+      assert.isEmpty(yield* store.getLimitRecoveryCandidates(pendingResume));
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET provider_instance_id = ${providerInstanceId} WHERE thread_id = ${threadId}`;
       assert.strictEqual(yield* store.getLimitRecoveryWakeAt(now), DateTime.toEpochMillis(reset));
       assert.isNull(yield* store.getLimitRecoveryWakeAt(reset));
       const due = (yield* store.getLimitRecoveryCandidates({
