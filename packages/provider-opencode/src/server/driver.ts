@@ -703,6 +703,16 @@ export const OpenCodeDriver: ProviderDriver<
       checkProvider,
       checkUsageLimits,
       recoverUsageOnInterval: true,
+      // Avoid starting an idle OpenCode 2 server solely to refresh usage.
+      refreshUsageOnInterval: Effect.gen(function* () {
+        const runtime = yield* runtimeProbe.lastSuccess;
+        const needsServer =
+          Option.isSome(runtime) &&
+          runtime.value.generation === "v2" &&
+          runtime.value.version !== unsupportedUsageVersion;
+        if (needsServer && !(yield* openCode2Server.isRunning)) return undefined;
+        return yield* checkUsageLimits;
+      }),
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) => {
         let enriched = snapshot;
         let catalog: ReadonlyArray<OpenCode2Model> | undefined;

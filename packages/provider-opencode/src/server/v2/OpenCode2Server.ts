@@ -33,6 +33,7 @@ export class OpenCode2Server extends Context.Service<
     ) => Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R>;
     /** Drops a configured server's verified connection, so the next use reads its version again. */
     readonly forget: Effect.Effect<void>;
+    readonly isRunning: Effect.Effect<boolean>;
     /** Each newly verified connection; borrowing a running server publishes nothing. */
     readonly connections: Stream.Stream<OpenCode2Connection>;
   }
@@ -163,6 +164,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
       forget: Effect.sync(() => {
         latest = undefined;
       }),
+      isRunning: Effect.succeed(true),
       connections,
     });
   }
@@ -187,6 +189,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
       );
     }),
     forget: Effect.void,
+    isRunning: owner.isRunning,
     connections,
   });
 });
