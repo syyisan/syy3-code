@@ -8706,50 +8706,60 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const { initialBranch } = yield* initRepoWithCommit(cwd);
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-        for (let file = 0; file < 50; file++) {
-          yield* writeTextFile(cwd, `src/file-${file}.txt`, `contents ${file}\n`);
-        }
-        yield* git(cwd, ["add", "."]);
-        yield* git(cwd, ["commit", "-m", "more files"]);
         const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "fresh");
-        // A refresh still inside the checkout's second finishes in the background.
-        const worktreesDir = path.join(cwd, ".git", "worktrees");
-        yield* fs.makeDirectory(worktreesDir, { recursive: true });
-        const indexChanges = yield* Queue.unbounded<void>();
-        yield* fs.watch(worktreesDir, { recursive: true }).pipe(
-          Stream.runForEach(() => Queue.offer(indexChanges, undefined)),
-          Effect.forkScoped,
-        );
+        const indexPath = path.join(cwd, ".git", "worktrees", "fresh", "index");
+        const copyPath = `${indexPath}.t3-refresh`;
+        const refreshFinished = yield* Deferred.make<void, PlatformError.PlatformError>();
+        const checkoutSecond = 1_700_000_000;
+        yield* TestClock.setTime(checkoutSecond * 1000);
 
-        // The refresh waits on the clock that stamps the files.
-        yield* TestClock.withLive(
-          driver.createWorktree({
-            cwd,
-            path: worktreePath,
-            refName: initialBranch,
-            newRefName: "feature/fresh",
+        // Put the checkout and its first refresh in the same simulated filesystem second.
+        const driver = yield* makeDriverWithGitInterleaving((command, phase) =>
+          Effect.gen(function* () {
+            if (phase !== "after") return;
+            if (
+              command.args.includes("worktree") &&
+              command.args.includes("add") &&
+              command.args.includes("--")
+            ) {
+              yield* fs.utimes(
+                path.join(worktreePath, "README.md"),
+                checkoutSecond,
+                checkoutSecond,
+              );
+              yield* fs.utimes(indexPath, checkoutSecond, checkoutSecond);
+            } else if (command.args[0] === "update-index" && !command.options.env?.GIT_INDEX_FILE) {
+              yield* fs.utimes(indexPath, checkoutSecond, checkoutSecond);
+            }
+          }),
+        ).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            remove: (target, options) => {
+              const remove = fs.remove(target, options);
+              return target === copyPath
+                ? remove.pipe(Effect.onExit((exit) => Deferred.done(refreshFinished, exit)))
+                : remove;
+            },
           }),
         );
 
-        // Git re-reads every entry stamped in the index's own second or later.
-        const indexPath = path.resolve(
-          worktreePath,
-          yield* git(worktreePath, ["rev-parse", "--git-path", "index"]),
-        );
-        const racyEntries = Effect.gen(function* () {
-          const indexMtime = Option.getOrThrow((yield* fs.stat(indexPath)).mtime);
-          const indexSecond = Math.floor(indexMtime.getTime() / 1000);
-          const entrySeconds = Array.from(
-            (yield* git(worktreePath, ["ls-files", "--debug"])).matchAll(/^ {2}mtime: (\d+):/gm),
-            ([, seconds]) => Number(seconds),
-          );
-          assert.equal(entrySeconds.length, 51);
-          return entrySeconds.filter((seconds) => seconds >= indexSecond);
+        yield* driver.createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "feature/fresh",
         });
-        while ((yield* racyEntries).length > 0 || (yield* fs.exists(`${indexPath}.t3-refresh`))) {
-          yield* Queue.take(indexChanges);
-        }
+
+        yield* TestClock.adjust("2 seconds");
+        yield* Deferred.await(refreshFinished);
+        // Git re-reads every entry stamped in the index's own second or later.
+        const indexMtime = Option.getOrThrow((yield* fs.stat(indexPath)).mtime);
+        assert.isAbove(Math.floor(indexMtime.getTime() / 1000), checkoutSecond);
+        assert.match(
+          yield* git(worktreePath, ["ls-files", "--debug"]),
+          new RegExp(`^  mtime: ${checkoutSecond}:`, "m"),
+        );
         assert.isFalse(yield* fs.exists(`${indexPath}.lock`));
       }),
     );
@@ -8989,6 +8999,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       );
     });
 
+    // Real Git can hit transient config read failures, so its retry clock has to advance.
     it.effect("creates parallel worktrees in one repository without racing on its config", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -9065,7 +9076,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             `refs/remotes/origin/${initialBranch}`,
           );
         }
-      }),
+      }).pipe(TestClock.withLive),
     );
 
     it.effect("gives parallel renames to one generated name distinct branches", () =>
