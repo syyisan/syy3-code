@@ -10899,6 +10899,27 @@ describe("AcpAdapterV2", () => {
           return snapshot.messages.findLast((m) => m.role === "user")?.text;
         });
 
+      // A model change can resend just the runtime block after a plain follow-up.
+      const followUp = prompt.slice(0, 65_000);
+      assert.equal(yield* replayed("follow-up", [`${followUp}${runtimeBlock}`]), followUp);
+      assert.equal(
+        yield* replayed("own-chunk", ["Continue.", runtimeBlock.trimStart()]),
+        "Continue.",
+      );
+      // Each chunk is cut on its own: only the runtime text goes, not the user's tail.
+      const splitFollowUp = `${"a".repeat(15_000)}${"b".repeat(64_997)}END`;
+      assert.equal(
+        yield* replayed("split-follow-up", [
+          splitFollowUp.slice(0, 15_000),
+          `${splitFollowUp.slice(15_000)}${runtimeBlock}`,
+        ]),
+        splitFollowUp,
+      );
+      // A quote whose closing tag lands on the cut is judged by the uncut text, which goes on.
+      const block = runtimeBlock.trimStart();
+      const quoted = `${"z".repeat(65_536 - block.length)}${block} Why?`;
+      assert.equal(yield* replayed("quoted", [quoted]), quoted.slice(0, 65_536));
+
       // The display cut only removes the trailing runtime block: the whole request stays.
       const tailSplit = envelope.length - 65_000;
       assert.equal(
@@ -10909,6 +10930,10 @@ describe("AcpAdapterV2", () => {
         prompt,
       );
       // The cut removes the closing tag: the uncut text recovers the request.
+      assert.equal(
+        yield* replayed("long-whole", [envelope, runtimeBlock]),
+        prompt.slice(0, 65_536),
+      );
       assert.equal(
         yield* replayed("long-head", [envelope.slice(0, 10), envelope.slice(10)]),
         prompt.slice(0, 65_536),
