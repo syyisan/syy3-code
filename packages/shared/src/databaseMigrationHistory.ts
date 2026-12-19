@@ -138,6 +138,7 @@ export const migrationManifest = [
   [158, "LiveWindowReadIndexes"],
   [159, "RebuildAdoptedMessageSearch"],
   [160, "ScheduledTaskGateScript"],
+  [161, "ProviderThreadNativeIdIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -194,7 +195,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // A bucket-count table that three turn-item triggers keep, which nothing here reads.
   [161, "TimelineHistoryReadIndexes"],
   [162, "LegacyCommandReceiptsIndex"],
-  [164, "ProviderThreadNativeIdIndex"],
   [165, "ProviderTurnUsageIndex"],
   [166, "PendingMergeBackTransferIndex"],
   [167, "RemoteDelegatedTaskIndex"],
