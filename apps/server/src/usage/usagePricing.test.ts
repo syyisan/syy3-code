@@ -56,6 +56,21 @@ describe("usage pricing", () => {
     expect(cacheSavingsUsd(table, record("example-model"), overrides)).toBe(1.5);
   });
 
+  it("falls back to estimates for negative costs but respects a reported zero", () => {
+    const table = parseRateTable({ "example-model": rate(1e-6) });
+    expect(priceUsage(table, record("example-model", -1))).toEqual(
+      priceUsage(table, record("example-model")),
+    );
+    expect(priceUsage(table, record("unknown-model", -1))).toMatchObject({
+      costUsd: 0,
+      costSource: "unpriced",
+    });
+    expect(priceUsage(table, record("example-model", 0))).toMatchObject({
+      costUsd: 0,
+      costSource: "providerReported",
+    });
+  });
+
   it("prices a local run only from a price the user set, as an estimate", () => {
     const table = parseRateTable({ "zai/glm-5": rate(1e-6) });
     const overrides = createOverrideRateTable({
