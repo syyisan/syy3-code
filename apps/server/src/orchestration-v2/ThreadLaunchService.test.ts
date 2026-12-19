@@ -535,9 +535,16 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
   return Effect.gen(function* () {
     const launches = yield* ThreadLaunch.ThreadLaunchService;
     const threads = yield* ThreadManagement.ThreadManagementService;
-    yield* launches.launch(
-      launchInput({ command: "command:top-level", thread: "thread:top-level" }),
-    );
+    const launchedFrom = {
+      environmentId: EnvironmentId.make("environment:local"),
+      threadId: ThreadId.make("thread:launcher"),
+    };
+    yield* launches.launch({
+      ...launchInput({ command: "command:top-level", thread: "thread:top-level" }),
+      createdBy: "agent",
+      creationSource: "mcp",
+      launchedFrom,
+    });
     const delegated = yield* launches.launch({
       ...launchInput({ command: "command:delegated", thread: "thread:delegated" }),
       createdBy: "agent",
@@ -565,6 +572,7 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
       listed.map((thread) => thread.id),
       [ThreadId.make("thread:top-level")],
     );
+    assert.deepEqual((yield* threads.getThreadShell(listed[0]!.id))?.launchedFrom, launchedFrom);
     const all = yield* threads.listProjectThreads({ projectId, includeSubagents: true });
     assert.includeMembers(
       all.map((thread) => thread.id),

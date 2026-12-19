@@ -2,9 +2,11 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   groupDifferences,
+  nestLaunchedThreads,
   threadGroupPullRequestCount,
   threadGroups,
   type GroupDifferences,
+  type NestedMember,
 } from "@t3tools/client-runtime/state/thread-groups";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -63,6 +65,8 @@ interface Outline {
   readonly id: string;
   readonly group: ThreadGroup;
   readonly members: readonly Thread[];
+  /** How each member's row nests under its launcher, by thread key. Empty while collapsed. */
+  readonly nesting: ReadonlyMap<string, NestedMember<Thread>>;
   /** The Settled page lists only some of the group's loaded settled threads. */
   readonly partial: boolean;
   readonly section: SidebarSection;
@@ -110,15 +114,24 @@ function sidebarOutlines(
       const id = `group:${section}:${groupId}`;
       const group = members[0]!.group!;
       const icon = groupIcons.get(groupId);
+      const collapsed = toggled.has(collapseKey(section, groupId)) !== startsCollapsed(section);
       const outline = {
         id,
         group: icon ? { ...group, icon } : group,
         section,
         members,
+        nesting: new Map(
+          collapsed
+            ? []
+            : nestLaunchedThreads(members).map((row) => [
+                scopedThreadKey(scopeThreadRef(row.thread.environmentId, row.thread.id)),
+                row,
+              ]),
+        ),
         partial:
           section === "settled" && (settledGroups.get(groupId)?.length ?? 0) > members.length,
         active: activeKey !== null && keys.includes(activeKey),
-        collapsed: toggled.has(collapseKey(section, groupId)) !== startsCollapsed(section),
+        collapsed,
         differences: groupDifferences(members, projectKey),
         sharedWakeAt:
           section === "snoozed" && members.every((t) => t.snoozedUntil === members[0]!.snoozedUntil)
