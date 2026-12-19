@@ -8,6 +8,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#61 Markdown、リンクチップ、字下げ、プレビュー、作業ログの表示の修正](upstream-ledger/61.md)
 - [#102 デスクトップのポップアウトウィンドウ](upstream-ledger/102.md)
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
+- [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
 - [#253 #246 で見送った修正と前提機能](upstream-ledger/253.md)
 
 ## 台帳の書き方

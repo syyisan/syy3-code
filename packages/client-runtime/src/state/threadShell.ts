@@ -158,7 +158,7 @@ function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
     kind === "auth_refresh" ||
     (thread.lineage.relationshipToParent !== "subagent" && thread.delegatedFrom === undefined) ||
     isProviderNativeSubagentThread(thread) ||
-    !isChildRunLive(thread)
+    (!isChildRunLive(thread) && !(kind === "user_input" && thread.pendingRuntimeRequest?.userOnly))
   ) {
     return null;
   }

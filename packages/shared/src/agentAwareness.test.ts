@@ -9,7 +9,7 @@ import type {
 import { ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { projectThreadAwarenessV2 } from "./agentAwareness.ts";
+import { projectThreadAwarenessV2, subagentAwaitsUser } from "./agentAwareness.ts";
 
 const NOW = "2026-05-22T12:00:00.000Z";
 
@@ -124,6 +124,29 @@ describe("projectThreadAwarenessV2", () => {
         }),
       }),
     ).toBeNull();
+  });
+
+  it("keeps a subagent waiting on a user-only card after its run ends", () => {
+    const finishedChild = (userOnly: boolean) => ({
+      creationSource: "mcp" as const,
+      ...v2Thread({
+        status: "completed",
+        activityRunStatus: null,
+        lineage: {
+          rootThreadId: "parent" as ThreadId,
+          parentThreadId: "parent" as ThreadId,
+          relationshipToParent: "subagent",
+        },
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("request-link-card"),
+          kind: "user_input",
+          createdAt: updatedAt,
+          userOnly,
+        },
+      }),
+    });
+    expect(subagentAwaitsUser(finishedChild(true))).toBe(true);
+    expect(subagentAwaitsUser(finishedChild(false))).toBe(false);
   });
 
   it("leaves a linked environment's task outcome to its parent", () => {
