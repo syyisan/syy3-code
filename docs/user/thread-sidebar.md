@@ -14,6 +14,11 @@ Move the mouse to the middle of the left window edge to find a handle. Drag it r
 it to show the sidebar again. Dragging back to the edge before releasing hides the preview
 and leaves it hidden. The sidebar toggle and shortcut still keep it open.
 
+To hide the sidebar links to Pull requests, Issues, or Usage, open **Settings → General →
+Sidebar → Navigation entries** and clear the ones you do not use. The choice is saved on the
+device you change it on. Settings always stays in the sidebar, so you can turn a link back on from
+the same menu, or use its reset button to show them all.
+
 ## Start a thread
 
 On web and desktop, **New thread** opens the project picker when you have more than one
@@ -308,6 +313,12 @@ On mobile, the thread list search also lists message matches and opens them at
 the matching message; on an iPad with a keyboard, `Cmd+K` opens the same
 palette.
 
+The sidebar's thread search keeps the last 10 searches. Select the clock button
+beside the search field to run one again, or **Clear search history** to remove
+them all. A search is saved when you clear it, open a result, or press Enter with
+no results. The history stays in this browser or desktop app and is not sent to
+any server.
+
 Use **Settings → Keybindings** to find or customize shortcuts for searching files
 and copying a thread reference. A copied reference uses the thread's pull request
 link when available, otherwise a link to the thread, which opens it from anywhere
@@ -376,6 +387,11 @@ To choose what the thread details card shows, right-click the card or open
 **Settings → Appearance → Thread details**. Hidden rows keep their keyboard
 shortcuts, such as Open in editor and project scripts. **Reset to default** brings
 back the standard rows.
+
+**Agent tasks** is hidden by default. Turn it on there to list the agent's
+current task list in the card, with each step marked not started, running, or
+completed. It shows the newest list in the thread; steps of a run that has
+already ended are not shown as running.
 
 ## Open a thread beside the one you are in
 
