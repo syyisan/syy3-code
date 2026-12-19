@@ -20,6 +20,7 @@ import {
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
@@ -107,6 +108,7 @@ const layerLaunches = Layer.effect(
             worktreePath: null,
             ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
             ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+            ...(input.launchedFrom === undefined ? {} : { launchedFrom: input.launchedFrom }),
             createdBy: input.createdBy,
             creationSource: input.creationSource,
           })
@@ -369,6 +371,38 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
     }),
   );
 
+  it.effect("records the thread that launched it, which only the calling server names", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const launchedFrom = (threadId: ThreadId) =>
+        projections.getThreadShell(threadId).pipe(Effect.map((shell) => shell?.launchedFrom));
+      const sender = {
+        environmentId: EnvironmentId.make("environment:laptop"),
+        threadId: ThreadId.make("thread:laptop-launcher"),
+      };
+      const overLink = {
+        ...laptop,
+        client: { ...laptop.client!, senderThread: { ...sender, title: "Launcher" } },
+      };
+      const remote = yield* launch(overLink, "Launched over the link");
+      assert.deepEqual(yield* launchedFrom(remote), sender);
+      assert.equal((yield* projections.getThreadShell(remote))?.delegatedFrom, undefined);
+
+      // A delegated task is its parent's subagent, not a launched thread.
+      const task = yield* launch(overLink, "Delegated over the link", {
+        delegatedFrom: { ...sender, title: "Launcher" },
+      });
+      assert.equal(yield* launchedFrom(task), undefined);
+
+      // An outside agent has no thread, and a call cannot name one.
+      assert.equal(yield* launchedFrom(yield* launch(claudeCode, "No launcher")), undefined);
+      const claim = yield* launch(claudeCode, "Claims a launcher", { launchedFrom: sender }).pipe(
+        Effect.exit,
+      );
+      assert.isTrue(Exit.isFailure(claim));
+    }),
+  );
+
   it.effect("changes only that link's threads below full access", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -521,6 +555,10 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       const first = yield* launch(agent(true), "First worker", retry);
       const group = yield* groupOf(parent);
       assert.equal(group?.name, "Ship the importer");
+      assert.deepEqual((yield* projections.getThreadShell(first))?.launchedFrom, {
+        environmentId: agent(true).environmentId,
+        threadId: parent,
+      });
       assert.deepEqual(yield* groupOf(first), group);
       assert.deepEqual(yield* groupOf(yield* launch(agent(true), "Second worker")), group);
       assert.deepEqual((yield* listed(agent(true))).group, group);

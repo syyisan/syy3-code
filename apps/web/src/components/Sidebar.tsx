@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { m } from "../i18n/messages";
+import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
 import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
@@ -214,6 +215,7 @@ import {
   isSidebarNestedLinkClick,
   isTrailingDoubleClick,
   orderItemsByPreferredIds,
+  pinnedBlockKeys,
   planSidebarThreadDrop,
   reduceSidebarProjectScopeMenuState,
   threadGroupDestinations,
@@ -731,6 +733,7 @@ function useSidebarThreads(input: {
     sectionByThreadKey,
     pinnedKeys: pinnedThreads.map(threadShellKey),
     activeKeys: activeThreads.map(threadShellKey),
+    pinnedBlockKeysById: pinnedBlockKeys(pinnedThreads),
     pinnedKeysById: new Map(
       threads.map((thread) => [threadShellKey(thread), thread.pinOrderKey ?? null] as const),
     ),
@@ -1486,6 +1489,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     sectionByThreadKey,
     pinnedKeys,
     activeKeys,
+    pinnedBlockKeysById,
     pinnedKeysById,
     activeKeysById,
   } = useSidebarThreads({
@@ -1698,10 +1702,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
 
   const clearThreadSearch = () => {
+    useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
     setThreadSearchQuery("");
     setSearchHighlightKey(null);
   };
   const selectThreadSearchResult = (thread: EnvironmentThreadShell) => {
+    useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
     const ref = scopeThreadRef(thread.environmentId, thread.id);
     // A row listed for a message match opens find on it, as the palette does.
     const match = threadSearchMatchByKey.get(
@@ -1713,6 +1719,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
   const handleThreadSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" && threadSearchResults.length === 0)
+      useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
     if (event.key === "Escape" && isSearchingThreads) {
       event.preventDefault();
       event.stopPropagation();
@@ -2341,6 +2349,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             target,
             pinnedOrder: pinnedKeys,
             pinnedKeysById,
+            pinnedBlockKeysById,
             reorderableKeys: draggableThreadKeys,
             activeOrder: activeKeys,
             activeKeysById,
@@ -2375,6 +2384,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       target,
       pinnedOrder: pinnedKeys,
       pinnedKeysById,
+      pinnedBlockKeysById,
       reorderableKeys: draggableThreadKeys,
       activeOrder: activeKeys,
       activeKeysById,
@@ -3895,6 +3905,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         const outline = folderRow ? undefined : outlines.get(threadKey);
                         const differences = outline?.differences;
                         const firstInGroup = outline?.members[0] === thread;
+                        const nesting = outline?.nesting.get(threadKey);
                         const rowVariant = differences
                           ? differences.environment || differences.model || differences.pullRequest
                             ? "folder-multiline"
@@ -3932,6 +3943,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 ? outline.collapsed || outline.members.at(-1) === thread
                                 : undefined
                             }
+                            groupDepth={nesting?.depth}
+                            groupRails={nesting?.rails}
                             activeGroup={outline?.active}
                             groupTint={
                               groupTintEnabled ? groupIconColor(outline?.group.icon) : undefined

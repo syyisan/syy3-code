@@ -1,18 +1,90 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  type EnvironmentId,
+  EnvironmentId,
   type ProjectId,
   ProviderInstanceId,
+  ThreadId,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 
 import {
+  adjacentGroupMembers,
   createListedThreadGroupsCache,
   listedThreadGroups,
+  nestLaunchedThreads,
   threadGroupName,
   threadGroupPullRequestCount,
 } from "./threadGroups.ts";
+
+describe("nestLaunchedThreads", () => {
+  // `id@env<launcher@env`; the environment defaults to "a".
+  const ref = (text: string) => {
+    const [id, environment = "a"] = text.split("@");
+    return {
+      threadId: ThreadId.make(id!),
+      environmentId: EnvironmentId.make(environment),
+    };
+  };
+  const thread = (text: string, group?: string) => {
+    const [own, launcher] = text.split("<");
+    const { threadId: id, environmentId } = ref(own!);
+    return {
+      id,
+      environmentId,
+      launchedFrom: launcher === undefined ? null : ref(launcher),
+      group: group === undefined ? null : { id: group, name: group },
+    };
+  };
+  // One line per row: a bar for each connector that goes on below it, then the thread's id.
+  const draw = (rows: ReturnType<typeof nestLaunchedThreads<ReturnType<typeof thread>>>) =>
+    rows.map(({ thread: { id }, depth, rails }) => {
+      const lines = Array.from({ length: depth + 1 }, (_, level) =>
+        rails & (1 << level) ? "|" : ".",
+      );
+      return `${lines.join("")} ${id}`;
+    });
+
+  it.each([
+    ["no recorded launcher", ["m", "n", "o"], ["| m", "| n", ". o"]],
+    [
+      "launched threads between and before their launchers",
+      ["s1<m", "n", "m", "s2<m", "t<n"],
+      ["| n", "|. t", ". m", ".| s1", ".. s2"],
+    ],
+    [
+      "deeper launches stop at the second step",
+      ["m", "a<m", "b<a", "c<b", "d<c", "e<a", "f<m"],
+      [". m", ".| a", ".|| b", ".|| c", ".|| d", ".|. e", ".. f"],
+    ],
+    [
+      "the same id on another machine is another thread",
+      ["m@b", "m", "x@b<m", "y<m@b"],
+      ["| m", "|. y", ". m", ".. x"],
+    ],
+    ["a launcher outside the list", ["x<gone", "y<x", "z<gone"], ["| x", "|. y", ". z"]],
+    ["itself as launcher", ["x<x", "y"], ["| x", ". y"]],
+    ["a cycle", ["n", "a<b", "b<c", "c<a", "d<b"], ["| n", ". a", ".. c", "..| b", "... d"]],
+  ])("%s", (_, members, expected) => {
+    const threads = members.map((text) => thread(text));
+    const rows = nestLaunchedThreads(threads);
+    expect(draw(rows)).toEqual(expected);
+    expect(new Set(rows.map((row) => row.thread))).toEqual(new Set(threads));
+    expect(draw(nestLaunchedThreads(rows.map((row) => row.thread)))).toEqual(expected);
+  });
+
+  it("nests only within a group, which keeps its place in the list", () => {
+    expect(
+      adjacentGroupMembers([
+        thread("x"),
+        thread("s<m", "g"),
+        thread("y<m"),
+        thread("m", "g"),
+        thread("t<m", "h"),
+      ]).map(({ id }) => id),
+    ).toEqual(["x", "m", "s", "y", "t"]);
+  });
+});
 
 describe("listedThreadGroups", () => {
   it("lists each open group once by name, leaving out settled and archived ones", () => {

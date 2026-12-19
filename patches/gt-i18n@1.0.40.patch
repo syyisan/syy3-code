@@ -14,18 +14,19 @@ index 48cc2687aec4b8ba06db2295bec60e95dfaf624f..714172248fd680ae708de7524fd89e1a
  	const source = options.$_fallback;
  	const variables = extractVariables(options);
  	try {
-@@ -637,16 +640,23 @@ function resolveCanonicalLocale$1(locale) {
+@@ -637,16 +640,24 @@ function resolveCanonicalLocale$1(locale) {
  /**
  * Hash a message string
  */
 +// T3 patch: msg() hashes its template on every render; the hash ignores variable values.
++// Only strings are cached: an object message (tags) would collapse to "[object Object]" in the key.
 +const messageHashCache = new Map();
  function hashMessage(message, options) {
  	const metadataOptions = options;
  	if (metadataOptions.$_hash != null) return metadataOptions.$_hash;
 -	return hashSource({
-+	const cacheKey = [message, metadataOptions.$context ?? "", metadataOptions.$maxChars ?? "", metadataOptions.$requiresReview === true, options.$format ?? ""].join("\0");
-+	const cachedHash = messageHashCache.get(cacheKey);
++	const cacheKey = typeof message !== "string" ? void 0 : [message, metadataOptions.$context ?? "", metadataOptions.$maxChars ?? "", metadataOptions.$requiresReview === true, options.$format ?? ""].join("\0");
++	const cachedHash = cacheKey === void 0 ? void 0 : messageHashCache.get(cacheKey);
 +	if (cachedHash !== void 0) return cachedHash;
 +	const hash = hashSource({
  		source: options.$format === "ICU" ? indexVars(message) : message,
@@ -34,7 +35,7 @@ index 48cc2687aec4b8ba06db2295bec60e95dfaf624f..714172248fd680ae708de7524fd89e1a
  		...metadataOptions.$requiresReview === true && { requiresReview: true },
  		dataFormat: options.$format
  	});
-+	messageHashCache.set(cacheKey, hash);
++	if (cacheKey !== void 0) messageHashCache.set(cacheKey, hash);
 +	return hash;
  }
  //#endregion
@@ -55,18 +56,19 @@ index 6626b2916861acaf5c2094f88e730feaebacd188..3c7cbcbf375bf1c729af2932e9aa50f2
  	const source = options.$_fallback;
  	const variables = extractVariables(options);
  	try {
-@@ -637,16 +640,23 @@ function resolveCanonicalLocale(locale) {
+@@ -637,16 +640,24 @@ function resolveCanonicalLocale(locale) {
  /**
  * Hash a message string
  */
 +// T3 patch: msg() hashes its template on every render; the hash ignores variable values.
++// Only strings are cached: an object message (tags) would collapse to "[object Object]" in the key.
 +const messageHashCache = new Map();
  function hashMessage(message, options) {
  	const metadataOptions = options;
  	if (metadataOptions.$_hash != null) return metadataOptions.$_hash;
 -	return (0, generaltranslation_id.hashSource)({
-+	const cacheKey = [message, metadataOptions.$context ?? "", metadataOptions.$maxChars ?? "", metadataOptions.$requiresReview === true, options.$format ?? ""].join("\0");
-+	const cachedHash = messageHashCache.get(cacheKey);
++	const cacheKey = typeof message !== "string" ? void 0 : [message, metadataOptions.$context ?? "", metadataOptions.$maxChars ?? "", metadataOptions.$requiresReview === true, options.$format ?? ""].join("\0");
++	const cachedHash = cacheKey === void 0 ? void 0 : messageHashCache.get(cacheKey);
 +	if (cachedHash !== void 0) return cachedHash;
 +	const hash = (0, generaltranslation_id.hashSource)({
  		source: options.$format === "ICU" ? (0, generaltranslation_internal.indexVars)(message) : message,
@@ -75,7 +77,7 @@ index 6626b2916861acaf5c2094f88e730feaebacd188..3c7cbcbf375bf1c729af2932e9aa50f2
  		...metadataOptions.$requiresReview === true && { requiresReview: true },
  		dataFormat: options.$format
  	});
-+	messageHashCache.set(cacheKey, hash);
++	if (cacheKey !== void 0) messageHashCache.set(cacheKey, hash);
 +	return hash;
  }
  //#endregion

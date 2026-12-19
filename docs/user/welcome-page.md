@@ -8,6 +8,11 @@ and the phone app. Only an agent is needed to start chatting.
 To see the page again, go to **Settings → About → Welcome page** and select
 **Open**. Direct links, such as Settings, open normally before setup is done.
 
+To import more projects later, go to **Settings → Projects** and select **Open**
+next to **Import projects and their threads**. It scans the computer shown there
+and opens the full project list. Choose another computer in Settings to import
+from it.
+
 The hosted app at app.t3.codes does not open the page. To add computers, use
 **Settings → Environments**.
 

@@ -143,6 +143,12 @@ import {
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
 import {
+  isWindowsSandboxSetupFailure,
+  WINDOWS_SANDBOX_SETUP_TITLE,
+  windowsSandboxSetup,
+  windowsSandboxSetupMessage,
+} from "../../provider/codexWindowsSandbox.ts";
+import {
   type CodexGatewayLaunch,
   type CodexGatewaySource,
   makeCodexGatewaySource,
@@ -1499,6 +1505,7 @@ interface ActiveCodexTurnContext {
   capacityRetryAttempt?: number;
   capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
   closedCommandItemIds?: ReadonlySet<string>;
+  windowsSandboxSetupNoticeShown?: boolean;
   /** Auto-review rationale by the command it denied; the declined item arrives after it. */
   autoReviewDenials?: Map<string, string>;
   recoveredProviderRetries?: number;
@@ -2964,6 +2971,42 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
           },
         );
+
+        const emitWindowsSandboxSetupNotice = Effect.fn(
+          "CodexAdapterV2.emitWindowsSandboxSetupNotice",
+        )(function* (context: ActiveCodexTurnContext, commandCwd: string) {
+          if (context.windowsSandboxSetupNoticeShown || !(yield* HostProcess.isWindows)) return;
+          context.windowsSandboxSetupNoticeShown = true;
+          const setup = windowsSandboxSetup(context.input.runtimePolicy.cwd ?? commandCwd);
+          const nativeItemId = `windows-sandbox-setup:${context.providerTurnId}`;
+          const { ordinal, startedAt } = yield* resolveItemPosition(context, nativeItemId);
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CODEX_PROVIDER,
+            turnItem: {
+              id: idAllocator.derive.turnItemFromProviderItem({
+                driver: CODEX_PROVIDER,
+                nativeItemId,
+              }),
+              threadId: context.projectionThreadId,
+              runId: context.projectionRunId,
+              nodeId: context.providerNodeId,
+              providerThreadId: context.providerThread.id,
+              providerTurnId: context.providerTurnId,
+              nativeItemRef: { ...codexNativeItemRef(nativeItemId), strength: "weak" },
+              parentItemId: null,
+              ordinal,
+              type: "system_notice",
+              status: "completed",
+              title: WINDOWS_SANDBOX_SETUP_TITLE,
+              message: windowsSandboxSetupMessage(setup),
+              windowsSandboxSetup: setup,
+              startedAt,
+              completedAt: startedAt,
+              updatedAt: startedAt,
+            },
+          });
+        });
 
         const releaseGoalUpdates = (nativeThreadId: string) =>
           Effect.suspend(() => {
@@ -6338,6 +6381,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 turnItem: artifacts.turnItem,
                 ...(settledUnknown ? { sessionScoped: true } : {}),
               });
+              if (!settled && isWindowsSandboxSetupFailure(payload.item)) {
+                yield* emitWindowsSandboxSetupNotice(context, payload.item.cwd);
+              }
               if (settled) {
                 if (
                   context.subagent === null &&
