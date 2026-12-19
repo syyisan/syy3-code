@@ -12,7 +12,7 @@ import {
 } from "@t3tools/shared/terminalOutput";
 
 import { type OfficeWorkerResult, type NotebookCell } from "./officePreviewProtocol";
-import { PreviewError } from "./previewFailure";
+import { isPreviewError, PreviewError } from "./previewFailure";
 
 const TABLE_PREVIEW_MAX_ROWS = 500;
 const TABLE_PREVIEW_MAX_COLUMNS = 50;
@@ -195,6 +195,8 @@ async function imageData(archive: JSZip, path: string | null): Promise<string> {
   return `data:image/${mime};base64,${await entry.async("base64")}`;
 }
 let markupBytes = 0;
+// Impress marks a layer hidden on screen once in styles.xml; its objects only name the layer.
+let odfHiddenLayers = new Set<string>();
 function reserveMarkup(size: number) {
   markupBytes += size;
   if (markupBytes > 16 * 1024 * 1024) throw new PreviewError({ code: "rendered-too-large" });
@@ -307,7 +309,8 @@ async function odfHtml(
       "text:alphabetical-index-source",
       "text:bibliography-source",
       "table:covered-table-cell",
-    ].includes(node.name)
+    ].includes(node.name) ||
+    odfHiddenLayers.has(node.attrs["draw:layer"] ?? "")
   )
     return "";
   const childImageAlt =
@@ -363,6 +366,23 @@ function repeat(value: string | undefined, max: number) {
   if (!Number.isSafeInteger(count) || count < 1)
     throw new PreviewError({ code: "repeated-content-invalid" });
   return Math.min(count, max);
+}
+async function readHiddenLayers(archive: JSZip): Promise<Set<string>> {
+  const hidden = new Set<string>();
+  const styles = await archive.file("styles.xml")?.async("string");
+  if (!styles) return hidden;
+  try {
+    for (const layer of find(parseXml(styles), "draw:layer"))
+      if (
+        layer.attrs["draw:name"] &&
+        ["none", "printer"].includes(layer.attrs["draw:display"]?.trim() ?? "")
+      )
+        hidden.add(layer.attrs["draw:name"]);
+  } catch (cause) {
+    // It only decides hidden objects here, so a bad part must not fail the preview.
+    if (!isPreviewError(cause) && !(cause instanceof RangeError)) throw cause;
+  }
+  return hidden;
 }
 export async function openDocument(
   archive: JSZip,
@@ -438,6 +458,7 @@ export async function openDocument(
   }
   const pages = kind === "odp" ? find(root, "draw:page") : find(root, "office:text");
   if (!pages.length || pages.length > 500) throw new PreviewError({ code: "odf-page-count" });
+  odfHiddenLayers = kind === "odp" ? await readHiddenLayers(archive) : new Set();
   const rendered = [];
   for (const page of pages) {
     rendered.push({

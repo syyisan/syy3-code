@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { mFallback } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
+import type { Nodes } from "mdast";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 
 import {
   formatHostedThreadLink,
@@ -9,9 +12,12 @@ import {
   guessThreadLinkRef,
   hostedThreadLink,
   parseThreadLinkHref,
+  replaceThreadLinks,
   threadLinkCandidates,
+  threadLinkLabelText,
   threadLinkRefs,
 } from "./threadLinks.ts";
+import { parseMarkdownWithMath } from "./markdownMath.ts";
 import { relabelThreadLinks } from "./threadLinksCopy.ts";
 
 const ref = (environmentId: string, threadId = "chat-1") => ({
@@ -153,6 +159,23 @@ describe("thread links", () => {
     );
   });
 
+  it("shows a title with square brackets as written", () => {
+    const relabeled = relabelThreadLinks(
+      "See <t3-thread://v2/local/t1>",
+      local,
+      () => "[Project] Set up API key",
+    );
+    const text = (node: Nodes): string =>
+      "value" in node ? node.value : "children" in node ? node.children.map(text).join("") : "";
+    const links: string[] = [];
+    const visit = (node: Nodes) => {
+      if (node.type === "link") links.push(text(node));
+      else if ("children" in node) node.children.forEach(visit);
+    };
+    visit(unified().use(remarkParse).parse(relabeled));
+    expect(links).toEqual(["[Project] Set up API key"]);
+  });
+
   it("leaves links inside code spans and fences as written", () => {
     const markdown = [
       "Live [old](t3-thread://v1/t1), literal `[old](t3-thread://v1/t1)`.",
@@ -170,6 +193,25 @@ describe("thread links", () => {
         "After [New](t3-thread://v2/local/t1)",
       ].join("\n"),
     );
+    // Code spans and autolinks bind tighter than link brackets.
+    for (const literal of [
+      "See [label `](t3-thread://v2/local/t1)`",
+      "[see <https://example.com/a](t3-thread://v2/local/t1)>",
+    ]) {
+      expect(relabelThreadLinks(literal, local, () => "New")).toBe(literal);
+    }
+    expect(
+      relabelThreadLinks(
+        "Note [x `a](b)` see <t3-thread://v2/local/t1> in `src/app.ts`",
+        local,
+        () => "New",
+      ),
+    ).toBe("Note [x `a](b)` see [New](t3-thread://v2/local/t1) in `src/app.ts`");
+    for (const label of ["Use `npm ci` here", "2 < 3 and 5 > 4", "a lone ` tick", "`a](b)`"]) {
+      expect(relabelThreadLinks(`[${label}](t3-thread://v2/local/t1)`, local, () => "New")).toBe(
+        "[New](t3-thread://v2/local/t1)",
+      );
+    }
   });
 
   it("lists the threads a message's links can name, outside code", () => {
@@ -197,6 +239,59 @@ describe("thread links", () => {
     );
   });
 
+  it("keeps a title's backslashes and markup characters as written", () => {
+    const title = String.raw`C:\*draft [x] snake\_case *em* C:\draft*notes*&copy;[x]`;
+    const link = String.raw`[C:&#92;&#42;draft \[x\] snake\\\_case \*em\* C:&#92;draft&#42;notes&#42;&#38;copy;&#91;x&#93;](t3-thread://v2/there/t1)`;
+    expect(formatThreadLink(ref("there", "t1"), title)).toBe(link);
+    expect(threadLinkLabelText(link.slice(1, link.indexOf("](")))).toBe(title);
+    expect(threadLinkRefs(link, local)).toEqual([ref("there", "t1")]);
+    expect(relabelThreadLinks("<t3-thread://v2/there/t1>", local, () => title)).toBe(link);
+    expect(relabelThreadLinks(link, local, () => title)).toBe(link);
+  });
+
+  it("keeps a title's pipes and dollar signs literal in a table cell with math on", () => {
+    const title = "Audit | Fix $x + 1$ bug";
+    const link = formatThreadLink(ref("there", "t1"), title);
+    const table = parseMarkdownWithMath(`| Thread | Status |\n| --- | --- |\n| ${link} | done |`);
+    expect(table.children[0]).toMatchObject({
+      type: "table",
+      children: [
+        {},
+        {
+          children: [
+            { children: [{ type: "link", children: [{ type: "text", value: title }] }] },
+            { children: [{ type: "text", value: "done" }] },
+          ],
+        },
+      ],
+    });
+    expect(threadLinkLabelText(link.slice(1, link.indexOf("](")))).toBe(title);
+  });
+
+  it("keeps a link whose title ends a drive path with a backslash", () => {
+    for (const title of ["C:\\draft\\", "C:\\", "C:\\*draft\\"]) {
+      const link = relabelThreadLinks("<t3-thread://v2/there/t1>", local, () => title);
+      expect(threadLinkRefs(link, local)).toEqual([ref("there", "t1")]);
+      expect(threadLinkLabelText(link.slice(1, link.lastIndexOf("](")))).toBe(title);
+    }
+  });
+
+  it("escapes a written label once when it stands in for the title", () => {
+    const written = String.raw`[\*draft\* \[Data\] back\\slash](t3-thread://v2/there/t1)`;
+    expect(relabelThreadLinks(written, local, (_ref, label) => label)).toBe(written);
+    expect(relabelThreadLinks(written, local, () => "")).toBe(written);
+  });
+
+  it("reads a written label as the text it shows when it stands in for the title", () => {
+    const title = (_ref: ScopedThreadRef, label: string | undefined) => label;
+    expect(
+      relabelThreadLinks("[R&amp;D *notes* `v2`](t3-thread://v2/there/t1)", local, title),
+    ).toBe("[R\\&D notes v2](t3-thread://v2/there/t1)");
+    expect(relabelThreadLinks("[# Plan](t3-thread://v2/there/t1)", local, title)).toBe(
+      "[# Plan](t3-thread://v2/there/t1)",
+    );
+  });
+
   it("writes a titleless autolink that opens that exact thread", () => {
     const link = formatThreadLink(ref("env-1", "thread:delegated-task:mcp%3A1"));
     expect(link).toBe("<t3-thread://v2/env-1/thread:delegated-task:mcp%3A1>");
@@ -207,9 +302,9 @@ describe("thread links", () => {
 
   it("formats a label that would otherwise break the Markdown link", () => {
     expect(formatThreadLink(ref("e", "t1"), "Fix [ci] \\ build")).toBe(
-      "[Fix ci build](t3-thread://v2/e/t1)",
+      "[Fix \\[ci\\] \\\\ build](t3-thread://v2/e/t1)",
     );
-    expect(formatThreadLink(ref("e", "t1"), " ] ")).toBe("<t3-thread://v2/e/t1>");
+    expect(formatThreadLink(ref("e", "t1"), " ] ")).toBe("[\\]](t3-thread://v2/e/t1)");
   });
 });
 
@@ -237,7 +332,7 @@ describe("hosted thread links", () => {
 
   it("writes a copied link a reader can follow, labeled when it has a title", () => {
     expect(formatHostedThreadLink(ref("e", "t1"), "Fix [ci]")).toBe(
-      "[Fix ci](https://app.t3.codes/threads/e/t1)",
+      "[Fix \\[ci\\]](https://app.t3.codes/threads/e/t1)",
     );
     expect(formatHostedThreadLink(ref("e", "t1"), " ")).toBe("https://app.t3.codes/threads/e/t1");
   });
@@ -248,10 +343,19 @@ describe("hosted thread links", () => {
       relabelThreadLinks(
         [
           "See https://app.t3.codes/threads/there/t1.",
+          "Did you check https://app.t3.codes/threads/there/t1?",
+          "(https://app.t3.codes/threads/there/t1?)",
+          "https://app.t3.codes/threads/there/t1?.x",
           "[old](https://app.t3.codes/threads/there/t1)",
           "<https://app.t3.codes/threads/there/t1>",
           "`https://app.t3.codes/threads/there/t1`",
           "https://app.t3.codes/threads/there/t1?prompt=go",
+          "https://app.t3.codes/threads/local/mcp:launch:1234",
+          "https://app.t3.codes/threads/there/t1+extra https://app.t3.codes/threads/there/t1&a=1",
+          "https://app.t3.codes/threads/there/t1;v=2 https://app.t3.codes/threads/there/t1!v2",
+          "[https://app.t3.codes/threads/there/t1] https://app.t3.codes/threads/there/t1。",
+          "https://app.t3.codes/threads/there/t1&amp; https://app.t3.codes/threads/there/t1<br>",
+          "“https://app.t3.codes/threads/there/t1” https://app.t3.codes/threads/there/t1’s https://app.t3.codes/threads/there/t1… https://app.t3.codes/threads/there/t1🎉",
         ].join("\n"),
         local,
         title,
@@ -259,10 +363,19 @@ describe("hosted thread links", () => {
     ).toBe(
       [
         "See [There](t3-thread://v2/there/t1).",
+        "Did you check [There](t3-thread://v2/there/t1)?",
+        "([There](t3-thread://v2/there/t1)?)",
+        "https://app.t3.codes/threads/there/t1?.x",
         "[There](t3-thread://v2/there/t1)",
         "[There](t3-thread://v2/there/t1)",
         "`https://app.t3.codes/threads/there/t1`",
         "https://app.t3.codes/threads/there/t1?prompt=go",
+        "https://app.t3.codes/threads/local/mcp:launch:1234",
+        "https://app.t3.codes/threads/there/t1+extra https://app.t3.codes/threads/there/t1&a=1",
+        "https://app.t3.codes/threads/there/t1;v=2 https://app.t3.codes/threads/there/t1!v2",
+        "[[There](t3-thread://v2/there/t1)] [There](t3-thread://v2/there/t1)。",
+        "[There](t3-thread://v2/there/t1)&amp; [There](t3-thread://v2/there/t1)<br>",
+        "“[There](t3-thread://v2/there/t1)” [There](t3-thread://v2/there/t1)’s [There](t3-thread://v2/there/t1)… [There](t3-thread://v2/there/t1)🎉",
       ].join("\n"),
     );
     expect(
@@ -270,6 +383,27 @@ describe("hosted thread links", () => {
     ).toBe("Thread on another machine");
     expect(threadLinkRefs("Open https://app.t3.codes/threads/there/t%3A1", local)).toEqual([
       ref("there", "t:1"),
+    ]);
+    expect(threadLinkRefs("|a|\n|-|\n|https://app.t3.codes/threads/local/t1|", local)).toEqual([
+      ref("local", "t1"),
+    ]);
+  });
+
+  it("ends a hosted link at the end of a sentence but not inside a longer URL", () => {
+    const hosted = "https://app.t3.codes/threads/local/t1";
+    for (const tail of ["?項目=値", "?é=1", "?.項目", "?１=a", `${"_".repeat(20)}.json`]) {
+      expect(threadLinkRefs(hosted + tail, local), tail).toEqual([]);
+    }
+    for (const tail of ["?」と", "?”", "?。次", "。次", "? 項目"]) {
+      expect(threadLinkRefs(hosted + tail, local), tail).toEqual([ref("local", "t1")]);
+    }
+  });
+
+  it("reads a bracket inside a label's code span as code", () => {
+    const link = "[Use `a[b]` here](t3-thread://v2/local/t1)";
+    expect(replaceThreadLinks(link, (_link, label) => `<${label}>`)).toBe("<Use `a[b]` here>");
+    expect(threadLinkRefs("[`[` [x](t3-thread://v2/local/t1)", local)).toEqual([
+      ref("local", "t1"),
     ]);
   });
 

@@ -8,9 +8,82 @@ import {
   resolveWorkEntryToolPresentation,
   toolItemForDisplay,
   type WorkLogPresentationEntry,
+  liveThoughtLine,
   workEntryIndicatesToolFailure,
   workEntryDisplayIndicatesToolFailure,
 } from "./presentation.js";
+
+describe("liveThoughtLine", () => {
+  it.each(["The area is 3 * 4 * 5 cubic units.", "Matching glob * and the * literal."])(
+    "preserves literal markers in %s",
+    (thought) => {
+      expect(liveThoughtLine(thought)).toBe(thought);
+    },
+  );
+
+  it("strips bold between code spans and keeps the asterisks inside each one", () => {
+    expect(liveThoughtLine("`a` **b** `c**d` and `e` `**f**` **g** `h`")).toBe(
+      "a b c**d and e **f** g h",
+    );
+  });
+
+  it("strips emphasis without removing spaced underscores", () => {
+    expect(liveThoughtLine("*em* and _a b_ leave _ these _ alone.")).toBe(
+      "em and a b leave _ these _ alone.",
+    );
+  });
+
+  it.each([
+    [
+      "Use **bold**, ***both***, 这是**重点**内容 and **Read**/**Write**.",
+      "Use bold, both, 这是重点内容 and Read/Write.",
+    ],
+    ["Use foo**bar**baz now.", "Use foobarbaz now."],
+    [
+      "Use **API**s, (**a note**) and **npm test**(ci) now.",
+      "Use APIs, (a note) and npm test(ci) now.",
+    ],
+    ["Check **/usr/bin/** now.", "Check /usr/bin/ now."],
+    ["Check **/usr/bin** now.", "Check /usr/bin now."],
+    [
+      "Check **/path with spaces/** now, then **/my dir/**.",
+      "Check /path with spaces/ now, then /my dir/.",
+    ],
+    ["**Exploring apps/web/**\n\nI need to look at the rows.", "Exploring apps/web/"],
+    ["Use **multiple\nlines** now.", "Use multiple lines now."],
+    ["**Inspecting the repo\n\nCheck packages/**", "Inspecting the repo Check packages/**"],
+    [
+      "Compare **/*.ts, packages/**/src/**/*.ts, and dist/**.",
+      "Compare **/*.ts, packages/**/src/**/*.ts, and dist/**.",
+    ],
+    [
+      "Compare **/*.ts, **/foo/**, and dist/**, then verify **bold**/path and (a+b)**2 = 4.",
+      "Compare **/*.ts, **/foo/**, and dist/**, then verify bold/path and (a+b)**2 = 4.",
+    ],
+    ["Ignore **\\node_modules and build\\** here.", "Ignore **\\node_modules and build\\** here."],
+    [
+      "Compute 2**3 = 8, (a+b)**(n-1), arr[i]**2, and 2 ** 3.",
+      "Compute 2**3 = 8, (a+b)**(n-1), arr[i]**2, and 2 ** 3.",
+    ],
+    [
+      "Square (a+b)**2 and (c)**(d), then f(**opts).",
+      "Square (a+b)**2 and (c)**(d), then f(**opts).",
+    ],
+    ["Redacted ****1234 here.", "Redacted ****1234 here."],
+    ["Search `**/foo/**` and `2**3` next.", "Search **/foo/** and 2**3 next."],
+    ["Check **the `**/*.ts` glob** in dist/** now.", "Check the **/*.ts glob in dist/** now."],
+  ])("strips bold markers and keeps literal double asterisks in %j", (thought, expected) => {
+    expect(liveThoughtLine(thought)).toBe(expected);
+  });
+
+  it.each([
+    ["See [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) now.", "See Foo now."],
+    ["See [Foo](https://example.com/a\\)b) now.", "See Foo now."],
+    ["See ![diagram](img_(1).png) and [docs](https://x.dev).", "See diagram and docs."],
+  ])("keeps only the label of a markdown link in %j", (thought, expected) => {
+    expect(liveThoughtLine(thought)).toBe(expected);
+  });
+});
 
 function commandItem(
   fields: Partial<Extract<OrchestrationV2TurnItem, { type: "command_execution" }>> = {},
