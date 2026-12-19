@@ -281,6 +281,15 @@ export class OrchestratorCommandRejectedError extends Schema.TaggedError<Orchest
   }
 }
 
+class OrchestratorCheckpointWaitTimeoutError extends Schema.TaggedError<OrchestratorCheckpointWaitTimeoutError>()(
+  "OrchestratorCheckpointWaitTimeoutError",
+  { threadId: ThreadId },
+) {
+  override get message(): string {
+    return `Timed out waiting for the latest checkpoint for thread ${this.threadId}. Try again after it finishes saving.`;
+  }
+}
+
 export class OrchestratorProjectionError extends Schema.TaggedError<OrchestratorProjectionError>()(
   "OrchestratorProjectionError",
   {
@@ -426,6 +435,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorDispatchError,
   OrchestratorThreadAlreadyExistsError,
   OrchestratorCommandRejectedError,
+  OrchestratorCheckpointWaitTimeoutError,
   OrchestratorProjectionError,
   OrchestratorDomainEventStreamError,
   OrchestratorProviderAdapterError,
@@ -3857,13 +3867,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const awaitLatestRunCapture = Effect.fn("Orchestrator.awaitLatestRunCapture")(
-    function* (threadId: ThreadId) {
+    function* (
+      command: Extract<DispatchCommand, { readonly type: "thread.fork" | "thread.merge_back" }>,
+    ) {
+      const threadId = command.sourceThreadId;
       const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
       const latest = latestStartedRun(runs);
       if (latest === undefined || !(yield* awaitsCheckpointCapture(latest))) return;
       yield* effectOutbox.awaitSettled(`effect:checkpoint.capture:${latest.id}`);
     },
-    (effect) => Effect.ignore(effect),
+    (effect, command) =>
+      effect.pipe(
+        Effect.ignore,
+        Effect.timeoutOrElse({
+          // Git staging alone can take six minutes. Leave room for work ahead of the capture.
+          duration: "10 minutes",
+          orElse: () =>
+            commandReceipts.getByCommandId(command.commandId).pipe(
+              mapDispatchError(command),
+              Effect.flatMap((receipt) =>
+                Option.isSome(receipt)
+                  ? Effect.void
+                  : Effect.fail(
+                      new OrchestratorCheckpointWaitTimeoutError({
+                        threadId: command.sourceThreadId,
+                      }),
+                    ),
+              ),
+            ),
+        }),
+      ),
   );
 
   const awaitActiveSteerDelivery = Effect.fn("Orchestrator.awaitActiveSteerDelivery")(
@@ -18316,7 +18349,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.type === "thread.fork" || command.type === "thread.merge_back") &&
       command.sourcePoint.type === "latest_stable"
     ) {
-      yield* awaitLatestRunCapture(command.sourceThreadId);
+      yield* awaitLatestRunCapture(command);
     }
     if (
       command.type === "message.dispatch" &&
