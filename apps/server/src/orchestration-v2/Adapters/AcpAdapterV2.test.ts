@@ -3679,6 +3679,133 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
+  // The agent declines a model change it must confirm and keeps reporting its own model.
+  it.live("reports a model the agent kept so a declined change is not replayed", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-acp-declined-" });
+      const statusPath = path.join(directory, "status.json");
+      const sessionId = "declined-model-session";
+      const configOptions = [
+        {
+          id: "model",
+          name: "Agent",
+          category: "model",
+          type: "select",
+          currentValue: "agent",
+          options: [
+            { value: "agent", name: "Current" },
+            { value: "beta", name: "Beta" },
+          ],
+        },
+      ];
+      const outbound = (method: string, params: unknown = "<any>") => ({
+        type: "expect_outbound" as const,
+        frame: { kind: "request", method, params },
+      });
+      const respond = (method: string, result: unknown) => ({
+        type: "emit_inbound" as const,
+        frame: { kind: "response", method, result },
+      });
+      const prompt = [
+        outbound("session/prompt"),
+        {
+          type: "emit_inbound" as const,
+          frame: {
+            kind: "notification",
+            method: "session/update",
+            params: { sessionId, update: { sessionUpdate: "config_option_update", configOptions } },
+          },
+        },
+        respond("session/prompt", { stopReason: "end_turn" }),
+      ];
+      const transcript = yield* decodeAcpReplayTranscript(
+        {
+          provider: ACP_TEST_DRIVER,
+          protocol: "acp.ndjson-jsonrpc",
+          version: "1",
+          scenario: "declined-model",
+          entries: [
+            outbound("initialize"),
+            respond("initialize", { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }),
+            outbound("session/new"),
+            respond("session/new", { sessionId, configOptions }),
+            ...prompt,
+            outbound("session/set_config_option", { sessionId, configId: "model", value: "beta" }),
+            respond("session/set_config_option", { configOptions }),
+            ...prompt,
+          ],
+        },
+        ACP_TEST_DRIVER,
+      );
+      const instanceId = ProviderInstanceId.make("acp-test-declined-model");
+      const threadId = ThreadId.make("thread-acp-declined-model");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: makeAcpReplayRuntime({
+            transcript,
+            statusPath,
+            fileSystem,
+            scriptPath: yield* path.fromFileUrl(
+              new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
+            ),
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+          }),
+        },
+        selfInvocation: yield* resolveSelfInvocation(),
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: directory,
+      });
+      const current = { instanceId, model: "agent" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-declined-model"),
+        modelSelection: current,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection: current,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const reported: Array<unknown> = [];
+      for (const [ordinal, model] of [
+        [1, "agent"],
+        [2, "beta"],
+      ] as const) {
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now,
+            ordinal,
+            modelSelection: { instanceId, model },
+          }),
+        );
+        yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              if (event.type === "thread_model_selection.updated") reported.push(event.modelChange);
+            }),
+          ),
+        );
+      }
+      assert.deepStrictEqual(reported, [{ from: "beta", to: "agent" }]);
+      yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   // regression: #21499 turns blocked only on T3 thread waits must show as waiting
   it.effect.each(["agent_message_chunk"] as const)(
     "keeps named ACP %s open while deriving thread wait execution state",
