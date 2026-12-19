@@ -592,6 +592,22 @@ it.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   },
 );
 
+it("runs the surviving sibling test of a deleted source", () => {
+  using project = launcherFixture();
+  const sibling = project.source.replace(/\.ts$/, ".test.ts");
+  project.write(sibling, "export const value = 1;\n");
+  NodeChildProcess.execFileSync("git", ["add", "."], { cwd: project.root, env });
+  NodeChildProcess.execFileSync("git", ["commit", "-m", "sibling test"], {
+    cwd: project.root,
+    env,
+    stdio: "pipe",
+  });
+  NodeFS.rmSync(NodePath.join(project.root, project.source));
+  const result = project.run();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(project.calls().find(({ args }) => args[0] === "test")?.args).toContain(sibling);
+});
+
 it("checks the i18n catalogs once a client app is affected", () => {
   using project = launcherFixture();
   const i18n = () => project.calls().filter(({ args }) => args.join(" ") === "run i18n:check");
