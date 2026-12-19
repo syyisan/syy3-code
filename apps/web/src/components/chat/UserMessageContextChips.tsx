@@ -26,6 +26,7 @@ import {
 } from "../../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import ChatMarkdown from "../ChatMarkdown";
+import type { MarkdownExtensions } from "../../markdown/wordsHast";
 import { EnvironmentContextChip } from "../EnvironmentContextChip";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { ResponseReplyCard } from "./AssistantCitationChip";
@@ -53,6 +54,7 @@ import {
   reviewCommentSectionText,
 } from "~/lib/composerContextRecords";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { isUserAuthoredReviewComment } from "@t3tools/shared/reviewCommentFormat";
 import { ContextChip, ContextChipLabel, type ContextChipKind } from "../ContextChip";
 import { createContextPresentationRegistry } from "../contextPresentationRegistry";
 import type { ChatMarkdownContextReference } from "../ChatMarkdown";
@@ -587,17 +589,14 @@ export function UserMessageContextReferenceChip(props: {
   });
 }
 
+const USER_MESSAGE_MARKDOWN: MarkdownExtensions = { userMessage: true, leadingWhitespace: true };
+
 function UserMessageReviewCommentCard({ comment }: { comment: ReviewCommentContext }) {
   const m = useMessages();
   const renderedAppearance = useRenderedAppearance();
   const ctx = use(TimelineRowCtx);
-  const fenceLanguage = comment.fenceLanguage ?? "diff";
-  const renderablePatch = getRenderablePatch(
-    buildReviewCommentRenderablePatch(comment),
-    `review-comment:${comment.id}`,
-    undefined,
-    m,
-  );
+  const patch = buildReviewCommentRenderablePatch(comment);
+  const renderablePatch = getRenderablePatch(patch, `review-comment:${comment.id}`, undefined, m);
 
   return (
     <div className="space-y-2 rounded-lg border border-border/70 bg-background/70 p-3">
@@ -619,12 +618,13 @@ function UserMessageReviewCommentCard({ comment }: { comment: ReviewCommentConte
             skills={ctx.skills}
             parseRawHtml={false}
             lineBreaks
+            extensions={isUserAuthoredReviewComment(comment) ? USER_MESSAGE_MARKDOWN : undefined}
           />
         </div>
       )}
-      {fenceLanguage !== "diff" && comment.diff.trim().length > 0 && (
+      {patch.length === 0 && comment.diff.trim().length > 0 && (
         <ChatMarkdown
-          text={formatReviewCommentFence(fenceLanguage, comment.diff)}
+          text={formatReviewCommentFence(comment.fenceLanguage ?? "diff", comment.diff)}
           cwd={ctx.markdownCwd}
           threadRef={ctx.threadRef ?? undefined}
           skills={ctx.skills}

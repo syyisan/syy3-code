@@ -56,3 +56,24 @@ it("leaves IME keys in a diff comment to the composition", async () => {
   await userEvent.keyboard("{Control>}{Enter}{/Control}");
   expect(onComment).toHaveBeenCalledExactlyOnceWith("Draft");
 });
+
+it("submits a comment with its first line's indentation, but not one that is only spaces", async () => {
+  const onComment = vi.fn();
+  await using screen = await render(
+    <DiffCommentAnnotation
+      kind="draft"
+      rangeLabel="3"
+      text=""
+      onCancel={vi.fn()}
+      onComment={onComment}
+    />,
+  );
+  const draft = screen.getByRole("textbox", { name: "Comment on lines 3" });
+  await draft.fill("   \n  ");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(onComment).not.toHaveBeenCalled();
+
+  await draft.fill("\n    if (a) {\n      b();\n    }\n");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(onComment).toHaveBeenCalledExactlyOnceWith("    if (a) {\n      b();\n    }");
+});

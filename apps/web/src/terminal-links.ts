@@ -51,8 +51,13 @@ const DOTNET_IN_PATH_START_PATTERN =
   /(?:^|\s)in (?=(?:~[\\/]|\.{1,2}[\\/]|\/|[A-Za-z]:[\\/]|\\\\))/gu;
 const CS_DIAGNOSTIC_PATH_PATTERN =
   /^(\s*(?:\d+>)?)((?:~[\\/]|\.{1,2}[\\/]|\/|[A-Za-z]:[\\/]|\\\\)[^\r\n\t"'`<>]+?)\((\d+)(?:,(\d+))?\):\s+(?:error|warning) CS\d+:/u;
-const QUOTED_FILE_PATH_PATTERN =
-  /(["'`])(?<path>(?:~[\\/]|\.{1,2}[\\/]|\/|[A-Za-z]:[\\/]|\\\\|[\p{L}\p{M}\p{N}._ -]+[\\/])[^\r\n]*?|[\p{L}\p{M}\p{N}._ -]+\.[\p{L}\p{M}\p{N}_-]+(?::\d+){0,2})\1(?<position>(?::\d+){0,2})/gu;
+// Between its quotes a path may hold spaces: a root or `dir/` and the rest, or a spaced `name.ext`.
+const QUOTED_PATH_CONTENT_PATTERN =
+  /^(?:(?:~[\\/]|\.{1,2}[\\/]|\/|[A-Za-z]:[\\/]|\\\\|[\p{L}\p{M}\p{N}._ -]+[\\/])[^\r\n]*|[\p{L}\p{M}\p{N}._ -]+\.[\p{L}\p{M}\p{N}_-]+(?::\d+){0,2})$/u;
+const POSITION_AFTER_QUOTE_PATTERN = /(?::\d+){0,2}/uy;
+const LATIN_WORD_CHARACTER_PATTERN = /^[\p{Script=Latin}\p{N}]$/u;
+// The prefix of a string literal, as in Python's `b'my dir/a.txt'`.
+const STRING_PREFIX_PATTERN = /(?<![\p{L}\p{N}_])[bfru]{1,2}$/iu;
 // The `:line` or `:line:col` that grep, ripgrep and Ruby backtraces follow with a colon and text.
 const POSITION_BEFORE_TEXT_PATTERN = /^.+?(?::\d+){1,2}(?=:)/u;
 const POSITIONS_ONLY_PATTERN = /^(?::\d+)+$/u;
@@ -135,6 +140,71 @@ interface LinkCandidate {
   readonly 0: string;
   readonly index: number;
   readonly groups?: Record<string, string | undefined> | undefined;
+}
+
+function isBlank(character: string): boolean {
+  return character.trim() === "";
+}
+
+// Pairs quotes the way a reader does, so the quote that closes `"done"` cannot open a path. A
+// quote with a space only after it closes, one with a space only before it opens, and an
+// apostrophe inside a word opens nothing. `\"` pairs with `\"`, as inside a JSON string, and
+// also closes a plain quote: the last separator of `"C:\My Folder\"`.
+function* quotedPathCandidates(line: string): Generator<LinkCandidate> {
+  const openers = new Map<string, { index: number; escaped: boolean }>();
+  for (const { 0: quote, index } of line.matchAll(/["'`]/gu)) {
+    let runStart = index;
+    while (line.charAt(runStart - 1) === "\\") runStart -= 1;
+    const escaped = (index - runStart) % 2 === 1;
+    const before = line.charAt((escaped ? runStart : index) - 1);
+    const after = line.charAt(index + 1);
+    const opener = openers.get(quote);
+    openers.delete(quote);
+
+    if (opener && (escaped || !opener.escaped) && (!isBlank(before) || isBlank(after))) {
+      const path = line.slice(opener.index + 1, escaped && opener.escaped ? index - 1 : index);
+      if (QUOTED_PATH_CONTENT_PATTERN.test(path)) {
+        POSITION_AFTER_QUOTE_PATTERN.lastIndex = index + 1;
+        const position = opener.escaped ? "" : (POSITION_AFTER_QUOTE_PATTERN.exec(line)?.[0] ?? "");
+        yield {
+          0: quote + path + quote + position,
+          index: opener.index,
+          groups: { path, position },
+        };
+        continue;
+      }
+      // What it closed was not a path, so it may open one: a wrapped `…field","C:\My Dir\a.ts"`.
+    }
+
+    const isApostrophe =
+      quote === "'" &&
+      LATIN_WORD_CHARACTER_PATTERN.test(before) &&
+      LATIN_WORD_CHARACTER_PATTERN.test(after) &&
+      !STRING_PREFIX_PATTERN.test(line.slice(Math.max(0, runStart - 3), runStart));
+    if (!isApostrophe && (!isBlank(after) || isBlank(before)))
+      openers.set(quote, { index, escaped });
+  }
+}
+
+// Blanks the `](` that ends a Markdown label so a URL in the label stops there. Same length, so
+// match offsets still index `line`; a `[` inside a URL (`?q[0]=1`) does not open a label.
+function separateMarkdownLinkDestinations(line: string): string {
+  if (!line.includes("](")) return line;
+  const labelOpeners: boolean[] = [];
+  let inUrl = false;
+  return line.replace(/\\[\\[\]]|\[|\]\(?|https?:\/\/|[\s"'`<>]+/giu, (token) => {
+    if (token === "[") {
+      labelOpeners.push(!inUrl);
+    } else if (token.startsWith("]")) {
+      if (labelOpeners.pop() && token === "](") {
+        inUrl = false;
+        return "  ";
+      }
+    } else if (!token.startsWith("\\")) {
+      inUrl = isTerminalUrl(token);
+    }
+    return token;
+  });
 }
 
 function collectMatches(
@@ -354,19 +424,25 @@ export function extractTerminalLinks(line: string, folder?: string): TerminalLin
   const promptMatches: TerminalLinkMatch[] = promptPath
     ? [{ kind: "path", text: promptPath, start: 3, end: 3 + promptPath.length }]
     : [];
+  const separatedLine = separateMarkdownLinkDestinations(line);
   const nonPathRanges = Array.from(
-    [...line.matchAll(REQUEST_ROUTE_PATTERN), ...line.matchAll(SCHEME_URL_PATTERN)],
+    [...line.matchAll(REQUEST_ROUTE_PATTERN), ...separatedLine.matchAll(SCHEME_URL_PATTERN)],
     (match) => ({ start: match.index, end: match.index + match[0].length }),
   );
   const remoteTails = Array.from(line.matchAll(SCP_REMOTE_PATTERN), (match) => ({
     start: match.index + match[0].indexOf(":") + 1,
     end: match.index + match[0].length,
   }));
-  const urlMatches = collectMatches(line, "url", URL_PATTERN, promptMatches);
+  const urlMatches = collectMatches(
+    line,
+    "url",
+    separatedLine.matchAll(URL_PATTERN),
+    promptMatches,
+  );
   const quotedMatches = collectMatches(
     line,
     "path",
-    QUOTED_FILE_PATH_PATTERN,
+    quotedPathCandidates(line),
     [...promptMatches, ...urlMatches],
     nonPathRanges,
   );
@@ -388,7 +464,7 @@ export function extractTerminalLinks(line: string, folder?: string): TerminalLin
   const pathMatches = collectMatches(
     line,
     "path",
-    FILE_PATH_PATTERN,
+    separatedLine.matchAll(FILE_PATH_PATTERN),
     [...promptMatches, ...urlMatches, ...quotedMatches, ...folderMatches, ...structuredMatches],
     nonPathRanges,
   );

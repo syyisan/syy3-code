@@ -5,6 +5,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#40 送信ショートカットと添付のパス挿入、他ホストの新規スレッドリンク](upstream-ledger/40.md)
 - [#44 最近のスレッド検索履歴と未使用ナビ項目の非表示](upstream-ledger/44.md)
 - [#47 プレビュー中ファイルのドラフト追加、Agent tasks、設定からのインポート](upstream-ledger/47.md)
+- [#61 Markdown、リンクチップ、字下げ、プレビュー、作業ログの表示の修正](upstream-ledger/61.md)
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
 - [#253 #246 で見送った修正と前提機能](upstream-ledger/253.md)
 

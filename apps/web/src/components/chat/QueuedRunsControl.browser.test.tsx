@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   MessageId,
   OrchestrationV2DispatchCommandError,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
@@ -531,4 +532,26 @@ it("says that a held queue is out of retries, without a stop button", async () =
     .element(page.getByText("Automatic retries are used up. Resume the queue to continue."))
     .toBeVisible();
   await expect.element(page.getByRole("button", { name: "Stop retrying" })).not.toBeInTheDocument();
+});
+
+it("shows a queued code fragment with its first line's indentation", async () => {
+  setup();
+  const fragment = "  retries: 3\n  timeout: 30";
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: false,
+    queuedRuns: [
+      {
+        run: { id: RunId.make("run:indented"), userMessageId: "message:indented" },
+        text: fragment,
+        attachments: [],
+        startsOwnTurn: false,
+      },
+    ],
+  };
+  await using _screen = await renderQueue();
+
+  const bubble = page.getByText("retries: 3", { exact: false });
+  await expect.element(bubble).toBeVisible();
+  expect(bubble.element().textContent).toBe(fragment);
 });

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   codexDirectiveSources,
+  escapeAsterisksOutsideMath,
   markdownReferenceDefinitions,
   wordsHast,
   type WordsHastOptions,
@@ -54,6 +55,10 @@ const CASES: ReadonlyArray<readonly [markdown: string, html: string]> = [
   [
     "Angle <https://angle.dev> and (https://paren.dev/x)",
     '<p dir="ltr">Angle <a href="https://angle.dev">https://angle.dev</a> and (<span class="has-[[data-slot=context-chip-label]]:whitespace-nowrap"><a href="https://paren.dev/x">https://paren.dev/x</a>)</span></p>',
+  ],
+  [
+    "Wrap each cell in a <td> element.\n\nThen add **rows**.\n\n- one\n- two",
+    '<p dir="ltr">Wrap each cell in a  element.</p>\n<p dir="ltr">Then add <strong>rows</strong>.</p>\n<ul dir="ltr">\n<li>one</li>\n<li>two</li>\n</ul>',
   ],
   [
     "Footnote[^1] and again[^1], unknown[^2].\n\n[^1]: The note\n    continues.",
@@ -168,11 +173,45 @@ const CASES: ReadonlyArray<readonly [markdown: string, html: string]> = [
     '<h3 id="x">Raw heading</h3>\n\n## Markdown heading',
     '<h3 id="user-content-x" dir="ltr">Raw heading</h3>\n<h2 id="user-content-markdown-heading" dir="ltr">Markdown heading</h2>',
   ],
+  [
+    "Changed **`a.ts`**: and *[b.ts](/b.ts)*, done",
+    '<p dir="ltr">Changed <span class="has-[[data-slot=context-chip-label]]:whitespace-nowrap"><strong><code data-inline-code="" dir="ltr">a.ts</code></strong>:</span> and <span class="has-[[data-slot=context-chip-label]]:whitespace-nowrap"><em><a href="/b.ts">b.ts</a></em>,</span> done</p>',
+  ],
+  [
+    "**Moved it into `src/retry.ts`**.",
+    '<p dir="ltr"><strong>Moved it into <code data-inline-code="" dir="ltr">src/retry.ts</code></strong>.</p>',
+  ],
+  [
+    "See „`a.ts`“ and «`b.ts`» now",
+    '<p dir="ltr">See „<span class="has-[[data-slot=context-chip-label]]:whitespace-nowrap"><code data-inline-code="" dir="ltr">a.ts</code>“</span> and «<span class="has-[[data-slot=context-chip-label]]:whitespace-nowrap"><code data-inline-code="" dir="ltr">b.ts</code>»</span> now</p>',
+  ],
+  [
+    "From <A> to <A> keeps /tmp/a.ts",
+    '<p dir="ltr">From &#x3C;A> to &#x3C;A> keeps <a href="/tmp/a.ts">/tmp/a.ts</a></p>',
+  ],
+  [
+    'Open <a href="docs/safe.md" HREF="/etc/passwd">the guide</a>',
+    '<p dir="ltr">Open <a href="docs/safe.md">the guide</a></p>',
+  ],
 ];
 
 describe("wordsHast", () => {
   it.each(CASES)("renders %j as the remark pipeline did", (markdown, html) => {
     expect(wordsHtml(markdown)).toBe(html);
+  });
+
+  it.each([
+    '<SVG width="16"><circle r="4"/></SVG> Status\n\n- [x] done\n- [ ] open\n\n<ul><li>one<li>two</ul>',
+    '<p align="center"><Svg height="20"></Svg></p>\n\n<table><tr><td>a<td>b<tr><td>c<td>d</table>',
+  ])("reads an svg tag name in any case, as an HTML parser does: %j", (markdown) => {
+    expect(wordsHtml(markdown)).toBe(wordsHtml(markdown.replace(/svg/gi, "svg")));
+  });
+
+  it.each([
+    ["Line one</br>line two", "Line one<br>line two"],
+    ['<p>Fast</br class="x">notes</p>', "<p>Fast<br>notes</p>"],
+  ])("reads a </br> end tag in %j as a line break, as an HTML parser does", (markdown, opened) => {
+    expect(wordsHtml(markdown)).toBe(wordsHtml(opened));
   });
 
   it("breaks soft lines as remark-breaks did", () => {
@@ -265,6 +304,22 @@ describe("wordsHast", () => {
     expect(wordsHtml("<!-- only -->", options)).toBe("Thinking");
   });
 
+  it("keeps escaped asterisks literal in a preview without touching formulas", () => {
+    const options = {
+      math: true,
+      extensions: { preview: { fallback: "Thinking", maxLength: 120 } },
+    };
+    const plain = "Compare **/foo/**, build\\** and 2**3 * 4.";
+    expect(wordsHtml(plain, options)).not.toBe(plain);
+    expect(wordsHtml(escapeAsterisksOutsideMath(plain), options)).toBe(plain);
+    for (const text of ["Compare build\\** and dist\\** now.", "path\\\\*glob"]) {
+      expect(wordsHtml(escapeAsterisksOutsideMath(text), options)).toBe(text);
+    }
+    expect(wordsHtml(escapeAsterisksOutsideMath("**x** $a*b$"), options)).toMatch(
+      /^\*\*x\*\* <span[^>]* data-markdown-math="inline"[^>]*><svg [^>]*aria-label="a\*b"/,
+    );
+  });
+
   it("makes a saved file's Markdown inert", () => {
     expect(
       wordsHtml(
@@ -306,6 +361,18 @@ describe("wordsHast", () => {
     expect(html.match(/<svg /g)).toHaveLength(2);
     expect(html).toContain('aria-label="x^2 \\text{ for } n"');
     expect(html).toContain('style="white-space:pre"> for </text>');
+    for (const [source, expected] of [
+      ["$x^2$", '<p dir="ltr">$x^2$</p>'],
+      ["$$\n\\frac{a}{b}\n$$", '<p dir="ltr">$$\n\\frac{a}{b}\n$$</p>'],
+      ["\\(x^2\\)", '<p dir="ltr">(x^2)</p>'],
+      ["\\[x^2\\]", '<p dir="ltr">[x^2]</p>'],
+      ["```math\nx^2\n```", '<pre><code class="language-math">x^2\n</code></pre>'],
+    ] as const) {
+      expect(wordsHtml(source, { math: true })).toContain("<svg ");
+      const userHtml = wordsHtml(source, { math: true, extensions: { userMessage: true } });
+      expect(userHtml).toBe(expected);
+      expect(userHtml).toBe(wordsHtml(source, { extensions: { userMessage: true } }));
+    }
   });
 
   it("keeps control bytes, blank lines, unclosed blocks, shell vars, and table dollars intact in math", () => {
@@ -348,6 +415,11 @@ describe("wordsHast", () => {
       "Hard  \nbreak and a\\\nbackslash",
       '<p dir="ltr">Hard<br>\nbreak and a<br>\nbackslash</p>',
       '<p dir="ltr">Hard<br>\nbreak and a<br>\nbackslash</p>',
+    ],
+    [
+      "First<br>Second\nThird",
+      '<p dir="ltr">First<br>Second\nThird</p>',
+      '<p dir="ltr">First<br>Second<br>\nThird</p>',
     ],
   ])(
     "breaks lines next to images and hard breaks as remark did: %j",
