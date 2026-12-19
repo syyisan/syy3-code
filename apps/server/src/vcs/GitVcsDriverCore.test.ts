@@ -2744,7 +2744,7 @@ it.effect(
             ChildProcessSpawner.make((command) =>
               failShowRef &&
               ChildProcess.isStandardCommand(command) &&
-              command.args.includes("show-ref")
+              ["show-ref", "--include-root-refs"].some((arg) => command.args.includes(arg))
                 ? Effect.succeed(makeNonRepositoryHandle())
                 : delegate.spawn(command),
             ),
@@ -14383,6 +14383,7 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
       yield* writeTextFile(cwd, "feature.txt", "one\n");
       yield* git(cwd, ["add", "feature.txt"]);
       yield* git(cwd, ["commit", "-m", "feature"]);
+      const mergeBase = yield* git(cwd, ["rev-parse", "main"]);
 
       let diffs = 0;
       let hang = true;
@@ -14394,7 +14395,7 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
           if (
             !ChildProcess.isStandardCommand(command) ||
             !command.args.includes("diff-index") ||
-            command.args.includes("HEAD")
+            !command.args.includes(mergeBase)
           ) {
             return delegate.spawn(command);
           }
