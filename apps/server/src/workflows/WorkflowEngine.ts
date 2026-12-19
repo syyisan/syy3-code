@@ -712,10 +712,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ending.delete(row.run_id);
       return;
     }
-    yield* store.stepStarted(row.run_id, END_STEP, "step");
     const payloadCodec = Schema.toCodecJson(definition.payload);
     const decode = Schema.decodeEffect(payloadCodec);
-    yield* decode(row.input_json === null ? null : WorkflowStore.jsonValue(row.input_json)).pipe(
+    const cleanup = decode(
+      row.input_json === null ? null : WorkflowStore.jsonValue(row.input_json),
+    ).pipe(
       Effect.flatMap((input) =>
         onEnd(input as never, {
           id: row.run_id,
@@ -731,8 +732,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         onFailure: (cause) =>
           store.stepEnded(row.run_id, END_STEP, "failed", text(Cause.squash(cause))),
       }),
-      Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))),
     );
+    // A shutdown cuts the cleanup off without a failure. That start is given back, or a few
+    // restarts mid-cleanup would use up its tries and leave it running.
+    yield* Effect.uninterruptibleMask((restore) =>
+      Effect.andThen(
+        store.stepStarted(row.run_id, END_STEP, "step"),
+        restore(cleanup).pipe(Effect.onInterrupt(() => store.stepCutOff(row.run_id, END_STEP))),
+      ),
+    ).pipe(Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))));
   });
 
   const prune = Effect.fn("WorkflowEngine.prune")(function* (at: DateTime.Utc) {
