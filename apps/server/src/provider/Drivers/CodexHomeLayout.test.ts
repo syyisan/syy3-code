@@ -461,6 +461,39 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
         }),
     );
 
+    it.effect.each([
+      { platform: "linux", name: "auth.json.lock" },
+      { platform: "linux", name: "cloud-config-bundle-cache.json" },
+      { platform: "win32", name: "AUTH.JSON.LOCK" },
+      { platform: "win32", name: "Cloud-Config-Bundle-Cache.json" },
+    ] as const)(
+      "keeps $name private and only removes an existing link on $platform",
+      ({ platform, name }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { sharedHome, shadowHome, layout } = yield* makeShadowLayout();
+          const source = path.join(sharedHome, name);
+          const destination = path.join(shadowHome, name);
+          yield* writeTextFile(source, "shared");
+
+          yield* materializeCodexShadowHome(layout, {});
+          expect(yield* fileSystem.exists(destination)).toBe(false);
+
+          yield* fileSystem.symlink(source, destination);
+          yield* materializeCodexShadowHome(layout, {});
+          expect((yield* fileSystem.readLink(destination).pipe(Effect.flip)).reason._tag).toBe(
+            "NotFound",
+          );
+
+          yield* writeTextFile(destination, "local");
+          yield* materializeCodexShadowHome(layout, {});
+          expect(yield* fileSystem.readFileString(destination)).toBe("local");
+          expect(yield* fileSystem.readFileString(source)).toBe("shared");
+        }).pipe(Effect.provideService(HostProcess.Platform, platform)),
+      { skip: !symlinksSupported },
+    );
+
     it.effect.skipIf(!symlinksSupported)(
       "replaces a Codex-created local sqlite maintenance lock with the shared lock",
       () =>

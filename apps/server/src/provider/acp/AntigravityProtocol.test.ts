@@ -1083,6 +1083,31 @@ describe("Antigravity permissions and questions", () => {
 
     expect(form?.respond({ q1: "2" })).toEqual({ action: "accept", content: { q1_other: "2" } });
   });
+
+  it("keeps text pasted from the answer history, mark included, as typed text when the client says so", () => {
+    const form = askQuestion({
+      q1: singleChoiceField,
+      q1_other: otherField,
+      q2: multiChoiceField,
+      q2_other: otherField,
+    });
+    const marked = (id: string, index: number) =>
+      form?.questions.find((question) => question.id === id)?.options[index]?.value ?? "";
+    const pasted = marked("q1", 1);
+    const typedWithMark = `note \u2063 kept`;
+
+    expect(
+      form?.respond(
+        { q1: pasted, q2: [marked("q2", 0), typedWithMark] },
+        { q1: [pasted], q2: [typedWithMark] },
+      ),
+    ).toEqual({
+      action: "accept",
+      content: { q2: ["1"], q1_other: pasted, q2_other: typedWithMark },
+    });
+    // An older client sends no field, so the mark still names the choice.
+    expect(form?.respond({ q1: pasted })).toEqual({ action: "accept", content: { q1: "2" } });
+  });
 });
 
 describe("Antigravity tool results", () => {

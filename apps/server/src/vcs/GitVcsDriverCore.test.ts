@@ -8786,6 +8786,122 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    // Git on Windows is refused its config while another Git replaces the file; it exits before acting.
+    describe("when Git is refused its config file", () => {
+      const configReadDenied =
+        "warning: unable to access '.git/config': Permission denied\n" +
+        "fatal: unknown error occurred while reading the configuration files\n";
+
+      const makeDriverRefusingWorktreeAdd = (stderr: string, refusals: number) =>
+        Effect.gen(function* () {
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          let attempts = 0;
+          const spawner = ChildProcessSpawner.make((command) => {
+            const args = ChildProcess.isStandardCommand(command) ? command.args.map(String) : [];
+            if (!(args.includes("worktree") && args.includes("add") && args.includes("--"))) {
+              return delegate.spawn(command);
+            }
+            attempts += 1;
+            return attempts <= refusals
+              ? Effect.succeed(
+                  ChildProcessSpawner.makeHandle({
+                    ...makeNonRepositoryHandle(),
+                    stderr: Stream.encodeText(Stream.make(stderr)),
+                  }),
+                )
+              : delegate.spawn(command);
+          });
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provide(layerServerConfig),
+          );
+          return { driver, attempts: () => attempts };
+        });
+
+      it.effect("retries a worktree add that was refused before it started", () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const worktreePath = (yield* Path.Path).join(
+            yield* makeTmpDir("git-worktrees-"),
+            "refused",
+          );
+          const { driver, attempts } = yield* makeDriverRefusingWorktreeAdd(configReadDenied, 3);
+
+          yield* TestClock.withLive(
+            driver.createWorktree({
+              cwd,
+              path: worktreePath,
+              refName: initialBranch,
+              newRefName: "feature/refused",
+            }),
+          );
+
+          assert.equal(attempts(), 4);
+          assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "feature/refused");
+        }),
+      );
+
+      it.effect("gives up on a config file that stays refused and leaves no branch behind", () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const worktreePath = (yield* Path.Path).join(
+            yield* makeTmpDir("git-worktrees-"),
+            "refused",
+          );
+          const { driver, attempts } = yield* makeDriverRefusingWorktreeAdd(
+            configReadDenied,
+            Number.POSITIVE_INFINITY,
+          );
+
+          const error = yield* TestClock.withLive(
+            driver
+              .createWorktree({
+                cwd,
+                path: worktreePath,
+                refName: initialBranch,
+                newRefName: "feature/refused",
+              })
+              .pipe(Effect.flip),
+          );
+
+          assert.equal(error._tag, "GitCommandError");
+          assert.equal(error.exitCode, 128);
+          assert.equal(error.stderrLength, configReadDenied.length);
+          assert.equal(attempts(), 11);
+          assert.equal(yield* git(cwd, ["branch", "--list", "feature/refused"]), "");
+        }),
+      );
+
+      it.effect("does not repeat a failure that printed more than the refusal", () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const worktreePath = (yield* Path.Path).join(
+            yield* makeTmpDir("git-worktrees-"),
+            "refused",
+          );
+          const { driver, attempts } = yield* makeDriverRefusingWorktreeAdd(
+            `Preparing worktree (new branch 'feature/refused')\n${configReadDenied}`,
+            Number.POSITIVE_INFINITY,
+          );
+
+          const error = yield* driver
+            .createWorktree({
+              cwd,
+              path: worktreePath,
+              refName: initialBranch,
+              newRefName: "feature/refused",
+            })
+            .pipe(Effect.flip);
+
+          assert.equal(error._tag, "GitCommandError");
+          assert.equal(attempts(), 1);
+        }),
+      );
+    });
+
     it.effect("creates parallel worktrees in one repository without racing on its config", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

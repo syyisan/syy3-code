@@ -106,6 +106,22 @@ describe("OpenCode ACP question form", () => {
     });
   });
 
+  it("sends typed text that spells an option to the companion when the client says so", () => {
+    const form = extractOpenCodeElicitationForm(
+      request({ q0: colorQuestion, q0_custom: colorCompanion }),
+    );
+
+    expect(form?.respond({ q0: "blue" }, { q0: ["blue"] })).toEqual({
+      action: "accept",
+      content: { q0_custom: "blue" },
+    });
+    expect(form?.respond({ q0: "blue" })).toEqual({ action: "accept", content: { q0: "blue" } });
+    expect(form?.respond({ q0: `blue${attachment}` }, { q0: [`blue${attachment}`] })).toEqual({
+      action: "accept",
+      content: { q0_custom: `blue${attachment}` },
+    });
+  });
+
   it("keeps attachment text with the selected option", () => {
     const form = extractOpenCodeElicitationForm(
       request({ q0: colorQuestion, q0_custom: colorCompanion }),

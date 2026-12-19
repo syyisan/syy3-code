@@ -1,4 +1,8 @@
-import { type OrchestrationV2UserInputQuestion, TrimmedNonEmptyString } from "@t3tools/contracts";
+import {
+  type OrchestrationV2UserInputQuestion,
+  TrimmedNonEmptyString,
+  userInputAnswerEntries,
+} from "@t3tools/contracts";
 import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -55,18 +59,20 @@ export const extractDroidElicitationForm: NonNullable<
   }
   return {
     questions,
-    respond: (answers) => {
+    respond: (answers, freeformAnswers) => {
       const entries: Array<[string, string]> = [];
       for (const question of questions) {
         const answer = Object.hasOwn(answers, question.id) ? answers[question.id] : undefined;
         if (!Predicate.isString(answer) || answer.trim().length === 0) return { action: "cancel" };
-        if (question.options.some((option) => option.value === answer)) {
+        const typedText = userInputAnswerEntries(answers, freeformAnswers, question.id)[0]?.typed;
+        if (typedText !== true && question.options.some((option) => option.value === answer)) {
           entries.push([question.id, answer]);
         } else {
           // Intake appends server attachment references to the selected choice ID.
           const attachmentStart = answer.indexOf("\n\n");
           const selectedOption = question.options.find(
             (option) =>
+              typedText !== true &&
               option.value === answer.slice(0, attachmentStart) &&
               /^\n\nAttached (?:image|file) "(?:\\.|[^"\\\r\n])*": "/.test(
                 answer.slice(attachmentStart),

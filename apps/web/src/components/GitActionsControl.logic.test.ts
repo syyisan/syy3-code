@@ -290,7 +290,7 @@ describe("resolveGitActionSuccessDescription", () => {
     for (const prStatus of ["created", "opened_existing"] as const) {
       assert.include(
         resolveGitActionSuccessDescription(result(prStatus, "commit_index_sync_failed")) ?? "",
-        "could not update its index",
+        "git restore --staged",
       );
     }
   });

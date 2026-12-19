@@ -11,6 +11,7 @@ import {
   RunAttemptId,
   ProviderApprovalDecision,
   ProviderUserInputAnswers,
+  ProviderUserInputFreeformAnswers,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
@@ -113,6 +114,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     decision: Schema.optional(ProviderApprovalDecision),
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
+    freeformAnswers: Schema.optional(ProviderUserInputFreeformAnswers),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-thread.rollback"),

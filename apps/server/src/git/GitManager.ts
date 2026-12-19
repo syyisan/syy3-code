@@ -654,7 +654,7 @@ function withDescription(title: string, description: string | undefined) {
 }
 
 const COMMIT_INDEX_SYNC_FAILED_DESCRIPTION =
-  "Git could not update its index after the commit. Check git status before your next commit.";
+  "Committed, but Git's index is out of sync: staged changes may undo this commit. Run git restore --staged on the committed files before committing again.";
 
 function summarizeGitActionResult(
   result: Pick<GitRunStackedActionResult, "commit" | "push" | "pr">,

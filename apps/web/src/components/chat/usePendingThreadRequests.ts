@@ -36,6 +36,7 @@ import {
 import { composerDraftContentChanged } from "./composerSend.logic";
 import {
   buildPendingUserInputAnswers,
+  buildPendingUserInputFreeformAnswers,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
@@ -178,11 +179,18 @@ function deriveActivePendingDraft(
   const activePendingResolvedAnswers = activePendingUserInput
     ? buildPendingUserInputAnswers(activePendingUserInput.questions, activePendingDraftAnswers)
     : null;
+  const activePendingResolvedFreeformAnswers = activePendingUserInput
+    ? buildPendingUserInputFreeformAnswers(
+        activePendingUserInput.questions,
+        activePendingDraftAnswers,
+      )
+    : {};
   return {
     activePendingDraftAnswers,
     activePendingQuestionIndex,
     activePendingProgress,
     activePendingResolvedAnswers,
+    activePendingResolvedFreeformAnswers,
   };
 }
 
@@ -391,6 +399,7 @@ export function usePendingThreadRequests(input: {
   const onRespondToUserInput = async (
     requestId: RuntimeRequestId,
     answers: Record<string, unknown>,
+    freeformAnswers: Record<string, ReadonlyArray<string>>,
   ) => {
     if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
       return;
@@ -407,6 +416,7 @@ export function usePendingThreadRequests(input: {
     const prepareAndRespond = async () => {
       const attachmentsByQuestionId = new Map<string, UserInputAttachments[string]>();
       const providerAnswers = { ...answers };
+      const providerFreeformAnswers: Record<string, ReadonlyArray<string>> = {};
       const threadDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
       const questionDrafts = pendingInput.questions.map((question) => {
         const target = questionAttachmentDraftId(
@@ -422,10 +432,18 @@ export function usePendingThreadRequests(input: {
         if ((useQuestionAttachmentPreparation.getState().counts[target] ?? 0) > 0) return;
         // A skipped optional question has no entry and must not gain an undefined one.
         if (Object.hasOwn(answers, question.id)) {
+          const records = answerContextRecords(draft, threadDraft);
           providerAnswers[question.id] = projectPendingUserInputAnswer(
             answers[question.id],
-            answerContextRecords(draft, threadDraft),
+            records,
           );
+          // Typed text goes through the same projection, so it still matches its entry.
+          const typed = freeformAnswers[question.id];
+          if (typed !== undefined) {
+            providerFreeformAnswers[question.id] = typed.map((entry) =>
+              String(projectPendingUserInputAnswer(entry, records)),
+            );
+          }
         }
         const attachments = draft ? [...draft.images, ...draft.files] : [];
         if (attachments.length === 0) continue;
@@ -479,6 +497,7 @@ export function usePendingThreadRequests(input: {
           threadId: activeThreadId,
           requestId,
           answers: providerAnswers,
+          freeformAnswers: providerFreeformAnswers,
           ...(attachmentsByQuestionId.size > 0
             ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
             : {}),
@@ -645,12 +664,19 @@ export function usePendingThreadRequests(input: {
     if (!activePendingUserInput || activePendingUserInput.responseCapability === "not_resumable") {
       return;
     }
-    const { activePendingProgress, activePendingResolvedAnswers } =
-      readPendingUserInputDraft(draftScope);
+    const {
+      activePendingProgress,
+      activePendingResolvedAnswers,
+      activePendingResolvedFreeformAnswers,
+    } = readPendingUserInputDraft(draftScope);
     if (!activePendingProgress) return;
     if (activePendingProgress.isLastQuestion) {
       if (activePendingResolvedAnswers) {
-        void onRespondToUserInput(activePendingUserInput.requestId, activePendingResolvedAnswers);
+        void onRespondToUserInput(
+          activePendingUserInput.requestId,
+          activePendingResolvedAnswers,
+          activePendingResolvedFreeformAnswers,
+        );
       }
       return;
     }

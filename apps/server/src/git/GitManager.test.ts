@@ -4171,7 +4171,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(NodeFS.existsSync(lockPath)).toBe(indexLockedAfterCommit);
         if (indexLockedAfterCommit) {
           expect(result.toast.description).toBe(
-            "Git could not update its index after the commit. Check git status before your next commit.",
+            "Committed, but Git's index is out of sync: staged changes may undo this commit. Run git restore --staged on the committed files before committing again.",
           );
           NodeFS.rmSync(lockPath);
         } else {

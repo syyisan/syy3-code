@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildPendingUserInputAnswers,
+  buildPendingUserInputFreeformAnswers,
   isPendingUserInputOptionSelected,
   resolvePendingUserInputAnswer,
   setPendingUserInputCustomAnswer,
@@ -322,4 +323,31 @@ it.each([
   );
 
   expect(JSON.stringify(answers)).toBe(`{"__proto__":${json},"name":"Orchestration-first"}`);
+});
+
+describe("buildPendingUserInputFreeformAnswers", () => {
+  const single = { id: "scope", options: [{ label: "prod" }, { label: "dev" }] };
+  const multi = {
+    id: "checks",
+    options: [{ label: "Lint" }, { label: "Tests" }],
+    multiSelect: true,
+  };
+
+  it("names the typed text even when it spells an option, and nothing for a chosen option", () => {
+    const drafts = {
+      scope: { customAnswer: " prod " },
+      checks: { selectedOptionValues: ["Lint"], customAnswer: "Lint" },
+    };
+    expect(buildPendingUserInputAnswers([single, multi], drafts)).toEqual({
+      scope: "prod",
+      checks: ["Lint", "Lint"],
+    });
+    expect(buildPendingUserInputFreeformAnswers([single, multi], drafts)).toEqual({
+      scope: ["prod"],
+      checks: ["Lint"],
+    });
+    expect(
+      buildPendingUserInputFreeformAnswers([single], { scope: { selectedOptionValues: ["prod"] } }),
+    ).toEqual({});
+  });
 });
