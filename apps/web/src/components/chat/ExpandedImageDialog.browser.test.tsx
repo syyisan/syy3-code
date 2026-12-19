@@ -5,7 +5,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { openTestPopout } from "../../../test/popoutWindow";
 import { render } from "../../../test/render";
+import { PortalContainerContext } from "../ui/portal-container";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import { useChatShortcuts } from "./useChatShortcuts";
 
@@ -64,6 +66,31 @@ function ImagePreviewOpener({ onStop }: { onStop?: () => void }) {
 }
 
 describe("ExpandedImageDialog", () => {
+  it("returns focus to the control that opened it in a thread pop-out", async () => {
+    using popout = openTestPopout();
+    await using _screen = await render(
+      popout.draw(
+        <PortalContainerContext value={popout.document.body}>
+          <ImagePreviewOpener />
+        </PortalContainerContext>,
+      ),
+      { router: false },
+    );
+    const opener = popout.document.querySelector("button")!;
+    opener.focus();
+    opener.click();
+    const close = await vi.waitFor(() => {
+      const button = popout.document.querySelector<HTMLElement>(
+        '[aria-label="Close image preview"]',
+      );
+      expect(button).not.toBeNull();
+      expect(popout.document.activeElement).toBe(button);
+      return button!;
+    });
+    close.click();
+    await vi.waitFor(() => expect(popout.document.activeElement).toBe(opener));
+  });
+
   it("closes the preview before Escape can stop the thread", async () => {
     const onStop = vi.fn();
     await using screen = await render(<ImagePreviewOpener onStop={onStop} />, { router: false });

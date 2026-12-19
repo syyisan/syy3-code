@@ -28,6 +28,7 @@ import {
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { firstManagedDenial, usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { APP_BASE_NAME } from "~/branding";
+import { threadPopoutsSupported } from "~/threadPopoutStore";
 
 /** Features still settling in. */
 export function LabsSettingsPanel() {
@@ -38,6 +39,7 @@ export function LabsSettingsPanel() {
         <BoringSidebarRow />
         <ThreadGroupsRow />
         <ThreadGroupTintRow />
+        {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         {/* Guests arrive through Remote Connect, so builds without it hide the row. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : null}
         <LinkedEnvironmentsRow />
@@ -146,6 +148,29 @@ function BoringSidebarMultilineRow() {
             updateSettings({ boringSidebarMultilineRows: Boolean(checked) })
           }
           aria-label={gt("Two-line folder rows")}
+        />
+      }
+    />
+  );
+}
+
+function ThreadPopoutWindowsRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      {...searchableSetting("thread-popout-windows")}
+      devicePreference
+      description={gt("Open a thread in its own window, from its title or right-click menu.")}
+      control={
+        <Switch
+          checked={settings.threadPopoutWindowsEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ threadPopoutWindowsEnabled: Boolean(checked) })
+          }
+          aria-label={gt("Thread pop-out windows")}
         />
       }
     />

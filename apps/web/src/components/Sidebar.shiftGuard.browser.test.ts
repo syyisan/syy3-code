@@ -40,6 +40,13 @@ function duringPress(act: () => void) {
   };
 }
 
+function press(button: HTMLButtonElement) {
+  const pointer = { bubbles: true, cancelable: true, pointerId: 1, detail: 1 };
+  button.dispatchEvent(new PointerEvent("pointerdown", pointer));
+  button.dispatchEvent(new PointerEvent("pointerup", pointer));
+  button.dispatchEvent(new PointerEvent("click", pointer));
+}
+
 describe("sidebar shift guard", () => {
   it("drops a press on a row that slid up on its own, then accepts it after the delay", async () => {
     await using screen = await render(null);
@@ -48,11 +55,11 @@ describe("sidebar shift guard", () => {
 
     list.remove("A");
     list.guard.update();
-    await userEvent.click(list.button("B"));
+    press(list.button("B"));
     expect(list.pressed).toEqual([]);
 
     vi.advanceTimersByTime(500);
-    await userEvent.click(list.button("B"));
+    press(list.button("B"));
     expect(list.pressed).toEqual(["B"]);
   });
 
@@ -117,10 +124,10 @@ describe("sidebar shift guard", () => {
     using _clock = fakeTimers();
 
     field.focus();
-    await userEvent.keyboard("x");
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
     list.remove("A");
     list.guard.update();
-    await userEvent.click(list.button("B"));
+    press(list.button("B"));
     expect(list.pressed).toEqual([]);
   });
 

@@ -157,7 +157,7 @@ describe("useThreadJumpHintsVisible", () => {
     await expect.element(output).toHaveTextContent("shown");
     let unregisterModelPicker = () => {};
     await act(() => {
-      unregisterModelPicker = registerModelPickerContent();
+      unregisterModelPicker = registerModelPickerContent(document);
     });
     await expect.element(output).toHaveTextContent("hidden");
     await act(() => unregisterModelPicker());

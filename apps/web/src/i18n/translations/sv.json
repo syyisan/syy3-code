@@ -13775,5 +13775,18 @@
     " i den. Det händer när mappen skapades från en administratörsterminal."
   ],
   "4bd61110acbad5ba": "Åtgärda det genom att klona projektet till en ny mapp från en vanlig terminal (inte som administratör) och lägga till mappen som projekt.",
-  "cc71b5005a690269": "Eller gör dig själv till ägare: öppna en terminal som administratör med samma Windows-konto, kör följande kommando och skicka sedan ditt meddelande igen."
+  "cc71b5005a690269": "Eller gör dig själv till ägare: öppna en terminal som administratör med samma Windows-konto, kör följande kommando och skicka sedan ditt meddelande igen.",
+  "decb98a9c516eddf": "Återgå till huvudfönstret",
+  "6b07760d60ff3271": "Öppna i eget fönster",
+  "d1f5354a78226035": "Den här tråden är i ett eget fönster",
+  "8f854df0cff4fba4": "Hämta tillbaka hit",
+  "42b160509203f90d": "Visa fönster",
+  "2d0b2861e494ada0": "Fristående trådfönster",
+  "8cd5c0c9b133b661": "beta popout lossa flytande fristående tråd fönster",
+  "6f1c617019caec7d": "Det gick inte att öppna trådfönstret",
+  "9bcd5d376f71671d": "Den här webbläsarfliken finns i huvudfönstret",
+  "8d5cae422ef84b98": "Återgå till huvudfönstret för att visa webbläsaren",
+  "aba0d50522c68b5e": "Återgå till huvudfönstret för att starta en sidochatt.",
+  "3db0b5e07ab5b983": "Tråd: öppna i eget fönster",
+  "ef6a7afd9deb92ee": "Öppna en tråd i ett eget fönster från titelmenyn eller högerklicksmenyn."
 }
