@@ -3,6 +3,7 @@ import {
   type NodeId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RestartCancelledBackgroundWork,
@@ -399,6 +400,13 @@ export function continuationFailedBeforePrompt(
 
 const CONTINUATION_START_RETRY_DELAYS_MS = [60_000, 180_000];
 
+// These fail the same way however often they start.
+const PERMANENT_START_FAILURES: ReadonlySet<string | undefined> = new Set([
+  "usage_limit",
+  "permission_error",
+  "validation_error",
+]);
+
 /** Backoff before restarting a continuation that failed to start, or undefined to let it fail. */
 export function continuationStartRetryDelayMs(
   run: OrchestrationV2Run,
@@ -411,13 +419,7 @@ export function continuationStartRetryDelayMs(
   },
 ): number | undefined {
   if (!continuationFailedBeforePrompt(run, projection.providerTurns)) return;
-  // These fail the same way however often they start.
-  const failureClass = latestRootProviderFailure(run, projection.turnItems)?.class;
-  if (
-    failureClass === "usage_limit" ||
-    failureClass === "permission_error" ||
-    failureClass === "validation_error"
-  )
+  if (PERMANENT_START_FAILURES.has(latestRootProviderFailure(run, projection.turnItems)?.class))
     return;
   let failedStarts = 0;
   for (
@@ -429,6 +431,84 @@ export function continuationStartRetryDelayMs(
   )
     failedStarts += 1;
   return CONTINUATION_START_RETRY_DELAYS_MS[failedStarts - 1];
+}
+
+/**
+ * The provider certainly never received this wake. Unlike a restart continuation, a wake repeated
+ * by mistake sends the user's agent off twice, so an unexplained failure counts as received.
+ */
+function delegatedWakeNeverSent(
+  run: Pick<OrchestrationV2Run, "id" | "status" | "activeAttemptId" | "rootNodeId" | "startedAt">,
+  projection: {
+    readonly attempts: ReadonlyArray<Attempt>;
+    readonly providerTurns: ReadonlyArray<
+      Pick<ProviderTurnState, "runAttemptId" | "promptDropped">
+    >;
+  },
+  failure: Pick<OrchestrationV2ProviderFailure, "promptUnsent"> | null,
+): boolean {
+  if (run.status !== "failed" && run.status !== "interrupted") return false;
+  // A steer restarts the run under a new attempt, so an earlier attempt may have delivered it.
+  const attemptIds = new Set(
+    projection.attempts.filter((attempt) => attempt.runId === run.id).map((attempt) => attempt.id),
+  );
+  const turns = projection.providerTurns.filter(
+    (turn) => turn.runAttemptId !== null && attemptIds.has(turn.runAttemptId),
+  );
+  if (turns.some(isDeliveredProviderTurn)) return false;
+  if (turns.some((turn) => turn.runAttemptId === run.activeAttemptId)) return true;
+  // A run starts before its prompt goes out.
+  return run.status === "failed" && (run.startedAt === null || failure?.promptUnsent === true);
+}
+
+const DELEGATED_WAKE_RETRY_DELAYS_MS = [5_000, 30_000];
+
+/**
+ * Backoff before sending a delegated completion wake again, or undefined to let it fail. The whole
+ * wake repeats while any of its tasks has a retry left, so a task out of retries is not lost early.
+ */
+export function delegatedWakeRetryDelayMs(
+  run: OrchestrationV2Run,
+  wake: NonNullable<OrchestrationV2ConversationMessage["delegatedCompletion"]>,
+  projection: {
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly messages: ReadonlyArray<
+      Pick<OrchestrationV2ConversationMessage, "id" | "delegatedCompletion">
+    >;
+    readonly attempts: ReadonlyArray<Attempt>;
+    readonly providerTurns: ReadonlyArray<
+      Pick<ProviderTurnState, "runAttemptId" | "promptDropped">
+    >;
+    readonly turnItems: Parameters<typeof latestRootProviderFailure>[1];
+  },
+): number | undefined {
+  const failure = latestRootProviderFailure(run, projection.turnItems);
+  if (
+    !delegatedWakeNeverSent(run, projection, failure) ||
+    PERMANENT_START_FAILURES.has(failure?.class) ||
+    // The continuation has its own start retry and already carries this wake's turn.
+    run.restartContinuationOfRunId !== undefined ||
+    projection.runs.some((candidate) => candidate.restartContinuationOfRunId === run.id)
+  )
+    return;
+  // A task is woken again only after a wake that never arrived, so each earlier failure was one.
+  const failedRunMessageIds = new Set(
+    projection.runs
+      .filter((candidate) => candidate.status === "failed" || candidate.status === "interrupted")
+      .map((candidate) => candidate.userMessageId),
+  );
+  const failedWakes = projection.messages.flatMap((message) =>
+    message.delegatedCompletion?.parentRunId === wake.parentRunId &&
+    message.delegatedCompletion.generation <= wake.generation &&
+    failedRunMessageIds.has(message.id)
+      ? [message.delegatedCompletion]
+      : [],
+  );
+  const delays = wake.taskIds.flatMap((taskId) => {
+    const failedStarts = failedWakes.filter((failed) => failed.taskIds.includes(taskId)).length;
+    return DELEGATED_WAKE_RETRY_DELAYS_MS[failedStarts - 1] ?? [];
+  });
+  return delays.length === 0 ? undefined : Math.max(...delays);
 }
 
 export function isRestartContinuationSource(

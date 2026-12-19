@@ -65,6 +65,7 @@ export const layer = Layer.effectDiscard(
     const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const retryAttempts = yield* Ref.make(new Map<string, number>());
+    const delayedWakeKeys = yield* Ref.make<ReadonlySet<string>>(new Set());
     const continuations = yield* KeyedLock.makeRunner<ThreadId>();
 
     const clearRetryAttempt = (key: string) =>
@@ -168,6 +169,24 @@ export const layer = Layer.effectDiscard(
           );
           if (delivery === undefined) {
             yield* clearRetryAttempt(retryKey);
+            return;
+          }
+          // Recovery can offer the same wake without its delay; the delayed request dispatches it.
+          if ((yield* Ref.get(delayedWakeKeys)).has(retryKey)) return;
+          if (request.delayMs !== undefined) {
+            const { delayMs, ...readyRequest } = request;
+            yield* Ref.update(delayedWakeKeys, (keys) => new Set([...keys, retryKey]));
+            yield* Effect.sleep(delayMs).pipe(
+              Effect.ensuring(
+                Ref.update(
+                  delayedWakeKeys,
+                  (keys) => new Set([...keys].filter((key) => key !== retryKey)),
+                ),
+              ),
+              // The dispatch checks again that the delivery is still current.
+              Effect.andThen(requests.offer(readyRequest)),
+              Effect.forkScoped,
+            );
             return;
           }
           const commandId = yield* ids.allocate.command({

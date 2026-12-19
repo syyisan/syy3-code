@@ -9,6 +9,7 @@ import {
   type ChatAttachment,
   EventId,
   MessageId,
+  NodeId,
   type ModelSelection,
   type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
@@ -3585,6 +3586,184 @@ describe("orchestration v2 provider switching", () => {
           ProviderReplayHarness.layerWithRegistry(
             {
               name: "refused-start-keeps-native",
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
+              },
+            },
+            registry,
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.live("sends a refused delegated completion wake to the provider exactly once", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("refused-wake");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const refuseStarts = yield* Ref.make(0);
+      const registry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+          refuseStarts,
+        }),
+      ]);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const taskId = NodeId.make("refused-wake-task");
+        const settled = (ordinal: number) =>
+          orchestrator.streamStoredEvents.pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.ordinal === ordinal &&
+                (event.payload.status === "completed" || event.payload.status === "failed"),
+            ),
+            Stream.runHead,
+            Effect.andThen(worker.drain()),
+            Effect.andThen(orchestrator.getThreadProjection(threadId)),
+          );
+        const ask = Effect.fn("ask")(function* (ordinal: number) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`refused-wake:${ordinal}`),
+            threadId,
+            messageId: MessageId.make(`refused-wake:${ordinal}`),
+            createdBy: "user",
+            creationSource: "web",
+            text: `Request ${ordinal}`,
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          return yield* settled(ordinal);
+        });
+        const wake = Effect.fn("wake")(function* (ordinal: number) {
+          const parent = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+          const delivery = parent.delegatedCompletion!.delivery!;
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`refused-wake:wake:${ordinal}`),
+            threadId,
+            messageId: delivery.messageId,
+            createdBy: "agent",
+            creationSource: "server",
+            text: "Delegated task completed",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            delegatedCompletion: {
+              parentRunId: parent.id,
+              generation: delivery.generation,
+              taskIds: delivery.taskIds,
+            },
+          });
+          return yield* settled(ordinal);
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("refused-wake:create"),
+          threadId,
+          projectId,
+          createdBy: "user",
+          creationSource: "web",
+          title: "Refused wake",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const parent = (yield* ask(1)).runs[0]!;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("refused-wake:task"),
+              type: "subagent.updated",
+              threadId,
+              runId: parent.id,
+              nodeId: taskId,
+              occurredAt: now,
+              payload: {
+                id: taskId,
+                threadId,
+                runId: parent.id,
+                parentNodeId: parent.rootNodeId!,
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: CLAUDE_DRIVER,
+                providerInstanceId: CLAUDE_MODEL_SELECTION.instanceId,
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: "Inspect",
+                title: null,
+                model: null,
+                completionWake: "always",
+                completionDelivery: { state: "claimed", observedByRunId: null },
+                status: "completed",
+                result: "done",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make("refused-wake:cohort"),
+              type: "run.updated",
+              threadId,
+              runId: parent.id,
+              occurredAt: now,
+              payload: {
+                ...parent,
+                delegatedCompletion: {
+                  disposition: "open",
+                  nextGeneration: 2,
+                  delivery: {
+                    generation: 1,
+                    messageId: MessageId.make("refused-wake:first"),
+                    taskIds: [taskId],
+                  },
+                },
+              },
+            },
+          ],
+        });
+
+        yield* Ref.set(refuseStarts, 1);
+        yield* wake(2);
+        // The retry is reserved, so the user's turn meanwhile must not carry the wake.
+        yield* orchestrator.streamStoredEvents.pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.delegatedCompletion?.delivery?.generation === 2,
+          ),
+          Stream.runHead,
+        );
+        yield* ask(3);
+        const sent = (turns: ReadonlyArray<CapturedTurn>) =>
+          turns.map((turn) => turn.text.includes(taskId));
+        assert.deepEqual(sent(yield* Ref.get(capturedTurns)), [false, false]);
+        const retried = yield* wake(4);
+        assert.equal(retried.runs.at(-1)?.status, "completed");
+        assert.deepEqual(sent(yield* Ref.get(capturedTurns)), [false, false, true]);
+        yield* ask(5);
+        assert.deepEqual(sent(yield* Ref.get(capturedTurns)), [false, false, true, false]);
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name: "refused-wake",
               runtimePolicyOverride: {
                 cwd,
                 approvalPolicy: "never",

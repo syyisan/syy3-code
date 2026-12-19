@@ -161,6 +161,7 @@ import {
   delegatedTaskAwaitsWork,
   delegatedTaskResultRun,
   delegatedTaskRuns,
+  delegatedWakeRetryDelayMs,
   isRestartContinuationSource,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
@@ -2276,7 +2277,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const offerDelegatedCompletionDelivery =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-    Effect.fnUntraced(function* (threadId: ThreadId, parentRunId: RunId) {
+    Effect.fnUntraced(function* (threadId: ThreadId, parentRunId: RunId, delayMs?: number) {
       const controls = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
         runIds: [parentRunId],
       });
@@ -2326,6 +2327,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         driver: providerThread.driver,
         detail: null,
         delivery: "message_text",
+        ...(delayMs === undefined ? {} : { delayMs }),
         delegatedCompletion: {
           parentRunId,
           generation: delivery.generation,
@@ -8078,12 +8080,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
       const limited = latestRootProviderFailure(source ?? null, projection.turnItems);
+      const wake = projection.messages.find(
+        (message) => message.id === source?.userMessageId,
+      )?.delegatedCompletion;
+      const cohort = projection.runs.find(
+        (run) => run.id === wake?.parentRunId,
+      )?.delegatedCompletion;
       if (
         command.dispatchMode.type !== "start_immediately" ||
         source === undefined ||
         (source.status !== "interrupted" &&
           !(source.status === "failed" && limited?.class === "usage_limit")) ||
         latestExecutedRun(projection.runs)?.id !== source.id ||
+        // This wake's retry is already reserved, and resuming would send it as well.
+        (wake !== undefined &&
+          cohort?.disposition === "open" &&
+          cohort.delivery != null &&
+          cohort.delivery.generation > wake.generation &&
+          cohort.delivery.taskIds.some((taskId) => wake.taskIds.includes(taskId))) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
         projection.runtimeRequests.some((request) => request.status === "pending")
@@ -17093,6 +17107,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
 
+    const retryDelayMs =
+      (deliveryRun.status === "failed" || deliveryRun.status === "interrupted") &&
+      cohort.disposition === "open" &&
+      projection.thread.archivedAt === null &&
+      projection.thread.deletedAt === null &&
+      !(yield* projectionStore.hasRunInterruptRequest(threadId, runId))
+        ? delegatedWakeRetryDelayMs(deliveryRun, messageOwnership, {
+            ...(yield* projectionStore.getThreadRecords(threadId, [
+              "runs",
+              "attempts",
+              "providerTurns",
+            ])),
+            ...(yield* projectionStore.getThreadRecords(threadId, ["messages", "turnItems"], {
+              messageRoles: ["user"],
+              delegatedTaskMessagesOnly: true,
+              turnItemTypes: ["error"],
+              turnItemRunIds: [runId],
+            })),
+          })
+        : undefined;
     const now = yield* DateTime.now;
     const nextTaskStates = new Map<
       OrchestrationV2Subagent["id"],
@@ -17108,7 +17142,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       nextTaskStates.set(task.id, {
-        state: deliveryRun.status === "cancelled" ? "pending" : "delivered",
+        state:
+          deliveryRun.status === "cancelled" || retryDelayMs !== undefined
+            ? "pending"
+            : "delivered",
         observedByRunId: null,
       });
     }
@@ -17193,7 +17230,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ]);
     if (nextDelivery !== null) {
-      yield* offerDelegatedCompletionDelivery(threadId, parentRun.id);
+      yield* offerDelegatedCompletionDelivery(threadId, parentRun.id, retryDelayMs);
     }
   });
 
