@@ -1052,3 +1052,23 @@ it("shows the cleanup model as loading until the environment's settings arrive",
   await expect.element(screen.getByText("Loading…")).toBeVisible();
   await expect.element(screen.getByText("Connect an environment first.")).not.toBeInTheDocument();
 });
+
+it("keeps device-only voice preferences read-only while a project is selected", async () => {
+  using _scope = vi.mocked(useOptionalSettingsScope).mockImplementation(() => {
+    const context = useSettingsScope();
+    return { ...context, scope: { ...context.scope, kind: "project" } as typeof context.scope };
+  });
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  for (const locator of [
+    screen.getByRole("switch", { name: "Clean up transcripts" }),
+    screen.getByRole("switch", { name: "Remove filler words" }),
+    screen.getByRole("combobox", { name: "Transcribe with" }),
+    screen.getByRole("list", { name: "Microphones, preferred first" }),
+    screen.getByRole("textbox", { name: "Add a word or phrase to the dictionary" }),
+  ])
+    expect(locator.element().closest("[inert]")).not.toBeNull();
+});
