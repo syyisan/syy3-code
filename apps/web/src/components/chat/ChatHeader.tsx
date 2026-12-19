@@ -56,7 +56,8 @@ interface ChatHeaderProps {
   parentThreadLink: { threadId: ThreadId; title: string } | null;
   onOpenThread: (threadId: ThreadId) => void;
   rightPanelOpen: boolean;
-  onNewThreadInProject: () => void;
+  /** Omitted where the project is a plain label: a thread pop-out starts no threads. */
+  onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
 }
@@ -250,6 +251,17 @@ export const ChatHeader = memo(function ChatHeader({
       setRenaming(null);
     }
   };
+  const projectLabel = activeProject ? (
+    <>
+      <ProjectFavicon project={activeProject} className="size-3.5" />
+      <MiddleTruncate
+        data-slot="workspace-breadcrumb-text"
+        value={activeProjectName ?? ""}
+        showTitle={false}
+        variant="cap-aligned"
+      />
+    </>
+  ) : null;
   return (
     <div
       ref={breadcrumbContainerRef}
@@ -266,31 +278,31 @@ export const ChatHeader = memo(function ChatHeader({
         {activeProject ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      aria-label={gt("New thread in {project}", { project: activeProjectName })}
-                      onClick={onNewThreadInProject}
-                      className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    />
-                  }
-                >
-                  <ProjectFavicon project={activeProject} className="size-3.5" />
-                  <MiddleTruncate
-                    data-slot="workspace-breadcrumb-text"
-                    value={activeProjectName ?? ""}
-                    showTitle={false}
-                    variant="cap-aligned"
-                  />
-                </TooltipTrigger>
-                <TooltipPopup side="top">
-                  <T>
-                    New thread in <Var>{activeProjectName}</Var>
-                  </T>
-                </TooltipPopup>
-              </Tooltip>
+              {onNewThreadInProject === undefined ? (
+                <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-muted-foreground">
+                  {projectLabel}
+                </span>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={gt("New thread in {project}", { project: activeProjectName })}
+                        onClick={onNewThreadInProject}
+                        className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      />
+                    }
+                  >
+                    {projectLabel}
+                  </TooltipTrigger>
+                  <TooltipPopup side="top">
+                    <T>
+                      New thread in <Var>{activeProjectName}</Var>
+                    </T>
+                  </TooltipPopup>
+                </Tooltip>
+              )}
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator>
               <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>

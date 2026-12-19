@@ -7,6 +7,7 @@ import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import type { ComposerAttachmentInsertion } from "../composerAttachmentInsertion";
 import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 import {
   draftRuntimeModeLimitsInstance,
@@ -278,7 +279,7 @@ import { m as resolveMessage } from "../../i18n/messages";
 import { BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
-import { assistantCitationNavigation } from "../../lib/assistantCitationNavigation";
+import { openAssistantCitation } from "../../lib/assistantCitationNavigation";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { useManagedPolicy } from "../../state/managedPolicy";
@@ -296,6 +297,7 @@ import {
   composerRunsDraftLocally,
   resolveComposerDispatchMode,
   type ComposerDispatchMode,
+  type ForkLatest,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import {
   resolveProviderSkillsForCwd,
@@ -470,6 +472,7 @@ export interface ChatComposerProps {
   onUsageLimitsCommand?: (() => void) | undefined;
   sideChatAvailable?: boolean;
   sideChatDisabledReason?: string | null;
+  onForkLatest?: ForkLatest | undefined;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   onFreshSession?: (() => void) | undefined;
   environmentUnavailable: {
@@ -1253,18 +1256,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const backgroundThread = use(BackgroundThreadContext);
   const hiddenThread = use(HiddenThreadContext);
+  const view = useOwnerWindow();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to keydown, window blur and the desktop paste-as-text event to arm plain-text paste
   useEffect(() => {
     // A background composer listens on its own form, so it never hears the main composer's keys.
-    const target: EventTarget | null = backgroundThread ? composerFormRef.current : window;
+    const target: EventTarget | null = backgroundThread ? composerFormRef.current : view;
     if (target === null) return;
     const armPasteAsTextShortcut = () => {
       // Electron's menu action can precede paste; browsers deliver keydown first.
       pasteAsTextShortcutUntilRef.current = Date.now() + 1_000;
     };
     const onKeyDown = (event: Event) => {
+      // A thread pop-out's keys are `KeyboardEvent`s of its own window.
+      const formWindow = composerFormRef.current?.ownerDocument.defaultView ?? window;
       if (
-        event instanceof KeyboardEvent &&
+        event instanceof formWindow.KeyboardEvent &&
         event.target instanceof Node &&
         composerFormRef.current?.contains(event.target) &&
         isPasteAsTextShortcut(event, isMacPlatform(navigator.platform))
@@ -1276,7 +1282,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       pasteAsTextShortcutUntilRef.current = 0;
     };
     const onDesktopPasteAsText = () => {
-      const activeElement = document.activeElement;
+      const activeElement = view.document.activeElement;
       const blocksPasteToFocus =
         activeElement instanceof Element &&
         activeElement.closest(
@@ -1293,13 +1299,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     target.addEventListener(DESKTOP_PASTE_AS_TEXT_EVENT, onDesktopPasteAsText);
     target.addEventListener("keydown", onKeyDown, true);
     // An arm lasts a second, so a background composer can skip the window blur reset.
-    if (!backgroundThread) window.addEventListener("blur", onBlur);
+    if (!backgroundThread) view.addEventListener("blur", onBlur);
     return () => {
       target.removeEventListener(DESKTOP_PASTE_AS_TEXT_EVENT, onDesktopPasteAsText);
       target.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("blur", onBlur);
+      view.removeEventListener("blur", onBlur);
     };
-  }, [backgroundThread]);
+  }, [backgroundThread, view]);
 
   const composerSendState = deriveComposerSendState({
     prompt,
@@ -1339,6 +1345,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     threadPullRequests,
     sideChatAvailable: props.sideChatAvailable === true,
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
+    forkAvailable:
+      props.onForkLatest !== undefined &&
+      !composerDraftHasUserContent({ ...composerDraft, prompt: "" }) &&
+      allPreparingComposerImages.length === 0,
     freshSessionAvailable: props.onFreshSession !== undefined,
     compactSlashCommandAvailable,
     selectedProvider,
@@ -2200,7 +2210,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     disabled: dictationDisabled,
     terminalOpen,
     modelPickerOpen: isComposerModelPickerOpen,
-    ...(backgroundThread ? { targetRef: composerFormRef } : {}),
+    // The chord is heard on the main window, so a pop-out's composer takes it only with focus.
+    ...(backgroundThread || view !== window ? { targetRef: composerFormRef } : {}),
   });
 
   const resolveActiveComposerTrigger = (): {
@@ -2261,6 +2272,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           setComposerHighlightedItemId(null);
           props.onFreshSession?.();
         }
+        return;
+      }
+      if (item.command === "fork") {
+        void props.onForkLatest?.(() => {
+          const currentDraft = getComposerDraft(composerDraftTarget);
+          if (
+            !composerMountedRef.current ||
+            composerDraftTargetKeyRef.current !== composerDraftTargetKey ||
+            promptRef.current !== snapshot.value ||
+            (currentDraft && composerDraftHasUserContent({ ...currentDraft, prompt: "" })) ||
+            countPreparingComposerImages(composerDraftTargetKey) > 0
+          ) {
+            return false;
+          }
+          const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+            expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+          });
+          if (applied) setComposerHighlightedItemId(null);
+          return applied;
+        });
         return;
       }
       if (item.command === "side" || item.command === "btw") {
@@ -2430,7 +2461,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       window.cancelAnimationFrame(composerBlurFrameRef.current);
       composerBlurFrameRef.current = null;
     }
-    const activeElement = document.activeElement;
+    const activeElement = view.document.activeElement;
     if (activeElement instanceof HTMLElement) {
       activeElement.blur();
     }
@@ -2959,6 +2990,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       replyTo === null,
     sideChat: props.sideChatAvailable === true || (props.sideChatDisabledReason ?? null) !== null,
     usageLimits: props.onUsageLimitsCommand !== undefined,
+    fork:
+      !isEditingQueuedMessage &&
+      pendingApprovals.length === 0 &&
+      incomingPendingUserInputs.length === 0 &&
+      !composerDraftHasUserContent({ ...composerDraft, prompt: "" }),
     freshSession: props.onFreshSession !== undefined,
   });
   const replyBannerItems: readonly ComposerBannerStackItem[] = replyTo
@@ -2981,7 +3017,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 const source = readThreadShell(
                   scopeThreadRef(citation.environmentId, citation.threadId),
                 );
-                void navigate(assistantCitationNavigation(citation, source));
+                openAssistantCitation(navigate, citation, source);
               }}
             >
               {assistantCitationLabel(replyTo.citation)}
@@ -3666,9 +3702,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const onWindowDragEnd = () => {
       setIsDragOverComposer(false);
     };
-    window.addEventListener("dragend", onWindowDragEnd);
-    return () => window.removeEventListener("dragend", onWindowDragEnd);
-  }, [isDragOverComposer]);
+    view.addEventListener("dragend", onWindowDragEnd);
+    return () => view.removeEventListener("dragend", onWindowDragEnd);
+  }, [isDragOverComposer, view]);
   const handleInterruptPrimaryAction = () => {
     void onInterrupt();
   };
@@ -3687,7 +3723,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       const composerSurface = composerSurfaceRef.current;
       const composerForm = composerFormRef.current;
-      const activeElement = document.activeElement;
+      const activeElement = view.document.activeElement;
       if (isInsideRestingComposerControlScope(activeElement)) {
         return;
       }

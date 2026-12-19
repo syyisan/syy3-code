@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import {
@@ -12,7 +13,10 @@ import { m } from "~/i18n/messages";
 
 import { useProjects, useThreadShell } from "~/state/entities";
 import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { threadPopoutWindow } from "~/threadPopoutStore";
+import { registerChatOverlay } from "../chat/threadOverlayRetention";
 import { Atom } from "effect/reactivity";
 import { Button } from "../ui/button";
 import {
@@ -32,6 +36,13 @@ const linkPullRequestDialogThreadAtom = Atom.make<ScopedThreadRef | null>(null).
   Atom.withLabel("pull-requests:link-dialog-thread"),
 );
 
+registerChatOverlay((shown) => {
+  const current = appAtomRegistry.get(linkPullRequestDialogThreadAtom);
+  if (current !== null && !shown(scopedThreadKey(current))) {
+    appAtomRegistry.set(linkPullRequestDialogThreadAtom, null);
+  }
+});
+
 export function openLinkPullRequestDialog(threadRef: ScopedThreadRef): void {
   appAtomRegistry.set(linkPullRequestDialogThreadAtom, threadRef);
 }
@@ -47,7 +58,10 @@ export function LinkPullRequestDialogHost() {
   const threadRef = useAtomValue(linkPullRequestDialogThreadAtom);
   const thread = useThreadShell(threadRef);
   const linking = usePullRequestLinking(threadRef?.environmentId);
+  const view = useOwnerWindow();
   if (threadRef === null || linking.mode === "unsupported") return null;
+  // Every chat view hosts this dialog; only the window that shows the thread opens it.
+  if ((threadPopoutWindow(threadRef) ?? window) !== view) return null;
   return (
     <LinkPullRequestDialog
       open

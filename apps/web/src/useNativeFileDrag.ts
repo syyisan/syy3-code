@@ -31,7 +31,8 @@ export function useNativeFileDrag(
       event.preventDefault();
       event.stopPropagation();
       let released = false;
-      window.addEventListener("pointerup", () => (released = true), { once: true });
+      const view = event.currentTarget.ownerDocument.defaultView ?? window;
+      view.addEventListener("pointerup", () => (released = true), { once: true });
       void (async () => {
         const { path } = splitFilePathPosition(await resolvePath());
         if (released) return;

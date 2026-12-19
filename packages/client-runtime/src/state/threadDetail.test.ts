@@ -155,6 +155,54 @@ describe("sameThreadStructure", () => {
   });
 });
 
+describe("latestForkTargetAtom", () => {
+  it("offers a completed response only after its run finishes", () => {
+    const runId = RunId.make("run-1");
+    const projection = withItem({
+      ...assistant,
+      runId,
+      status: "completed",
+      streaming: false,
+    });
+    const run: OrchestrationV2Run = {
+      id: runId,
+      threadId: v2ThreadId,
+      ordinal: 1,
+      providerInstanceId: projection.thread.providerInstanceId,
+      modelSelection: projection.thread.modelSelection,
+      providerThreadId: null,
+      userMessageId: MessageId.make("fork-source-user"),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "running",
+      requestedAt: v2Now,
+      startedAt: v2Now,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: null,
+    };
+    const stateFor = (current: OrchestrationV2Run) =>
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some({ ...projection, runs: [current] }),
+      });
+    const state = Atom.make(stateFor(run));
+    const details = createEnvironmentThreadDetailAtoms(() => state);
+    const target = details.latestForkTargetAtom({
+      environmentId: EnvironmentId.make("env"),
+      threadId: v2ThreadId,
+    });
+    const registry = AtomRegistry.make();
+    try {
+      expect(registry.get(target)).toBeNull();
+      registry.set(state, stateFor({ ...run, status: "completed", completedAt: later }));
+      expect(registry.get(target)).toEqual({ sourceThreadId: v2ThreadId, runId });
+    } finally {
+      registry.dispose();
+    }
+  });
+});
+
 describe("lastVisitedAtAtom", () => {
   it("follows a visit mark the quiet thread holds through", () => {
     const projection = withItem(assistant);

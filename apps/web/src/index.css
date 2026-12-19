@@ -757,7 +757,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
       transparent
     );
   }
-  ::highlight(t3-assistant-citation-comment) {
+  body[data-citation-comment-highlights] ::highlight(t3-assistant-citation-comment) {
     background-color: color-mix(in oklab, var(--primary) 45%, transparent);
   }
   :root {
@@ -1966,6 +1966,11 @@ code {
 }
 
 .drag-region [data-drag-region-clipped-no-drag] * {
+  -webkit-app-region: initial;
+}
+
+/* Fullscreen drag regions can trigger stray pointermove events on no-drag controls. */
+[data-window-fullscreen] .drag-region {
   -webkit-app-region: initial;
 }
 

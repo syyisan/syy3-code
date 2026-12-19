@@ -72,7 +72,7 @@ export function ChunkedMarkdown(props: {
       onCopy={(event) => {
         // Select All only reaches rendered pieces; copying all of it copies the whole file.
         const list = event.currentTarget.firstElementChild;
-        if (!list || !window.getSelection()?.containsNode(list)) return;
+        if (!list || !event.currentTarget.ownerDocument.getSelection()?.containsNode(list)) return;
         event.preventDefault();
         event.clipboardData.setData("text/plain", chunks.map((chunk) => chunk.text).join("\n"));
       }}

@@ -10,6 +10,7 @@ import {
 
 import { APP_BASE_NAME } from "~/branding";
 import "~/index.css";
+import { openTestPopout } from "../../../test/popoutWindow";
 import { act, fakeTimers, render } from "../../../test/render";
 
 const DOCUMENT_PROOF = "document-proof";
@@ -221,6 +222,62 @@ describe("McpAppFrame", () => {
         "environment-command:mcp-apps:update-model-context",
       ]),
     );
+  });
+
+  it("runs an app in a thread pop-out, and goes full screen only from input in the app", async () => {
+    setup(
+      injectMcpAppDocumentBootstrap(
+        `<script>
+addEventListener("message", (event) => {
+  if (event.data === "expand")
+    parent.postMessage({ jsonrpc: "2.0", id: "expand", method: "ui/request-display-mode", params: { mode: "fullscreen" } }, "*");
+  else if (event.data?.id === "expand") ${sizeChanged(400)}
+  else if (event.data?.id === "init") ${sizeChanged(321)}
+});
+parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params: {} }, "*");
+</script>`,
+        DOCUMENT_PROOF,
+      ),
+    );
+    using popout = openTestPopout();
+    Object.defineProperty(popout.window.navigator, "userActivation", {
+      value: { isActive: true },
+    });
+    await using _screen = await render(
+      popout.draw(
+        <McpAppFrame
+          environmentId={EnvironmentId.make("environment")}
+          threadId={ThreadId.make("thread")}
+          conversationThreadId={ThreadId.make("thread")}
+          itemId={TurnItemId.make("item")}
+          revision="1"
+          app={{
+            attachmentId: "attachment",
+            server: "Demo",
+            tool: "show",
+            resourceUri: "ui://demo/app",
+          }}
+          onSendMessage={undefined}
+        />,
+      ),
+    );
+    const frame = popout.document.querySelector("iframe")!;
+    const row = frame.parentElement!.parentElement!;
+    await vi.waitFor(() => expect(row.style.height).toBe("321px"));
+    const fullscreen = () => popout.document.querySelector("[data-mcp-app-fullscreen]");
+
+    let now = 1_000_000;
+    using _clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    frame.focus();
+    popout.document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    frame.contentWindow!.postMessage("expand", "*");
+    // The app resizes once the host has answered.
+    await vi.waitFor(() => expect(row.style.height).toBe("400px"));
+    expect(fullscreen()).toBeNull();
+
+    now += 60_000;
+    frame.contentWindow!.postMessage("expand", "*");
+    await vi.waitFor(() => expect(fullscreen()).not.toBeNull());
   });
 });
 

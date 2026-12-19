@@ -603,17 +603,23 @@ describe("resolveChatShortcutCommand", () => {
     );
   });
 
-  it("keeps primary app commands ahead of conflicting active script shortcuts", () => {
-    const primary = compile([{ shortcut: modShortcut("k"), command: "commandPalette.toggle" }]);
-    const active = compile([{ shortcut: modShortcut("k"), command: "script.setup.run" }]);
+  it.each([false, true])(
+    "lets primary app commands shadow active scripts with matchCommand=%s",
+    (filtered) => {
+      const primary = compile([{ shortcut: modShortcut("k"), command: "commandPalette.toggle" }]);
+      const active = compile([{ shortcut: modShortcut("k"), command: "script.setup.run" }]);
 
-    assert.strictEqual(
-      resolveChatShortcutCommand(event({ key: "k", ctrlKey: true }), primary, active, {
-        platform: "Linux",
-      }),
-      "commandPalette.toggle",
-    );
-  });
+      assert.strictEqual(
+        resolveChatShortcutCommand(event({ key: "k", ctrlKey: true }), primary, active, {
+          platform: "Linux",
+          ...(filtered
+            ? { matchCommand: (command: KeybindingCommand) => command === "script.setup.run" }
+            : {}),
+        }),
+        "commandPalette.toggle",
+      );
+    },
+  );
 
   it("keeps app shortcuts on the primary environment when the active environment remaps them", () => {
     const primary = compile([{ shortcut: modShortcut("j"), command: "terminal.toggle" }]);

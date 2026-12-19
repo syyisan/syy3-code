@@ -1,4 +1,6 @@
 {
+  "eaaa76956055b6b6": "Créer un fork depuis la dernière réponse",
+  "4d52ed8049ea3976": "Impossible de créer un fork depuis la dernière réponse.",
   "4bcfa3b976a421cf": "Discussion annexe",
   "23be753133ae6950": "Fil",
   "0001ae5846061bb6": "Fil sur {machine}",
@@ -13767,5 +13769,18 @@
     " qu'il contient. Cela se produit lorsque le dossier a été créé depuis un terminal administrateur."
   ],
   "4bd61110acbad5ba": "Pour corriger le problème, clonez le projet dans un nouveau dossier depuis un terminal normal (non administrateur) et ajoutez ce dossier comme projet.",
-  "cc71b5005a690269": "Ou devenez propriétaire du dossier : ouvrez un terminal en tant qu'administrateur avec le même compte Windows, exécutez la commande suivante, puis renvoyez votre message."
+  "cc71b5005a690269": "Ou devenez propriétaire du dossier : ouvrez un terminal en tant qu'administrateur avec le même compte Windows, exécutez la commande suivante, puis renvoyez votre message.",
+  "decb98a9c516eddf": "Revenir à la fenêtre principale",
+  "6b07760d60ff3271": "Détacher dans une fenêtre",
+  "d1f5354a78226035": "Ce fil est dans sa propre fenêtre",
+  "8f854df0cff4fba4": "Ramener ici",
+  "42b160509203f90d": "Afficher la fenêtre",
+  "2d0b2861e494ada0": "Fenêtres de fil détachées",
+  "8cd5c0c9b133b661": "beta popout détacher flottante indépendante fil fenêtre",
+  "6f1c617019caec7d": "Impossible d’ouvrir la fenêtre du fil",
+  "9bcd5d376f71671d": "Cet onglet de navigateur se trouve dans la fenêtre principale",
+  "8d5cae422ef84b98": "Revenir à la fenêtre principale pour voir le navigateur",
+  "aba0d50522c68b5e": "Revenez à la fenêtre principale pour lancer une discussion annexe.",
+  "3db0b5e07ab5b983": "Fil : détacher dans une fenêtre",
+  "ef6a7afd9deb92ee": "Ouvrez un fil dans sa propre fenêtre, depuis le menu de son titre ou par un clic droit."
 }

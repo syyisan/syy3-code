@@ -1,4 +1,6 @@
 {
+  "eaaa76956055b6b6": "Criar fork a partir da última resposta",
+  "4d52ed8049ea3976": "Não é possível criar um fork a partir da última resposta.",
   "4bcfa3b976a421cf": "Chat paralelo",
   "23be753133ae6950": "Thread",
   "0001ae5846061bb6": "Thread em {machine}",
@@ -13767,5 +13769,18 @@
     " dentro dela. Isso acontece quando a pasta foi criada em um terminal de administrador."
   ],
   "4bd61110acbad5ba": "Para corrigir, clone o projeto em uma nova pasta usando um terminal normal (não de administrador) e adicione essa pasta como projeto.",
-  "cc71b5005a690269": "Ou torne-se o proprietário: abra um terminal como administrador com a mesma conta do Windows, execute o comando a seguir e envie sua mensagem novamente."
+  "cc71b5005a690269": "Ou torne-se o proprietário: abra um terminal como administrador com a mesma conta do Windows, execute o comando a seguir e envie sua mensagem novamente.",
+  "decb98a9c516eddf": "Voltar para a janela principal",
+  "6b07760d60ff3271": "Abrir em janela separada",
+  "d1f5354a78226035": "Esta thread está em sua própria janela",
+  "8f854df0cff4fba4": "Trazer de volta para cá",
+  "42b160509203f90d": "Mostrar janela",
+  "2d0b2861e494ada0": "Janelas destacadas de thread",
+  "8cd5c0c9b133b661": "beta popout destacar flutuante independente thread janela",
+  "6f1c617019caec7d": "Não foi possível abrir a janela da thread",
+  "9bcd5d376f71671d": "Esta aba do navegador está na janela principal",
+  "8d5cae422ef84b98": "Voltar para a janela principal para ver o navegador",
+  "aba0d50522c68b5e": "Volte para a janela principal para iniciar um chat paralelo.",
+  "3db0b5e07ab5b983": "Thread: abrir em janela separada",
+  "ef6a7afd9deb92ee": "Abra uma thread em sua própria janela pelo menu do título ou pelo menu do botão direito."
 }

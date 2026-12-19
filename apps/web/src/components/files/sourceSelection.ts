@@ -1,3 +1,5 @@
+import { isElementOfAnyWindow } from "~/lib/ownerWindow";
+
 interface Point {
   readonly node: Node;
   readonly offset: number;
@@ -34,7 +36,7 @@ function sameRange(a: StaticRange | undefined, b: StaticRange | undefined) {
 }
 
 function rowOf(node: Node) {
-  const element = node instanceof Element ? node : node.parentElement;
+  const element = isElementOfAnyWindow(node) ? node : node.parentElement;
   return element?.closest<HTMLElement>("[data-line]") ?? null;
 }
 
@@ -152,7 +154,7 @@ export class SourceSelection {
    * (`afterRender`) keeps every end its unmounted row left between rows.
    */
   #read(root: ShadowRoot, afterRender: boolean) {
-    const selection = document.getSelection();
+    const selection = root.ownerDocument.getSelection();
     let range: StaticRange | undefined;
     try {
       range = selection?.getComposedRanges({ shadowRoots: [root] })[0];
@@ -233,7 +235,7 @@ export class SourceSelection {
     if (!mounted || !this.#ends) return;
     const anchor = this.#pointAt(this.#ends.anchor, mounted);
     const focus = this.#pointAt(this.#ends.focus, mounted);
-    const selection = document.getSelection();
+    const selection = root.ownerDocument.getSelection();
     const range = selection?.getComposedRanges({ shadowRoots: [root] })[0];
     const { anchor: anchorOffset, focus: focusOffset } = this.#ends;
     const clipped =

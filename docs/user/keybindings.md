@@ -180,6 +180,8 @@ a shortcut.
 `thread.stop` interrupts the running turn in the focused thread. It has no default
 shortcut; assign one in **Settings → Keybindings**.
 
+- `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
+
 `thread.previousTurn` and `thread.nextTurn` jump between prompts in the open
 thread. Run them from the command palette or assign shortcuts in **Settings →
 Keybindings**. If a jump reaches unloaded history, the command loads a page.

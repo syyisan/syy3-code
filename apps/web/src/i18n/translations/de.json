@@ -1,4 +1,6 @@
 {
+  "eaaa76956055b6b6": "Ab der letzten Antwort forken",
+  "4d52ed8049ea3976": "Ab der letzten Antwort kann kein Fork erstellt werden.",
   "4bcfa3b976a421cf": "Nebenchat",
   "23be753133ae6950": "Thread",
   "0001ae5846061bb6": "Thread auf {machine}",
@@ -13766,5 +13768,18 @@
     ". Das passiert, wenn der Ordner in einem Administrator-Terminal erstellt wurde."
   ],
   "4bd61110acbad5ba": "Klone das Projekt zur Behebung in einem normalen Terminal (nicht als Administrator) in einen neuen Ordner und füge diesen Ordner als Projekt hinzu.",
-  "cc71b5005a690269": "Oder mach dich selbst zum Besitzer: Öffne mit demselben Windows-Konto ein Terminal als Administrator, führe den folgenden Befehl aus und sende deine Nachricht erneut."
+  "cc71b5005a690269": "Oder mach dich selbst zum Besitzer: Öffne mit demselben Windows-Konto ein Terminal als Administrator, führe den folgenden Befehl aus und sende deine Nachricht erneut.",
+  "decb98a9c516eddf": "Zurück zum Hauptfenster",
+  "6b07760d60ff3271": "In eigenem Fenster öffnen",
+  "d1f5354a78226035": "Dieser Thread ist in einem eigenen Fenster",
+  "8f854df0cff4fba4": "Hierher zurückholen",
+  "42b160509203f90d": "Fenster anzeigen",
+  "2d0b2861e494ada0": "Thread-Pop-out-Fenster",
+  "8cd5c0c9b133b661": "beta popout ablösen schwebend eigenständig thread fenster",
+  "6f1c617019caec7d": "Das Thread-Fenster konnte nicht geöffnet werden",
+  "9bcd5d376f71671d": "Dieser Browser-Tab befindet sich im Hauptfenster",
+  "8d5cae422ef84b98": "Zurück zum Hauptfenster, um den Browser anzuzeigen",
+  "aba0d50522c68b5e": "Kehre zum Hauptfenster zurück, um einen Nebenchat zu starten.",
+  "3db0b5e07ab5b983": "Thread: In eigenem Fenster öffnen",
+  "ef6a7afd9deb92ee": "Öffne einen Thread in einem eigenen Fenster, über sein Titel- oder Rechtsklickmenü."
 }

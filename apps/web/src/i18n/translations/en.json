@@ -1,4 +1,6 @@
 {
+  "eaaa76956055b6b6": "Fork from the last response",
+  "4d52ed8049ea3976": "Cannot fork from the last response.",
   "4bcfa3b976a421cf": "Side chat",
   "23be753133ae6950": "Thread",
   "0001ae5846061bb6": "Thread on {machine}",
@@ -13778,5 +13780,18 @@
     " folder in it. This happens when the folder was created from an administrator terminal."
   ],
   "4bd61110acbad5ba": "To fix it, clone the project into a new folder from a normal (not administrator) terminal and add that folder as a project.",
-  "cc71b5005a690269": "Or make yourself the owner: open a terminal as administrator with the same Windows account, run the following command, then send your message again."
+  "cc71b5005a690269": "Or make yourself the owner: open a terminal as administrator with the same Windows account, run the following command, then send your message again.",
+  "decb98a9c516eddf": "Return to main window",
+  "6b07760d60ff3271": "Pop out into window",
+  "d1f5354a78226035": "This thread is in its own window",
+  "8f854df0cff4fba4": "Bring back here",
+  "42b160509203f90d": "Show window",
+  "2d0b2861e494ada0": "Thread pop-out windows",
+  "8cd5c0c9b133b661": "beta popout pop out detach floating standalone thread window",
+  "6f1c617019caec7d": "Could not open the thread window",
+  "9bcd5d376f71671d": "This browser tab is in the main window",
+  "8d5cae422ef84b98": "Return to main window to view browser",
+  "aba0d50522c68b5e": "Return to the main window to start a side chat.",
+  "3db0b5e07ab5b983": "Thread: Pop Out into Window",
+  "ef6a7afd9deb92ee": "Open a thread in its own window, from its title or right-click menu."
 }
