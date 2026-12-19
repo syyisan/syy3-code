@@ -19,6 +19,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -308,12 +309,13 @@ export const make = Effect.gen(function* () {
   yield* Effect.forever(
     interval.pipe(
       Effect.flatMap((wait) =>
-        Effect.raceFirst(
-          Effect.sleep(Duration.isPositive(wait) ? wait : "60 seconds").pipe(Effect.as(true)),
-          Queue.take(intervalChanges).pipe(Effect.as(false)),
+        Queue.take(intervalChanges).pipe(
+          Effect.timeoutOption(Duration.isPositive(wait) ? wait : "60 seconds"),
         ),
       ),
-      Effect.flatMap((elapsed) => (elapsed ? interval : Effect.succeed(Duration.zero))),
+      Effect.flatMap((change) =>
+        Option.isNone(change) ? interval : Effect.succeed(Duration.zero),
+      ),
       Effect.flatMap((current) =>
         Duration.isPositive(current)
           ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })

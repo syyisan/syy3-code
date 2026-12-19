@@ -1132,7 +1132,10 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
             );
           if (usageReads === 1)
             return Deferred.succeed(usageStarted, undefined).pipe(Effect.andThen(Effect.never));
-          const window = { percent: 10, resetsAt: "2026-11-01T00:00:00.000Z" };
+          const window = {
+            percent: usageReads === 2 ? 10 : 15,
+            resetsAt: "2026-11-01T00:00:00.000Z",
+          };
           return Effect.succeed(
             HttpClientResponse.fromWeb(
               request,
@@ -1270,8 +1273,12 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       );
       assert.strictEqual(modelReads, catalogReads);
       assert.strictEqual(serverStarts, starts);
-      yield* TestClock.adjust("15 minutes");
-      assert.strictEqual(usageReads, expectedReads);
+      yield* TestClock.adjust("5 minutes");
+      assert.strictEqual(usageReads, expectedReads + (shouldRecover ? 1 : 0));
+      if (shouldRecover) {
+        const refreshed = yield* instance.snapshot.getSnapshot;
+        assert.strictEqual(refreshed.usageLimits?.windows[0]?.usedPercent, 15);
+      }
       assert.strictEqual(modelReads, catalogReads);
       assert.strictEqual(serverStarts, starts);
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
