@@ -306,6 +306,78 @@ parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params
     }
   });
 
+  it("reports a loopback link it cannot reach instead of resolving, and opens other links", async () => {
+    setup(
+      injectMcpAppDocumentBootstrap(
+        `<script>
+addEventListener("message", (event) => {
+  if (typeof event.data?.tap === "string") {
+    parent.postMessage({ jsonrpc: "2.0", id: event.data.id, method: "ui/open-link", params: { url: event.data.tap } }, "*");
+  } else if (event.data?.id === "init") {
+    ${sizeChanged(200)}
+  } else if (event.data?.id) {
+    parent.postMessage({ answered: event.data }, "*");
+  }
+});
+parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params: {} }, "*");
+</script>`,
+        DOCUMENT_PROOF,
+      ),
+    );
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    await using screen = await render(
+      <McpAppFrame
+        environmentId={EnvironmentId.make("environment")}
+        threadId={ThreadId.make("thread")}
+        conversationThreadId={ThreadId.make("thread")}
+        itemId={TurnItemId.make("item")}
+        revision="1"
+        app={{
+          attachmentId: "attachment",
+          server: "Demo",
+          tool: "show",
+          resourceUri: "ui://demo/app",
+        }}
+        onSendMessage={undefined}
+      />,
+    );
+    const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
+    await expect.element(frame.parentElement!.parentElement!).toHaveStyle({ height: "200px" });
+    const tap = (id: string, url: string) =>
+      new Promise<{ readonly result?: unknown; readonly error?: { readonly message?: string } }>(
+        (resolve) => {
+          const onMessage = (event: MessageEvent) => {
+            if (event.data?.answered?.id !== id) return;
+            removeEventListener("message", onMessage);
+            resolve(event.data.answered);
+          };
+          addEventListener("message", onMessage);
+          frame.contentWindow!.postMessage({ id, tap: url }, "*");
+        },
+      );
+    frame.focus();
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: { isActive: true, hasBeenActive: true },
+    });
+    try {
+      const loopbackReply = await tap("loopback", "http://127.0.0.1:4978/#/f/123");
+      expect(open).not.toHaveBeenCalled();
+      expect(loopbackReply.error?.message).toContain("localhost:4978");
+
+      const webReply = await tap("web", "https://example.com/docs");
+      expect(open).toHaveBeenCalledWith(
+        "https://example.com/docs",
+        "_blank",
+        "noopener,noreferrer",
+      );
+      expect(webReply.error).toBeUndefined();
+    } finally {
+      Reflect.deleteProperty(navigator, "userActivation");
+      open.mockRestore();
+    }
+  });
+
   it("runs an app in a thread pop-out, and goes full screen only from input in the app", async () => {
     setup(
       injectMcpAppDocumentBootstrap(

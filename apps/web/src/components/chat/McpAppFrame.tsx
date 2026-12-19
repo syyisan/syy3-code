@@ -9,6 +9,7 @@ import {
   type McpAppHost,
   type McpAppHostContext,
 } from "@t3tools/client-runtime/mcp-apps";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   clampMcpAppHeight,
@@ -27,6 +28,7 @@ import { useEffect, useRef, useState, type FocusEvent, type ToggleEvent } from "
 import { flushSync } from "react-dom";
 
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
+import { useOpenLink } from "~/browser/useOpenLink";
 import { APP_BASE_NAME, APP_VERSION } from "~/branding";
 import { isConfirmDialogActive, requestConfirmDialog } from "~/confirmDialog";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
@@ -185,10 +187,12 @@ export function McpAppFrame(props: {
 
   const navigate = useNavigate();
   const view = useOwnerWindow();
+  const openLink = useOpenLink(scopeThreadRef(props.environmentId, props.conversationThreadId));
   // Read live values without rebuilding the host and losing the app session.
   const readLive = useStableCallback(() => ({
     navigate,
     view,
+    openLink,
     theme,
     width,
     props,
@@ -340,7 +344,7 @@ export function McpAppFrame(props: {
         ) {
           throw new McpAppHostRefusal({ message: "Links open only from a click in the app." });
         }
-        const { navigate, props } = readLive();
+        const { navigate, openLink, props } = readLive();
         const { environmentId } = props;
         const link = parseThreadLinkHref(url);
         if (link !== null && (link.environmentId ?? environmentId) === environmentId) {
@@ -354,7 +358,7 @@ export function McpAppFrame(props: {
           });
           return;
         }
-        view.open(url, "_blank", "noopener,noreferrer");
+        await openLink(url);
       },
       sendMessage: async (text) => {
         const send = readLive().props.onSendMessage;
