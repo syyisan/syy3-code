@@ -96,6 +96,11 @@ shadow directory stays private to that account, so changes to the shared one wit
 the same name, such as `config.toml`, do not reach it. To share an item again,
 move the shadow copy out of the directory and restart the environment's server.
 
+On Windows without Developer Mode, the accounts share folders such as `sessions`,
+but files such as `config.toml` and `AGENTS.md` stay separate, so set them up in
+each directory. To share those files too, turn on Developer Mode, move the shadow
+copies out of the directory, and restart the environment's server.
+
 Nothing under the **CODEX_HOME path** should link into the shadow directory. If
 setting up the account would delete files such a link points to, the account does
 not start and the shadow directory is left as it is. Move the files the link needs
