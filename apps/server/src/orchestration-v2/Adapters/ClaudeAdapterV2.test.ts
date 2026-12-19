@@ -7982,7 +7982,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         freshQueueOnReopen: true,
       });
       const noteSetAt = "2026-11-23T14:02:17.000Z";
-      const runTurn = Effect.fnUntraced(function* (ordinal: number, note: string) {
+      const runTurn = Effect.fnUntraced(function* (
+        ordinal: number,
+        note: string,
+        text = "What did the app report?",
+      ) {
         yield* harness.runtime.startTurn({
           ...makeClaudeTestTurnInput({
             threadId: harness.threadId,
@@ -7990,8 +7994,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             now: yield* DateTime.now,
             attemptId: RunAttemptId.make(`mcp-app-context-${ordinal}`),
             providerTurnOrdinal: ordinal,
-            text: "What did the app report?",
+            text,
             attachments: [],
+            // No Ultrathink prefix: the prompt has to reach Claude with its path first.
+            modelSelection: CLAUDE_TEST_RESTART_MODEL_SELECTION,
           }),
           appContext: [{ key: "mcp_app_item-1", text: note, updatedAt: noteSetAt }],
         });
@@ -8063,10 +8069,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }),
       );
       yield* finishTurn(4);
+      // A slash command is sent alone; a prompt that only starts with a path is not a command.
+      const command = "/review /private/var/tmp/traces";
+      assert.equal(yield* runTurn(5, "Created Jira issue PROJ-43", command), command);
+      yield* finishTurn(5);
       // Compaction summarizes the note away, so the next turn carries it again.
       // The resent note says when it was set, so it does not read as news.
       assert.include(
-        yield* runTurn(5, "Created Jira issue PROJ-43"),
+        yield* runTurn(6, "Created Jira issue PROJ-43", "/private/var/tmp/traces"),
         `<external_mcp_app_item-1 updated_at="${noteSetAt}">Created Jira issue PROJ-43`,
       );
     }).pipe(
