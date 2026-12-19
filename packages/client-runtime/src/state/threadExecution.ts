@@ -367,11 +367,11 @@ export function formatSubagentEffort(input: {
   if (provider.models.some((model) => model.slug === modelSlug)) {
     return formatModelSelectionEffort({ ...selection, model: modelSlug }, provider.models);
   }
-  return readSelectedEffortValue(selection);
+  return formatSelectedEffort(selection);
 }
 
-/** The raw saved effort, preferring the option the model marks as its reasoning control. */
-export function readSelectedEffortValue(
+/** Shows the saved effort with its catalog label when available. */
+export function formatSelectedEffort(
   selection: ModelSelection | undefined,
   descriptors: ReadonlyArray<ProviderOptionDescriptor> = [],
 ): string | null {
@@ -380,12 +380,17 @@ export function readSelectedEffortValue(
       descriptor.type === "select" && descriptor.role === "reasoning" ? [descriptor.id] : [],
     ),
     ...REASONING_EFFORT_OPTION_IDS,
+    "thinking",
   ];
-  return (
-    ids
-      .map((id) => getModelSelectionStringOptionValue(selection, id))
-      .find((value) => value && value !== DEFAULT_VARIANT_CHOICE_ID) ?? null
-  );
+  for (const id of ids) {
+    const value = getModelSelectionStringOptionValue(selection, id);
+    if (!value || value === DEFAULT_VARIANT_CHOICE_ID) continue;
+    const descriptor = descriptors.find((candidate) => candidate.id === id);
+    return descriptor?.type === "select"
+      ? (descriptor.options.find((option) => option.id === value)?.label ?? value)
+      : value;
+  }
+  return null;
 }
 
 const SUBAGENT_STATUS_LABELS: Record<OrchestrationV2ExecutionNode["status"], string> = {

@@ -37,7 +37,11 @@ export interface MarkdownExtensions {
   /** A saved file's Markdown, which must not load URLs or act: links, images and HTML are text. */
   readonly inert?: boolean;
   /** The whole message flattened to one line of text and math, or `fallback` when empty. */
-  readonly preview?: { readonly fallback: string; readonly maxLength: number };
+  readonly preview?: {
+    readonly fallback: string;
+    readonly maxLength: number;
+    readonly html?: "text";
+  };
   /** A change request's body: root-relative media resolve on its host, and references link. */
   readonly changeRequest?: {
     readonly repositoryUrl: string;
@@ -1168,9 +1172,11 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
     codeMeta: true,
     directives: CODEX_DIRECTIVES,
     // Previews and inert Markdown drop raw HTML, as their remark plugins dropped html nodes.
-    ...(extensions.preview || extensions.inert
-      ? { skipHtml: true }
-      : { escapeHtml: options.escapeHtml }),
+    ...(extensions.preview?.html === "text"
+      ? { escapeHtml: true }
+      : extensions.preview || extensions.inert
+        ? { skipHtml: true }
+        : { escapeHtml: options.escapeHtml }),
   };
   const insights = options.insights ? insightSource(text, renderOptions) : null;
   const source = insights?.source ?? text;

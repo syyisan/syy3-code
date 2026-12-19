@@ -21,6 +21,13 @@ it.each([279, 280, 281])("preserves the preview boundary at %i characters", (len
   );
 });
 
+it.each(["🇯🇵", "👩‍💻", "e\u0301"])("keeps %s whole at the preview boundary", (grapheme) => {
+  const prefix = "a".repeat(281 - grapheme.length);
+  expect(
+    subagentDetailPreview({ status: "running", progress: `${prefix}${grapheme} trailing` }),
+  ).toBe(`${prefix}…`);
+});
+
 it("normalizes Unicode whitespace and ignores a large hidden suffix", () => {
   const progress = " \u00a0Reading\tfiles\n" + "x".repeat(1_000_000);
   expect(subagentDetailPreview({ status: "running", progress })).toBe(
@@ -46,7 +53,17 @@ describe("subagentCardDetail", () => {
     ["[docs](https://en.wikipedia.org/wiki/T3_(protocol))", "docs"],
     ["[report](outputs/report%20(final).md)", "report"],
     ["[report](outputs/report\\(final.md)", "report"],
-  ])("strips image and link markup from %s", (detail, expected) => {
+    [
+      "Summary\n\n## Follow-up\n**Result:** fixed *all* of `snake_case`",
+      "Summary Follow-up Result: fixed all of snake_case",
+    ],
+    ["**Added** `__init__.py` under `src/**/*.ts`", "Added __init__.py under src/**/*.ts"],
+    ["Issue #12: 2 * 3 * 4 = 24 and a*b*c", "Issue #12: 2 * 3 * 4 = 24 and a*b*c"],
+    [
+      "Matched src/**/*.ts and test/**/*.ts, then *.ts,*.js",
+      "Matched src/**/*.ts and test/**/*.ts, then *.ts,*.js",
+    ],
+  ])("shows the card text for %s", (detail, expected) => {
     expect(subagentCardDetail(detail)).toBe(expected);
   });
 });
