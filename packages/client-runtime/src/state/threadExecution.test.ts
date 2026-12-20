@@ -1039,13 +1039,14 @@ describe("presentProviderGoal", () => {
   });
 });
 
-// A Japanese catalogue for the duration units only, keyed by source message like the real one.
-const JAPANESE_UNITS: Record<string, string> = {
+// A Japanese catalogue for a few messages only, keyed by source message like the real one.
+const JAPANESE_COPY: Record<string, string> = {
   "{minutes}m {seconds}s": "{minutes}分{seconds}秒",
+  "{first}, {rest}": "{first}、{rest}",
 };
-const japaneseUnits = ((encodedMsg: string, options?: Parameters<MFunctionType>[1]) => {
+const japaneseCopy = ((encodedMsg: string, options?: Parameters<MFunctionType>[1]) => {
   const vars: Record<string, unknown> = { ...decodeOptions(encodedMsg), ...options };
-  const translated = JAPANESE_UNITS[String(vars.$_source)];
+  const translated = JAPANESE_COPY[String(vars.$_source)];
   return translated === undefined
     ? mFallback(encodedMsg, options)
     : translated.replace(/\{(\w+)\}/g, (_, key: string) => String(vars[key]));
@@ -1057,7 +1058,7 @@ describe("duration units follow the app language", () => {
       presentProviderGoal(
         { objective: "Ship the feature", status: "paused", timeUsedSeconds: 125 },
         false,
-        japaneseUnits,
+        japaneseCopy,
       ).usage,
     ).toBe("2分5秒");
   });
@@ -1071,13 +1072,25 @@ describe("duration units follow the app language", () => {
           completedAt: "2026-07-28T10:02:05.000Z",
         },
         0,
-        japaneseUnits,
+        japaneseCopy,
       ),
     ).toBe("Completed in 2分5秒");
   });
 });
 
 describe("presentPendingBackgroundWork", () => {
+  it("separates several kinds of work the way the app language does", () => {
+    const tasks = (["command", "monitor", "subagent"] as const).map((kind) => ({
+      taskId: kind,
+      kind,
+      description: kind,
+    }));
+    expect(presentPendingBackgroundWork(tasks)?.title).toMatch(/^Waiting on [^,]+, [^,]+ and /);
+    expect(presentPendingBackgroundWork(tasks, japaneseCopy)?.title).toMatch(
+      /^Waiting on [^,、]+、[^,、]+ and /,
+    );
+  });
+
   it("names a command by its script, not the shell that wraps it", () => {
     const presentation = presentPendingBackgroundWork([
       {
