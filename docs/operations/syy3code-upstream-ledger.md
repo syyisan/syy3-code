@@ -20,6 +20,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#274 委譲先がワークツリーに書いたファイルをリンクから開く](upstream-ledger/274.md)
 - [#275 サブエージェントが多いスレッドの性能](upstream-ledger/275.md)
 - [#276 サブエージェントの一覧と詳細を見るパネル](upstream-ledger/276.md)
+- [#283 最初のワークツリー送信の基準ブランチ](upstream-ledger/283.md)
 
 ## 台帳の書き方
 
