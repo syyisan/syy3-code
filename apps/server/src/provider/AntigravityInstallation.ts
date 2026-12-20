@@ -71,6 +71,9 @@ const FREE_SPACE_MARGIN = 256 * 1024 * 1024;
 const RECORD_MAX_BYTES = 8 * 1024;
 const PROBE_MAX_OUTPUT_BYTES = 16 * 1024;
 const RELEASE_RECORD = ".install-complete.json";
+const UUID_PATTERN = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const DISPLACED_RELEASE = /^\.displaced-([a-f0-9]{64})$/u;
+const REMOVED_RELEASE = new RegExp(`^\\.remove-${UUID_PATTERN}$`, "u");
 const LARGE_PAGE_KERNEL_MESSAGE =
   "Google's linux-arm64 Antigravity runtime needs a kernel with 4 KiB memory pages, and this kernel uses larger pages (as on Asahi Linux or Raspberry Pi 5). Use a remote environment or a custom Antigravity executable.";
 
@@ -282,7 +285,9 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   const gate = yield* Semaphore.make(1);
   const refreshLock = yield* Semaphore.make(1);
   const leases = new Map<string, number>();
-  // Only the detached root falls outside future removals. Never sweep another server's trees.
+  // The parent directory is shared with other platforms, so a detached root names its own.
+  const removedRootPrefix = `.remove-${platform}-${arch}-`;
+  const removedRoot = new RegExp(`^${RegExp.escape(removedRootPrefix)}${UUID_PATTERN}$`, "u");
   let pendingRootRemoval: Effect.Effect<void, PlatformError> | undefined;
   let running: { readonly operationId: string; readonly fiber: Fiber.Fiber<void> } | undefined;
   const state = yield* SubscriptionRef.make<ProviderInstallState>({
@@ -473,7 +478,8 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     directory: string,
     ensureLockHeld: LockGuard,
   ) {
-    const detached = path.join(path.dirname(directory), `.remove-${yield* random.uuidV4()}`);
+    const prefix = directory === managedDirectory ? removedRootPrefix : ".remove-";
+    const detached = path.join(path.dirname(directory), `${prefix}${yield* random.uuidV4()}`);
     const removeDetached = fs
       .remove(detached, { recursive: true, force: true })
       .pipe(retryWhileWindowsHoldsHandles);
@@ -506,6 +512,51 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       yield* unlockDirectoryTree(directory, ensureLockHeld);
       yield* removeManagedTree(directory, ensureLockHeld);
     },
+  );
+
+  const listDirectory = (directory: string) =>
+    fs.readDirectory(directory).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+
+  const listRemovedRoots = listDirectory(path.dirname(managedDirectory)).pipe(
+    Effect.map((entries) => entries.filter((entry) => removedRoot.test(entry))),
+  );
+
+  // Finish what a lost lock or an exited process left behind. Repairs and removals create these
+  // names only under the managed lock, so its new holder knows no one is still using them.
+  const settleInterruptedChanges = Effect.fn("AntigravityInstallation.settleInterruptedChanges")(
+    function* (ensureLockHeld: LockGuard) {
+      const deleteRemoved = (directory: string, entry: string) =>
+        ensureLockHeld.pipe(
+          Effect.andThen(fs.remove(path.join(directory, entry), { recursive: true, force: true })),
+          Effect.ignore,
+        );
+      if (!(yield* hasSymlinkedManagedRoot)) {
+        for (const entry of yield* listDirectory(versionsDirectory)) {
+          const releaseId = DISPLACED_RELEASE.exec(entry)?.[1];
+          if (releaseId === undefined) continue;
+          const displaced = path.join(versionsDirectory, entry);
+          const destination = path.join(versionsDirectory, releaseId);
+          yield* Effect.gen(function* () {
+            // A repair publishes with one rename, so anything at the destination is its result.
+            const published = (yield* fs.exists(destination)) || (yield* isSymlink(destination));
+            const target = published
+              ? path.join(versionsDirectory, `.remove-${yield* random.uuidV4()}`)
+              : destination;
+            yield* ensureLockHeld.pipe(
+              Effect.andThen(fs.rename(displaced, target)),
+              retryWhileWindowsHoldsHandles,
+            );
+          }).pipe(Effect.ignore);
+        }
+        for (const entry of yield* listDirectory(versionsDirectory)) {
+          if (REMOVED_RELEASE.test(entry)) yield* deleteRemoved(versionsDirectory, entry);
+        }
+      }
+      for (const entry of yield* listRemovedRoots) {
+        yield* deleteRemoved(path.dirname(managedDirectory), entry);
+      }
+    },
+    Effect.uninterruptible,
   );
 
   // Serialize resolve, publish, activation, pruning, and removal across server instances sharing managedDirectory.
@@ -554,7 +605,10 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         const ensureLockHeld = Effect.suspend(() =>
           Deferred.isDoneUnsafe(lost) ? Deferred.await(lost) : Effect.void,
         );
-        return yield* Effect.raceFirst(effect(ensureLockHeld), Deferred.await(lost));
+        return yield* Effect.raceFirst(
+          settleInterruptedChanges(ensureLockHeld).pipe(Effect.andThen(effect(ensureLockHeld))),
+          Deferred.await(lost),
+        );
       }),
     );
 
@@ -1168,7 +1222,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   );
 
   const pruneInactiveReleases = Effect.gen(function* () {
-    if (!(yield* fs.exists(activePath))) return;
+    if (!(yield* fs.exists(activePath)) && (yield* listRemovedRoots).length === 0) return;
     yield* withManagedLock("activate", pruneInactiveReleasesBody);
   }).pipe(
     gate.withPermitsIfAvailable(1),
@@ -1505,8 +1559,9 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
                     "Stop Antigravity sessions and sign-in flows before reinstalling its managed runtime.",
                   );
                 }
-                // Move the damaged release aside into staging so failure can restore it.
-                const displaced = path.join(staging, "displaced");
+                // Move the damaged release aside so failure can restore it. Staging is deleted even
+                // after the lock is lost, so keep it outside; the next lock holder settles it.
+                const displaced = path.join(versionsDirectory, `.displaced-${releaseId}`);
                 yield* unlockDirectoryTree(destination, ensureLockHeld);
                 yield* rename(destination, displaced).pipe(
                   Effect.mapError(
@@ -1558,6 +1613,8 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
                     activateError,
                   );
                 }
+                // The repair is in place; staging's cleanup deletes the damaged files.
+                yield* rename(displaced, path.join(staging, "displaced")).pipe(Effect.ignore);
                 return { _tag: "published" as const };
               }).pipe(
                 Effect.mapError((error) =>

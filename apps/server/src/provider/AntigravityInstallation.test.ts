@@ -1727,6 +1727,87 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     }),
   );
 
+  it.effect.each(["before", "after"] as const)(
+    "a repair that loses its lock %s publishing settles on the next locked operation",
+    (moment) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const asset = yield* releaseAsset();
+        const { installation, baseDir } = yield* makeHarness();
+        const release = assetRelease(asset);
+        yield* writeRelease(installation.managedDirectory, release);
+        const versions = path.join(installation.managedDirectory, "versions");
+        const directory = path.join(versions, release.releaseId);
+        const executablePath = path.join(directory, release.name);
+        const damagedContents = `${serverContents}damaged\n`;
+        yield* fs.writeFileString(executablePath, damagedContents, { mode: 0o755 });
+
+        const isLosingRename = (source: string, target: string) =>
+          moment === "before" ? source === directory : target === directory;
+        const repair = yield* makeHarness({
+          baseDir,
+          fileSystem: FileSystem.FileSystem.of({
+            ...fs,
+            rename: (source, target) =>
+              fs
+                .rename(source, target)
+                .pipe(
+                  Effect.tap(() =>
+                    isLosingRename(source, target)
+                      ? Effect.promise(() => managedLock.lose())
+                      : Effect.void,
+                  ),
+                ),
+          }),
+        });
+        yield* repair.installation.start;
+        expect(yield* terminalState(repair.installation)).toMatchObject({ phase: "failed" });
+        yield* Deferred.await(repair.stagingReleased);
+
+        yield* installation.resolve().pipe(Effect.exit);
+        expect(yield* fs.readFileString(executablePath)).toBe(
+          moment === "before" ? damagedContents : serverContents,
+        );
+        expect(yield* fs.readDirectory(versions)).toEqual([release.releaseId]);
+
+        const retried = yield* makeHarness({ baseDir });
+        yield* retried.installation.start;
+        expect((yield* terminalState(retried.installation)).phase).toBe("succeeded");
+        expect((yield* retried.installation.resolve()).version).toBe(assetVersion);
+      }),
+  );
+
+  it.effect("startup deletes only its own leftovers of a removal that never finished", () =>
+    Effect.gen(function* () {
+      const { installation, fs, path, baseDir } = yield* makeHarness();
+      const parent = path.dirname(installation.managedDirectory);
+      const platformName = path.basename(installation.managedDirectory);
+      const id = "0b5a3c1e-7d2f-4c8a-9e6b-1f2d3c4b5a69";
+      const otherPlatform = `.remove-other-${platformName}-${id}`;
+      yield* fs.makeDirectory(path.join(parent, `.remove-${platformName}-${id}`, "versions"), {
+        recursive: true,
+      });
+      yield* fs.makeDirectory(path.join(parent, otherPlatform), { recursive: true });
+      yield* makeHarness({ baseDir });
+      expect(yield* fs.readDirectory(parent)).toEqual([otherPlatform]);
+
+      yield* writeRelease(installation.managedDirectory, {
+        releaseId: previousReleaseId,
+        version: previousVersion,
+        name: executableName,
+      });
+      const versions = path.join(installation.managedDirectory, "versions");
+      yield* fs.makeDirectory(path.join(versions, `.remove-${id}`));
+      yield* fs.makeDirectory(path.join(versions, ".remove-me-not"));
+      yield* makeHarness({ baseDir });
+      expect((yield* fs.readDirectory(versions)).toSorted()).toEqual([
+        ".remove-me-not",
+        previousReleaseId,
+      ]);
+    }),
+  );
+
   it.effect("a removal that loses its lock deletes nothing and can be retried", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -2104,7 +2185,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
           fileSystem: FileSystem.FileSystem.of({
             ...fs,
             rename: (from, to) =>
-              from === releaseDir && path.basename(to) === "displaced"
+              from === releaseDir && path.basename(to).startsWith(".displaced-")
                 ? fs
                     .rename(from, to)
                     .pipe(
