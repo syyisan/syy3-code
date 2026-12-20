@@ -17,8 +17,7 @@ import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpS
 
 /**
  * A thread's tools from secret-materialized settings: project overrides, then
- * the thread's own, disabled servers dropped. The fingerprint covers the full
- * config (a rotated secret counts) and is only compared, never sent.
+ * the thread's own, disabled servers dropped.
  */
 export function resolveAgentTools(
   settings: ServerSettings,
@@ -41,11 +40,7 @@ export function agentTools(
   skills: ReadonlyArray<string>,
 ): McpProviderSessionTools {
   const disabledSkills = [...new Set(skills)].toSorted();
-  const fingerprint =
-    servers.length === 0 && disabledSkills.length === 0
-      ? ""
-      : JSON.stringify({ servers, disabledSkills });
-  return { servers, disabledSkills, fingerprint };
+  return { servers, disabledSkills };
 }
 
 const byName = (left: { readonly name: string }, right: { readonly name: string }) =>

@@ -856,7 +856,6 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
           },
         ],
         disabledSkills: ["grill-me"],
-        fingerprint: "a",
       },
     };
     const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
@@ -889,7 +888,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     const clearedKey = ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(
       queryPolicy,
       ClaudeAdapterV2.claudeMcpQueryOverrides({
-        mcpSession: { ...mcpSession, tools: { servers: [], disabledSkills: [], fingerprint: "" } },
+        mcpSession: { ...mcpSession, tools: { servers: [], disabledSkills: [] } },
         readOnlySandbox: false,
       }),
     );
@@ -1612,7 +1611,7 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-claude-token",
         browserToolsAvailable: true,
-        tools: { servers: [], disabledSkills, fingerprint: "a" },
+        tools: { servers: [], disabledSkills },
       });
     }
     const runtime = yield* adapter.openSession({
@@ -2035,7 +2034,6 @@ describe("ClaudeAdapterV2 user tools", () => {
               },
             ],
             disabledSkills: ["grill-me"],
-            fingerprint: "a",
           },
         });
         const runtime = yield* adapter.openSession({

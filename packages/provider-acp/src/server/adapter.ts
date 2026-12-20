@@ -2976,6 +2976,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           new Map<string, OrchestrationV2ProviderThread>(),
         );
         const nativeBuildConfigurationBySessionId = new Map<string, AcpNativeBuildConfiguration>();
+        const skippedHttpMcpBySessionId = new Map<string, string>();
         const plansBySessionId = new Map<string, ActiveAcpTurn["plans"]>();
         const initialSessionActivationFailure = yield* Ref.make<{
           readonly sessionId: string;
@@ -11532,6 +11533,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               driver,
               providerThread: activeProviderThread,
             });
+            const setup = yield* Ref.get(activeSessionSetup);
+            if (
+              setup !== null &&
+              setup.initializeResult.agentCapabilities?.mcpCapabilities?.http !== true
+            ) {
+              const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+              const skipped = (mcpSession?.tools?.servers ?? [])
+                .filter(({ transport }) => transport.type === "http")
+                .map(({ name }) => name)
+                .join(", ");
+              if (skipped !== (skippedHttpMcpBySessionId.get(requestedSessionId) ?? "")) {
+                skippedHttpMcpBySessionId.set(requestedSessionId, skipped);
+                if (skipped !== "") {
+                  yield* emitNotice(context, {
+                    severity: "warning",
+                    title: `MCP servers skipped: ${skipped}`,
+                    description: "This agent does not support HTTP MCP servers.",
+                  });
+                }
+              }
+            }
             yield* rememberSnapshotMessage({
               createdBy: turnInput.message.createdBy,
               creationSource: turnInput.message.creationSource,

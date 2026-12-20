@@ -23,7 +23,6 @@ import {
   withIdleCompaction,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
-import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -461,13 +460,8 @@ function readInstanceBinaryPaths(file: unknown): unknown {
 }
 
 /**
- * A settings file as the server reads it: its settings, or the defaults when the file or its
- * legacy fields are rejected, with the cause. Pure, so the CLI reads files as the server does.
- */
-/**
  * An MCP server written the way other agents' configs and server docs write one, as
- * `{command, args, env}` or `{url, headers}`, read as T3's shape. Its env and headers count
- * as secrets, so the load moves them to the secret store and rewrites the entry.
+ * `{command, args, env}` or `{url, headers}`, read as T3's shape.
  */
 function readMcpServerSnippet(entry: unknown): unknown {
   if (!Predicate.isObject(entry) || "transport" in entry) return entry;
@@ -475,7 +469,12 @@ function readMcpServerSnippet(entry: unknown): unknown {
     Predicate.isObject(values)
       ? Object.entries(values).map(([name, value]) => ({ name, value, sensitive: true }))
       : values;
-  const enabled = "enabled" in entry ? { enabled: entry.enabled } : {};
+  const enabled =
+    "enabled" in entry
+      ? { enabled: entry.enabled }
+      : entry.disabled === true
+        ? { enabled: false }
+        : {};
   if (typeof entry.command === "string") {
     const { args, env } = entry;
     const transport = { type: "stdio", command: entry.command, args, env: variables(env) };
@@ -516,6 +515,10 @@ function readMcpServerSnippets(file: unknown): unknown {
   });
 }
 
+/**
+ * A settings file as the server reads it: its settings, or the defaults when the file or its
+ * legacy fields are rejected, with the cause. Pure, so the CLI reads files as the server does.
+ */
 function decodeSettingsFile(
   raw: string,
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
@@ -958,32 +961,14 @@ const make = Effect.gen(function* () {
           : mapSettingsSecrets(settings, (secret) =>
               moved.has(secret.secretName) ? { value: "", redacted: true } : secret,
             );
-      // MCP values written into the file by hand move too; on a failure they stay for the next load.
-      const mcp = planMcpServerSecrets(withMoved, withMoved);
-      const writes = mcp.changes.flatMap((change) => (change.kind === "write" ? [change] : []));
-      const mcpStored =
-        writes.length > 0 &&
-        (yield* Effect.forEach(
-          writes,
-          (write) => secretStore.set(write.secretName, textEncoder.encode(write.value)),
-          { discard: true },
-        ).pipe(
-          Effect.as(true),
-          Effect.catch(() =>
-            Effect.logWarning("failed to move an MCP server secret into the secret store").pipe(
-              Effect.as(false),
-            ),
-          ),
-        ));
-      const withMcpMoved = mcpStored ? mcp.settings : withMoved;
       // A redacted value with nothing stored (a server renamed by hand) shows as empty, so the
       // file stops claiming a secret the server can't send. A failed read counts as stored.
       const stored = new Set<string>();
-      for (const secretName of mcpServerSecretNames(withMcpMoved)) {
+      for (const secretName of mcpServerSecretNames(withMoved)) {
         const value = yield* secretStore.get(secretName).pipe(Effect.option);
         if (Option.isNone(value) || Option.isSome(value.value)) stored.add(secretName);
       }
-      const checked = forgetMissingMcpServerSecrets(withMcpMoved, stored);
+      const checked = forgetMissingMcpServerSecrets(withMoved, stored);
       if (checked.missing.length > 0) {
         yield* Effect.logWarning("MCP server secrets missing from the secret store", {
           variables: checked.missing,
@@ -1015,11 +1000,9 @@ const make = Effect.gen(function* () {
             )
           : file.settings;
       if (file.failure !== undefined) {
-        parseFailure = Option.some(Cause.squash(file.failure));
+        parseFailure = Option.some(new Error("settings.json contains invalid settings."));
         yield* Effect.logWarning("failed to parse settings.json, using defaults", {
           path: settingsPath,
-          issues: Cause.pretty(file.failure),
-          cause: file.failure,
         });
       }
     }

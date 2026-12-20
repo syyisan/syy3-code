@@ -1,9 +1,6 @@
 # MCP servers and skills
 
-T3 Code can add MCP servers to the agent sessions on an environment and hide skills from its
-agents. There's no settings page for this yet: edit the environment's
-`<t3-home>/userdata/settings.json` (`~/.t3/userdata/settings.json` by default), or ask an agent to.
-T3 Code reads the file as soon as it's saved. Agent sessions get the change when they next start.
+syy3code can add MCP servers to agent sessions and hide skills from supported agents. Use **Settings → Providers** in an environment's settings to add or edit a server. You can also edit the environment's `<syy3code-home>/userdata/settings.json`.
 
 If the file isn't valid JSON or holds a value T3 Code can't read, T3 Code runs on default settings
 until the file is fixed. The server log says what it couldn't read.
@@ -26,26 +23,22 @@ works as written:
 }
 ```
 
-Every `env` and `headers` value counts as a secret. When the file loads, T3 Code moves it to the
-environment's secret store and rewrites the entry in its own form, with the value left empty and
-`"valueRedacted": true`. Keep that line to keep the secret, or write a new value over it to replace
-it. If the secret store can't take a value, it stays in the file, the server log says so, and the
-next load tries again. Secrets are stored under the server's name, so after renaming a server its
-secret values show as empty again; write them in once more. Set `"enabled": false` on a server to
+Values entered directly in the file stay there. When saving through Settings, mark secrets with
+`"sensitive": true` to store them in the environment's secret store. Keep `"valueRedacted": true`
+and the blank value to keep an existing secret, or enter a new value to replace it.
+Set `"enabled": false` on a server to
 switch it off without removing it. The names `t3-code` and `t3-code-direct` are taken by T3 Code's
 own servers.
 
-These servers come on top of the ones each agent loads from its own config, which T3 Code never
-edits. Claude, Codex, Cursor, OpenCode and the ACP agents (such as Grok, Kiro and Antigravity) get
-them; an ACP agent that doesn't support URL servers gets only the command ones. OpenCode 1.x gets
-them only when T3 Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
-supported yet.
+These servers are added alongside the ones loaded from the agent's own configuration. Claude,
+Codex, Cursor, OpenCode 1.x and ACP agents such as Grok, Kiro and Antigravity can receive them.
+An ACP agent that lacks URL transport support receives only command-based servers. OpenCode 1.x
+receives servers on instances started by syy3code. OpenCode 2, Muse Code and Pi are unsupported.
 
 ## Skills
 
 `"disabledSkills": ["grill-me"]` hides those skills from agents on the environment. Use each skill's
-exact name. Only Claude, Codex and OpenCode apply it; other agents have no way to hide one skill, so they
-can still use it.
+exact name. Claude, Codex and OpenCode 1.x apply skill switches.
 
 ## Per project
 
@@ -69,3 +62,10 @@ A server with a command or URL is added to the project, replacing an environment
 name. One with only `"enabled"` switches an environment server off or on for the project. Under
 `disabledSkills`, `true` hides a skill in the project and `false` brings back one the environment
 hides.
+
+## Per thread
+
+Open **Thread tools** in the chat header after the current turn finishes. For each configured MCP
+server or available skill, choose **On**, **Off**, or **Default**. Default follows the project's
+settings. Your choices apply to the next turn and are carried over when you resume or fork the
+thread. An agent can only apply switches for tools its provider supports.

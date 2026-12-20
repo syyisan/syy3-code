@@ -13793,5 +13793,26 @@
   "56a3cb02e961194c": "Aún no hay subagentes",
   "1e9cf63de547c202": "Abrir los paneles de subagentes, pull requests y cambios de forma proactiva",
   "449872dfc1f22692": "Abre primero los subagentes activos y las pull requests vinculadas. Si no hay, abre Cambios cuando se editan al menos 3 archivos o 50 líneas.",
-  "da7a9bcc43e8bc8b": "proactivo abrir automáticamente subagentes agentes diff pull request pr panel derecho agente finalización"
+  "da7a9bcc43e8bc8b": "proactivo abrir automáticamente subagentes agentes diff pull request pr panel derecho agente finalización",
+  "efc4127b64404c03": "Herramientas del hilo",
+  "724baefb1716842b": "Servidores MCP",
+  "82750bfcaef60d24": "Activado",
+  "9cdfedc994c0ca0f": "Predeterminado ({state})",
+  "9dd3b942d946bb0e": "Ajuste de {name}",
+  "88c13f63be5d0297": "Herramientas del hilo",
+  "d8874e5448f2f7da": "Los cambios se aplican en el próximo turno.",
+  "290ce02417cab111": "Cargando herramientas…",
+  "f86098ac09f86ab6": "No hay herramientas disponibles para este hilo.",
+  "52105deef609b50b": "Nombre del servidor",
+  "1c051a3812c8e58f": "Configuración del servidor (JSON)",
+  "e1119b705ebb40df": [
+    "Usa ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "sensitive: true"
+    },
+    " para los secretos. Deja en blanco un secreto guardado para conservar su valor."
+  ],
+  "aa18fa871a74570b": "Comprueba el nombre del servidor y la configuración JSON."
 }

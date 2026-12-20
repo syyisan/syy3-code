@@ -5377,21 +5377,27 @@ describe("OpenCodeAdapterV2", () => {
     ];
     const taskDeny = { permission: "task", pattern: "*", action: "deny" as const };
 
-    const supervisedChild = openCodeChildPermissionRules(supervised, [...childAllows, taskDeny]);
+    const supervisedChild = openCodeChildPermissionRules(openCodePermissionRules(supervised), [
+      ...childAllows,
+      taskDeny,
+    ]);
     assert.equal(permissionAction(supervisedChild, "bash"), "ask");
     assert.equal(permissionAction(supervisedChild, "edit"), "ask");
     assert.equal(permissionAction(supervisedChild, "unknown_plugin_tool"), "ask");
     assert.equal(permissionAction(supervisedChild, "task"), "deny");
 
-    const readOnlyChild = openCodeChildPermissionRules(readOnly, [...childAllows, taskDeny]);
+    const readOnlyChild = openCodeChildPermissionRules(openCodePermissionRules(readOnly), [
+      ...childAllows,
+      taskDeny,
+    ]);
     assert.equal(permissionAction(readOnlyChild, "bash"), "deny");
     assert.equal(permissionAction(readOnlyChild, "edit"), "deny");
     assert.equal(permissionAction(readOnlyChild, "task"), "deny");
   });
 
   it("replaces a resumed child's earlier parent rules when the mode changes after a restart", () => {
-    const fullAccess = runtimePolicy("full-access");
-    const supervised = runtimePolicy("approval-required");
+    const fullAccess = openCodePermissionRules(runtimePolicy("full-access"));
+    const supervised = openCodePermissionRules(runtimePolicy("approval-required"));
     const taskDeny = { permission: "task", pattern: "*", action: "deny" as const };
 
     // Read back after a restart, so the parent rules written into the child are unknown.
@@ -5416,7 +5422,7 @@ describe("OpenCodeAdapterV2", () => {
 
   it("keeps a child written without the marker within the parent's policy", () => {
     const fullAccess = openCodePermissionRules(runtimePolicy("full-access"));
-    const supervised = runtimePolicy("approval-required");
+    const supervised = openCodePermissionRules(runtimePolicy("approval-required"));
     const taskDeny = { permission: "task", pattern: "*", action: "deny" as const };
     const persisted = [...fullAccess, taskDeny];
 

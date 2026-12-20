@@ -472,7 +472,7 @@ it.effect("a change to a thread's tool overrides waits for its work and replaces
         type: "thread.tool-overrides.set",
         commandId,
         threadId,
-        toolOverrides: { mcpServers: { github: true } },
+        toolOverrides: { mcpServers: { github: true }, skills: { "prepare-pr": false } },
       });
 
     yield* request("pending");
@@ -483,8 +483,18 @@ it.effect("a change to a thread's tool overrides waits for its work and replaces
     yield* request("resolved");
     const changed = CommandId.make("tool-overrides:changed");
     yield* setOverrides(changed);
+    const events = yield* (yield* EventSink.EventSinkV2)
+      .readByCommandId({ commandId: changed })
+      .pipe(Stream.runCollect);
+    const metadata = events.find(({ event }) => event.type === "thread.metadata-updated");
+    assert.isDefined(metadata);
     assert.deepEqual((yield* projections.getThreadProjection(threadId)).thread.toolOverrides, {
       mcpServers: { github: true },
+      skills: { "prepare-pr": false },
+    });
+    assert.deepEqual((yield* projections.getThreadShell(threadId))?.toolOverrides, {
+      mcpServers: { github: true },
+      skills: { "prepare-pr": false },
     });
     assert.deepEqual(
       (yield* outbox.listByCommandId(changed)).map((effect) => effect.request),

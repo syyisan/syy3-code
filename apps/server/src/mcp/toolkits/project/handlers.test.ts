@@ -114,20 +114,31 @@ const clientLaunchHarness = (input: {
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
       environmentId: EnvironmentId.make("environment"),
       requestNamespace: "client:session-1",
-      thread: undefined,
-      client: {
-        sessionId: "session-1",
-        label: "Claude Code",
-        access: input.runtimeModeCeiling,
-        ...(input.linked ? { linked: true } : {}),
-        hostedAppUrl: input.hostedAppUrl,
-      },
+      thread:
+        input.callerThread === undefined
+          ? undefined
+          : {
+              threadId: input.callerThread.id,
+              providerSessionId: "provider-session-caller",
+              providerInstanceId: input.callerThread.modelSelection.instanceId,
+            },
+      client:
+        input.callerThread === undefined
+          ? {
+              sessionId: "session-1",
+              label: "Claude Code",
+              access: input.runtimeModeCeiling,
+              ...(input.linked ? { linked: true } : {}),
+              hostedAppUrl: input.hostedAppUrl,
+            }
+          : undefined,
       issuedAt: 0,
       capabilities: new Set(["orchestration" as const]),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
       // A thread exists once a launch started it.
       getThreadShell: (threadId) => {
+        if (input.callerThread?.id === threadId) return Effect.succeed(input.callerThread);
         const launch = input.launched.find((candidate) => candidate.threadId === threadId);
         return Effect.succeed(
           launch === undefined

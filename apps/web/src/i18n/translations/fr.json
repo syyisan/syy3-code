@@ -13797,5 +13797,26 @@
   "56a3cb02e961194c": "Aucun sous-agent pour le moment",
   "1e9cf63de547c202": "Ouvrir proactivement les panneaux des sous-agents, des pull requests et des modifications",
   "449872dfc1f22692": "Ouvre d’abord les sous-agents actifs et les pull requests associées. Sinon, ouvre Modifications pour des changements touchant au moins 3 fichiers ou 50 lignes.",
-  "da7a9bcc43e8bc8b": "proactif ouvrir automatiquement sous-agents agents diff pull request pr panneau de droite agent fin"
+  "da7a9bcc43e8bc8b": "proactif ouvrir automatiquement sous-agents agents diff pull request pr panneau de droite agent fin",
+  "efc4127b64404c03": "Outils du fil",
+  "724baefb1716842b": "Serveurs MCP",
+  "82750bfcaef60d24": "Activé",
+  "9cdfedc994c0ca0f": "Par défaut ({state})",
+  "9dd3b942d946bb0e": "Réglage de {name}",
+  "88c13f63be5d0297": "Outils du fil",
+  "d8874e5448f2f7da": "Les modifications s’appliquent au prochain tour.",
+  "290ce02417cab111": "Chargement des outils…",
+  "f86098ac09f86ab6": "Aucun outil n’est disponible pour ce fil.",
+  "52105deef609b50b": "Nom du serveur",
+  "1c051a3812c8e58f": "Configuration du serveur (JSON)",
+  "e1119b705ebb40df": [
+    "Utilisez ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "sensitive: true"
+    },
+    " pour les secrets. Laissez un secret enregistré vide pour conserver sa valeur."
+  ],
+  "aa18fa871a74570b": "Vérifiez le nom du serveur et la configuration JSON."
 }

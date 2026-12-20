@@ -423,7 +423,7 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
-    setToolOverrides: createEnvironmentCommand(runtime, {
+    setToolOverrides: createGuardedEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-tool-overrides",
       execute: setThreadToolOverrides,
       scheduler,

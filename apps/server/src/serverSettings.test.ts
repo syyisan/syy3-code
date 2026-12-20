@@ -28,6 +28,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
@@ -47,6 +48,45 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { resolveProviderInstanceTerminalEnvironment } from "./terminal/Manager.ts";
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
+
+it.effect("keeps malformed MCP variables out of settings logs and update errors", () =>
+  Effect.gen(function* () {
+    const logged: string[] = [];
+    const logger = Logger.map(Logger.formatJson, (entry) => {
+      logged.push(entry);
+    });
+    const secret = "private-invalid-mcp-header";
+    yield* Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          mcpServers: {
+            tracker: { url: "https://example.test/mcp", headers: { "X-Value": { secret } } },
+          },
+        }),
+      );
+      assert.deepEqual((yield* settings.getSettings).mcpServers, {});
+      const result = yield* settings
+        .updateSettings({ disabledSkills: ["review"] })
+        .pipe(Effect.result);
+      assert.strictEqual(result._tag, "Failure");
+      assert.notInclude(JSON.stringify(result), secret);
+    }).pipe(
+      Effect.provide(
+        layerServerSettingsWithSecrets().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      ),
+    );
+    const logs = logged.join("\n");
+    assert.include(logs, "failed to parse settings.json");
+    assert.notInclude(logs, secret);
+  }),
+);
 // Clients from before HTTP sources decode only "cliproxy" and reject the whole settings payload.
 const decodePreHttpUsageLimitSources = Schema.decodeUnknownSync(
   Schema.Record(
@@ -86,6 +126,55 @@ const layerServerSettingsWithSecrets = () =>
       ),
     ),
   );
+
+it.effect(
+  "keeps MCP environment values and HTTP headers out of client settings and the saved file",
+  () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const envValue = "private-process-variable";
+      const headerValue = "private-http-header";
+      const saved = yield* settings.updateSettings({
+        mcpServers: {
+          docs: {
+            enabled: true,
+            transport: {
+              type: "stdio",
+              command: "docs",
+              args: [],
+              env: [{ name: "VALUE", value: envValue, sensitive: true }],
+            },
+          },
+          tracker: {
+            enabled: true,
+            transport: {
+              type: "http",
+              url: "https://example.test/mcp",
+              headers: [{ name: "X-Value", value: headerValue, sensitive: true }],
+            },
+          },
+        },
+      });
+      const materialized = JSON.stringify(saved);
+      const client = JSON.stringify(
+        ServerSettingsModule.redactServerSettingsForClient(saved, { secretReferences: false }),
+      );
+      const persisted = yield* fs.readFileString(config.settingsPath);
+      for (const value of [envValue, headerValue]) {
+        assert.include(materialized, value);
+        assert.notInclude(client, value);
+        assert.notInclude(persisted, value);
+      }
+    }).pipe(
+      Effect.provide(
+        layerServerSettingsWithSecrets().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
 
 const layerFailingSecretStore = (cause: ServerSecretStore.SecretStoreError) =>
   Layer.succeed(

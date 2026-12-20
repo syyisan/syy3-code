@@ -3649,7 +3649,6 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             },
           ],
           disabledSkills: ["grill-me"],
-          fingerprint: "a",
         },
       });
       const requests: Array<{ readonly config: Record<string, unknown> }> = [];

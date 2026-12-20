@@ -13808,5 +13808,26 @@
   "56a3cb02e961194c": "No subagents yet",
   "1e9cf63de547c202": "Open subagents, pull requests, and changes panels proactively",
   "449872dfc1f22692": "Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
-  "da7a9bcc43e8bc8b": "proactive automatically open subagents agents diff pull request pr right panel agent completion"
+  "da7a9bcc43e8bc8b": "proactive automatically open subagents agents diff pull request pr right panel agent completion",
+  "efc4127b64404c03": "Thread tools",
+  "724baefb1716842b": "MCP servers",
+  "82750bfcaef60d24": "On",
+  "9cdfedc994c0ca0f": "Default ({state})",
+  "9dd3b942d946bb0e": "Setting for {name}",
+  "88c13f63be5d0297": "Thread tools",
+  "d8874e5448f2f7da": "Changes apply to the next turn.",
+  "290ce02417cab111": "Loading tools…",
+  "f86098ac09f86ab6": "No tools are available for this thread.",
+  "52105deef609b50b": "Server name",
+  "1c051a3812c8e58f": "Server configuration (JSON)",
+  "e1119b705ebb40df": [
+    "Use ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "sensitive: true"
+    },
+    " for secrets. Leave a saved secret blank to keep its value."
+  ],
+  "aa18fa871a74570b": "Check the server name and JSON configuration."
 }

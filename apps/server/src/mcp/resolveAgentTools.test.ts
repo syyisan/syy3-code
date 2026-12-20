@@ -24,11 +24,20 @@ const settings = {
   mcpServers: {
     github: {
       enabled: false,
-      transport: { type: "http", url: "https://api.example.com/mcp", headers: [] },
+      transport: {
+        type: "http",
+        url: "https://api.example.com/mcp",
+        headers: [{ name: "X-Value", value: "private-header", sensitive: true }],
+      },
     },
     docs: {
       enabled: true,
-      transport: { type: "stdio", command: "node", args: ["docs.mjs"], env: [] },
+      transport: {
+        type: "stdio",
+        command: "node",
+        args: ["docs.mjs"],
+        env: [{ name: "VALUE", value: "private-variable", sensitive: true }],
+      },
     },
   },
   disabledSkills: ["grill-me"],
@@ -80,6 +89,7 @@ describe("listAgentTools", () => {
         enabled: true,
       },
     ]);
+    expect(JSON.stringify(listed)).not.toMatch(/private-header|private-variable/);
     // Skills are one row per name across providers; one a provider turned off is not offered.
     expect(listed.skills).toEqual([
       { name: "grill-me", providers: [claude], settingsEnabled: false, enabled: true },

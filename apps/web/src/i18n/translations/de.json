@@ -13796,5 +13796,26 @@
   "56a3cb02e961194c": "Noch keine Subagenten",
   "1e9cf63de547c202": "Subagenten-, Pull-Request- und Änderungs-Panels proaktiv öffnen",
   "449872dfc1f22692": "Aktive Subagenten und verknüpfte Pull Requests zuerst öffnen. Andernfalls „Änderungen“ bei Bearbeitungen an mindestens 3 Dateien oder 50 Zeilen öffnen.",
-  "da7a9bcc43e8bc8b": "proaktiv automatisch öffnen subagenten agenten diff pull request pr rechter bereich agent abschluss"
+  "da7a9bcc43e8bc8b": "proaktiv automatisch öffnen subagenten agenten diff pull request pr rechter bereich agent abschluss",
+  "efc4127b64404c03": "Thread-Werkzeuge",
+  "724baefb1716842b": "MCP-Server",
+  "82750bfcaef60d24": "Ein",
+  "9cdfedc994c0ca0f": "Standard ({state})",
+  "9dd3b942d946bb0e": "Einstellung für {name}",
+  "88c13f63be5d0297": "Thread-Werkzeuge",
+  "d8874e5448f2f7da": "Änderungen gelten ab dem nächsten Durchlauf.",
+  "290ce02417cab111": "Werkzeuge werden geladen…",
+  "f86098ac09f86ab6": "Für diesen Thread sind keine Werkzeuge verfügbar.",
+  "52105deef609b50b": "Servername",
+  "1c051a3812c8e58f": "Serverkonfiguration (JSON)",
+  "e1119b705ebb40df": [
+    "Verwenden Sie ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "sensitive: true"
+    },
+    " für Geheimnisse. Lassen Sie das Feld leer, um einen gespeicherten Wert beizubehalten."
+  ],
+  "aa18fa871a74570b": "Prüfen Sie den Servernamen und die JSON-Konfiguration."
 }

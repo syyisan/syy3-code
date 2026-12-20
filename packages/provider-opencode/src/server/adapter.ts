@@ -815,11 +815,10 @@ const OPENCODE_POLICY_DENIES: PermissionRuleset = [
  * The last matching rule wins, so a child keeps only its own denies: anything else could widen the parent policy.
  */
 export function openCodeChildPermissionRules(
-  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  parentRules: PermissionRuleset,
   childRules: PermissionRuleset,
   previousParentRules: PermissionRuleset = [],
 ): PermissionRuleset {
-  const parentRules = openCodePermissionRules(runtimePolicy);
   const marker = childRules.findLastIndex((rule) =>
     permissionRuleEquals(rule, OPENCODE_CHILD_RULES_MARKER),
   );
@@ -1667,9 +1666,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             const resumedChild = knownChild?.parentSubagent == null ? undefined : knownChild;
             const resumingUnknownChild =
               resumedChild === undefined && recordString(input, "task_id") === childSessionId;
+            const parentRules = yield* parentPermissionRules(state, turn.runtimePolicy);
             // A child T3 wrote before the marker existed holds parent rules T3 no longer knows.
             const childPermission = openCodeChildPermissionRules(
-              turn.runtimePolicy,
+              parentRules,
               nativeChildSession.permission ?? [],
               resumedChild?.inheritedPermission ??
                 (resumingUnknownChild ? OPENCODE_POLICY_DENIES : []),

@@ -91,6 +91,7 @@ function makeParentThread(): OrchestrationV2AppThread {
 it("keeps the parent's thread-specific state off a subagent child", () => {
   const parentThread: OrchestrationV2AppThread = {
     ...makeParentThread(),
+    toolOverrides: { mcpServers: { github: true } },
     titleRegeneration: { requestId: CommandId.make("command:parent-title"), startedAt: snoozedAt },
     delegatedFrom: {
       environmentId: EnvironmentId.make("linked-environment"),

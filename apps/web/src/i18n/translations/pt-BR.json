@@ -13797,5 +13797,26 @@
   "56a3cb02e961194c": "Nenhum subagente ainda",
   "1e9cf63de547c202": "Abrir os painéis de subagentes, pull requests e alterações proativamente",
   "449872dfc1f22692": "Abre primeiro os subagentes ativos e os pull requests vinculados. Caso contrário, abre Alterações para edições em pelo menos 3 arquivos ou 50 linhas.",
-  "da7a9bcc43e8bc8b": "proativo abrir automaticamente subagentes agentes diff pull request pr painel direito agente conclusão"
+  "da7a9bcc43e8bc8b": "proativo abrir automaticamente subagentes agentes diff pull request pr painel direito agente conclusão",
+  "efc4127b64404c03": "Ferramentas da conversa",
+  "724baefb1716842b": "Servidores MCP",
+  "82750bfcaef60d24": "Ativado",
+  "9cdfedc994c0ca0f": "Padrão ({state})",
+  "9dd3b942d946bb0e": "Configuração de {name}",
+  "88c13f63be5d0297": "Ferramentas da conversa",
+  "d8874e5448f2f7da": "As alterações se aplicam a partir do próximo turno.",
+  "290ce02417cab111": "Carregando ferramentas…",
+  "f86098ac09f86ab6": "Nenhuma ferramenta está disponível para esta conversa.",
+  "52105deef609b50b": "Nome do servidor",
+  "1c051a3812c8e58f": "Configuração do servidor (JSON)",
+  "e1119b705ebb40df": [
+    "Use ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "sensitive: true"
+    },
+    " para segredos. Deixe um segredo salvo em branco para manter seu valor."
+  ],
+  "aa18fa871a74570b": "Verifique o nome do servidor e a configuração JSON."
 }

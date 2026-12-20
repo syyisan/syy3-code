@@ -935,6 +935,7 @@ function runBrowserAccessScenario(input: {
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
   readonly settingsUnreadable?: boolean;
+  readonly nextToolOverrides?: ThreadToolOverrides;
   readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly projectMcpServers?: McpServerProjectOverrides;
 }) {
@@ -980,6 +981,31 @@ function runBrowserAccessScenario(input: {
       yield* manager
         .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
         .pipe(Effect.ignore);
+      if (input.nextToolOverrides !== undefined) {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const { thread } = yield* projections.getThreadProjection(threadId);
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "thread.metadata-updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...thread, toolOverrides: input.nextToolOverrides },
+            },
+          ],
+        });
+        yield* manager.detach({ threadId, providerSessionId });
+        yield* manager.open({
+          threadId,
+          providerSessionId: yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          }),
+          modelSelection,
+          runtimePolicy,
+        });
+      }
     }).pipe(
       Effect.provide(
         layerTest({
@@ -1016,7 +1042,7 @@ function runBrowserAccessScenario(input: {
       ),
     );
 
-    return (yield* Ref.get(mcpConfigs))[0];
+    return (yield* Ref.get(mcpConfigs)).at(-1);
   });
 }
 
@@ -3264,6 +3290,20 @@ it.effect("ProviderSessionManagerV2 fails browser access closed for a missing pr
     });
     assert.isDefined(captured);
     assert.equal(captured?.browserToolsAvailable, false);
+  }),
+);
+
+it.effect("opens the next session with the thread's saved tool switches", () =>
+  Effect.gen(function* () {
+    const reopened = yield* runBrowserAccessScenario({
+      enableAgentBrowserAccess: true,
+      projectOverride: true,
+      mcpServers: {
+        docs: { enabled: true, transport: { type: "stdio", command: "docs", args: [], env: [] } },
+      },
+      nextToolOverrides: { mcpServers: { docs: false }, skills: { review: false } },
+    });
+    assert.deepEqual(reopened?.tools, { servers: [], disabledSkills: ["review"] });
   }),
 );
 

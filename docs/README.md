@@ -26,6 +26,7 @@
 - [Webhook notifications](./user/webhook-notifications.md)
 - [T3 Connect troubleshooting](./user/t3-connect-troubleshooting.md) (not available in syy3code)
 - [Outside agents (MCP)](./user/outside-agents.md)
+- [MCP servers and skills](./user/tools.md)
 - [Running in the background](./user/background-service.md)
 - [Updating syy3code](./user/updating.md)
 - [Triage an issue](./user/triage.md)
