@@ -4257,6 +4257,148 @@ it.effect("SQL snapshot windows leave handoff bodies in SQLite without changing 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a history window reads only the subagents it shows out of many finished ones", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:window-subagents");
+    const otherThreadId = ThreadId.make("thread:window-subagents-other");
+    yield* store.apply(recordsThreadCreated(threadId));
+    yield* store.apply(recordsThreadCreated(otherThreadId));
+    const shownRunId = RunId.make("run:window-subagents:shown");
+    const laterRunId = RunId.make("run:window-subagents:later");
+    const shownNodeId = NodeId.make("node:window-subagents:shown");
+    const laterNodeId = NodeId.make("node:window-subagents:later");
+    for (const [ordinal, runId, nodeId] of [
+      [1, shownRunId, shownNodeId],
+      [2, laterRunId, laterNodeId],
+    ] as const) {
+      yield* store.apply({
+        id: EventId.make(`event:window-subagents:item:${ordinal}`),
+        type: "turn-item.updated",
+        threadId,
+        runId,
+        nodeId,
+        occurredAt: recordsAt(ordinal),
+        payload: {
+          id: TurnItemId.make(`item:window-subagents:${ordinal}`),
+          type: "dynamic_tool",
+          threadId,
+          runId,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: null,
+          toolName: "tool",
+          input: {},
+          startedAt: recordsAt(ordinal),
+          completedAt: recordsAt(ordinal),
+          updatedAt: recordsAt(ordinal),
+        },
+      });
+    }
+    const addSubagent = (
+      name: string,
+      options: {
+        readonly status: "completed" | "running" | "idle";
+        readonly thread?: ThreadId;
+        readonly runId?: RunId | null;
+        readonly parentNodeId?: NodeId;
+      },
+    ) => {
+      const id = NodeId.make(`node:window-subagents:task:${name}`);
+      return store.apply({
+        id: EventId.make(`event:${id}`),
+        type: "subagent.updated",
+        threadId: options.thread ?? threadId,
+        nodeId: id,
+        driver,
+        providerInstanceId,
+        occurredAt: recordsAt(3),
+        payload: {
+          id,
+          threadId: options.thread ?? threadId,
+          runId: options.runId === undefined ? laterRunId : options.runId,
+          parentNodeId: options.parentNodeId ?? laterNodeId,
+          origin: "app_owned",
+          createdBy: "agent",
+          driver,
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Do the work",
+          title: name,
+          model: null,
+          status: options.status,
+          result: null,
+          startedAt: recordsAt(3),
+          completedAt: options.status === "completed" ? recordsAt(3) : null,
+          updatedAt: recordsAt(3),
+        },
+      });
+    };
+    for (let index = 0; index < 20; index += 1) {
+      yield* addSubagent(`later-${index}`, { status: "completed" });
+    }
+    yield* addSubagent("later-idle", { status: "idle" });
+    // A live task also shows its siblings under the same parent, so it gets a parent of its own.
+    yield* addSubagent("later-running", {
+      status: "running",
+      parentNodeId: NodeId.make("node:window-subagents:live"),
+    });
+    // Matches every branch of the read, and must still come back once.
+    yield* addSubagent("shown-all", {
+      status: "running",
+      runId: shownRunId,
+      parentNodeId: shownNodeId,
+    });
+    yield* addSubagent("shown-node", {
+      status: "completed",
+      runId: null,
+      parentNodeId: shownNodeId,
+    });
+    yield* addSubagent("shown-run", { status: "completed", runId: shownRunId });
+    yield* addSubagent("other-thread", {
+      status: "running",
+      thread: otherThreadId,
+      runId: shownRunId,
+      parentNodeId: shownNodeId,
+    });
+
+    const { statements, tracer } = traceSqlStatements();
+    const window = yield* store
+      .getThreadSnapshotWindow(threadId, {
+        rowLimit: 10,
+        anchorItemId: TurnItemId.make("item:window-subagents:1"),
+      })
+      .pipe(Effect.withTracer(tracer));
+    assert.deepEqual(
+      window.projection.subagents.map((task) => task.title),
+      ["later-running", "shown-all", "shown-node", "shown-run"],
+    );
+
+    const plan = yield* queryPlan(
+      statements.find((query) =>
+        /SELECT payload_json FROM orchestration_v2_projection_subagents/.test(query),
+      ),
+    );
+    const reads = plan.filter((detail) =>
+      /^(SCAN|SEARCH) orchestration_v2_projection_subagents/.test(detail),
+    );
+    // A task's prompt sits in its row, so the rows a thread has are told apart on indexes alone.
+    assert.isNotEmpty(reads);
+    for (const detail of reads) {
+      if (detail.includes("(thread_id=?"))
+        assert.include(detail, "COVERING INDEX", plan.join("\n"));
+      else assert.match(detail, /rowid=\?|parent_node_id=\?/, plan.join("\n"));
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("lists only active subagent IDs without loading shell data", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
