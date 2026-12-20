@@ -260,6 +260,30 @@ describe("DesktopHomeImport", () => {
     ]);
   });
 
+  it.each(["closed", "running"])(
+    "imports nothing from an empty database of a %s source, then retries once it is restored",
+    (state) => {
+      const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
+      write(sourceDb, "");
+      if (state === "running") {
+        write(`${sourceDb}-shm`, "");
+        runSourceServer();
+      }
+
+      expect(start).toThrow(/is empty/);
+      expect(NodeFS.existsSync(imported())).toBe(false);
+      expect(read(sourceDb)).toBe("");
+
+      for (const connection of open.splice(0)) connection.close();
+      NodeFS.rmSync(`${sourceDb}-shm`, { force: true });
+      writeHistory(sourceDb, release120rc4);
+      expect(start()).toMatchObject({ _tag: "Imported" });
+      expect(query("SELECT count(*) AS count FROM effect_sql_migrations")).toEqual([
+        { count: release120rc4.length },
+      ]);
+    },
+  );
+
   it("leaves an incompatible history and its attachments at the source while importing settings", () => {
     const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
     writeHistory(sourceDb, upstreamHistory);

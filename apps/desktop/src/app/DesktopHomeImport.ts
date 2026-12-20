@@ -183,11 +183,18 @@ function readHistory(database: NodeSqlite.DatabaseSync): MigrationRow[] {
     });
 }
 
+const emptyDatabaseError = (source: string) =>
+  `The source database at ${source} is empty; restore it and open the app again.`;
+
 function copyLiveDatabase(source: string, destination: string) {
   removeDatabaseArtifacts(destination);
   const database = new NodeSqlite.DatabaseSync(source, { readOnly: true });
   try {
     database.exec("PRAGMA busy_timeout = 30000");
+    // VACUUM INTO turns an empty source into a database of one page.
+    if (database.prepare("PRAGMA page_count").get()?.page_count === 0) {
+      throw new Error(emptyDatabaseError(source));
+    }
     database.prepare("VACUUM INTO ?").run(destination);
   } finally {
     database.close();
@@ -465,7 +472,10 @@ function stageHome(input: {
   let databaseIssue: HomeImportReport["databaseIssue"];
   if (databaseName !== undefined) {
     const database = NodePath.join(staged, databaseName);
-    const dbUsedLive = copyDatabase(NodePath.join(source, databaseName), database, source);
+    const sourceDatabase = NodePath.join(source, databaseName);
+    const dbUsedLive = copyDatabase(sourceDatabase, database, source);
+    // SQLite opens an empty file as a valid database, and importing it would end all retries.
+    if (NodeFS.statSync(database).size === 0) throw new Error(emptyDatabaseError(sourceDatabase));
     sourceWasRunning ||= dbUsedLive;
     databaseIssue = stagedDatabaseIssue(database);
     if (databaseIssue) {
