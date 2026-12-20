@@ -2214,6 +2214,25 @@ describe("extractMcpToolCallIdentity", () => {
       input: { title: "Chart", html: "<p>hi</p>", height: 240 },
     });
   });
+
+  // regression: omp runs the deferred tool_call proxy as a bash command.
+  it("unwraps the tool_call proxy when omp runs it as a shell command", () => {
+    const command = `mcp__t3_code_tool_call html_render --arguments '{"title":"GenUI test card","height":97,"html":"<div>hi</div>"}'`;
+    const toolCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "toolu_omp_proxy",
+      kind: "execute",
+      title: "Terminal",
+      status: "pending",
+      rawInput: { command },
+    });
+
+    expect(extractMcpToolCallIdentity(toolCall)).toEqual({
+      server: "t3-code",
+      tool: "html_render",
+      input: { title: "GenUI test card", height: 97, html: "<div>hi</div>" },
+    });
+  });
 });
 
 describe("embeddedTerminalIdsFromSessionUpdate", () => {
