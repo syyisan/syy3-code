@@ -16,6 +16,9 @@ import { primaryServerKeybindingsAtom } from "../state/server";
 import { filesystemEnvironment } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
 import { openThreadWorkspaceDialog } from "../state/threadWorkspace";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { makeThreadFixture } from "../test-fixtures";
+import { threadToolsDialog } from "./chat/threadToolsDialogState";
 
 const scopes = vi.hoisted(() => ({
   denied: undefined as string | undefined,
@@ -24,6 +27,8 @@ const scopes = vi.hoisted(() => ({
   browse: vi.fn().mockResolvedValue({ _tag: "Success", value: { entries: [], folders: [] } }),
   moveWorkspace: vi.fn().mockResolvedValue({ _tag: "Success" }),
   addProject: vi.fn(),
+  activeThread: null as unknown,
+  serverConfigs: new Map<string, unknown>(),
 }));
 const setup = (deniedScope?: string, sourceControl?: unknown) => {
   scopes.denied = deniedScope;
@@ -32,6 +37,8 @@ const setup = (deniedScope?: string, sourceControl?: unknown) => {
   scopes.browse.mockClear();
   scopes.moveWorkspace.mockClear();
   scopes.addProject.mockReset();
+  scopes.activeThread = null;
+  scopes.serverConfigs = new Map();
 };
 const githubAvailable = {
   versionControlSystems: [],
@@ -58,6 +65,10 @@ vi.mock("@effect/atom-react", async (original) => ({
   useAtomValue: (atom: unknown) =>
     atom === primaryServerKeybindingsAtom ? DEFAULT_RESOLVED_KEYBINDINGS : [],
 }));
+vi.mock("../remoteOpen", async (original) => ({
+  ...(await original<typeof import("../remoteOpen")>()),
+  useRemoteOpenState: () => ({ mode: "local-exec" }),
+}));
 vi.mock("../hooks/useTheme", () => ({
   useRenderedAppearance: () => "light",
   useTheme: () => ({ theme: "t3-chat", resolvedTheme: "light", appearanceMode: "light" }),
@@ -76,7 +87,7 @@ vi.mock("../hooks/useNewProject", () => ({ useNewProject: () => async () => unde
 vi.mock("../hooks/useHandleNewThread", () => ({
   useHandleNewThread: () => ({
     activeDraftThread: null,
-    activeThread: null,
+    activeThread: scopes.activeThread,
     defaultProjectRef: null,
     handleNewThread: async () => undefined,
   }),
@@ -140,7 +151,7 @@ vi.mock("../state/entities", async (original) => ({
   useHiddenThreadKeys: () => new Set(),
   useAnyEnvironmentHiding: () => false,
   useEnvironmentThreadRefs: () => [],
-  useServerConfigs: () => new Map(),
+  useServerConfigs: () => scopes.serverConfigs,
   waitForProject: async () => undefined,
 }));
 vi.mock("../state/queries", async (original) => ({
@@ -320,4 +331,42 @@ it("tells screen readers whether a new project will be published", async () => {
   await expect.element(option).toHaveAttribute("aria-checked", "false");
   await option.click();
   await expect.element(option).toHaveAttribute("aria-checked", "true");
+});
+
+describe("thread tools", () => {
+  const thread = makeThreadFixture({
+    environmentId: EnvironmentId.make("local"),
+    id: ThreadId.make("tools-thread"),
+  });
+  const openWith = async (agentTools: boolean, deniedScope?: string) => {
+    setup(deniedScope);
+    scopes.activeThread = thread;
+    scopes.serverConfigs = new Map([["local", { environment: { capabilities: { agentTools } } }]]);
+    const screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await act(() => openCommandPalette());
+    await page.getByRole("combobox").fill("thread");
+    await expect.element(page.getByRole("option", { name: /Restart/ })).toBeVisible();
+    return screen;
+  };
+  const row = page.getByRole("option", { name: "Thread tools" });
+
+  it("opens the dialog for the active thread", async () => {
+    await using _screen = await openWith(true);
+    await row.click();
+    expect(appAtomRegistry.get(threadToolsDialog.atom)?.threadRef).toEqual(
+      scopeThreadRef(thread.environmentId, thread.id),
+    );
+  });
+
+  it.each([
+    { reason: "the server does not support it", agentTools: false, denied: undefined },
+    {
+      reason: "the connection cannot operate threads",
+      agentTools: true,
+      denied: AuthOrchestrationOperateScope,
+    },
+  ])("is not offered when $reason", async ({ agentTools, denied }) => {
+    await using _screen = await openWith(agentTools, denied);
+    await expect.element(row).not.toBeInTheDocument();
+  });
 });
