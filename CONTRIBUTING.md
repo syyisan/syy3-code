@@ -41,7 +41,7 @@ issue、PR のタイトルと本文、レビューコメント、コミットメ
 - **タイトル:** 平易な日本語の [Conventional Commits](#language)（例: `fix(web): 新しいスレッドで CPU 使用率が跳ね上がらないようにする`）。リリースノートがコミットタイトルから自動生成されるので、ユーザーにとって何が変わったか分かる文にする。
 - **本文:** 何が問題で、どう直したかを簡潔に書き、`Closes #N` を入れる。
 - **本家からの取り込み:** T3 Code（`pingdotgg/t3code`）や M3 Code（`MiaAI-Lab/m3code`）のコミットは `git cherry-pick -x` で取り込み、元コミットの SHA を残す。取り込む前に等価パッチ・前提コミット・後続の修正を確認し、取り込んだ内容と競合で変えた点を、取り込み issue 番号で作った新しい台帳ファイルに記録する。形式と確認手順は[取り込み台帳の索引](docs/operations/syy3code-upstream-ledger.md)を参照。
-- **マイグレーション番号の付け替え:** DB マイグレーションを含む変更は、[Migrations](apps/server/src/persistence/Migrations) 内の最大番号の次に番号を付け替え、名前（ファイル名の番号以降）は本家と同じにする。本家 DB からの引き継ぎは [upstreamMigrationHistory.ts](apps/server/src/persistence/upstreamMigrationHistory.ts) が名前で対応付ける。
+- **マイグレーション番号の付け替え:** DB マイグレーションを含む変更は、[Migrations](apps/server/src/persistence/Migrations) 内の最大番号の次に番号を付け替え、名前（ファイル名の番号以降）は本家と同じにする。本家 DB からの引き継ぎは [databaseMigrationHistory.ts](packages/shared/src/databaseMigrationHistory.ts) が名前で対応付ける。
 
 ### 名前とメンション
 

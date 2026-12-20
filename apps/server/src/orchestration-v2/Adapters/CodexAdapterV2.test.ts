@@ -35,6 +35,7 @@ import {
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexReplay from "effect-codex-app-server/replay";
 import * as CodexError from "effect-codex-app-server/errors";
@@ -79,6 +80,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
+import * as ProviderSdkImports from "../../provider/providerSdkImports.ts";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
 import { withCodexReplayChildMetadata } from "./CodexAdapterV2.testkit.ts";
 import * as CodexAdapterV2Testkit from "./CodexAdapterV2.testkit.ts";
@@ -1135,7 +1137,7 @@ describe("CodexAdapterV2 process exit", () => {
     ),
   );
 
-  it.effect("counts the app-server as a running agent until its session closes", () => {
+  it.effect("retries SDK loading before tracking the app-server as a running agent", () => {
     let runningAgents = 0;
     const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
       Layer.provide(
@@ -1179,17 +1181,23 @@ describe("CodexAdapterV2 process exit", () => {
     );
     return Effect.gen(function* () {
       const factory = yield* CodexAdapterV2.CodexAppServerClientFactory;
+      using load = vi.spyOn(ProviderSdkImports, "loadCodexAppServerClient");
+      const importFailure = new Error("SDK unavailable");
+      load.mockRejectedValueOnce(importFailure);
+      const open = factory.open({
+        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        threadId: ThreadId.make("thread-codex-agent"),
+        providerSessionId: ProviderSessionId.make("session-codex-agent"),
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        settings: DEFAULT_CODEX_SETTINGS,
+        environment: {},
+      });
+      const error = yield* Effect.scoped(open).pipe(Effect.flip);
+      assert.instanceOf(error, ProviderAdapter.ProviderAdapterOpenSessionError);
+      assert.strictEqual(error.cause, importFailure);
+      assert.equal(runningAgents, 0);
       yield* Effect.scoped(
-        factory
-          .open({
-            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
-            threadId: ThreadId.make("thread-codex-agent"),
-            providerSessionId: ProviderSessionId.make("session-codex-agent"),
-            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-            settings: DEFAULT_CODEX_SETTINGS,
-            environment: {},
-          })
-          .pipe(Effect.tap(() => Effect.sync(() => assert.equal(runningAgents, 1)))),
+        open.pipe(Effect.tap(() => Effect.sync(() => assert.equal(runningAgents, 1)))),
       );
       assert.equal(runningAgents, 0);
     }).pipe(Effect.provide(factoryLayer));

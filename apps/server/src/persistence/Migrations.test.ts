@@ -17,6 +17,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
+import { migrationManifest as desktopMigrationManifest } from "@t3tools/shared/databaseMigrationHistory";
 import { hasPendingMigrations, migrationManifest, runMigrations } from "./Migrations.ts";
 import Migration152 from "./Migrations/152_ScheduledRunPromptIndex.ts";
 import Migration153 from "./Migrations/153_RunRestartContinuationIndex.ts";
@@ -47,6 +48,10 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
+  it("uses the same migration manifest as desktop home import", () => {
+    assert.deepStrictEqual(migrationManifest, [...desktopMigrationManifest]);
+  });
+
   it.effect("upgrades a fork database without skipping upstream migrations", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(

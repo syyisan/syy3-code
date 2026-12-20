@@ -4,11 +4,19 @@
  * The source is only ever read. Everything is staged beside the destination and `userdata` is
  * renamed into place last, so an interrupted import runs again from the start.
  */
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+import * as NodeURL from "node:url";
 
 import { APP_HOME_DIR_NAME, UPSTREAM_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
+import {
+  LAST_SHARED_MIGRATION_ID,
+  migrationManifest,
+  startupMigrationHistoryProblem,
+  type MigrationRow,
+} from "@t3tools/shared/databaseMigrationHistory";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
@@ -21,11 +29,13 @@ export interface HomeImportReport {
   /** The source was linked to Remote Connect; the link is not copied. */
   readonly leftConnectLink: boolean;
   readonly skipped: ReadonlyArray<string>;
+  readonly databaseIssue?: "incompatible";
 }
 
 export type HomeImportOutcome =
   | { readonly _tag: "NotNeeded" }
-  | ({ readonly _tag: "Imported" } & HomeImportReport);
+  | ({ readonly _tag: "Imported" } & HomeImportReport)
+  | { readonly _tag: "Recovered"; readonly source?: string; readonly backup: string };
 
 /** What this launch's import did, for startup to log and show. */
 export const DesktopHomeImport = Context.Reference<HomeImportOutcome>(
@@ -53,6 +63,7 @@ const SAFE_STORAGE_FILES = ["connection-catalog.json", "saved-environments.json"
 const CONNECT_SECRET_PREFIX = "cloud-";
 const STAGING_PREFIX = ".home-import-";
 const LOCK_FILE = "home-import.lock.sqlite";
+const OWNER_LOCK_FILE = "server-owner.sqlite";
 // V1 homes only have state.sqlite, which the server imports on its first start.
 const DATABASES = ["statev2.sqlite", "state.sqlite"];
 
@@ -116,7 +127,7 @@ function renameWithRetry(from: string, to: string, attempts = 8) {
 
 /** A running server holds an exclusive transaction on `server-owner.sqlite`. */
 function isOwnedByLiveServer(stateDir: string): boolean {
-  const ownerPath = NodePath.join(stateDir, "server-owner.sqlite");
+  const ownerPath = NodePath.join(stateDir, OWNER_LOCK_FILE);
   if (!NodeFS.existsSync(ownerPath)) return false;
   try {
     const database = new NodeSqlite.DatabaseSync(ownerPath, { readOnly: true });
@@ -147,6 +158,31 @@ function verifyQuickCheck(database: NodeSqlite.DatabaseSync, databasePath: strin
   }
 }
 
+function readHistory(database: NodeSqlite.DatabaseSync): MigrationRow[] {
+  if (
+    !database
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
+      )
+      .get()
+  ) {
+    return [];
+  }
+  return database
+    .prepare("SELECT migration_id, name FROM effect_sql_migrations")
+    .all()
+    .map((row) => {
+      if (
+        typeof row.migration_id !== "number" ||
+        !Number.isSafeInteger(row.migration_id) ||
+        typeof row.name !== "string"
+      ) {
+        throw new Error("Invalid SQLite migration history.");
+      }
+      return { id: row.migration_id, name: row.name };
+    });
+}
+
 function copyLiveDatabase(source: string, destination: string) {
   removeDatabaseArtifacts(destination);
   const database = new NodeSqlite.DatabaseSync(source, { readOnly: true });
@@ -155,12 +191,6 @@ function copyLiveDatabase(source: string, destination: string) {
     database.prepare("VACUUM INTO ?").run(destination);
   } finally {
     database.close();
-  }
-  const staged = new NodeSqlite.DatabaseSync(destination, { readOnly: true });
-  try {
-    verifyQuickCheck(staged, destination);
-  } finally {
-    staged.close();
   }
 }
 
@@ -184,12 +214,10 @@ function copyDatabase(source: string, destination: string, stateDir: string): bo
   }
 
   removeDatabaseArtifacts(destination);
-  let hasWal = false;
   try {
     NodeFS.copyFileSync(source, destination);
     const wal = `${source}-wal`;
-    hasWal = NodeFS.existsSync(wal);
-    if (hasWal) {
+    if (NodeFS.existsSync(wal)) {
       // Never copy source -shm: SQLite rebuilds the index safely from db + -wal when opened.
       NodeFS.copyFileSync(wal, `${destination}-wal`);
     }
@@ -204,16 +232,134 @@ function copyDatabase(source: string, destination: string, stateDir: string): bo
     return copyLiveOrThrow(source, destination);
   }
 
-  const staged = new NodeSqlite.DatabaseSync(destination);
-  try {
-    if (hasWal) {
-      staged.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    }
-    verifyQuickCheck(staged, destination);
-  } finally {
-    staged.close();
-  }
   return false;
+}
+
+function stagedDatabaseIssue(path: string): HomeImportReport["databaseIssue"] {
+  using database = new NodeSqlite.DatabaseSync(path);
+  if (NodeFS.existsSync(`${path}-wal`)) {
+    const checkpoint = database.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+    if (checkpoint?.busy !== 0) throw new Error("Could not checkpoint the copied SQLite database.");
+  }
+  verifyQuickCheck(database, path);
+  return startupMigrationHistoryProblem(readHistory(database)) ? "incompatible" : undefined;
+}
+
+const manifestNames = new Map<number, string>(migrationManifest);
+const sharedMigrationCount = migrationManifest.filter(
+  ([id]) => id <= LAST_SHARED_MIGRATION_ID,
+).length;
+
+function isRejectedUpstreamHistory(database: NodeSqlite.DatabaseSync) {
+  const history = readHistory(database);
+  const shared = history.filter(({ id }) => id <= LAST_SHARED_MIGRATION_ID);
+  const later = history.filter(({ id }) => id > LAST_SHARED_MIGRATION_ID);
+  return (
+    shared.length === sharedMigrationCount &&
+    new Set(shared.map(({ id }) => id)).size === sharedMigrationCount &&
+    shared.every(({ id, name }) => manifestNames.get(id) === name) &&
+    later.length > 0 &&
+    new Set(later.map(({ id }) => id)).size === later.length &&
+    later.every(({ id, name }) => manifestNames.get(id) !== name) &&
+    startupMigrationHistoryProblem(history) !== undefined
+  );
+}
+
+const fileInfo = (path: string) => NodeFS.lstatSync(path, { bigint: true, throwIfNoEntry: false });
+const sameFile = (left: NodeFS.BigIntStats, right: NodeFS.BigIntStats | undefined) =>
+  right?.isFile() === true && left.dev === right.dev && left.ino === right.ino;
+const databaseSidecars = (file: string) =>
+  ["-wal", "-shm", "-journal"].map((suffix) => file + suffix);
+const hasLinkedSidecar = (file: string) =>
+  databaseSidecars(file).some((path) => {
+    const info = fileInfo(path);
+    return info !== undefined && (!info.isFile() || info.nlink !== 1n);
+  });
+
+function checkRecoveryDatabase(file: string) {
+  using database = new NodeSqlite.DatabaseSync(file, { readOnly: true });
+  return isRejectedUpstreamHistory(database);
+}
+
+function makeStandaloneDatabase(file: string) {
+  const url = NodeURL.pathToFileURL(file);
+  url.searchParams.set("mode", "rw");
+  using database = new NodeSqlite.DatabaseSync(url.href);
+  if (!isRejectedUpstreamHistory(database)) return false;
+  verifyQuickCheck(database, file);
+  const checkpoint = database.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+  return (
+    checkpoint?.busy === 0 &&
+    database.prepare("PRAGMA journal_mode = DELETE").get()?.journal_mode === "delete"
+  );
+}
+
+function recoverDatabase(stateDir: string, now: string) {
+  try {
+    if (
+      !fileInfo(stateDir)?.isDirectory() ||
+      !fileInfo(NodePath.dirname(stateDir))?.isDirectory()
+    ) {
+      return undefined;
+    }
+    const name = DATABASES.find((name) => fileInfo(NodePath.join(stateDir, name)) !== undefined);
+    if (name === undefined) return undefined;
+    const file = NodePath.join(stateDir, name);
+    const original = fileInfo(file);
+    if (
+      !original?.isFile() ||
+      isOwnedByLiveServer(stateDir) ||
+      hasLinkedSidecar(file) ||
+      !checkRecoveryDatabase(file)
+    ) {
+      return undefined;
+    }
+
+    const lockPath = NodePath.join(stateDir, OWNER_LOCK_FILE);
+    const lockInfo = fileInfo(lockPath);
+    if (lockInfo && (!lockInfo.isFile() || lockInfo.nlink !== 1n)) return undefined;
+    using owner = new NodeSqlite.DatabaseSync(lockPath, { timeout: 0 });
+    owner.exec("BEGIN EXCLUSIVE");
+    owner.prepare("SELECT 1 FROM sqlite_schema").get();
+    const locked = fileInfo(file);
+    if (!locked || !sameFile(original, locked) || hasLinkedSidecar(file)) return undefined;
+
+    const backupPrefix = `${name}.incompatible-`;
+    const linkedBackup =
+      locked.nlink === 2n
+        ? NodeFS.readdirSync(stateDir)
+            .filter((entry) => entry.startsWith(backupPrefix))
+            .map((entry) => NodePath.join(stateDir, entry))
+            .find((entry) => sameFile(locked, fileInfo(entry)))
+        : undefined;
+    if (locked.nlink !== 1n && linkedBackup === undefined) return undefined;
+    // A leftover V1 file would be copied back to V2 by the server on startup.
+    const legacy = NodePath.join(stateDir, "state.sqlite");
+    const legacyInfo = name === "state.sqlite" ? undefined : fileInfo(legacy);
+    if (legacyInfo) {
+      if (!legacyInfo.isFile() || hasLinkedSidecar(legacy)) return undefined;
+      using database = new NodeSqlite.DatabaseSync(legacy, { readOnly: true });
+      if (startupMigrationHistoryProblem(readHistory(database))) return undefined;
+      verifyQuickCheck(database, legacy);
+    }
+
+    // Checkpoint before creating another name for the same inode. A crash between the link and
+    // unlink leaves two names for the complete DB, and the next launch can finish the unlink.
+    if (!makeStandaloneDatabase(file)) return undefined;
+    if (databaseSidecars(file).some((path) => fileInfo(path))) return undefined;
+    if (!sameFile(locked, fileInfo(file))) return undefined;
+    const backup =
+      linkedBackup ??
+      NodePath.join(
+        stateDir,
+        `${backupPrefix}${now.replaceAll(/[^0-9TZ]/g, "-")}-${NodeCrypto.randomUUID()}`,
+      );
+    if (linkedBackup === undefined) NodeFS.linkSync(file, backup);
+    NodeFS.unlinkSync(file);
+    return { backup, name };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Keeps the copy from repeating work the running source app is doing. */
@@ -296,13 +442,28 @@ function stageHome(input: {
   readonly staging: string;
   readonly platform: NodeJS.Platform;
   readonly now: string;
-}): Pick<HomeImportReport, "sourceWasRunning" | "leftConnectLink" | "skipped"> {
+}): Pick<HomeImportReport, "sourceWasRunning" | "leftConnectLink" | "skipped" | "databaseIssue"> {
   const source = NodePath.join(input.sourceHome, "userdata");
   const staged = NodePath.join(input.staging, "userdata");
   let sourceWasRunning = isOwnedByLiveServer(source);
   let leftConnectLink = false;
   const skipped: Array<string> = [];
   NodeFS.mkdirSync(staged, { recursive: true });
+
+  const databaseName = DATABASES.find((name) => NodeFS.existsSync(NodePath.join(source, name)));
+  let databaseIssue: HomeImportReport["databaseIssue"];
+  if (databaseName !== undefined) {
+    const database = NodePath.join(staged, databaseName);
+    const dbUsedLive = copyDatabase(NodePath.join(source, databaseName), database, source);
+    sourceWasRunning ||= dbUsedLive;
+    databaseIssue = stagedDatabaseIssue(database);
+    if (databaseIssue) {
+      removeDatabaseArtifacts(database);
+      skipped.push(databaseName, "attachments");
+    } else if (sourceWasRunning) {
+      pauseWork(database, input.now);
+    }
+  }
 
   const safeStorageFiles = input.platform === "win32" ? SAFE_STORAGE_FILES : [];
   if (input.platform !== "win32") {
@@ -313,6 +474,7 @@ function stageHome(input: {
   }
   const onLocked = (path: string) => skipped.push(`${path} (in use)`);
   for (const name of [...STATE_FILES, ...safeStorageFiles, ...STATE_DIRECTORIES]) {
+    if (name === "attachments" && databaseIssue) continue;
     copyEntry(NodePath.join(source, name), NodePath.join(staged, name), {
       include: (entry) => {
         if (name !== "secrets" || !entry.startsWith(CONNECT_SECRET_PREFIX)) return true;
@@ -327,14 +489,6 @@ function stageHome(input: {
     copyEntry(NodePath.join(input.sourceHome, name), NodePath.join(input.staging, name), {
       onLocked: LOCKABLE_DIRECTORIES.has(name) ? onLocked : undefined,
     });
-  }
-
-  const databaseName = DATABASES.find((name) => NodeFS.existsSync(NodePath.join(source, name)));
-  if (databaseName !== undefined) {
-    const database = NodePath.join(staged, databaseName);
-    const dbUsedLive = copyDatabase(NodePath.join(source, databaseName), database, source);
-    sourceWasRunning ||= dbUsedLive;
-    if (sourceWasRunning) pauseWork(database, input.now);
   }
 
   // The source's worktree folders are its own: sharing them would let this app's cleanup delete
@@ -361,7 +515,12 @@ function stageHome(input: {
   if (NodeFS.existsSync(desktopSettings)) {
     updateSettings(desktopSettings, (settings) => ({ ...settings, tailscaleServeEnabled: false }));
   }
-  return { sourceWasRunning, leftConnectLink, skipped };
+  return {
+    sourceWasRunning,
+    leftConnectLink,
+    skipped,
+    ...(databaseIssue ? { databaseIssue } : {}),
+  };
 }
 
 /**
@@ -445,6 +604,19 @@ export function importHomeAtStartup(input: {
   if (!input.isPackaged || configured("T3CODE_HOME") || configured("VITE_DEV_SERVER_URL")) {
     return { _tag: "NotNeeded" };
   }
-  const { sourceHome, destinationHome } = startupImportHomes(input.homeDirectory);
+  const { sourceHome, destinationHome, destinationStateDir } = startupImportHomes(
+    input.homeDirectory,
+  );
+  const recovered = recoverDatabase(destinationStateDir, input.now);
+  if (recovered !== undefined) {
+    const sourceDatabase = NodePath.join(sourceHome, "userdata", recovered.name);
+    let source: string | undefined;
+    try {
+      if (NodeFS.statSync(sourceDatabase).isFile()) source = sourceHome;
+    } catch {
+      // The backup notice can stand on its own if the source cannot be verified.
+    }
+    return { _tag: "Recovered", backup: recovered.backup, ...(source ? { source } : {}) };
+  }
   return importHome({ sourceHome, destinationHome, platform: input.platform, now: input.now });
 }

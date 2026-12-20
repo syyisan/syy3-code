@@ -10,6 +10,7 @@ import {
 
 import type { HsvColor } from "../../lib/color";
 import { cn } from "../../lib/utils";
+import { isPressMove } from "~/lib/pressPointer";
 
 function clamp(value: number) {
   return Math.min(1, Math.max(0, value));
@@ -21,10 +22,10 @@ function useColorDrag(
   focusTarget?: RefObject<HTMLElement | null>,
 ) {
   const [isDragging, setIsDragging] = useState(false);
-  const pointerId = useRef<number | null>(null);
+  const press = useRef<{ pointerId: number; pointerType: string } | null>(null);
   const stopDragging = (event: PointerEvent<HTMLDivElement>) => {
-    if (pointerId.current !== event.pointerId) return;
-    pointerId.current = null;
+    if (press.current?.pointerId !== event.pointerId) return;
+    press.current = null;
     setIsDragging(false);
     onInteractionEnd?.();
   };
@@ -34,15 +35,15 @@ function useColorDrag(
       : "left 80ms linear, top 80ms linear, background-color 80ms linear",
     handlers: {
       onPointerDown(event: PointerEvent<HTMLDivElement>) {
-        if (pointerId.current !== null || event.button !== 0) return;
-        pointerId.current = event.pointerId;
+        if (press.current !== null || event.button !== 0) return;
+        press.current = { pointerId: event.pointerId, pointerType: event.pointerType };
         (focusTarget?.current ?? event.currentTarget).focus({ preventScroll: true });
         event.currentTarget.setPointerCapture(event.pointerId);
         setIsDragging(true);
         update(event);
       },
       onPointerMove(event: PointerEvent<HTMLDivElement>) {
-        if (pointerId.current === event.pointerId) update(event);
+        if (press.current !== null && isPressMove(press.current, event)) update(event);
       },
       onPointerUp: stopDragging,
       onPointerCancel: stopDragging,

@@ -1,12 +1,15 @@
+import {
+  adoptedUpstreamHistory,
+  migrationManifest,
+  reconciledV2PreviewHistory,
+  skippedV2Migrations,
+} from "@t3tools/shared/databaseMigrationHistory";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { BUILD_MIGRATION_HEAD, recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { migrationManifest, skippedV2Migrations } from "../persistence/Migrations.ts";
-import { reconciledV2PreviewHistory } from "../persistence/reconcileV2PreviewMigration.ts";
-import { adoptedUpstreamHistory } from "../persistence/upstreamMigrationHistory.ts";
 import type * as ProcessRunner from "../processRunner.ts";
 import {
   pinnedRuntimeCommand,
