@@ -78,6 +78,7 @@ import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import * as EffectWorker from "./EffectWorker.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
@@ -9150,6 +9151,114 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const projection = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(projection.thread.settledOverride, testCase.expected);
     }),
+  );
+
+  it.effect.each(["unsettle", "watch"] as const)(
+    "a deferred settle yields to a change after its last look at the thread (%s)",
+    (change) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const key = `runtime-layer-settle-race-${change}`;
+        const projectId = ProjectId.make(`${key}-project`);
+        const threadId = ThreadId.make(`${key}-thread`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${key}-create`),
+          threadId,
+          projectId,
+          title: "Settle race",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: `/tmp/${key}`,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${key}-message`),
+          threadId,
+          messageId: MessageId.make(`${key}-message`),
+          text: "Settle this thread.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          commandId: CommandId.make(`${key}-completed`),
+          events: [
+            {
+              id: EventId.make(`${key}-completed`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+        const land = orchestrator
+          .dispatch(
+            change === "unsettle"
+              ? {
+                  type: "thread.unsettle",
+                  commandId: CommandId.make(`${key}-change`),
+                  threadId,
+                  reason: "user",
+                }
+              : {
+                  type: "thread.pull-request.watch",
+                  commandId: CommandId.make(`${key}-change`),
+                  threadId,
+                  host: "github.com",
+                  repository: "example/project",
+                  number: 7,
+                  watching: true,
+                  link: { url: "https://github.com/example/project/pull/7", source: "agent" },
+                },
+          )
+          .pipe(Effect.orDie);
+        let landed = false;
+        const racing: typeof orchestrator = {
+          ...orchestrator,
+          getThreadRecords: (id, fields, filter) =>
+            orchestrator.getThreadRecords(id, fields, filter).pipe(
+              Effect.tap(() => {
+                // Only the last look before settling reads every run of the thread.
+                if (landed || filter !== undefined || !fields.some((field) => field === "runs")) {
+                  return Effect.void;
+                }
+                landed = true;
+                return land;
+              }),
+            ),
+        };
+        yield* Effect.gen(function* () {
+          const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+          yield* threadManagement.settleAfterRun({ projectId, threadId, runId: run.id });
+        }).pipe(
+          Effect.provide(
+            ThreadManagementService.layer.pipe(
+              Layer.provide(Layer.succeed(Orchestrator.OrchestratorV2, racing)),
+              Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+              Layer.provide(
+                CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+              ),
+            ),
+          ),
+        );
+
+        assert.isTrue(landed);
+        const shell = yield* orchestrator.getThreadShell(threadId);
+        assert.equal(shell?.settledOverride ?? null, change === "unsettle" ? "active" : null);
+        if (change === "watch") assert.isDefined(shell?.pullRequests?.[0]?.watch);
+      }),
   );
 
   // Settling detaches the provider session, which ends work running inside it.

@@ -1351,27 +1351,27 @@ it.effect.each([
                   ),
                 }) as unknown as OrchestrationV2ThreadProjection,
             ),
-          dispatch: (command) =>
+          settleThreadIfUnchanged: ({ commandId }) =>
             Effect.gen(function* () {
               if (followUp !== "none" && !raced) {
                 raced = true;
-                rejectedCommandId = command.commandId;
+                rejectedCommandId = commandId;
                 return yield* new Orchestrator.OrchestratorDispatchError({
-                  commandId: command.commandId,
-                  commandType: command.type,
+                  commandId,
+                  commandType: "thread.settle",
                   cause: "Thread is still running",
                 });
               }
-              if (followUp === "replayed-notification" && command.commandId === rejectedCommandId) {
+              if (followUp === "replayed-notification" && commandId === rejectedCommandId) {
                 yield* Deferred.succeed(replayRejected, undefined);
                 return yield* new Orchestrator.OrchestratorCommandPreviouslyRejectedError({
-                  commandId: command.commandId,
-                  commandType: command.type,
+                  commandId,
+                  commandType: "thread.settle",
                   detail: "Thread is still running",
                 });
               }
-              dispatched.push(command.type);
-              return { sequence: 1, storedEvents: [] } as never;
+              dispatched.push("thread.settle");
+              return "settled" as const;
             }),
         }),
       ),
@@ -1450,10 +1450,10 @@ it.effect.each(["steer", "promoted_queued_to_steer"] as const)(
                   },
                 ],
               } as unknown as OrchestrationV2ThreadProjection),
-            dispatch: (command) =>
+            settleThreadIfUnchanged: () =>
               Effect.sync(() => {
-                dispatched.push(command.type);
-                return { sequence: 1, storedEvents: [] } as never;
+                dispatched.push("thread.settle");
+                return "settled" as const;
               }),
           }),
         ),
