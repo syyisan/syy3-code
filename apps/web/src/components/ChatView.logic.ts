@@ -196,23 +196,30 @@ export function shouldOpenProactiveSubagents(
   return subagentsKey !== null && subagentsKey !== previousSubagentsKey;
 }
 
+/**
+ * The panel choice an offer answers to: a newly started subagent outdates one made earlier in the
+ * turn. A previous key of null was observed empty; undefined means the thread just loaded.
+ */
 export function resolveProactiveSubagentsOfferRevision(input: {
   readonly previousSubagentsKey: string | null | undefined;
   readonly nextSubagentsKey: string;
   readonly activeSubagentsKey: string | null;
   readonly panelIsOpen: boolean;
+  /** A thread tab is selected; the first subagent's tab joins behind it without taking focus. */
+  readonly sideThreadIsActive?: boolean;
   readonly observedUserActionRevision: number;
   readonly currentUserActionRevision: number;
 }): number {
   if (
-    input.previousSubagentsKey == null ||
-    input.panelIsOpen ||
+    input.previousSubagentsKey === undefined ||
+    (input.panelIsOpen &&
+      !(input.previousSubagentsKey === null && input.sideThreadIsActive === true)) ||
     input.activeSubagentsKey === null ||
     input.nextSubagentsKey === input.previousSubagentsKey
   ) {
     return input.observedUserActionRevision;
   }
-  const previousIds = new Set(input.previousSubagentsKey.split(",").filter((id) => id.length > 0));
+  const previousIds = new Set(input.previousSubagentsKey?.split(",") ?? []);
   const activeIds = new Set(input.activeSubagentsKey.split(",").filter((id) => id.length > 0));
   const hasNewActiveId = input.nextSubagentsKey
     .split(",")

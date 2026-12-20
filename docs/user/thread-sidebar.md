@@ -369,9 +369,9 @@ Click a row to open that subagent, and use the arrow at the top of its tab to go
 
 The tab can also open on its own when a subagent starts: turn on **Open subagents,
 pull requests, and changes panels proactively** in Settings. Once you close the
-panel, it stays closed until another subagent starts. If you close only the tab, it
-doesn't return during that turn. While you are in a side chat, it opens
-behind that tab.
+panel, it stays closed until another subagent starts. Subagents that have already
+finished don't open it. If you close only the tab, it doesn't return during that
+turn. While you are in a side chat, it opens behind that tab.
 
 On mobile, open a subagent from its conversation card or **Agents**. On iOS
 layouts with an inspector, its thread opens beside the parent. Maximize it to

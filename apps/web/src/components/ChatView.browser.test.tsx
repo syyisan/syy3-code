@@ -1325,6 +1325,59 @@ it("lists running and finished subagents, opens each, and stays closed until a n
   await expect.element(panel.getByRole("button", { name: new RegExp(later.title) })).toBeVisible();
 });
 
+// regression: closing the panel mid-turn refused the first subagent, and finished history opened a closed panel
+it("keeps a closed panel closed over finished subagents, and opens for the first that starts", async () => {
+  const history = threadWithHistory("subagents-history-parent", 1);
+  const finished = familyChild("subagents-history-done", { providerSubagentOf: history.id });
+  const parent = threadWithHistory("subagents-first-parent", 1);
+  const first = familyChild("subagents-first-worker", { providerSubagentOf: parent.id });
+  await page.viewport(1400, 900);
+  using _environment = installFakeEnvironment([history, finished, parent, first]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    proactivePanelsEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${history.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(screen.getByText(`Answer 0 for ${history.id}.`)).toBeVisible();
+  await reportSubagent(history, finished, "completed");
+  const seenBy = (threadId: ThreadId) =>
+    selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      scopeThreadRef(ENVIRONMENT_ID, threadId),
+    ).proactiveSubagentsKey;
+  await vi.waitFor(() => expect(seenBy(history.id)).toContain(finished.id));
+  expect(activeSurfaceOf(history.id)).toBeNull();
+
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: parent.id },
+    }),
+  );
+  await expect.element(screen.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
+  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
+  await act(() => {
+    useRightPanelStore.getState().open(parentRef, "files");
+    useRightPanelStore.getState().close(parentRef);
+  });
+  await reportSubagent(parent, first, "running");
+  await expect
+    .element(
+      screen
+        .getByTestId("thread-subagents-panel")
+        .getByRole("button", { name: new RegExp(first.title) }),
+    )
+    .toBeVisible();
+});
+
 it("a starting subagent leaves focus in the side chat being typed in", async () => {
   const parent = threadWithHistory("subagents-focus-parent", 1);
   const side = familyChild("subagents-focus-side", { sideChatOf: parent.id });
@@ -1336,8 +1389,6 @@ it("a starting subagent leaves focus in the side chat being typed in", async () 
     proactivePanelsEnabled: true,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
-  useRightPanelStore.getState().openThread(scopeThreadRef(ENVIRONMENT_ID, parent.id), side.id);
-  const sideSurface = activeSurfaceOf(parent.id);
   const router = getRouter(
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parent.id}`] }),
   );
@@ -1347,6 +1398,12 @@ it("a starting subagent leaves focus in the side chat being typed in", async () 
     router: false,
   });
   using _focus = { [Symbol.dispose]: startWorkspaceFocus(router) };
+  await expect.element(screen.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
+  // Opened mid-turn, so the first subagent arrives after the user's own panel choice.
+  await act(() =>
+    useRightPanelStore.getState().openThread(scopeThreadRef(ENVIRONMENT_ID, parent.id), side.id),
+  );
+  const sideSurface = activeSurfaceOf(parent.id);
   const editor = screen.getByRole("textbox", { name: `Message ${side.title}`, exact: true });
   await userEvent.click(editor);
   await userEvent.keyboard("half a ");

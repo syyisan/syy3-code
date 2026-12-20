@@ -570,7 +570,9 @@ describe("rightPanelStore", () => {
     const rev = () => store.getUserActionRevision(refA);
     const initialRevision = rev();
 
-    expect(store.openProactive(refA, { kind: "subagents", key: "c1" }, initialRevision)).toBe(true);
+    expect(
+      store.openProactive(refA, { kind: "subagents", key: "c1", activeKey: "c1" }, initialRevision),
+    ).toBe(true);
     expect(activePanel()).toBe("subagents");
     expect(store.openProactive(refA, completedDiff, initialRevision)).toBe(true);
     expect(activePanel()).toBe("diff");
@@ -583,27 +585,49 @@ describe("rightPanelStore", () => {
     store.closeSurface(refA, "diff");
     store.closeSurface(refA, "subagents");
     await reloadRightPanelStore();
-    expect(store.openProactive(refA, { kind: "subagents", key: "c1" }, rev())).toBe(false);
+    expect(
+      store.openProactive(refA, { kind: "subagents", key: "c1", activeKey: "c1" }, rev()),
+    ).toBe(false);
     expect(activePanel()).toBeNull();
-    expect(store.openProactive(refA, { kind: "subagents", key: "c1,c2" }, rev())).toBe(true);
+    expect(
+      store.openProactive(refA, { kind: "subagents", key: "c1,c2", activeKey: "c1,c2" }, rev()),
+    ).toBe(true);
     expect(activePanel()).toBe("subagents");
 
     store.close(refA);
-    expect(store.openProactive(refA, { kind: "subagents", key: "c1,c2" }, rev())).toBe(false);
-    expect(store.openProactive(refA, { kind: "subagents", key: "c1,c2,c3" }, rev())).toBe(true);
+    expect(
+      store.openProactive(refA, { kind: "subagents", key: "c1,c2", activeKey: "c1,c2" }, rev()),
+    ).toBe(false);
+    expect(
+      store.openProactive(
+        refA,
+        { kind: "subagents", key: "c1,c2,c3", activeKey: "c1,c2,c3" },
+        rev(),
+      ),
+    ).toBe(true);
     expect(activePanel()).toBe("subagents");
 
     store.closeSurface(refA, "subagents");
-    expect(store.openProactive(refA, { kind: "subagents", key: "c1,c2" }, rev())).toBe(false);
+    expect(
+      store.openProactive(refA, { kind: "subagents", key: "c1,c2", activeKey: "c1,c2" }, rev()),
+    ).toBe(false);
     expect(activePanel()).toBeNull();
     // A follow-up joins its child's entry, which was offered under its spawn record id.
     expect(
-      store.openProactive(refA, { kind: "subagents", key: "c1|c4|thread:k1,c2,c3" }, rev()),
+      store.openProactive(
+        refA,
+        { kind: "subagents", key: "c1|c4|thread:k1,c2,c3", activeKey: "c1|c4|thread:k1,c2,c3" },
+        rev(),
+      ),
     ).toBe(false);
     // Its child stays seen once the spawn record drops out of the loaded window.
-    expect(store.openProactive(refA, { kind: "subagents", key: "c4|thread:k1" }, rev())).toBe(
-      false,
-    );
+    expect(
+      store.openProactive(
+        refA,
+        { kind: "subagents", key: "c4|thread:k1", activeKey: "c4|thread:k1" },
+        rev(),
+      ),
+    ).toBe(false);
     expect(activePanel()).toBeNull();
   });
 
@@ -685,7 +709,9 @@ describe("rightPanelStore", () => {
     const store = useRightPanelStore.getState();
     store.openThread(refA, ThreadId.make("side"));
     const revision = store.getUserActionRevision(refA);
-    expect(store.openProactive(refA, { kind: "subagents", key: "c1" }, revision)).toBe(true);
+    expect(
+      store.openProactive(refA, { kind: "subagents", key: "c1", activeKey: "c1" }, revision),
+    ).toBe(true);
     const behind = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
     expect(behind.surfaces.map((surface) => surface.id)).toEqual(["thread:side", "subagents"]);
     expect(behind.activeSurfaceId).toBe("thread:side");
@@ -693,10 +719,33 @@ describe("rightPanelStore", () => {
     store.closeSurface(refA, "subagents");
     store.openProactive(
       refA,
-      { kind: "subagents", key: "c1,c2", activeThreadYields: true },
+      { kind: "subagents", key: "c1,c2", activeKey: "c1,c2", activeThreadYields: true },
       store.getUserActionRevision(refA),
     );
     expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)?.id).toBe(
+      "subagents",
+    );
+  });
+
+  // regression: finished subagents reopened a panel saved closed before offers were recorded
+  it("records finished subagents without opening, and opens for one that runs", () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "files");
+    store.close(refA);
+    const offer = (key: string, activeKey: string | null) =>
+      store.openProactive(
+        refA,
+        { kind: "subagents", key, activeKey },
+        store.getUserActionRevision(refA),
+      );
+    expect(offer("c1|thread:k1", null)).toBe(false);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).isOpen,
+    ).toBe(false);
+    // An older finished record joins the list while a seen child runs.
+    expect(offer("c0,c1|thread:k1", "c1|thread:k1")).toBe(false);
+    expect(offer("c0,c1|thread:k1,c2", "c2")).toBe(true);
+    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe(
       "subagents",
     );
   });

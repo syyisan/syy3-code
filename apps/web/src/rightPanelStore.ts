@@ -188,6 +188,8 @@ interface RightPanelStoreState {
       | {
           kind: "subagents";
           key: string;
+          /** The entries of `key` still at work. Finished ones are only recorded as offered. */
+          activeKey: string | null;
           /** The active thread tab shows no composer (read-only, or hidden by a pop-out), so it yields like any other tab. */
           activeThreadYields?: boolean;
         }
@@ -858,17 +860,15 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
   return { byThreadKey, threadPanelVisibilityByThreadKey };
 }
 
-function subagentsKeyIds(key: string | undefined): string[] {
+function subagentsKeyIds(key: string | null | undefined): string[] {
   if (!key) return [];
   return key.split(",").filter((id) => id.length > 0);
 }
 
-function subagentsKeyAlreadySeen(seenKey: string | undefined, nextKey: string): boolean {
-  const nextIds = subagentsKeyIds(nextKey);
-  if (nextIds.length === 0) return true;
+function hasUnseenSubagent(seenKey: string | undefined, nextKey: string | null): boolean {
   const seenIds = new Set(subagentsKeyIds(seenKey).flatMap((entry) => entry.split("|")));
   // One child's records are `|`-joined; a follow-up adds a record to an entry already offered.
-  return nextIds.every((entry) => entry.split("|").some((id) => seenIds.has(id)));
+  return subagentsKeyIds(nextKey).some((entry) => !entry.split("|").some((id) => seenIds.has(id)));
 }
 
 function mergeSubagentsKeys(seenKey: string | undefined, nextKey: string): string {
@@ -927,8 +927,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           }
           if (request.kind === "subagents") {
             const current = selectThreadRightPanelState(state.byThreadKey, ref);
-            if (subagentsKeyAlreadySeen(current.proactiveSubagentsKey, request.key)) {
-              // Keep a seen child's new aliases, so it stays seen once its older records drop out.
+            if (!hasUnseenSubagent(current.proactiveSubagentsKey, request.activeKey)) {
+              // Record finished children, such as a thread's history on its first visit, and a seen
+              // child's new aliases, so it stays seen once its older records drop out.
               const merged = mergeSubagentsKeys(current.proactiveSubagentsKey, request.key);
               if (merged === current.proactiveSubagentsKey) return state;
               return automaticUpdate(state, threadKey, (thread) => ({

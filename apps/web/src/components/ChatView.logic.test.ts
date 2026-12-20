@@ -2084,6 +2084,32 @@ describe("resolveProactiveSubagentsOfferRevision", () => {
       }),
     ).toBe(2);
   });
+
+  // regression: a panel closed, or a side chat opened, mid-turn refused the thread's first subagent
+  it("offers the first subagent after the user closed the panel or opened a side chat this turn", () => {
+    const first = {
+      previousSubagentsKey: null,
+      nextSubagentsKey: "a1",
+      activeSubagentsKey: "a1",
+      observedUserActionRevision: 1,
+      currentUserActionRevision: 2,
+    };
+    const offer = resolveProactiveSubagentsOfferRevision;
+    expect(offer({ ...first, panelIsOpen: false })).toBe(2);
+    expect(offer({ ...first, panelIsOpen: true, sideThreadIsActive: true })).toBe(2);
+    // Another tab the user chose this turn would lose its place to the new one.
+    expect(offer({ ...first, panelIsOpen: true, sideThreadIsActive: false })).toBe(1);
+    // A tab the user closed on its own stays closed for the turn.
+    expect(
+      offer({
+        ...first,
+        previousSubagentsKey: "a0",
+        nextSubagentsKey: "a0,a1",
+        panelIsOpen: true,
+        sideThreadIsActive: true,
+      }),
+    ).toBe(1);
+  });
 });
 
 describe("deriveProactiveSubagentsKey", () => {

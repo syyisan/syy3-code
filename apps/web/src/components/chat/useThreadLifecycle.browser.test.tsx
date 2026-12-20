@@ -109,7 +109,10 @@ it.each([
       useRightPanelStore.getState().byThreadKey,
       parent.activeThreadRef,
     );
-    expect(panel.surfaces.map((surface) => surface.kind)).toEqual(remote ? [] : ["thread"]);
+    expect(panel.surfaces).toEqual(
+      remote ? [] : [{ id: "thread:child", kind: "thread", threadId: ThreadId.make("child") }],
+    );
+    expect(panel.activeSurfaceId).toBe(remote ? null : "thread:child");
     expect(screen.router?.state.location.pathname).toBe(
       remote ? "/remote/child" : "/environment:test/parent",
     );

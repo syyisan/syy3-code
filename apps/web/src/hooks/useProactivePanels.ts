@@ -136,34 +136,22 @@ export function useProactivePanels(input: {
     const eligibleSubagents =
       proactivePanelsEnabled &&
       shouldOpenProactiveSubagents(previousSubagentsKey, proactiveSubagentsKey);
-    // Defer subagents while thread detail loads (so transient shell keys cannot preempt projection ids),
-    // and while PR capability loads when a linked PR would take precedence over settled subagents.
-    const shouldDeferSubagents =
-      proactivePanelsEnabled &&
-      (threadDetailLoading ||
-        (eligibleSubagents &&
-          proactiveSubagentsKey !== null &&
-          !hasActiveSubagents &&
-          proactivePullRequestsKey !== null &&
-          !pullRequestsCapabilityKnown));
+    // Defer subagents while thread detail loads, so transient shell keys cannot preempt projection ids.
+    const shouldDeferSubagents = proactivePanelsEnabled && threadDetailLoading;
     proactivePanelObservationRef.current = {
       ...observation,
       targetKey: shouldDeferLink ? (previousTargetKey ?? null) : proactivePullRequestsKey,
       subagentsKey: shouldDeferSubagents ? previousSubagentsKey : proactiveSubagentsKey,
     };
     let openedProactive = false;
-    const openSubagentsFirst =
-      eligibleSubagents &&
-      proactiveSubagentsKey !== null &&
-      !shouldDeferSubagents &&
-      (hasActiveSubagents || !hasSupportedPullRequest);
-    if (openSubagentsFirst) {
+    if (eligibleSubagents && proactiveSubagentsKey !== null && !shouldDeferSubagents) {
       // A newly spawned active subagent reopens a closed panel mid-turn without stealing focus from an open tab.
       const subagentsOfferRevision = resolveProactiveSubagentsOfferRevision({
         previousSubagentsKey,
         nextSubagentsKey: proactiveSubagentsKey,
         activeSubagentsKey: proactiveActiveSubagentsKey,
         panelIsOpen: openSurface !== null,
+        sideThreadIsActive: openSurface?.kind === "thread",
         observedUserActionRevision: userActionRevision,
         currentUserActionRevision: panels.getUserActionRevision(threadRef),
       });
@@ -180,6 +168,7 @@ export function useProactivePanels(input: {
         {
           kind: "subagents",
           key: proactiveSubagentsKey,
+          activeKey: proactiveActiveSubagentsKey,
           // A pop-out shows no conversation tabs, and a child in its own window leaves a placeholder here.
           activeThreadYields:
             poppedOut ||
