@@ -5,6 +5,7 @@ import {
   ThreadId,
   type ThreadToolOverrides,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -21,7 +22,7 @@ const state = vi.hoisted(() => ({
   agentTools: true,
   provider: undefined as unknown,
   overrides: undefined as ThreadToolOverrides | undefined,
-  setOverrides: vi.fn(async () => ({ _tag: "Success" as const })),
+  setOverrides: vi.fn(async (): Promise<unknown> => ({ _tag: "Success" })),
 }));
 const list = (): AgentToolsList => ({
   provider: {
@@ -120,6 +121,24 @@ it("goes back to the default by dropping the thread's switch", async () => {
       input: { threadId: threadRef.threadId, toolOverrides: { mcpServers: {} } },
     }),
   );
+  await page.getByRole("button", { name: "Close" }).click();
+});
+
+it("says why the server refused a switch and leaves it as it was", async () => {
+  await using _screen = await renderTools({});
+  state.setOverrides.mockResolvedValueOnce(
+    AsyncResult.failure(
+      Cause.fail(new Error("Tools can change once the thread's current work finishes.")),
+    ),
+  );
+  await open();
+  await setting("tracker").click();
+  await page.getByRole("option", { name: "Off", exact: true }).click();
+
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("Tools can change once the thread's current work finishes.");
+  await expect.element(setting("tracker")).toHaveTextContent("Default (On)");
   await page.getByRole("button", { name: "Close" }).click();
 });
 
