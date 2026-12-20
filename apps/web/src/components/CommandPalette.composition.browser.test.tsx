@@ -345,7 +345,10 @@ describe("thread tools", () => {
     const screen = await render(<CommandPalette>{null}</CommandPalette>);
     await act(() => openCommandPalette());
     await page.getByRole("combobox").fill("thread");
-    await expect.element(page.getByRole("option", { name: /Restart/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("option", { name: "Link pull request to thread" }))
+      .toBeVisible();
+    await expect.element(page.getByRole("option", { name: /Restart/ })).not.toBeInTheDocument();
     return screen;
   };
   const row = page.getByRole("option", { name: "Thread tools" });
