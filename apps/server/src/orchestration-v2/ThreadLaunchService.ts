@@ -961,6 +961,9 @@ const make = Effect.gen(function* () {
                       created.taskFolder.projectRoot,
                       ...created.taskFolder.repositories.map((entry) => entry.repositoryPath),
                     ]);
+                    if (created.existingBranchIn?.size) {
+                      launchRepositories = launchRepositories.difference(created.existingBranchIn);
+                    }
                     return {
                       path: created.taskFolder.projectPath,
                       refName: created.branch,
