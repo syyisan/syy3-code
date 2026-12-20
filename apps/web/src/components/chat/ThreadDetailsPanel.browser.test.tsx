@@ -62,6 +62,8 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
           ]
         : [],
     )) as never,
+  useServerConfigEnvironmentIds: () =>
+    new Set(state.configLoaded ? [EnvironmentId.make("environment")] : []),
 }));
 // Neither folder is a repository, which is what the server reports for both.
 vi.mock(import("~/state/vcs"), async (importOriginal) => {

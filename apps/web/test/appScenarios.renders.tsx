@@ -12,7 +12,7 @@ import {
   type HostPressure,
   type ThreadId,
 } from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
@@ -72,6 +72,7 @@ const STREAM_DELTAS = 30;
 const TYPED_TEXT = "fix the flaky tests!";
 const TERMINAL_UPDATES = 20;
 const PRESSURE_SAMPLES = 20;
+const SETTINGS_UPDATES = 10;
 const TOOL_CALLS = 10;
 // The stream scenarios leave a turn on their thread, so each streams into one no other opens.
 const THREADS = ["thread-warm", "thread-a", "thread-b", "thread-live", "thread-tools"].map((name) =>
@@ -434,6 +435,28 @@ it("app-host-pressure-samples", async () => {
   await expect.element(page.getByRole("button", { name: "Dismiss notice" })).toBeInTheDocument();
   await sample({});
   await expect.element(culprit).not.toBeInTheDocument();
+});
+
+it("app-server-settings-updates", async () => {
+  using _clock = frozenClock();
+  await using _app = (await openThread(A)).screen;
+  const counted = await measure(async () => {
+    for (let index = 1; index <= SETTINGS_UPDATES; index++) {
+      await act(() =>
+        emitServerConfig({
+          version: 1,
+          type: "settingsUpdated",
+          payload: {
+            settings: { ...DEFAULT_SERVER_SETTINGS, addProjectBaseDirectory: `/projects/${index}` },
+          },
+        }),
+      );
+    }
+  });
+  // The sidebar reads only which machines have a config, not what is in it.
+  expect(counted.components.Sidebar).toBeUndefined();
+  expect(counted.components.SidebarThreadRow).toBeUndefined();
+  await report("app-server-settings-updates", [counted]);
 });
 
 it("app-type-in-composer", async () => {
