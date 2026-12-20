@@ -15,6 +15,7 @@ function bannerItem(resetAt: Date, timestampFormat: TimestampFormat = "24-hour")
     runId: RunId.make("run-1"),
     errorCode: null,
     resetAt: resetAt.toISOString(),
+    isRetry: false,
     stoppedAt: stoppedAt.toISOString(),
     settled: false,
     requestPending: false,
@@ -64,6 +65,7 @@ describe("usageLimitRecoveryBannerItem", () => {
       runId,
       errorCode: null,
       resetAt,
+      isRetry: false,
       stoppedAt: stoppedAt.toISOString(),
       settled: false,
       requestPending: false,
@@ -84,6 +86,7 @@ describe("usageLimitRecoveryBannerItem", () => {
         runId,
         errorCode: null,
         resetAt: resetAt.toISOString(),
+        isRetry: false,
         stoppedAt: stoppedAt.toISOString(),
         settled: false,
         requestPending: false,
@@ -107,6 +110,34 @@ describe("usageLimitRecoveryBannerItem", () => {
         .spyOn(Date, "now")
         .mockReturnValue(new Date(2026, 9, 20, 16, 5).getTime());
       expect(makeScheduled().description).toBe("Reset 15:00");
+    }
+  });
+
+  it("says it is waiting to retry once a refused resume's retry time has passed", () => {
+    const runId = RunId.make("run-1");
+    // The server's retry time for a refused continuation is not the provider's reset.
+    const retryAt = new Date(2026, 9, 20, 12, 2);
+    const makeRetry = () =>
+      usageLimitRecoveryBannerItem({
+        runId,
+        errorCode: null,
+        resetAt: retryAt.toISOString(),
+        isRetry: true,
+        stoppedAt: stoppedAt.toISOString(),
+        settled: false,
+        requestPending: false,
+        snoozedUntil: null,
+        recovery: { runId, resetAt: retryAt.toISOString(), autoResume: true },
+        timestampFormat: "24-hour",
+        onChange: async () => {},
+      });
+    {
+      using _before = vi.spyOn(Date, "now").mockReturnValue(stoppedAt.getTime());
+      expect(makeRetry().description).toBe("Resumes 12:02");
+    }
+    {
+      using _after = vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 9, 20, 12, 3).getTime());
+      expect(makeRetry().description).toBe("Waiting to retry");
     }
   });
 });
