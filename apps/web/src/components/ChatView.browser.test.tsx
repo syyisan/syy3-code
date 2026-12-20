@@ -3,7 +3,9 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import {
   EnvironmentId,
   IssueTrackerKind,
+  NodeId,
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   SIDE_CHAT_BUSY_REFUSAL,
@@ -11,11 +13,13 @@ import {
   WS_METHODS,
   type IssueDetail,
   type IssueRef,
+  type OrchestrationV2Subagent,
   type ThreadIssueLink,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
@@ -32,7 +36,7 @@ import stylesheet from "~/index.css?inline";
 import { environmentContextRecord } from "~/lib/composerContextRecords";
 import { startWorkspaceFocus } from "~/lib/workspaceFocus";
 import { usePromptStashStore } from "~/promptStashStore";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "~/state/threads";
@@ -1192,7 +1196,7 @@ it.each([
   await expect.element(screen.getByTestId("side-thread-pane")).toBeVisible();
 });
 
-it("a subagent tab shows its read-only bar under no header of its own", async () => {
+it("a subagent tab names it in its own header above the read-only bar", async () => {
   const parent = threadWithHistory("subagent-parent", 1);
   const subagent = {
     ...threadWithHistory("subagent-child", 1),
@@ -1216,8 +1220,7 @@ it("a subagent tab shows its read-only bar under no header of its own", async ()
     router: false,
   });
   const pane = screen.getByTestId("side-thread-pane");
-  // No header of its own: the tab names it, and only a side chat has actions to put in one.
-  await expect.element(pane.getByRole("heading", { name: subagent.title })).not.toBeInTheDocument();
+  await expect.element(pane.getByRole("heading", { name: subagent.title })).toBeVisible();
   await expect.element(pane.getByText("Runs on its own")).toBeVisible();
   await expect.element(pane.getByRole("button", { name: "Add to chat" })).not.toBeInTheDocument();
   await expect
@@ -1226,6 +1229,134 @@ it("a subagent tab shows its read-only bar under no header of its own", async ()
   await expect
     .element(screen.getByRole("textbox", { name: `Message ${parent.title}`, exact: true }))
     .toBeVisible();
+});
+
+const SUBAGENT_AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+
+/** Reports a subagent on its parent's stream; the child thread itself comes from a fake thread. */
+const reportSubagent = (
+  parent: FakeThread,
+  child: FakeThread,
+  status: OrchestrationV2Subagent["status"],
+) =>
+  emitThreadEvent(parent.id, {
+    type: "subagent.updated",
+    payload: {
+      id: NodeId.make(`node-${child.id}`),
+      threadId: parent.id,
+      runId: parent.runs[0]!.id,
+      parentNodeId: NodeId.make(`node-${parent.id}`),
+      origin: "provider_native",
+      createdBy: "agent",
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerThreadId: null,
+      childThreadId: child.id,
+      nativeTaskRef: null,
+      prompt: "Look around",
+      title: child.title,
+      model: "gpt-5.4",
+      status,
+      result: null,
+      startedAt: SUBAGENT_AT,
+      completedAt: status === "completed" ? SUBAGENT_AT : null,
+      updatedAt: SUBAGENT_AT,
+    },
+  });
+
+// The shell loaded by the file's first test stays; a family read serves children added later.
+const familyChild = (name: string, of: Pick<FakeThread, "providerSubagentOf" | "sideChatOf">) => ({
+  ...threadWithHistory(name, 1),
+  ...of,
+  olderSettled: true as const,
+});
+
+const activeSurfaceOf = (threadId: ThreadId) => {
+  const panel = selectThreadRightPanelState(
+    useRightPanelStore.getState().byThreadKey,
+    scopeThreadRef(ENVIRONMENT_ID, threadId),
+  );
+  return panel.isOpen ? panel.activeSurfaceId : null;
+};
+
+it("lists running and finished subagents, opens each, and stays closed until a new one starts", async () => {
+  const parent = threadWithHistory("subagents-parent", 1);
+  const worker = familyChild("subagents-worker", { providerSubagentOf: parent.id });
+  const scout = familyChild("subagents-scout", { providerSubagentOf: parent.id });
+  const later = familyChild("subagents-later", { providerSubagentOf: parent.id });
+  await page.viewport(1400, 900);
+  using _environment = installFakeEnvironment([parent, worker, scout, later]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    proactivePanelsEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parent.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(screen.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
+
+  await reportSubagent(parent, scout, "completed");
+  await reportSubagent(parent, worker, "running");
+  const panel = screen.getByTestId("thread-subagents-panel");
+  await expect.element(panel).toBeVisible();
+  const pane = screen.getByTestId("side-thread-pane");
+  for (const child of [worker, scout]) {
+    await userEvent.click(panel.getByRole("button", { name: new RegExp(child.title) }));
+    await expect.element(pane.getByRole("heading", { name: child.title })).toBeVisible();
+    await expect.element(pane.getByText(`Answer 0 for ${child.id}.`)).toBeVisible();
+    await userEvent.click(pane.getByRole("button", { name: "Back to subagents" }));
+    await expect.element(panel).toBeVisible();
+  }
+
+  await act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, parent.id)));
+  await reportSubagent(parent, worker, "completed");
+  await reportSubagent(parent, worker, "running");
+  await expect.element(panel).not.toBeInTheDocument();
+  expect(activeSurfaceOf(parent.id)).toBeNull();
+
+  await reportSubagent(parent, later, "running");
+  await expect.element(panel.getByRole("button", { name: new RegExp(later.title) })).toBeVisible();
+});
+
+it("a starting subagent leaves focus in the side chat being typed in", async () => {
+  const parent = threadWithHistory("subagents-focus-parent", 1);
+  const side = familyChild("subagents-focus-side", { sideChatOf: parent.id });
+  const worker = familyChild("subagents-focus-worker", { providerSubagentOf: parent.id });
+  await page.viewport(1400, 900);
+  using _environment = installFakeEnvironment([parent, side, worker]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    proactivePanelsEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  useRightPanelStore.getState().openThread(scopeThreadRef(ENVIRONMENT_ID, parent.id), side.id);
+  const sideSurface = activeSurfaceOf(parent.id);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parent.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  using _focus = { [Symbol.dispose]: startWorkspaceFocus(router) };
+  const editor = screen.getByRole("textbox", { name: `Message ${side.title}`, exact: true });
+  await userEvent.click(editor);
+  await userEvent.keyboard("half a ");
+
+  await reportSubagent(parent, worker, "running");
+  const tabs = page.elementLocator(document.querySelector("[data-right-panel-tab-list]")!);
+  await expect.element(tabs.getByRole("button", { name: /^Subagents/ })).toBeVisible();
+  expect(activeSurfaceOf(parent.id)).toBe(sideSurface);
+  await expect.element(editor).toHaveFocus();
+  await userEvent.keyboard("sentence");
+  await expect.element(editor).toHaveTextContent("half a sentence");
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

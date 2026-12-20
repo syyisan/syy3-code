@@ -319,11 +319,13 @@ export default function SideThreadPane(props: {
           )
         : null;
   const subagentRunning = subagentStatus !== null && isOrchestrationV2WorkActive(subagentStatus);
-  const subagentProviderInstanceId =
-    thread?.modelSelection.instanceId ?? matchedSubagent?.providerInstanceId;
-  const subagentProvider = providers?.find(
-    (entry) => entry.instanceId === subagentProviderInstanceId,
-  );
+  const subagentProviderInstanceId = isSideChat
+    ? undefined
+    : (thread?.modelSelection.instanceId ?? matchedSubagent?.providerInstanceId);
+  const subagentProvider =
+    subagentProviderInstanceId === undefined
+      ? undefined
+      : providers?.find((entry) => entry.instanceId === subagentProviderInstanceId);
   const subagentDriver = subagentProvider?.driver ?? matchedSubagent?.driver;
   const stopTarget = isSideChat
     ? null

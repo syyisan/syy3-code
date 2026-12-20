@@ -365,11 +365,12 @@ thread you are in. See
 To see every subagent of a thread in one list, running and finished, open
 **Subagents** from the right panel's **+** menu, the panel button beside
 **Agents**, or **Show subagents** in the command palette. Click a row to open that
-subagent, and use the arrow at the top of its tab to go back to the list. The tab
-opens on its own when a subagent starts. Once you close it, it stays closed until
-another subagent starts. While you are in a side chat, it opens behind that tab.
-To stop it from opening on its own, turn off **Open subagents, pull requests, and
-changes panels proactively** in Settings.
+subagent, and use the arrow at the top of its tab to go back to the list.
+
+The tab can also open on its own when a subagent starts: turn on **Open subagents,
+pull requests, and changes panels proactively** in Settings. Once you close it, it
+stays closed until another subagent starts. While you are in a side chat, it opens
+behind that tab.
 
 On mobile, open a subagent from its conversation card or **Agents**. On iOS
 layouts with an inspector, its thread opens beside the parent. Maximize it to
