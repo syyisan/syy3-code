@@ -2674,7 +2674,7 @@ it.effect.each(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-it.effect.each(["missing", "invalid"] as const)(
+it.effect.each(["missing", "invalid", "corrupt"] as const)(
   "checkpoint capture falls back when the user index is %s",
   (indexState) =>
     Effect.gen(function* () {
@@ -2684,10 +2684,15 @@ it.effect.each(["missing", "invalid"] as const)(
       const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-index-" });
       const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
       const indexPath = path.join(cwd, ".git", "index");
+      const corrupt = yield* fileSystem.readFile(indexPath);
+      // An index header with a version no Git writes.
+      new DataView(corrupt.buffer, corrupt.byteOffset, corrupt.byteLength).setUint32(4, 99);
       if (indexState === "missing") {
         yield* fileSystem.remove(indexPath);
-      } else {
+      } else if (indexState === "invalid") {
         yield* fileSystem.writeFileString(indexPath, "invalid index");
+      } else {
+        yield* fileSystem.writeFile(indexPath, corrupt);
       }
 
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
@@ -2695,8 +2700,10 @@ it.effect.each(["missing", "invalid"] as const)(
       assert.strictEqual((yield* git(["show", `${checkpointRef}:file.txt`])).stdout, "unstaged\n");
       if (indexState === "missing") {
         assert.isFalse(yield* fileSystem.exists(indexPath));
-      } else {
+      } else if (indexState === "invalid") {
         assert.strictEqual(yield* fileSystem.readFileString(indexPath), "invalid index");
+      } else {
+        assert.deepEqual(yield* fileSystem.readFile(indexPath), corrupt);
       }
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
@@ -2781,6 +2788,7 @@ it.effect.each(["committed", "unborn"] as const)(
 it.effect.each([
   { checkout: "repository", index: "clean", listings: 1 },
   { checkout: "repository", index: "invalid", listings: 0 },
+  { checkout: "repository", index: "corrupt", listings: 2 },
   { checkout: "repository", index: "force-added", listings: 2 },
   { checkout: "linked worktree", index: "force-added", listings: 2 },
 ] as const)(
@@ -2807,6 +2815,13 @@ it.effect.each([
       }
       if (index === "invalid") {
         yield* fileSystem.writeFileString(path.join(root, ".git", "index"), "invalid index");
+      }
+      if (index === "corrupt") {
+        // An index header with a version no Git writes.
+        const indexPath = path.join(root, ".git", "index");
+        const bytes = yield* fileSystem.readFile(indexPath);
+        new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(4, 99);
+        yield* fileSystem.writeFile(indexPath, bytes);
       }
 
       const commands = yield* captureRecordingGitCommands(cwd, checkpointRef, {

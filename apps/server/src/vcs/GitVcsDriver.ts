@@ -1787,6 +1787,25 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               (line) => {
                 if (line.length > 0) paths.add(line);
               },
+            ).pipe(
+              // Git cannot read a corrupt index either, so it stages nothing to keep; the scratch
+              // index built from HEAD still captures the files.
+              Effect.catchTags({
+                VcsProcessExitError: (error) =>
+                  execute({
+                    operation,
+                    cwd: input.cwd,
+                    args: ["ls-files", "--cached", "-z", "--", ":(exclude,top)*"],
+                    env: { GIT_OPTIONAL_LOCKS: "0" },
+                    allowNonZeroExit: true,
+                    maxOutputBytes: 1,
+                    outputMode: "truncate",
+                  }).pipe(
+                    Effect.flatMap((probe) =>
+                      probe.exitCode === 0 ? Effect.fail(error) : Effect.sync(() => paths.clear()),
+                    ),
+                  ),
+              }),
             );
           }
           if (ignoredPaths === undefined || ignoredPaths.size > 0) {
