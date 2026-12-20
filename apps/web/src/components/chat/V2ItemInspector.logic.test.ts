@@ -7,6 +7,8 @@ describe("labelNamesFile", () => {
     ["src/app.ts", "/repo/src/app.ts", true],
     ["src/app.ts", "C:\\repo\\src\\app.ts", true],
     ["app.ts", "/repo/src/my-app.ts", false],
+    ["Create src/app.ts", "/repo/src/app.ts", true],
+    ["src/app.ts +2 more", "/repo/src/app.ts", true],
     ["Edited 2 files", "/repo/src/app.ts", false],
     ["", "/repo/src/app.ts", false],
   ])("reads label %j against %j as %j", (label, filePath, expected) => {
