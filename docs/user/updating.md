@@ -161,8 +161,8 @@ the server is down until the upgrade ends. On Linux:
 2. Copy the database file that the message names, with any `-wal` and `-shm` files
    beside it. For the default syy3code home:
    `mkdir -m 700 ~/syy3code-backup && cp ~/.syy3code/userdata/statev2.sqlite* ~/syy3code-backup/`.
-3. Run the command from the message (`syy3code update --yes`). It returns right
-   away and the service finishes the upgrade; follow "Upgrading database (N of M)"
+3. Run the command from the message (`syy3code update --yes --base-dir
+   <syy3code home>`). It returns right away and the service finishes the upgrade; follow "Upgrading database (N of M)"
    in `userdata/logs/boot-service.log` in that home. If the upgrade is interrupted,
    finished steps are kept and only the interrupted one starts over.
 
