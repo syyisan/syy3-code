@@ -13790,5 +13790,7 @@
   "8d5cae422ef84b98": "Återgå till huvudfönstret för att visa webbläsaren",
   "aba0d50522c68b5e": "Återgå till huvudfönstret för att starta en sidochatt.",
   "3db0b5e07ab5b983": "Tråd: öppna i eget fönster",
-  "ef6a7afd9deb92ee": "Öppna en tråd i ett eget fönster från titelmenyn eller högerklicksmenyn."
+  "ef6a7afd9deb92ee": "Öppna en tråd i ett eget fönster från titelmenyn eller högerklicksmenyn.",
+  "fa1dd5414b4a1f73": "Det går inte att öppna filen här",
+  "91001c704e6acdd2": "Den finns inte i den här miljön. En uppgift som delegerats till en annan miljö kan ha skrivit den där."
 }

@@ -13793,5 +13793,7 @@
   "8d5cae422ef84b98": "Return to main window to view browser",
   "aba0d50522c68b5e": "Return to the main window to start a side chat.",
   "3db0b5e07ab5b983": "Thread: Pop Out into Window",
-  "ef6a7afd9deb92ee": "Open a thread in its own window, from its title or right-click menu."
+  "ef6a7afd9deb92ee": "Open a thread in its own window, from its title or right-click menu.",
+  "fa1dd5414b4a1f73": "Can't open this file here",
+  "91001c704e6acdd2": "It is not in this environment. A task delegated to another environment may have written it there."
 }

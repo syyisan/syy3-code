@@ -13782,5 +13782,7 @@
   "8d5cae422ef84b98": "Revenir à la fenêtre principale pour voir le navigateur",
   "aba0d50522c68b5e": "Revenez à la fenêtre principale pour lancer une discussion annexe.",
   "3db0b5e07ab5b983": "Fil : détacher dans une fenêtre",
-  "ef6a7afd9deb92ee": "Ouvrez un fil dans sa propre fenêtre, depuis le menu de son titre ou par un clic droit."
+  "ef6a7afd9deb92ee": "Ouvrez un fil dans sa propre fenêtre, depuis le menu de son titre ou par un clic droit.",
+  "fa1dd5414b4a1f73": "Impossible d'ouvrir ce fichier ici",
+  "91001c704e6acdd2": "Il n'est pas dans cet environnement. Une tâche déléguée à un autre environnement l'a peut-être écrit là-bas."
 }

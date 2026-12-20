@@ -13778,5 +13778,7 @@
   "8d5cae422ef84b98": "Volver a la ventana principal para ver el navegador",
   "aba0d50522c68b5e": "Vuelve a la ventana principal para iniciar un chat lateral.",
   "3db0b5e07ab5b983": "Hilo: abrir en ventana independiente",
-  "ef6a7afd9deb92ee": "Abre un hilo en su propia ventana desde el menú de su título o con clic derecho."
+  "ef6a7afd9deb92ee": "Abre un hilo en su propia ventana desde el menú de su título o con clic derecho.",
+  "fa1dd5414b4a1f73": "No se puede abrir este archivo aquí",
+  "91001c704e6acdd2": "No está en este entorno. Una tarea delegada a otro entorno puede haberlo escrito allí."
 }

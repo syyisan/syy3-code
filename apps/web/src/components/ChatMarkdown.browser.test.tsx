@@ -172,6 +172,7 @@ vi.mock(import("../hooks/useSettings"), async (original) => {
 });
 
 import ChatMarkdown from "./ChatMarkdown";
+import { toastManager } from "./ui/toast";
 import {
   chatMarkdownClipboardPayload,
   serializeRenderedMarkdownFragment,
@@ -700,6 +701,91 @@ describe("ChatMarkdown workspace file opens", () => {
 
     await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
     expect(openFile.mock.lastCall?.slice(1)).toEqual(["/scratch/side/example.txt", 10]);
+  });
+
+  // regression: a reply cites a file its delegate wrote with a leading `./`
+  it("opens a ./ path from the agent's folders without searching for it", async () => {
+    setup();
+    filesystemMetadata.mockImplementation(async ({ input }: { input: { paths: string[] } }) =>
+      AsyncResult.success({
+        entries: input.paths.map((path) => (path.startsWith("/child/") ? { kind: "file" } : null)),
+      }),
+    );
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await renderText("`./src/newFile.ts:12` and `././src/newFile.ts`", {
+      cwd: "/repo",
+      threadRef,
+      agentDirectories: () => [() => ["/child"]],
+    });
+    const opened = [];
+    for (const link of screen.container.querySelectorAll("a")) {
+      await act(async () => link.click());
+      await vi.waitFor(() => expect(openFile).toHaveBeenCalledTimes(opened.length + 1));
+      opened.push(openFile.mock.lastCall?.slice(1));
+    }
+
+    expect(opened).toEqual([
+      ["/child/src/newFile.ts", 12],
+      ["/child/src/newFile.ts", undefined],
+    ]);
+    expect(workspaceSearch).not.toHaveBeenCalled();
+  });
+
+  // regression: a path in a delegate's worktree opens from the group read after the visited folders
+  it("opens a path from a delegate's worktree once the folders the agent visited miss", async () => {
+    setup();
+    filesystemMetadata.mockImplementation(async ({ input }: { input: { paths: string[] } }) =>
+      AsyncResult.success({
+        entries: input.paths.map((path) =>
+          path.startsWith("/delegate/") ? { kind: "file" } : null,
+        ),
+      }),
+    );
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await renderText("[Report](docs/report.md)", {
+      cwd: "/repo",
+      threadRef,
+      agentDirectories: () => [() => ["/visited"], async () => ["/delegate"]],
+    });
+    await act(async () => screen.container.querySelector("a")!.click());
+
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+    expect(openFile.mock.lastCall?.slice(1)).toEqual(["/delegate/docs/report.md", undefined]);
+  });
+
+  // regression: a task delegated to another environment wrote its files on that host
+  it("says a file is out of reach when only a task on another environment can have it", async () => {
+    setup();
+    using add = vi.spyOn(toastManager, "add");
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await renderText("[Report](docs/report.md)", {
+      cwd: "/repo",
+      threadRef,
+      agentDirectories: () => [() => [], async () => []],
+      agentHasRemoteDelegates: () => true,
+    });
+    await act(async () => screen.container.querySelector("a")!.click());
+
+    await vi.waitFor(() => expect(add).toHaveBeenCalledOnce());
+    expect(add.mock.lastCall?.[0]).toMatchObject({ type: "warning" });
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("still opens a file that is here when a task also runs on another environment", async () => {
+    setup();
+    filesystemMetadata.mockResolvedValue(AsyncResult.success({ entries: [{ kind: "file" }] }));
+    using add = vi.spyOn(toastManager, "add");
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await renderText("[Report](docs/report.md)", {
+      cwd: "/repo",
+      threadRef,
+      agentDirectories: () => [() => [], async () => []],
+      agentHasRemoteDelegates: () => true,
+    });
+    await act(async () => screen.container.querySelector("a")!.click());
+
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+    expect(add).not.toHaveBeenCalled();
   });
 
   it.each([
