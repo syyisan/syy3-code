@@ -530,62 +530,65 @@ function SubagentTimelineLink(props: {
     ),
     label: (
       <span className="flex min-w-0 items-baseline gap-2">
-          <span
-            className="min-w-0 truncate font-medium text-foreground"
-            dir={textDirection(props.title)}
-          >
-            {props.title}
-          </span>
-          {remote !== undefined ? (
-            <span className="max-w-1/3 truncate text-xs text-muted-foreground">
-              {gt("on {environment}", { environment: remote.label })}
-            </span>
-          ) : null}
-        {detail !== null && rawDetail !== undefined ? (
         <span
-          className={cn(
-            "min-w-0 flex-1 truncate text-xs",
-            failed ? "text-destructive" : "text-muted-foreground",
-          )}
+          className="min-w-0 truncate font-medium text-foreground"
+          dir={textDirection(props.title)}
         >
-          {detail.includes("/") && !detail.includes(" ") ? (
-            <MiddleTruncate value={detail} showTitle={false} className="flex" />
-          ) : (
-            <span className="block truncate">
-              <ChatMarkdown
-                inline
-                text={rawDetail.slice(
-                  0,
-                  splitsSurrogatePair(rawDetail, SUBAGENT_PREVIEW_SOURCE_LIMIT)
-                    ? SUBAGENT_PREVIEW_SOURCE_LIMIT - 1
-                    : SUBAGENT_PREVIEW_SOURCE_LIMIT,
-                )}
-                cwd={undefined}
-                parseRawHtml={false}
-                extensions={{ preview: { fallback: detail, maxLength: 2_048, html: "text" } }}
-              />
-            </span>
-          )}
+          {props.title}
         </span>
+        {remote !== undefined ? (
+          <span className="max-w-1/3 truncate text-xs text-muted-foreground">
+            {gt("on {environment}", { environment: remote.label })}
+          </span>
+        ) : null}
+        {detail !== null && rawDetail !== undefined ? (
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-xs",
+              failed ? "text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {detail.includes("/") && !detail.includes(" ") ? (
+              <MiddleTruncate value={detail} showTitle={false} className="flex" />
+            ) : (
+              <span className="block truncate">
+                <ChatMarkdown
+                  inline
+                  text={rawDetail.slice(
+                    0,
+                    splitsSurrogatePair(rawDetail, SUBAGENT_PREVIEW_SOURCE_LIMIT)
+                      ? SUBAGENT_PREVIEW_SOURCE_LIMIT - 1
+                      : SUBAGENT_PREVIEW_SOURCE_LIMIT,
+                  )}
+                  cwd={undefined}
+                  parseRawHtml={false}
+                  extensions={{ preview: { fallback: detail, maxLength: 2_048, html: "text" } }}
+                />
+              </span>
+            )}
+          </span>
         ) : null}
       </span>
     ),
     trailing: (
       <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-      {props.event !== undefined || status !== "completed" || detail === null ? (
-        <span
-          className={cn("shrink-0 text-xs", failed ? "text-destructive" : "text-muted-foreground")}
-        >
-          {statusLabel}
-        </span>
-      ) : null}
+        {props.event !== undefined || status !== "completed" || detail === null ? (
+          <span
+            className={cn(
+              "shrink-0 text-xs",
+              failed ? "text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {statusLabel}
+          </span>
+        ) : null}
         {props.event ? props.event.timestamp : <SubagentElapsed agent={timing} />}
-      {open !== null ? (
-        <ChevronRightIcon
-          aria-hidden
-          className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/timeline-row:text-foreground"
-        />
-      ) : null}
+        {open !== null ? (
+          <ChevronRightIcon
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/timeline-row:text-foreground"
+          />
+        ) : null}
       </span>
     ),
   };

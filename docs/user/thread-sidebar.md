@@ -355,9 +355,11 @@ the snooze. Enable **Snooze until limits reset** in thread behavior settings to
 snooze limit stops by default. Providers without a reset time offer manual
 retry and the normal snooze choices.
 
-On web and desktop, use **Agents** to follow work delegated to subagents. Click
-a subagent there or on its conversation card to open it in the right panel,
-beside the thread you are in. See
+On web and desktop, follow subagents alongside other work in the conversation.
+Expand the work duration to see folded subagents and their completion notices.
+The duration excludes time the parent spent idle waiting for a subagent.
+Select a subagent in the conversation or in **Agents** to open it beside the
+thread you are in. See
 [Open a thread beside the one you are in](#open-a-thread-beside-the-one-you-are-in).
 On mobile, open a subagent from its conversation card or **Agents**. On iOS
 layouts with an inspector, its thread opens beside the parent. Maximize it to

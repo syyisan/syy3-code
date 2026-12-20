@@ -1332,27 +1332,31 @@ function deriveTurnFolds(input: {
     // A turn cut short by a steer leaves trailing work entries behind its
     // terminal message — take whichever ended last. A subagent card after it was
     // spawned by background work once the turn settled, so it adds no turn time.
-    const lateSubagentIds = new Set(
-      group.entries.flatMap((entry, index) =>
-        index > terminalEntryIndex &&
-        entry.kind === "event" &&
-        entry.projectedItem.item.type === "subagent"
-          ? [entry.id]
-          : [],
-      ),
-    );
     const spans = [{ startIndex: 0, runId }, ...group.wakeSegments];
+    const lateSubagentIds = new Set<string>();
     const elapsedMs = spans.reduce<number | null>((total, span, index) => {
       const latestRun = input.latestRun;
       const start =
         index === 0
           ? (group.startBoundary ?? firstEntry.createdAt)
           : group.entries[span.startIndex]!.createdAt;
-      const end = group.entries
-        .slice(span.startIndex, spans[index + 1]?.startIndex)
-        .filter((entry) => !lateSubagentIds.has(entry.id))
-        .map(timelineEntryEnd)
-        .reduce<string | null>(maxIsoTimestamp, null);
+      const entries = group.entries.slice(span.startIndex, spans[index + 1]?.startIndex);
+      const finalAssistantIndex = entries.findLastIndex(
+        (entry) =>
+          entry.kind === "message" && input.terminalAssistantMessageIds.has(entry.message.id),
+      );
+      const end = entries.reduce<string | null>((end, entry, entryIndex) => {
+        if (
+          finalAssistantIndex >= 0 &&
+          entryIndex > finalAssistantIndex &&
+          entry.kind === "event" &&
+          entry.projectedItem.item.type === "subagent"
+        ) {
+          lateSubagentIds.add(entry.id);
+          return end;
+        }
+        return maxIsoTimestamp(end, timelineEntryEnd(entry));
+      }, null);
       const elapsed =
         latestRun?.runId === span.runId && latestRun.startedAt && latestRun.completedAt
           ? computeElapsedMs(latestRun.startedAt, latestRun.completedAt)
@@ -1387,13 +1391,21 @@ function deriveTurnFolds(input: {
       const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
       const anchorEntry = entries[0];
       if (anchorEntry === undefined || !hidesNonCompactionWork(entries)) continue;
-      const segmentMs = computeElapsedMs(
-        steer.createdAt,
-        entries
+      const endIndex = startIndex + entries.length;
+      const segmentMs = spans.reduce<number | null>((total, span, spanIndex) => {
+        const overlapStart = Math.max(span.startIndex, startIndex);
+        const overlapEnd = Math.min(spans[spanIndex + 1]?.startIndex ?? endIndex, endIndex);
+        if (overlapStart >= overlapEnd) return total;
+        const start =
+          overlapStart === startIndex ? steer.createdAt : group.entries[overlapStart]!.createdAt;
+        const end = group.entries
+          .slice(overlapStart, overlapEnd)
           .filter((entry) => !lateSubagentIds.has(entry.id))
           .map(timelineEntryEnd)
-          .reduce<string | null>(maxIsoTimestamp, null) ?? steer.createdAt,
-      );
+          .reduce<string | null>(maxIsoTimestamp, null);
+        const elapsed = computeElapsedMs(start, end ?? start);
+        return total === null || elapsed === null ? null : total + elapsed;
+      }, 0);
       foldsByAnchorEntryId.set(anchorEntry.id, {
         runId: RunId.make(`${runId}:steer:${steer.id}`),
         anchorEntryId: anchorEntry.id,
@@ -2591,7 +2603,8 @@ function timelineRowIsWorkLog(row: MessagesTimelineRow | undefined): boolean {
     (row.kind === "work" ||
       row.kind === "work-toggle" ||
       row.kind === "work-live" ||
-      row.kind === "thinking")
+      row.kind === "thinking" ||
+      (row.kind === "event" && row.projectedItem.item.type === "subagent"))
   );
 }
 

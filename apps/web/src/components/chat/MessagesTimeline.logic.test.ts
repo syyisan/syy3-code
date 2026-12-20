@@ -4645,7 +4645,7 @@ it.each([false, true])(
         runId: RunId.make(run),
         createdAt: time(second),
         label: id,
-        tone: "info" as const,
+        tone: notice ? ("info" as const) : ("tool" as const),
         ...(notice
           ? {
               itemType: "notification" as const,
@@ -4657,7 +4657,7 @@ it.each([false, true])(
                 },
               } as never,
             }
-          : {}),
+          : { itemType: "command_execution" as const, toolLifecycleStatus: "completed" as const }),
       },
     });
     const answer = (id: string, run: string, second: number) => ({
@@ -4674,23 +4674,25 @@ it.each([false, true])(
         streaming: false,
       },
     });
-    const present = (intervening: TimelineEntry[] = []) =>
+    const child = (subagentId: string, second: number): TimelineEntry => ({
+      kind: "event",
+      id: `child-${subagentId}`,
+      createdAt: time(second),
+      projectedItem: {
+        item: { type: "subagent", runId: "initial", subagentId, status: "completed" },
+      } as never,
+    });
+    const present = (intervening: TimelineEntry[] = [], expanded = false) =>
       deriveMessagesTimelineRows({
         timelineEntries: [
           work("launch-tools", "initial", 1),
-          ...["wake-a", "wake-b"].map((subagentId) => ({
-            kind: "event" as const,
-            id: `child-${subagentId}`,
-            createdAt: time(2),
-            projectedItem: {
-              item: { type: "subagent", runId: "initial", subagentId, status: "completed" },
-            } as never,
-          })),
+          child("wake-a", 2),
           answer("launched", "initial", 5),
           work("wake-a", "wake-a", 20, "delegated_task"),
           work("monitor-notice", "wake-a", 21, "monitor"),
           work("read-a", "wake-a", 22),
           answer("ack-a", "wake-a", 25),
+          child("wake-b", 39),
           ...intervening,
           work("wake-b", "wake-b", 40, "delegated_task"),
           work("read-b", "wake-b", 41),
@@ -4703,6 +4705,7 @@ it.each([false, true])(
           completedAt: isWorking ? null : time(45),
         },
         isWorking,
+        ...(expanded ? { expandedRunIds: new Set([RunId.make("initial")]) } : {}),
         activeTurnStartedAt: time(40),
         turnDiffSummaries: [],
         supportsConversationRollback: false,
@@ -4724,6 +4727,15 @@ it.each([false, true])(
       expect(ids).toContain("summary");
       expect(rows.find((row) => row.id === "turn-fold:initial")).toMatchObject({
         label: "Worked for 14s",
+      });
+      const expanded = present([], true);
+      expect(expanded.find((row) => row.id === "wake-a")).toBeDefined();
+      const launchWork = expanded.find(
+        (row) =>
+          row.kind === "work" && row.groupedEntries.some((entry) => entry.id === "launch-tools"),
+      );
+      expect(launchWork).toMatchObject({
+        continuesWorkLog: true,
       });
       const intervening = answer("question", "other", 30);
       const separated = present([
