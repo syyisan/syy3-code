@@ -824,6 +824,49 @@ describe("t3_worktree_list", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("lists project branches when a removed worktree folder keeps leftovers", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "mcp-list-" });
+      const repo = `${tmp}/repo`;
+      const worktreePath = `${tmp}/feature`;
+      yield* fs.makeDirectory(repo);
+      for (const args of [
+        ["init", "-b", "main"],
+        [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.test",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "base",
+        ],
+        ["worktree", "add", "-b", "feature", worktreePath],
+        ["worktree", "remove", worktreePath],
+      ])
+        yield* git.execute({ operation: "list-test", cwd: repo, args });
+      yield* fs.makeDirectory(`${worktreePath}/node_modules`, { recursive: true });
+
+      const harness = makeHarness({ git: { listRefs: git.listRefs } });
+      const result = yield* Effect.gen(function* () {
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
+        return yield* service.listRefs({ workspaceRoot: repo, worktreePath });
+      }).pipe(Effect.provide(harness.layer));
+      expect(result.refs.map((ref) => ref.name).sort()).toEqual(["feature", "main"]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        GitVcsDriver.layer.pipe(
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "mcp-list-git-" })),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+  );
+
   it.effect("fails instead of falling back when the worktree cannot be checked", () => {
     const harness = makeHarness({ existsFails: true });
     return Effect.gen(function* () {
