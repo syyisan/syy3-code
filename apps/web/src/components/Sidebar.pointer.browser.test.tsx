@@ -75,7 +75,7 @@ describe("sidebar pointer lifecycle", () => {
   // regression: #59336 WSLg's X11 reports the press as mouse id 1 but each move as pen id 2
   it("drags when moves arrive under another pointer id than the press", () => {
     using _environment = setup();
-    const drag = gesture({ commitReleasePosition: true });
+    const drag = gesture();
     const pen = { pointerId: 2, pointerType: "pen" };
     document.dispatchEvent(pointer("pointermove", { ...pen, clientY: 20 }));
     document.dispatchEvent(pointer("pointermove", { ...pen, clientY: 40 }));
