@@ -2657,6 +2657,16 @@ describe("ThreadSettlementServiceV2 terminals", () => {
         snapshot: makeSnapshot([]),
         currentThreads,
         existingWorktreePaths: ["/worktrees/shared", "/worktrees/marker"],
+        onScriptRun: (input) =>
+          Effect.succeed({
+            status: "started",
+            scriptId: "clean",
+            scriptName: "Clean",
+            scriptCommand: "clean",
+            terminalId: `settle-${input.threadId}`,
+            cwd: input.worktreePath,
+            async: true,
+          }),
       });
 
       yield* Effect.gen(function* () {
