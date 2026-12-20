@@ -535,6 +535,13 @@ layer("OrchestrationEventStore", (it) => {
           aggregateKind === "thread" ? "project.meta-updated" : "provider-session.detached",
           "{}",
         );
+        // A known event can carry a turn item of a type only another build knows.
+        if (aggregateKind === "thread")
+          yield* insertRow(
+            2_000,
+            "turn-item.updated",
+            JSON.stringify({ id: "item:unknown", type: "feedback_request", ordinal: 1 }),
+          );
         const after = yield* insertRow(1_002, knownType, knownPayload);
         const highWater = yield* insertRow(1_003, "future.trailing", "{}");
         yield* insertRow(1_004, knownType, knownPayload);
@@ -544,14 +551,23 @@ layer("OrchestrationEventStore", (it) => {
           assert.deepEqual(yield* read(baseline, highWater, true, 2), [before]);
         }
         const beforeBroken = yield* store.latestApplicationSequence;
-        const broken = yield* insertRow(
-          1_005,
-          aggregateKind === "thread" ? "thread.metadata-updated" : "project.created",
-          "{}",
-        );
-        assert.isTrue(
-          isPersistenceDecodeError(yield* read(beforeBroken, broken, true).pipe(Effect.flip)),
-        );
+        const brokenRows =
+          aggregateKind === "thread"
+            ? ([
+                ["thread.metadata-updated", "{}"],
+                ["turn-item.updated", "{}"],
+                ["turn-item.updated", "[]"],
+                ["turn-item.updated", JSON.stringify({ type: "error", ordinal: 1 })],
+              ] as const)
+            : ([["project.created", "{}"]] as const);
+        let brokenAfter = beforeBroken;
+        for (const [index, [eventType, payload]] of brokenRows.entries()) {
+          const broken = yield* insertRow(1_005 + index, eventType, payload);
+          assert.isTrue(
+            isPersistenceDecodeError(yield* read(brokenAfter, broken, true).pipe(Effect.flip)),
+          );
+          brokenAfter = broken;
+        }
       }),
   );
 });

@@ -2338,6 +2338,14 @@ export type OrchestrationV2TurnItem = typeof OrchestrationV2TurnItem.Type;
 
 const isUnknownTurnItem = hasUnknownUnionTag(OrchestrationV2TurnItem.members, "type");
 
+export const ORCHESTRATION_V2_TURN_ITEM_TYPES: ReadonlyArray<string> =
+  OrchestrationV2TurnItem.members.map((member) => member.fields.type.literal);
+const knownTurnItemTypes: ReadonlySet<string> = new Set(ORCHESTRATION_V2_TURN_ITEM_TYPES);
+
+export function isKnownOrchestrationV2TurnItemType(type: string): boolean {
+  return knownTurnItemTypes.has(type);
+}
+
 const turnItemArray = <Members extends ReadonlyArray<Schema.Top & { readonly fields: object }>>(
   union: Schema.Union<Members>,
 ) => ForwardCompatibleUnionArray(union.members, "type");
