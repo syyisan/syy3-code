@@ -44,6 +44,8 @@ import {
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
@@ -830,6 +832,14 @@ export const make = Effect.gen(function* () {
     yield* readGroup(group, null);
   });
 
+  const inBackgroundVcs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(VcsProcess.Background, true),
+      Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
+    );
+  const runPass = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    passes.withPermit(inBackgroundVcs(effect));
+
   // Each trigger names its own span.
   const pass = Effect.fnUntraced(function* (trigger: "sweep" | "checks" | { pullRequest: string }) {
     if (
@@ -952,7 +962,7 @@ export const make = Effect.gen(function* () {
       { concurrency: "unbounded", discard: true },
     );
     yield* sendHeld;
-  }, passes.withPermit);
+  }, runPass);
 
   const sweepPass = pass("sweep").pipe(
     Effect.catchCause(logFailure("pull request watch sweep failed", {})),
@@ -1057,15 +1067,17 @@ export const make = Effect.gen(function* () {
       for (const [pullRequest, group] of wanted) {
         if (yield* FiberMap.has(feeds, pullRequest)) continue;
         // An ended feed restarts here, so a host that refused it is asked again each sweep.
-        const feed = yield* pullRequests.changes(referenceOf(group));
+        const feed = yield* inBackgroundVcs(pullRequests.changes(referenceOf(group)));
         yield* FiberMap.run(
           feeds,
           pullRequest,
         )(
-          feed.pipe(
-            // A review sends an event per comment; those landing during a read make one more.
-            Stream.buffer({ capacity: 1, strategy: "sliding" }),
-            Stream.runForEach(() => readOnChange(pullRequest)),
+          inBackgroundVcs(
+            feed.pipe(
+              // A review sends an event per comment; those landing during a read make one more.
+              Stream.buffer({ capacity: 1, strategy: "sliding" }),
+              Stream.runForEach(() => readOnChange(pullRequest)),
+            ),
           ),
         );
       }

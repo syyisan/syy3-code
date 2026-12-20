@@ -80,6 +80,7 @@ import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
@@ -8089,6 +8090,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const detailReads = yield* Queue.unbounded<void>();
         let sharingReads = false;
         let feedSharedReads = false;
+        const feedLanes: Array<ReadonlyArray<boolean>> = [];
         const host = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
@@ -8122,12 +8124,17 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               Effect.sync(() => ({ status: String(++fingerprints), remarks: "" })),
             invalidate: () => Effect.void,
             changes: (input) =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 if (input.projectId !== projectId) return Stream.empty;
                 feedSharedReads = sharingReads;
-                return Stream.fromEffectDrain(Deferred.succeed(following, undefined)).pipe(
-                  Stream.concat(Stream.fromQueue(events)),
-                );
+                const lane = Effect.all([VcsProcess.Background, GitVcsDriver.BackgroundGitWork]);
+                feedLanes.push(yield* lane);
+                return Stream.fromEffectDrain(
+                  lane.pipe(
+                    Effect.tap((observed) => Effect.sync(() => feedLanes.push(observed))),
+                    Effect.andThen(Deferred.succeed(following, undefined)),
+                  ),
+                ).pipe(Stream.concat(Stream.fromQueue(events)));
               }),
             pollsChecks: () => Effect.succeed(false),
             withSharedProjectReads: (effect) =>
@@ -8157,6 +8164,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* Deferred.await(following);
         // Its project resolves with the sweep's shared reads, not once per pull request.
         assert.isTrue(feedSharedReads);
+        // Both resolving the feed and following it stay out of the foreground's way.
+        assert.deepEqual(feedLanes, [
+          [true, true],
+          [true, true],
+        ]);
         yield* Queue.take(detailReads);
 
         checks = [
