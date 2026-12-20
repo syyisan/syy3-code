@@ -49,6 +49,7 @@ import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2Pend
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -1234,31 +1235,54 @@ const make = Effect.gen(function* () {
         progress.resultRun === undefined &&
         records.runs.every((run) => isTerminalRunStatus(run.status))
       ) {
-        return latestRun(records);
+        return { resultRun: latestRun(records), runs: records.runs };
       }
       if (progress.state !== "result_available" || progress.resultRun === undefined)
         return undefined;
-      // The thread-wide check would count the runs left out above.
+      // The thread-wide check would count the runs left out above, so check the kept runs from
+      // the result on, as that check does.
       const resultRun = progress.resultRun;
       if (dropped.size === 0) {
         const pending = yield* orchestrator
           .delegatedTaskResultPending(input.threadId, undefined, watchContinuation)
           .pipe(Effect.mapError(loadError));
-        return pending ? undefined : resultRun;
+        return pending ? undefined : { resultRun, runs: records.runs };
       }
-      if (!(yield* orchestrator.restartContinuationPending(resultRun))) return resultRun;
-      watchContinuation(resultRun);
+      const pending = yield* Effect.findFirst(
+        records.runs.filter((run) => run.id === resultRun.id || runRanAfter(run, resultRun)),
+        orchestrator.restartContinuationPending,
+      );
+      if (Option.isNone(pending)) return { resultRun, runs: records.runs };
+      watchContinuation(pending.value);
       return undefined;
     });
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
-      const current = yield* outcome(runs);
-      if (!current.settled || !untilDelegatedWorkSettled) {
-        return { ...current, resultRun: undefined };
+      let snapshot = runs;
+      while (true) {
+        const current = yield* outcome(snapshot);
+        if (!current.settled) return { ...current, resultRun: undefined };
+        const work = untilDelegatedWorkSettled ? yield* delegatedWorkResult : undefined;
+        if (untilDelegatedWorkSettled && work?.resultRun === undefined) {
+          return { ...current, settled: false, resultRun: undefined };
+        }
+        // A continuation can start between the read and the pending check, which then reports none
+        // pending for a run that is no longer the answer. Read again and follow the new run.
+        snapshot = yield* readRuns;
+        const seen = new Set(work?.runs.map((run) => run.id));
+        const latest =
+          work === undefined ? snapshot : (yield* getProjectThreadRecords(input, ["runs"])).runs;
+        const continued =
+          latestRestartContinuation(snapshot, current.run).id !== current.run.id ||
+          latest.some(
+            (run) =>
+              run.restartContinuationOfRunId !== undefined &&
+              seen.has(run.restartContinuationOfRunId) &&
+              !seen.has(run.id),
+          );
+        if (!continued) return { ...current, resultRun: work?.resultRun };
       }
-      const resultRun = yield* delegatedWorkResult;
-      return { ...current, settled: resultRun !== undefined, resultRun };
     });
     const settledResult = (current: Effect.Success<ReturnType<typeof evaluate>>) => ({
       threadId: input.threadId,

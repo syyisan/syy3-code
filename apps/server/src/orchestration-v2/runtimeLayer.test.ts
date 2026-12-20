@@ -12736,7 +12736,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const first = yield* thread.runFor("first");
       const restart = Effect.gen(function* () {
         yield* recovery.prepareForShutdown;
-        yield* recovery.reconcile("shutdown");
+        yield* recovery.reconcile("shutdown", { plannedRestart: true });
         yield* TestClock.adjust("1 second");
         yield* recovery.recover;
       });
@@ -12757,7 +12757,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   it.effect.each([
     "crash",
     "crash-after-restart",
-    "stale-quit",
+    "quit",
+    "quit-after-restart",
+    "stale-restart",
+    "restarts-past-deadline",
+    "restart-after-deadline",
+    "clock-moved-back",
+    "three-sends-in-one-restart",
     "disabled",
     "stop",
     "started",
@@ -12815,18 +12821,67 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           ],
         });
       }
-      if (scenario === "crash-after-restart") {
-        yield* recovery.prepareForShutdown;
-        yield* recovery.reconcile("shutdown");
+      const shutdown = (plannedRestart: boolean) =>
+        recovery.prepareForShutdown.pipe(
+          Effect.andThen(recovery.reconcile("shutdown", { plannedRestart })),
+        );
+      const restart = Effect.gen(function* () {
+        yield* shutdown(true);
         yield* TestClock.adjust("1 second");
         yield* recovery.recover;
+        assert.equal((yield* thread.runFor("prompt")).status, "starting");
+      });
+      const claim = Effect.gen(function* () {
         const claimed = Option.getOrThrow(yield* outbox.claimNext({ workerId: "worker" }));
         assert.equal(claimed.threadId, threadId);
-        yield* TestClock.adjust("1 second");
-      } else if (scenario !== "crash") {
-        yield* recovery.prepareForShutdown;
-        yield* recovery.reconcile("shutdown");
-        if (scenario === "stale-quit") yield* TestClock.adjust("6 minutes");
+        return claimed;
+      });
+      switch (scenario) {
+        case "crash":
+          break;
+        case "crash-after-restart":
+          yield* restart;
+          yield* claim;
+          yield* TestClock.adjust("1 second");
+          break;
+        case "quit":
+          yield* shutdown(false);
+          break;
+        case "quit-after-restart":
+          yield* restart;
+          yield* shutdown(false);
+          break;
+        case "stale-restart":
+          yield* shutdown(true);
+          yield* TestClock.adjust("6 minutes");
+          break;
+        case "restarts-past-deadline":
+          yield* restart;
+          yield* TestClock.adjust("3 minutes");
+          yield* restart;
+          yield* TestClock.adjust("3 minutes");
+          break;
+        case "restart-after-deadline":
+          yield* restart;
+          yield* TestClock.adjust("6 minutes");
+          yield* shutdown(true);
+          break;
+        case "clock-moved-back":
+          yield* TestClock.adjust("10 minutes");
+          yield* shutdown(true);
+          yield* TestClock.setTime(DateTime.toEpochMillis(now) + 9 * 60 * 1_000);
+          break;
+        case "three-sends-in-one-restart":
+          yield* restart;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const { id: effectId } = yield* claim;
+            if (attempt < 2)
+              yield* outbox.retry({ effectId, workerId: "worker", error: "busy", delayMs: 0 });
+          }
+          yield* shutdown(true);
+          break;
+        default:
+          yield* shutdown(true);
       }
       if (scenario === "disabled") {
         yield* (yield* ServerSettings.ServerSettingsService).updateSettings({

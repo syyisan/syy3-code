@@ -60,7 +60,7 @@ export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRun
 const isProviderRuntimeRecoveryError = Schema.is(ProviderRuntimeRecoveryError);
 
 const MAX_RESENDS = 3;
-// Planned Desktop/service update restarts finish within a minute; older shutdown resends come from a normal quit.
+// Counted from the first resend, so later restarts cannot extend it. An update restart finishes within a minute.
 const MAX_USER_RESEND_AGE_MS = 5 * 60 * 1_000;
 
 export interface ProviderRuntimeRecoverySummary {
@@ -84,6 +84,8 @@ export class ProviderRuntimeRecoveryService extends Context.Service<
   {
     readonly reconcile: (
       trigger: "startup" | "shutdown",
+      /** Set when a replacement server follows this shutdown; a plain quit leaves it unset. */
+      options?: { readonly plannedRestart?: boolean },
     ) => Effect.Effect<ProviderRuntimeReconciliationSummary, ProviderRuntimeRecoveryError>;
     readonly prepareForShutdown: Effect.Effect<void, ProviderRuntimeRecoveryError>;
     readonly recover: Effect.Effect<ProviderRuntimeRecoverySummary, ProviderRuntimeRecoveryError>;
@@ -260,6 +262,7 @@ export const make = Effect.gen(function* () {
       trigger: "startup" | "shutdown",
       continueAfterRestart: boolean,
       stoppedThisPass: ReadonlyMap<string, RecoverySession> = new Map(),
+      plannedRestart: boolean,
     ) {
       const now = yield* DateTime.now;
       const projection = yield* rewindUnacceptedRuns(stored);
@@ -492,21 +495,32 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
-        // Shutdown leaves a recent unclaimed resend after the worker stops. Without that intent,
-        // startup is recovering a crash or a stale quit and a user prompt still needs explicit review.
-        if (
-          trigger === "startup" &&
-          retryableMessageIds.has(run.userMessageId) &&
-          !earlierResends.some(
-            (effect) =>
-              effect.status === "pending" &&
-              effect.attemptCount === 0 &&
-              DateTime.toEpochMillis(now) - Date.parse(effect.createdAt) <= MAX_USER_RESEND_AGE_MS,
-          )
-        )
-          continue;
+        const fromUser = retryableMessageIds.has(run.userMessageId);
+        if (fromUser) {
+          // A planned shutdown leaves an unclaimed resend after the worker stops. Without it,
+          // startup is recovering a crash or a quit and a user prompt still needs explicit review.
+          const planned =
+            trigger === "shutdown"
+              ? plannedRestart
+              : earlierResends.some(
+                  (effect) => effect.status === "pending" && effect.attemptCount === 0,
+                );
+          const elapsed =
+            earlierResends.length === 0
+              ? 0
+              : DateTime.toEpochMillis(now) -
+                Math.min(...earlierResends.map((effect) => Date.parse(effect.createdAt)));
+          // Negative once the clock moved back, when the real age is unknown.
+          if (!planned || elapsed < 0 || elapsed > MAX_USER_RESEND_AGE_MS) continue;
+        }
         // A prompt whose start keeps crashing the server would otherwise be sent forever.
-        if (earlierResends.filter((effect) => effect.attemptCount > 0).length >= MAX_RESENDS) {
+        // The worker can also send a user prompt more than once within one resend.
+        const sends = earlierResends.reduce(
+          (total, effect) =>
+            total + (fromUser ? effect.attemptCount : Math.min(1, effect.attemptCount)),
+          0,
+        );
+        if (sends >= MAX_RESENDS) {
           yield* Effect.logWarning("Not resending a prompt that restarts cut too many times", {
             threadId: projection.thread.id,
             runId: run.id,
@@ -1136,6 +1150,7 @@ export const make = Effect.gen(function* () {
 
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
+    options?: { readonly plannedRestart?: boolean },
   ) {
     const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     const threadIds = yield* projections
@@ -1172,7 +1187,13 @@ export const make = Effect.gen(function* () {
             continueAfterRestart !== null &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate;
-          const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
+          const result = yield* reconcileProjection(
+            projection,
+            trigger,
+            enabled,
+            stoppedThisPass,
+            options?.plannedRestart === true,
+          );
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);
