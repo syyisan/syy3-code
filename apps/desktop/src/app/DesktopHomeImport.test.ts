@@ -318,6 +318,50 @@ describe("DesktopHomeImport", () => {
     expect(read(oldBackup)).toBe("earlier backup");
   });
 
+  /** A backup whose original name could not be removed yet. */
+  const leaveBothNames = () => {
+    const file = imported("statev2.sqlite");
+    writeHistory(file, upstreamHistory);
+    fsSpies.unlinkSyncOverride = (path) => {
+      if (path === file) throw new Error("interrupted before removing the original name");
+    };
+    expect(start()._tag).toBe("NotNeeded");
+    fsSpies.unlinkSyncOverride = undefined;
+    return { file, backup: imported(backupFiles()[0]!) };
+  };
+
+  it("does not resume over rows another tool left in the backup's write-ahead log", () => {
+    const { file, backup } = leaveBothNames();
+    leaveWalAfterServerExit(backup);
+    const files = [file, backup, `${backup}-wal`];
+    const before = files.map((path) => NodeFS.readFileSync(path));
+
+    expect(start()._tag).toBe("NotNeeded");
+
+    expect(files.map((path) => NodeFS.readFileSync(path))).toEqual(before);
+    using db = new NodeSqlite.DatabaseSync(backup);
+    expect(db.prepare("SELECT name FROM projects").get()?.name).toBe("from WAL");
+  });
+
+  it("does not resume while the backup has a rollback journal", () => {
+    const { file, backup } = leaveBothNames();
+    write(`${backup}-journal`, "unfinished transaction");
+    const before = NodeFS.readFileSync(file);
+
+    expect(start()._tag).toBe("NotNeeded");
+
+    expect(NodeFS.readFileSync(file)).toEqual(before);
+    expect(read(`${backup}-journal`)).toBe("unfinished transaction");
+  });
+
+  it("resumes when a reader left only an empty write-ahead log beside the backup", () => {
+    const { file, backup } = leaveBothNames();
+    write(`${backup}-wal`, "");
+
+    expect(start()).toMatchObject({ _tag: "Recovered", backup });
+    expect(NodeFS.existsSync(file)).toBe(false);
+  });
+
   it("leaves the database alone while a server owns its folder", () => {
     const file = imported("statev2.sqlite");
     writeHistory(file, upstreamHistory);

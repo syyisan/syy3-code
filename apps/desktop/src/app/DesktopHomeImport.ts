@@ -276,6 +276,13 @@ const hasLinkedSidecar = (file: string) =>
     return info !== undefined && (!info.isFile() || info.nlink !== 1n);
   });
 
+/** Readers leave an empty -wal behind, so only content marks writes SQLite has yet to apply. */
+const hasPendingWrites = (file: string) =>
+  [`${file}-wal`, `${file}-journal`].some((path) => {
+    const info = fileInfo(path);
+    return info !== undefined && (!info.isFile() || info.size !== 0n);
+  });
+
 function checkRecoveryDatabase(file: string) {
   using database = new NodeSqlite.DatabaseSync(file, { readOnly: true });
   return isRejectedUpstreamHistory(database);
@@ -342,6 +349,10 @@ function recoverDatabase(stateDir: string, now: string) {
       if (startupMigrationHistoryProblem(readHistory(database))) return undefined;
       verifyQuickCheck(database, legacy);
     }
+
+    // Another tool can write through the backup's name. Its log belongs to the shared inode, so
+    // opening the backup after a checkpoint here would put that log's older pages back.
+    if (linkedBackup !== undefined && hasPendingWrites(linkedBackup)) return undefined;
 
     // Checkpoint before creating another name for the same inode. A crash between the link and
     // unlink leaves two names for the complete DB, and the next launch can finish the unlink.
