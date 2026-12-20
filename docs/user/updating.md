@@ -148,6 +148,26 @@ Only one server can use a syy3code home directory at a time. If startup reports 
 another server owns it, stop that server before retrying, or use a separate home
 directory and pair with the running server.
 
+### The update is refused and names a command to run
+
+A background service last started by an older version may roll an update back when
+its database upgrade takes long. After an earlier timeout, or with a large
+database, the server refuses the update from the app and keeps running. Update on
+the host once instead, in a terminal outside syy3code, since stopping the service
+closes syy3code's terminals. This way has no time limit but makes no backup, and
+the server is down until the upgrade ends. On Linux:
+
+1. Stop the service: `systemctl --user stop syy3code`.
+2. Copy the database file that the message names, with any `-wal` and `-shm` files
+   beside it. For the default syy3code home:
+   `mkdir -m 700 ~/syy3code-backup && cp ~/.syy3code/userdata/statev2.sqlite* ~/syy3code-backup/`.
+3. Run the command from the message (`syy3code update --yes`). It returns right
+   away and the service finishes the upgrade; follow "Upgrading database (N of M)"
+   in `userdata/logs/boot-service.log` in that home. If the upgrade is interrupted,
+   finished steps are kept and only the interrupted one starts over.
+
+Later updates can run from the app again, however long the database upgrade takes.
+
 ### macOS app does not reopen after an Alpha update
 
 Updating an older **syy3code (Alpha)** installation can replace it with

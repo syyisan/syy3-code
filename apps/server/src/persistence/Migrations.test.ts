@@ -303,7 +303,10 @@ describe("runMigrations", () => {
           Effect.gen(function* () {
             if (command._tag !== "StandardCommand") return yield* Effect.die("unexpected pipe");
             assert.equal(command.command, "/bin/dd");
-            spawned.push({ args: command.args, step: yield* Ref.get(progress.current) });
+            spawned.push({
+              args: command.args.map(String),
+              step: yield* Ref.get(progress.current),
+            });
             return ChildProcessSpawner.makeHandle({
               pid: ChildProcessSpawner.ProcessId(1),
               exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
