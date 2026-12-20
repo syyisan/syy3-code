@@ -105,6 +105,13 @@ const unitTestProject = {
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
 const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
 
+// Chromium's random local ports on Windows can fail connect() with WSAENOBUFS while ports are free, so
+// a module does not load. A minimum version no Windows has turns them off. The last --enable-features
+// wins, so this repeats Playwright's. Drop it once Chromium has RetryRandomPortConnectWin.
+const browserTestArgs = [
+  "--enable-features=CDPScreenshotNewSurface,TcpPortRandomizationWin:TcpPortRandomizationWinVersionMinimum/100000",
+];
+
 const browserTestProject = {
   extends: true,
   // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
@@ -147,7 +154,10 @@ const browserTestProject = {
       enabled: true,
       headless: true,
       // The host's own motion setting would otherwise decide whether tests see animations.
-      provider: playwright({ contextOptions: { reducedMotion: "no-preference" } }),
+      provider: playwright({
+        contextOptions: { reducedMotion: "no-preference" },
+        launchOptions: { args: browserTestArgs },
+      }),
       instances: [{ browser: "chromium" }],
       screenshotFailures: false,
       commands: {

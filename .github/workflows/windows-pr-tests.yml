@@ -88,9 +88,8 @@ jobs:
           vp run --parallel --concurrency-limit 2 "${filters[@]}" test
 
   # Browser tests grow Chromium and worker memory file by file, and two shards left a runner short of it:
-  # a worker aborted and pages did not load in time. Late in a long shard Chromium also
-  # fails to open loopback connections and a test file does not load. Eight shards, one file at a time,
-  # keep each run short enough.
+  # a worker aborted and pages did not load in time. Eight shards, one file at a time, keep each run
+  # short enough.
   web:
     name: Windows test web ${{ matrix.shard }}
     needs: changes
@@ -120,10 +119,11 @@ jobs:
           # The web tests build no colon-separated PATH, and two browser tests failed only with this on.
           temp-on-workspace-drive: "false"
 
-      # Chromium on this runner sometimes fails to open a loopback connection (`connect failed: 10055`),
-      # and Vitest's browser client never retries the first one: the run loses its browser and ends
-      # after 60 s with a start error, though every test that ran has passed. The shard runs again,
-      # once, only when that is all that went wrong (.github/scripts/web-browser-start-failure.cjs).
+      # `browserTestArgs` in apps/web/vite.config.ts keeps Chromium from failing to open a loopback
+      # connection (`connect failed: 10055`). If it still does, Vitest's browser client never retries
+      # the first one: the run loses its browser and ends after 60 s with a start error, though every
+      # test that ran has passed. The shard runs again, once, only when that is all that went wrong
+      # (.github/scripts/web-browser-start-failure.cjs).
       - name: Test web
         env:
           # See ci.yml's web job.
