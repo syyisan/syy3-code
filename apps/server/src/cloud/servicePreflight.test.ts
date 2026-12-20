@@ -248,6 +248,25 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
     }),
   );
 
+  it.effect("counts what an adopted upstream history lacks as migrations to run", () =>
+    Effect.gen(function* () {
+      const databasePath = yield* makeDatabase();
+      const db = new NodeSqlite.DatabaseSync(databasePath);
+      const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
+      for (const [id, name] of migrationManifest.filter(([id]) => id <= 80)) insert.run(id, name);
+      // Adoption moves this row to the build's head, and the gap below it still has to run.
+      insert.run(999, migrationManifest.at(-1)![1]);
+      db.close();
+      expect(
+        runServicePreflight({
+          databasePath,
+          launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+          trial: { ...noMemory, lastUpdate: timedOut },
+        }),
+      ).toMatchObject({ status: "blocked", reason: expect.stringContaining("rolled back") });
+    }),
+  );
+
   it.effect("blocks a database that a newer build migrated", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -341,14 +360,6 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         runServicePreflight({ databasePath: upstream, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL })
           .status;
       expect(upstreamStatus()).toBe("ready");
-      // Startup migrates it, so a launcher that timed out before must not try again.
-      expect(
-        runServicePreflight({
-          databasePath: upstream,
-          launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
-          trial: { ...noMemory, lastUpdate: timedOut },
-        }).status,
-      ).toBe("blocked");
       // An upstream migration this build lacks is refused even below this build's head.
       insertUpstream.run(120, "FutureUpstream");
       upstreamDb.close();
