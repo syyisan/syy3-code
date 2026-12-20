@@ -1711,8 +1711,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const needsStagedAdditions = workspaceIgnored
           ? true
           : yield* Effect.gen(function* () {
-              if (indexPath === undefined) return true;
-              const userSize = yield* fileSystem.stat(indexPath).pipe(
+              let userIndexPath = indexPath;
+              if (userIndexPath === undefined) {
+                // Only a .git directory surely holds the index; a .git file's target may be a path
+                // this process cannot parse, so Git is asked instead.
+                const gitDirectory = path.join(input.cwd, ".git");
+                if ((yield* fileSystem.stat(gitDirectory)).type !== "Directory") return true;
+                userIndexPath = path.join(gitDirectory, "index");
+              }
+              const userSize = yield* fileSystem.stat(userIndexPath).pipe(
                 Effect.map((info): bigint | null => info.size),
                 Effect.catchIf(
                   (cause) => cause.reason._tag === "NotFound",
@@ -1721,7 +1728,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               );
               if (userSize === null) return false;
               if (userSize > IN_PROCESS_INDEX_DIFF_MAX_BYTES) return true;
-              const userBytes = yield* fileSystem.readFile(indexPath);
+              const userBytes = yield* fileSystem.readFile(userIndexPath);
               // Not an index, so Git can read no staged path from it either.
               if (Buffer.from(userBytes.subarray(0, 4)).toString("latin1") !== "DIRC") return false;
               if (!headExists && previousTree === undefined) {

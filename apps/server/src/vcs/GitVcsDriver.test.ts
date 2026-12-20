@@ -2704,6 +2704,7 @@ it.effect.each(["missing", "invalid"] as const)(
 const captureRecordingGitCommands = Effect.fn("test.captureRecordingGitCommands")(function* (
   cwd: string,
   checkpointRef: CheckpointRef,
+  options?: { readonly echoesPathFormat?: boolean },
 ) {
   const liveProcess = yield* VcsProcess.VcsProcess;
   const commands: Array<string | undefined> = [];
@@ -2713,7 +2714,15 @@ const captureRecordingGitCommands = Effect.fn("test.captureRecordingGitCommands"
         let index = 0;
         while (input.args[index] === "-C" || input.args[index] === "-c") index += 2;
         commands.push(input.args[index]);
-        return liveProcess.run(input);
+        const result = liveProcess.run(input);
+        return options?.echoesPathFormat === true && input.args.includes("--show-toplevel")
+          ? result.pipe(
+              Effect.map((output) => ({
+                ...output,
+                stdout: `--path-format=absolute\n${output.stdout}`,
+              })),
+            )
+          : result;
       },
     }),
   );
@@ -2765,6 +2774,49 @@ it.effect.each(["committed", "unborn"] as const)(
         parents,
         head === "committed" ? [(yield* git(["rev-parse", "HEAD"])).stdout.trim()] : [],
       );
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+// Git before 2.31 echoes --path-format, which takes the same fallback as a newline in the path.
+it.effect.each([
+  { checkout: "repository", index: "clean", listings: 1 },
+  { checkout: "repository", index: "invalid", listings: 0 },
+  { checkout: "repository", index: "force-added", listings: 2 },
+  { checkout: "linked worktree", index: "force-added", listings: 2 },
+] as const)(
+  "checkpoint capture without parsed paths reads a $index index in a $checkout",
+  ({ checkout, index, listings }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-old-git-" });
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
+      let cwd = root;
+      if (checkout === "linked worktree") {
+        cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-old-git-" });
+        yield* git(["worktree", "add", "-b", "task", cwd]);
+      }
+      if (index === "force-added") {
+        yield* fileSystem.writeFileString(
+          path.join(root, ".git", "info", "exclude"),
+          "fixture.json\n",
+        );
+        yield* fileSystem.writeFileString(path.join(cwd, "fixture.json"), "[]\n");
+        yield* git(["-C", cwd, "add", "-f", "fixture.json"]);
+      }
+      if (index === "invalid") {
+        yield* fileSystem.writeFileString(path.join(root, ".git", "index"), "invalid index");
+      }
+
+      const commands = yield* captureRecordingGitCommands(cwd, checkpointRef, {
+        echoesPathFormat: true,
+      });
+
+      assert.strictEqual(commands.filter((command) => command === "ls-files").length, listings);
+      const captured = (yield* git(["ls-tree", "-r", "--name-only", checkpointRef])).stdout;
+      assert.strictEqual(captured.split("\n").includes("fixture.json"), index === "force-added");
+      assert.include(captured.split("\n"), "file.txt");
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
