@@ -228,6 +228,19 @@ describe("deprecated version notice", () => {
     expect(notice?.downgrade).toContain("never move to an older version");
   });
 
+  it("offers a later rc as the fix of a problem fixed in an rc", () => {
+    expect(
+      getDesktopUpdateDeprecationNotice({
+        ...offering,
+        availableVersion: "1.2.1-rc.8",
+        deprecation: { ...critical, fixedIn: "1.2.1-rc.7" },
+      }),
+    ).toMatchObject({
+      next: "Version 1.2.1-rc.8 fixes this problem.",
+      updateAction: "download",
+    });
+  });
+
   it("offers to restart once the fix is downloaded, and nothing while it downloads", () => {
     const state: DesktopUpdateState = {
       ...offering,
@@ -254,6 +267,15 @@ describe("deprecated version notice", () => {
     {
       name: "the offer is older than the fix",
       state: { ...offering, deprecation: { ...critical, fixedIn: "1.2.0" } },
+      next: "Version 1.2.0 fixes this problem.",
+    },
+    {
+      name: "the offer is an rc past a final fix",
+      state: {
+        ...offering,
+        availableVersion: "1.2.1-rc.6",
+        deprecation: { ...critical, fixedIn: "1.2.0" },
+      },
       next: "Version 1.2.0 fixes this problem.",
     },
     {
