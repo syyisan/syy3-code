@@ -13,6 +13,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  MessageId,
   RunId,
   ScheduledTaskError,
   ScheduledTask,
@@ -36,6 +37,7 @@ import { McpSchema, McpServer } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 
 import {
+  OrchestratorCommandPreviouslyRejectedError,
   OrchestratorCommandRejectedError,
   OrchestratorDispatchError,
   OrchestratorProjectionError,
@@ -1708,6 +1710,14 @@ it.effect("replays an attachment send after the client loses the reply", () => {
     expect((yield* send({})).isError).toBe(false);
     expect((yield* send({})).isError).toBe(false);
     expect(new Set(sent).size).toBe(4);
+
+    const rejected = { clientRequestId: "rejected", message: "Rejected" };
+    for (const attempt of [send(rejected), send(rejected)]) {
+      expect(declaredFailure(yield* attempt)).toMatchObject({
+        code: "orchestration_error",
+        message: "The original reason.",
+      });
+    }
   }).pipe(
     Effect.provide(
       McpHttpServer.layerAttachmentToolkit.pipe(
@@ -1728,14 +1738,25 @@ it.effect("replays an attachment send after the client loses the reply", () => {
                       ),
                 runs: (filter?.runIds ?? []).map((id) => ({ id, status: "running" })),
               } as never),
-            hasReceipt: (commandId) => Effect.sync(() => accepted.has(commandId)),
-            sendToThread: ({ commandId, messageId, attachments }) =>
-              Effect.sync(() => {
-                sent.push(commandId);
-                const runId = RunId.make(`run-${sent.length}`);
-                accepted.set(commandId, { messageId, runId });
-                return { run: { id: runId, status: "running" }, message: { attachments } } as never;
-              }),
+            hasAcceptedReceipt: (commandId) => Effect.sync(() => accepted.has(commandId)),
+            sendToThread: ({ commandId, messageId, attachments, text }) =>
+              text === "Rejected"
+                ? Effect.fail(
+                    new OrchestratorCommandPreviouslyRejectedError({
+                      commandId,
+                      commandType: "message.dispatch",
+                      detail: "The original reason.",
+                    }),
+                  )
+                : Effect.sync(() => {
+                    sent.push(commandId);
+                    const runId = RunId.make(`run-${sent.length}`);
+                    accepted.set(commandId, { messageId, runId });
+                    return {
+                      run: { id: runId, status: "running" },
+                      message: { attachments },
+                    } as never;
+                  }),
           }),
         ),
         Layer.provide(AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer))),
