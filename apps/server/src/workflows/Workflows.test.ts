@@ -2228,6 +2228,18 @@ it.effect("a wait on a pull request ends when its checks have, and says how", ()
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it("an issue trigger keeps its labels when the caller's array changes", () => {
+  const labels = ["bug", "urgent"];
+  const trigger = issues.opened({ project: PROJECT, labels });
+  labels.splice(0, labels.length, "docs");
+  assert.deepStrictEqual(trigger, {
+    kind: "issues",
+    id: JSON.stringify(["issues", PROJECT, ["bug", "urgent"], ""]),
+    project: PROJECT,
+    labels: ["bug", "urgent"],
+  });
+});
+
 it.effect("a step or sleep with an option it cannot read says which and what it takes", () =>
   Effect.gen(function* () {
     assert.throws(
