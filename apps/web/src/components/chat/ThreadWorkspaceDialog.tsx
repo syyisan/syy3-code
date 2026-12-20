@@ -4,8 +4,9 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { FolderXIcon } from "lucide-react";
+import { FolderXIcon, MessageSquareDashedIcon } from "lucide-react";
 import { useState } from "react";
+import { textDirection } from "~/textDirection";
 
 import { m } from "../../i18n/messages";
 import { useProject, useProjects } from "../../state/entities";
@@ -19,6 +20,7 @@ import {
 } from "../../state/threadWorkspace";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { DialogWindow } from "../DialogWindow";
+import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -205,7 +207,10 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
                   >
                     <Radio value={project.id} />
                     <span className="min-w-0">
-                      <span className="block text-sm font-medium">{project.title}</span>
+                      <span className="flex items-center gap-1.5 text-sm font-medium">
+                        <ProjectFavicon project={project} className="size-4" defer />
+                        <span dir={textDirection(project.title)}>{project.title}</span>
+                      </span>
                       <span className="block break-all font-mono text-xs text-muted-foreground">
                         {project.workspaceRoot}
                       </span>
@@ -215,7 +220,11 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
                 {!current?.isScratch ? (
                   <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3">
                     <Radio value="scratch" />
-                    <span className="text-sm font-medium">
+                    <span className="flex items-center gap-1.5 text-sm font-medium">
+                      <MessageSquareDashedIcon
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-icon-muted"
+                      />
                       <T>No project</T>
                     </span>
                   </label>
