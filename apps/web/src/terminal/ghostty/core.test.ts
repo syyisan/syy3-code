@@ -175,11 +175,14 @@ describe("GhosttyTerminalCore snapshots", () => {
     { code: "Backspace", key: "Backspace", expected: "\x7f" },
     { code: "Delete", key: "Backspace", expected: "\x1b[3~" },
     { code: "", key: "a", expected: "a" },
+    { code: "Backquote", key: "`", ctrlKey: true, expected: "\x00" },
+    { mode: "\x1b[>1u", code: "Backquote", key: "`", ctrlKey: true, expected: "\x1b[96;5u" },
+    { mode: "\x1b[>4;2m", code: "Backquote", key: "`", ctrlKey: true, expected: "\x1b[27;5;96~" },
     { code: "KeyA", key: "𐐀", expected: "𐐀" },
     { code: "", key: "Unidentified", expected: "" },
   ])(
     "encodes key $key with physical code '$code'",
-    async ({ mode = "", code, key, numLock = false, expected }) => {
+    async ({ mode = "", code, key, ctrlKey = false, numLock = false, expected }) => {
       const core = await createCore();
       core.write(mode);
       const event = {
@@ -187,7 +190,7 @@ describe("GhosttyTerminalCore snapshots", () => {
         key,
         repeat: false,
         shiftKey: false,
-        ctrlKey: false,
+        ctrlKey,
         altKey: false,
         metaKey: false,
         isComposing: false,
