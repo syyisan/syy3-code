@@ -3,6 +3,7 @@ import {
   CommandId,
   ContextTransferId,
   EnvironmentId,
+  GitRefName,
   MessageId,
   type ModelSelection,
   type OrchestrationV2AppThread,
@@ -213,6 +214,21 @@ it.effect("starts a fork without the source thread's pending title regeneration"
 
     assert.isNull(result.targetThread.titleRegeneration);
     assert.deepEqual(sourceProjection.thread.titleRegeneration, titleRegeneration);
+  }),
+);
+
+it.effect("starts a fork without the branches a move carried for the source", () =>
+  Effect.gen(function* () {
+    const sourceRun = makeSourceRun("completed");
+    const result = yield* planFork(sourceRun, {
+      ...makeSourceProjection(sourceRun),
+      thread: {
+        ...makeSourceThread(),
+        movedSubagentBranches: [GitRefName.make("t3code/moved/abcd1234/1-sub-bisect")],
+      },
+    });
+
+    assert.isUndefined(result.targetThread.movedSubagentBranches);
   }),
 );
 
