@@ -229,7 +229,7 @@ function CommandItem({
         active &&
           (activeTone === "muted"
             ? "bg-foreground/[0.09]! text-foreground!"
-            : "bg-accent! text-accent-foreground!"),
+            : "bg-accent! text-accent-foreground! dark:not-forced-colors:bg-foreground/8! dark:not-forced-colors:text-foreground!"),
         className,
       )}
       data-active={active || undefined}
