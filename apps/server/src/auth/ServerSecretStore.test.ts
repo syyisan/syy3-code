@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -69,6 +70,23 @@ const layerRenameFailureSecretStore = () =>
   ServerSecretStore.layer.pipe(
     Layer.provide(layerServerConfig()),
     Layer.provideMerge(layerRenameFailureFileSystem),
+  );
+
+const layerStalledRenameSecretStore = (renaming: Deferred.Deferred<void>) =>
+  ServerSecretStore.layer.pipe(
+    Layer.provideMerge(layerServerConfig()),
+    Layer.provideMerge(
+      Layer.effect(
+        FileSystem.FileSystem,
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          return {
+            ...fileSystem,
+            rename: () => Deferred.succeed(renaming, undefined).pipe(Effect.andThen(Effect.never)),
+          } satisfies FileSystem.FileSystem;
+        }),
+      ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ),
   );
 
 const layerConcurrentReadMissFileSystem = Layer.effect(
@@ -271,5 +289,24 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStor
       assert.instanceOf(error.cause, PlatformError.PlatformError);
       assert.equal((error.cause as PlatformError.PlatformError).reason._tag, "PermissionDenied");
     }).pipe(Effect.provide(layerRenameFailureSecretStore())),
+  );
+
+  it.effect("an interrupted write leaves no copy of the secret behind", () =>
+    Effect.gen(function* () {
+      const renaming = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const secretStore = yield* ServerSecretStore.ServerSecretStore;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { secretsDir } = yield* ServerConfig.ServerConfig;
+
+        const writing = yield* secretStore
+          .set("session-signing-key", Uint8Array.from([1, 2, 3]))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(renaming);
+        yield* Fiber.interrupt(writing);
+
+        assert.deepEqual(yield* fileSystem.readDirectory(secretsDir), []);
+      }).pipe(Effect.provide(layerStalledRenameSecretStore(renaming)));
+    }),
   );
 });
