@@ -82,6 +82,8 @@ export interface ImportedWorkspace {
   readonly worktreePath: string;
   readonly branch: string | null;
   readonly undo: Effect.Effect<void>;
+  /** Spends what it was made from (a pending upload), only after the thread is durably written. */
+  readonly commit?: Effect.Effect<void>;
 }
 
 /**
@@ -150,6 +152,7 @@ const make = Effect.gen(function* () {
           .getThreadShell(threadId)
           .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
         let landed = existing;
+        let workspace: ImportedWorkspace | undefined;
         if (existing === null) {
           // Refused before anything is written: the source would be left read-only for a thread
           // that cannot run. A retry of an import that landed still confirms it.
@@ -161,7 +164,7 @@ const make = Effect.gen(function* () {
                 (cause) => new ThreadImportProviderMissingError({ instanceId, cause }),
               ),
             );
-          const workspace = input.workspace === undefined ? undefined : yield* input.workspace;
+          workspace = input.workspace === undefined ? undefined : yield* input.workspace;
           const now = yield* DateTime.now;
           const thread: OrchestrationV2AppThread = {
             createdBy: "agent",
@@ -230,7 +233,9 @@ const make = Effect.gen(function* () {
               Effect.onInterrupt(() =>
                 threads.getThreadShell(threadId).pipe(
                   Effect.flatMap((written) =>
-                    written === null ? (workspace?.undo ?? Effect.void) : Effect.void,
+                    written === null
+                      ? (workspace?.undo ?? Effect.void)
+                      : (workspace?.commit ?? Effect.void),
                   ),
                   // A lookup that fails says nothing about the write: keep the checkout.
                   Effect.ignore,
@@ -251,6 +256,7 @@ const make = Effect.gen(function* () {
             return yield* new ThreadImportOtherLinkError({ threadId });
           }
         }
+        yield* workspace?.commit ?? Effect.void;
         return landed === null;
       }),
     );

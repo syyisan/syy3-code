@@ -26,8 +26,9 @@ import * as HandoffGit from "./HandoffGit.ts";
 
 /**
  * The checkout a handed-off thread works in here: its bundle, uploaded as a
- * pending attachment, applied in a new worktree of the project. The upload is
- * spent either way; the worktree and branch are undone if the import fails.
+ * pending attachment, applied in a new worktree of the project. A bundle that
+ * cannot be applied is spent. One that was applied is spent only by `commit`,
+ * so an import whose thread could not be written can use it again.
  */
 export class HandoffImport extends Context.Service<
   HandoffImport,
@@ -172,8 +173,9 @@ const make = Effect.gen(function* () {
         worktreePath,
         branch: applied.branch,
         undo: applied.undo,
+        commit: cleanupPendingUpload,
       } satisfies ThreadImportService.ImportedWorkspace;
-    }).pipe(Effect.ensuring(cleanupPendingUpload));
+    }).pipe(Effect.tapError(() => cleanupPendingUpload));
   });
 
   return HandoffImport.of({ applyBundle });

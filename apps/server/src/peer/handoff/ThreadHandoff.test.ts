@@ -243,10 +243,25 @@ const serveBox = (
   captured: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   projects: ReadonlyArray<Project> = [projectAt("project:box", boxRepo)],
   providerSelection: typeof modelSelection = modelSelection,
+  /** Runs before each write of an imported thread, which it can fail. */
+  beforeImportWrite: Effect.Effect<void, EventSink.EventSinkWriteError> = Effect.void,
 ) =>
   Effect.gen(function* () {
     const core = yield* Layer.mergeAll(
       ThreadImportService.layer.pipe(
+        Layer.provide(
+          Layer.effect(
+            EventSink.EventSinkV2,
+            EventSink.EventSinkV2.pipe(
+              Effect.map((sink) =>
+                EventSink.EventSinkV2.of({
+                  ...sink,
+                  write: (input) => beforeImportWrite.pipe(Effect.andThen(sink.write(input))),
+                }),
+              ),
+            ),
+          ),
+        ),
         Layer.provide(layerProvider("box", captured, providerSelection)),
         Layer.provideMerge(
           layerOrchestration("box", boxRepo, captured, undefined, providerSelection),
@@ -1327,6 +1342,52 @@ it.live.each([
       expect(
         (yield* b.orchestrator.getShellSnapshot()).threads.filter((shell) =>
           shell.title.includes("Flaky"),
+        ),
+      ).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a move lands on its second try when the box could not write the thread at first", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const failures = yield* Ref.make(1);
+      const b = yield* serveBox(
+        boxRepo,
+        path.join(root, "box-state"),
+        turns,
+        undefined,
+        undefined,
+        Ref.getAndUpdate(failures, (count) => Math.max(0, count - 1)).pipe(
+          Effect.flatMap((count) =>
+            count > 0
+              ? Effect.fail(
+                  new EventSink.EventSinkWriteError({ eventCount: 1, cause: "disk full" }),
+                )
+              : Effect.void,
+          ),
+        ),
+      );
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
+      yield* fileSystem.writeFileString(path.join(laptopRepo, "app.ts"), "export const v = 2;\n");
+
+      const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      if (moved.state !== "departed") return yield* Effect.die("not departed");
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      expect(
+        yield* fileSystem.readFileString(path.join(there.thread.worktreePath!, "app.ts")),
+      ).toBe("export const v = 2;\n");
+      // Once the thread is written, the upload is spent.
+      expect(
+        (yield* fileSystem.readDirectory(b.attachmentsDir)).filter((file) =>
+          file.startsWith("pending-"),
         ),
       ).toEqual([]);
     }),
