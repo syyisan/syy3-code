@@ -239,6 +239,20 @@ describe("buildProjectGroups", () => {
     },
   );
 
+  it("names an untouched scratch project in the viewer's language and keeps a renamed one", () => {
+    const label = (overrides: Parameters<typeof makeProject>[2]) =>
+      buildProjectGroups(
+        {
+          projects: [makeProject("scratch", "/scratch", { isScratch: true, ...overrides })],
+          settings: settings("repository"),
+        },
+        ((message: string) => `translated ${message}`) as never,
+      )[0]!.label;
+    expect(label({ title: "scratch" })).toMatch(/^translated /);
+    expect(label({ title: "No project", hasCustomTitle: true })).toMatch(/^translated /);
+    expect(label({ title: "Notes", hasCustomTitle: true })).toBe("Notes");
+  });
+
   it("retains a repository filter that still belongs to an ordinary project", () => {
     const scratch = makeProject("scratch", "/scratch", { isScratch: true });
     const ordinary = makeProject("ordinary", "/ordinary");
