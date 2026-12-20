@@ -361,13 +361,23 @@ The duration excludes time the parent spent idle waiting for a subagent.
 Select a subagent in the conversation or in **Agents** to open it beside the
 thread you are in. See
 [Open a thread beside the one you are in](#open-a-thread-beside-the-one-you-are-in).
+
+To see every subagent of a thread in one list, running and finished, open
+**Subagents** from the right panel's **+** menu, the panel button beside
+**Agents**, or **Show subagents** in the command palette. Click a row to open that
+subagent, and use the arrow at the top of its tab to go back to the list. The tab
+opens on its own when a subagent starts. Once you close it, it stays closed until
+another subagent starts. While you are in a side chat, it opens behind that tab.
+To stop it from opening on its own, turn off **Open subagents, pull requests, and
+changes panels proactively** in Settings.
+
 On mobile, open a subagent from its conversation card or **Agents**. On iOS
 layouts with an inspector, its thread opens beside the parent. Maximize it to
 fill the screen; close the full-screen view to return to the parent and inspector.
 Stop on a thread also stops the subagents it delegated to.
 Before archiving the parent, wait for its delegated tasks to finish or cancel them.
-Archiving a finished subagent's own thread also takes it off the parent's **Agents** list on web
-and desktop. Unarchive it to list it again.
+Archiving a finished subagent's own thread also takes it off the parent's **Agents** and
+**Subagents** lists on web and desktop. Unarchive it to list it again.
 
 Subagent threads started by the agent can't take messages; message the parent
 thread instead. When such a subagent needs an approval or an answer, the parent
