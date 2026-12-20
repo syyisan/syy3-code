@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./databaseMigrationHistory": {
+      "types": "./src/databaseMigrationHistory.ts",
+      "import": "./src/databaseMigrationHistory.ts"
+    },
     "./appIdentity": {
       "types": "./src/appIdentity.ts",
       "import": "./src/appIdentity.ts"

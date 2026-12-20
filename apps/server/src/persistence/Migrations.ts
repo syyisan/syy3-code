@@ -1,3 +1,11 @@
+import {
+  FIRST_V2_MIGRATION_ID,
+  LAST_SHARED_MIGRATION_ID,
+  planUpstreamAdoption,
+  startupMigrationHistoryProblem,
+  unknownMigrations,
+  type MigrationRow,
+} from "@t3tools/shared/databaseMigrationHistory";
 import * as Migrator from "effect/sql/Migrator";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -10,11 +18,6 @@ import {
   formatDatabaseMigrationProgress,
 } from "@t3tools/shared/databaseMigrationLog";
 import { reconcileV2PreviewMigration } from "./reconcileV2PreviewMigration.ts";
-import {
-  LAST_SHARED_MIGRATION_ID,
-  planUpstreamAdoption,
-  unknownMigrations,
-} from "./upstreamMigrationHistory.ts";
 
 import Migration001 from "./Migrations/001_OrchestrationEvents.ts";
 import Migration002 from "./Migrations/002_OrchestrationCommandReceipts.ts";
@@ -312,26 +315,6 @@ const makeMigrationLoader = (throughId?: number) =>
     ),
   );
 
-const FIRST_V2_MIGRATION_ID = 55;
-
-export function skippedV2Migrations(
-  recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
-  throughId?: number,
-): string[] {
-  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.id));
-  const recordedNames = new Map(recorded.map((row) => [row.id, row.name]));
-  return migrationManifest.flatMap(([id, name]) => {
-    if (
-      id < FIRST_V2_MIGRATION_ID ||
-      id > latestRecordedId ||
-      (throughId !== undefined && id > throughId)
-    )
-      return [];
-    const recordedName = recordedNames.get(id);
-    return recordedName === name ? [] : [`${id}_${name} (recorded: ${recordedName ?? "nothing"})`];
-  });
-}
-
 const readLedger = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
@@ -347,11 +330,18 @@ const readLedger = Effect.gen(function* () {
 
 // Migrators skip ids up to the highest recorded; reject collisions that would skip V2 schema.
 const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function* (
+  history: ReadonlyArray<MigrationRow>,
   throughId?: number,
 ) {
-  const recorded = yield* readLedger;
-  const skipped = skippedV2Migrations(recorded, throughId);
-  if (skipped.length === 0) return;
+  const problem = startupMigrationHistoryProblem(history, throughId);
+  if (problem === undefined) return;
+  if (problem._tag === "UnexpectedPreview") {
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: "Cannot upgrade V2 preview with unexpected later migrations.",
+    });
+  }
+  const { history: recorded, skipped } = problem;
   const latestRecordedId = Math.max(0, ...recorded.map((row) => row.id));
   const unknown = unknownMigrations(recorded, migrationManifest);
   // Name the cause first: unknown migrations with a higher id make every later V2 migration look skipped.
@@ -427,13 +417,13 @@ const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
 
 // Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview
 // reconciliation and upstream adoption.
+const hasPendingHistory = (recorded: ReadonlyArray<MigrationRow>) =>
+  Math.max(0, ...recorded.map((row) => row.id)) < latestMigrationId ||
+  recorded.some((row) => row.name === "OrchestrationV2" && (row.id === 53 || row.id === 54)) ||
+  planUpstreamAdoption(recorded, migrationManifest) !== undefined;
+
 export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
-  const recorded = yield* readLedger;
-  return (
-    Math.max(0, ...recorded.map((row) => row.id)) < latestMigrationId ||
-    recorded.some((row) => row.name === "OrchestrationV2" && (row.id === 53 || row.id === 54)) ||
-    planUpstreamAdoption(recorded, migrationManifest) !== undefined
-  );
+  return hasPendingHistory(yield* readLedger);
 });
 
 const run = Migrator.make({});
@@ -447,18 +437,19 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
   // The desktop waits past its readiness budget until the finished line follows this one.
-  const hasPending = yield* hasPendingMigrations();
+  const history = yield* readLedger;
+  const hasPending = hasPendingHistory(history);
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
-  const includesV2 =
-    toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
+  yield* assertV2MigrationsCanRun(history, toMigrationInclusive);
   // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
-  const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
+  const previewMigrations =
+    hasPending &&
+    (toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID)
+      ? yield* reconcileV2PreviewMigration()
+      : [];
   // Adoption runs migrations up to wherever upstream got, so a limited run leaves it alone.
   const adoptedMigrations =
     toMigrationInclusive === undefined && hasPending ? yield* adoptUpstreamMigrationHistory() : [];
-  if (includesV2) {
-    yield* assertV2MigrationsCanRun(toMigrationInclusive);
-  }
   const sql = yield* SqlClient.SqlClient;
   const ledger = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
