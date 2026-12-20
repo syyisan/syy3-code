@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  EnvironmentId,
   NodeId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
+  type OrchestrationV2SettledDelegation,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -13,6 +15,8 @@ import * as DateTime from "effect/DateTime";
 import {
   deriveThreadSubagentsOverview,
   deriveThreadTurnSubagents,
+  threadSubagentsNeedFamily,
+  withSettledDelegations,
   resolveSubagentPillSegment,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
@@ -447,6 +451,92 @@ describe("resolveSubagentStopTarget", () => {
         nativeTaskRef: { ...native.nativeTaskRef, nativeId: "" },
       }),
     ).toBeNull();
+  });
+});
+
+describe("finished tasks outside the loaded history", () => {
+  const threadId = ThreadId.make("thread-1");
+  const summary = (
+    id: string,
+    startedAt: string,
+    overrides: Partial<OrchestrationV2SettledDelegation> = {},
+  ): OrchestrationV2SettledDelegation => ({
+    id: NodeId.make(id),
+    runId: RunId.make("run-0"),
+    parentNodeId: NodeId.make("node-0"),
+    origin: "provider_native",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    title: id,
+    model: "gpt-5.4",
+    status: "completed",
+    startedAt: at(startedAt),
+    completedAt: at(startedAt),
+    updatedAt: at(startedAt),
+    ...overrides,
+  });
+  const remoteChild = {
+    environmentId: EnvironmentId.make("remote"),
+    threadId: ThreadId.make("remote-child"),
+    label: "Remote",
+  };
+
+  it("count and list once, behind the loaded record of the same task", () => {
+    const loaded = subagent({ id: "loaded", childThreadId: null, title: "Loaded", result: "Done" });
+    const projection = { runs: [run("run-1", "completed")], subagents: [loaded] };
+    const merged = withSettledDelegations(projection, threadId, [
+      summary("loaded", "2026-06-20T00:00:00.000Z"),
+      // Two tasks sent to one remote thread are one agent.
+      summary("remote-follow-up", "2026-06-19T02:00:00.000Z", { remoteChild }),
+      summary("remote", "2026-06-19T01:00:00.000Z", { remoteChild }),
+      summary("native", "2026-06-19T00:00:00.000Z"),
+    ])!;
+    expect(merged.subagents.map(({ id }) => id)).toEqual([
+      "native",
+      "remote",
+      "remote-follow-up",
+      "loaded",
+    ]);
+    expect(merged.subagents.at(-1)).toBe(loaded);
+    const overview = deriveThreadSubagentsOverview({
+      currentThreadId: threadId,
+      projection: merged,
+      shells: [],
+    });
+    expect(overview.rows.map((row) => row.subagent?.title).toSorted()).toEqual([
+      "Loaded",
+      "native",
+      "remote-follow-up",
+    ]);
+    expect(overview.totalCount).toBe(3);
+  });
+
+  it("leave out a run rolled back after the read, and keep the projection when nothing is new", () => {
+    const projection = { runs: [run("run-0", "rolled_back")], subagents: [] };
+    const overview = deriveThreadSubagentsOverview({
+      currentThreadId: threadId,
+      projection: withSettledDelegations(projection, threadId, [
+        summary("native", "2026-06-19T00:00:00.000Z"),
+      ]),
+      shells: [],
+    });
+    expect(overview.totalCount).toBe(0);
+    expect(withSettledDelegations(projection, threadId, [])).toBe(projection);
+    const loaded = { runs: [], subagents: [subagent({ id: "native" })] };
+    expect(
+      withSettledDelegations(loaded, threadId, [summary("native", "2026-06-19T00:00:00.000Z")]),
+    ).toBe(loaded);
+  });
+
+  it("read the family only for a thread that may have them", () => {
+    const empty = { runs: [], subagents: [] };
+    const localChild = { runs: [], subagents: [subagent({ id: "child", status: "completed" })] };
+    expect(threadSubagentsNeedFamily(undefined, { hasSettledSubagents: true })).toBe(false);
+    expect(threadSubagentsNeedFamily(empty, { hasSettledSubagents: true })).toBe(true);
+    // A thread without any, or an older server.
+    expect(threadSubagentsNeedFamily(empty, {})).toBe(false);
+    expect(threadSubagentsNeedFamily(localChild, {})).toBe(true);
+    expect(threadSubagentsNeedFamily(empty, null)).toBe(true);
   });
 });
 
