@@ -16,7 +16,7 @@ import * as Ref from "effect/Ref";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
-import { OrchestratorDispatchError } from "./Orchestrator.ts";
+import { OrchestratorDispatchError, OrchestratorProjectionError } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
@@ -79,6 +79,7 @@ const layerFor = (
   dispatched: Ref.Ref<ReadonlyArray<CommandId>>,
   rejectContinuation = false,
   installed = Effect.succeed<ReadonlyArray<ProviderInstanceId>>([modelSelection.instanceId]),
+  beforeLookup: Effect.Effect<void, OrchestratorProjectionError> = Effect.void,
 ) =>
   ThreadImportService.layer.pipe(
     Layer.provide(layerProviders(installed)),
@@ -87,7 +88,10 @@ const layerFor = (
         Effect.gen(function* () {
           const projections = yield* ProjectionStore.ProjectionStoreV2;
           return Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (threadId) => projections.getThreadShell(threadId).pipe(Effect.orDie),
+            getThreadShell: (threadId) =>
+              beforeLookup.pipe(
+                Effect.andThen(projections.getThreadShell(threadId).pipe(Effect.orDie)),
+              ),
             dispatch: (command) =>
               Ref.update(dispatched, (seen) => [...seen, command.commandId]).pipe(
                 Effect.andThen(
@@ -214,5 +218,37 @@ it.effect("an import for a provider this environment lacks writes nothing", () =
       const retried = yield* imports.importThread({ ...request, workspace });
       assert.deepEqual(retried, { ...first, created: false });
     }).pipe(Effect.provide(layerFor(dispatched, false, Ref.get(installed))));
+  }),
+);
+
+it.effect("a retry that cannot look up the thread makes no second checkout for it", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const readable = yield* Ref.make(true);
+    const prepared = yield* Ref.make(0);
+    const workspace = Ref.update(prepared, (count) => count + 1).pipe(
+      Effect.as({ worktreePath: "/worktree", branch: null, undo: Effect.void }),
+    );
+    const beforeLookup = Ref.get(readable).pipe(
+      Effect.flatMap((ok) =>
+        ok
+          ? Effect.void
+          : Effect.fail(
+              new OrchestratorProjectionError({ threadId: source.threadId, cause: "disk" }),
+            ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const first = yield* imports.importThread({ ...request, workspace });
+      yield* Ref.set(readable, false);
+      const failed = yield* imports.importThread({ ...request, workspace }).pipe(Effect.flip);
+      assert.equal(failed._tag, "ThreadImportWriteError");
+      assert.equal(yield* Ref.get(prepared), 1);
+
+      yield* Ref.set(readable, true);
+      const retried = yield* imports.importThread({ ...request, workspace });
+      assert.deepEqual(retried, { ...first, created: false });
+    }).pipe(Effect.provide(layerFor(dispatched, false, undefined, beforeLookup)));
   }),
 );

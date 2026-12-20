@@ -317,6 +317,8 @@ const makeLaptop = (
   holdImportReply?: (call: number) => Effect.Effect<void>,
   laptopProjects: ReadonlyArray<Project> = [projectAt("project:laptop", laptopRepo)],
   taskFolder?: TaskFolder,
+  /** Answers a refused import as another version of the box would. */
+  answerRefusal?: (refusal: OrchestratorMcpFailure) => OrchestratorMcpFailure,
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -332,7 +334,9 @@ const makeLaptop = (
       Layer.build,
     );
     const forwarding =
-      lostImportReplies === undefined && holdImportReply === undefined
+      lostImportReplies === undefined &&
+      holdImportReply === undefined &&
+      answerRefusal === undefined
         ? PeerForwarding.layer
         : Layer.effect(
             PeerForwarding.PeerForwarding,
@@ -360,6 +364,11 @@ const makeLaptop = (
                             ),
                           )
                         : Effect.void,
+                    ),
+                    Effect.mapError((failure) =>
+                      tool.name === "t3_thread_import" && answerRefusal !== undefined
+                        ? answerRefusal(failure)
+                        : failure,
                     ),
                   );
                   return holdImportReply === undefined || tool.name !== "t3_thread_import"
@@ -1256,7 +1265,16 @@ it.live.each(["branch diverged", "worktree unavailable"] as const)(
     ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live("a refused retry of a move whose import reply was lost releases the source thread", () =>
+// Before the box told them apart, a refusal after its lookup looked like one before it.
+const olderBox = (refusal: OrchestratorMcpFailure) =>
+  refusal.code === "thread_not_found"
+    ? new OrchestratorMcpFailure({ code: "invalid_request", message: refusal.message })
+    : refusal;
+
+it.live.each([
+  ["", undefined],
+  [" by an older box", olderBox],
+] as const)("a retry refused%s releases the source thread when no import landed", ([, answer]) =>
   Effect.scoped(
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1264,7 +1282,17 @@ it.live("a refused retry of a move whose import reply was lost releases the sour
       const { root, laptopRepo, boxRepo } = yield* makeRepos;
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-      const a = yield* makeLaptop(laptopRepo, turns);
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        answer,
+      );
       yield* linkTo(a.links, b, "full-access");
       yield* seedThread(a, laptopRepo);
       // The box has its own commit on the branch, so it refuses every import.
@@ -1303,6 +1331,46 @@ it.live("a refused retry of a move whose import reply was lost releases the sour
       ).toEqual([]);
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live.each(["the link was paired again", "the project there was removed"] as const)(
+  "a thread that landed keeps its source fenced when %s before the move is confirmed",
+  (change) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const boxProjects = [projectAt("project:box", boxRepo)];
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, boxProjects);
+        // The box imports the thread, but both replies to the first attempt are lost.
+        const a = yield* makeLaptop(laptopRepo, turns, undefined, yield* Ref.make(2));
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedThread(a, laptopRepo);
+        yield* Effect.flip(
+          a.handoff.start({
+            threadId,
+            environmentId: box.environmentId,
+            projectId: ProjectId.make("project:box"),
+          }),
+        );
+        expect(
+          (yield* b.orchestrator.getShellSnapshot()).threads.filter((shell) =>
+            shell.title.includes("Flaky"),
+          ),
+        ).toHaveLength(1);
+
+        if (change === "the link was paired again") yield* linkTo(a.links, b, "full-access");
+        else boxProjects.length = 0;
+        yield* a.handoff.settle(threadId);
+
+        // Released, both copies would take turns.
+        expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
+          state: "departing",
+          confirmingImport: true,
+        });
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a move a restart left on an archived thread settles once it is unarchived", () =>
