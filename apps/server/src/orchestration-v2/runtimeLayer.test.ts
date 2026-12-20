@@ -12899,7 +12899,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         resends.filter((effect) => effect.status === "pending"),
         [],
       );
-    }),
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect.each(["startup", "shutdown"] as const)(
