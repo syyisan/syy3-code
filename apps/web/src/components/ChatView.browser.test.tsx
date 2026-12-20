@@ -27,6 +27,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import { openCommandPalette } from "~/commandPaletteBus";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
@@ -1397,6 +1398,73 @@ it("lists running and finished subagents, opens each, and stays closed until a n
 
   await reportSubagent(parent, later, "running");
   await expect.element(panel.getByRole("button", { name: new RegExp(later.title) })).toBeVisible();
+});
+
+it("opens the panel for finished tasks that only the family read returns", async () => {
+  const task = (name: string, title: string) => ({
+    id: NodeId.make(`node-${name}`),
+    runId: null,
+    parentNodeId: NodeId.make("node-earlier"),
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    title,
+    model: "gpt-5.4",
+    status: "completed" as const,
+    startedAt: SUBAGENT_AT,
+    completedAt: SUBAGENT_AT,
+    updatedAt: SUBAGENT_AT,
+  });
+  const parent: FakeThread = {
+    ...threadWithHistory("subagents-unloaded-parent", 1),
+    settledDelegations: [
+      {
+        ...task("remote", "Remote review"),
+        origin: "app_owned",
+        remoteChild: {
+          environmentId: EnvironmentId.make("environment-unlinked"),
+          threadId: ThreadId.make("remote-review"),
+          label: "Office",
+        },
+      },
+      { ...task("native", "Native scan"), origin: "provider_native" },
+    ],
+  };
+  await page.viewport(1400, 900);
+  using _environment = installFakeEnvironment([parent]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    proactivePanelsEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parent.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(screen.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
+
+  await act(() => openCommandPalette({ query: "Show subagents" }));
+  const command = page.getByRole("option", { name: /Show subagents/ });
+  await expect.element(command).not.toHaveAttribute("aria-disabled", "true");
+  // Old finished work never opens the panel by itself.
+  expect(activeSurfaceOf(parent.id)).toBeNull();
+  await userEvent.click(command);
+  const panel = screen.getByTestId("thread-subagents-panel");
+  await expect.element(panel.getByText("Remote review")).toBeVisible();
+  await expect.element(panel.getByText("Native scan")).toBeVisible();
+
+  // The + menu offers the panel again after its tab closes.
+  await act(() => {
+    const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
+    useRightPanelStore.getState().closeSurface(parentRef, "subagents");
+    useRightPanelStore.getState().open(parentRef, "files");
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Add panel surface" }));
+  await userEvent.click(page.getByRole("menuitem", { name: /Subagents/ }));
+  await expect.element(panel.getByText("Remote review")).toBeVisible();
 });
 
 // regression: closing the panel mid-turn refused the first subagent, and finished history opened a closed panel
