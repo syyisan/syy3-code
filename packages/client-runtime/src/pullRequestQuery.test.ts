@@ -46,6 +46,14 @@ describe("reading qualifiers out of a typed query", () => {
     });
   });
 
+  it("drops the leading @ of an author handle but keeps @me", () => {
+    expect(
+      ["author:@octocat", "author:@me", "author:@@octocat"].map(
+        (query) => parsePullRequestQuery(query).filters.author,
+      ),
+    ).toEqual(["octocat", "@me", "@@octocat"]);
+  });
+
   it("reads a quoted name holding a comma as the one label it is", () => {
     expect(parsePullRequestQuery('label:"needs,triage"').filters.labels).toEqual([
       ["needs,triage"],
