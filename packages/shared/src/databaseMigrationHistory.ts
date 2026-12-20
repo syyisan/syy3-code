@@ -147,6 +147,7 @@ export const migrationManifest = [
   [167, "PendingMergeBackTransferIndex"],
   [168, "ProviderTurnUsageIndex"],
   [169, "WebhookTaskDueIndex"],
+  [170, "TaskFolderBaseBranch"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -204,10 +205,11 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // orchestration_v2_projection_turn_items_message_ordinal_idx: dropping that index here would
   // fail every run and turn item write in an adopted database.
   [168, "TurnPlanningIndexes"],
-  // task_folders.base_branch, which nothing here reads.
-  [170, "TaskFolderBaseBranch"],
   [172, "PullRequestWatchCandidateIndex"],
 ]);
+
+// Upstream gave these the id they have here, so finding one in place does not tell whose ledger it is.
+const sameIdAsUpstream = new Set([170]);
 
 /** Recorded migrations this build has no name for, other than the upstream-only ones it tolerates. */
 export function unknownMigrations(
@@ -246,10 +248,15 @@ export function planUpstreamAdoption(
       continue;
     }
     // A row already at its id here means this build, or one like it, wrote the ledger.
-    if (id === undefined || id <= LAST_SHARED_MIGRATION_ID || id === row.id) return undefined;
+    if (
+      id === undefined ||
+      id <= LAST_SHARED_MIGRATION_ID ||
+      (id === row.id && !sameIdAsUpstream.has(id))
+    )
+      return undefined;
     renumbered.push({ recordedId: row.id, id, name: row.name });
   }
-  if (renumbered.length === 0) return undefined;
+  if (renumbered.every((row) => row.id === row.recordedId)) return undefined;
 
   const adoptedIds = new Set(renumbered.map((row) => row.id));
   const latestAdoptedId = Math.max(...adoptedIds);
