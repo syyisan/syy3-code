@@ -208,6 +208,23 @@ describe("thread relationships", () => {
     );
   });
 
+  it("treats a fork awaiting its first run as idle", () => {
+    const parent = ThreadId.make("parent");
+    const fork = ThreadId.make("fork");
+    const graph = deriveThreadRelationshipGraph({
+      threads: [],
+      projection: {
+        thread: { id: parent, lineage: { parentThreadId: null } },
+        subagents: [],
+        contextTransfers: [
+          { type: "fork", sourceThreadId: parent, targetThreadId: fork, status: "pending" },
+        ],
+      } as never,
+    });
+
+    expect(immediateThreadRelationships(graph, parent)[0]?.edge.status).toBe("idle");
+  });
+
   it("keeps the live shell when an archived snapshot contains the same thread id", () => {
     const parent = ThreadId.make("thread-parent");
     const staleParent = ThreadId.make("thread-stale-parent");

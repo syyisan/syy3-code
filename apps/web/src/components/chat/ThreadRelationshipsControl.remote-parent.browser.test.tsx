@@ -1,5 +1,8 @@
+import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ThreadId, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { Profiler } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render, type Screen } from "../../../test/render";
@@ -47,8 +50,6 @@ vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
   useThreadProjection: () => null,
   useThreadRelationshipShells: () => [child],
-  // The parent is absent from this client's shell, as for a parent never loaded here.
-  useQuietThreadShell: () => null,
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
@@ -60,6 +61,7 @@ vi.mock(import("../ui/toast"), async (original) => {
 });
 
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
+import { environmentThreadShells } from "../../state/threads";
 
 const childPath = `/${childEnvironmentId}/${childThreadId}`;
 const parentPath = `/${parentEnvironmentId}/parent-thread`;
@@ -115,6 +117,36 @@ it("opens a remote parent this client has not loaded", async () => {
   await parentRow(screen).click();
   await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(parentPath));
   expect(toast).not.toHaveBeenCalled();
+});
+
+it("updates the remote parent's title without rendering on its other shell changes", async () => {
+  const registry = AtomRegistry.make();
+  const parent = Atom.make({ title: "Loaded parent", status: "idle" });
+  using _shell = vi
+    .spyOn(environmentThreadShells, "quietThreadShellAtom")
+    .mockReturnValue(parent as never);
+  const onRender = vi.fn();
+  await using screen = await render(
+    <RegistryContext.Provider value={registry}>
+      <Profiler id="lineage" onRender={onRender}>
+        <ThreadRelationshipsPanel
+          environmentId={childEnvironmentId}
+          threadId={childThreadId}
+          showLineage
+          showSideChats={false}
+        />
+      </Profiler>
+    </RegistryContext.Provider>,
+    { router: childPath },
+  );
+  await expect.element(screen.getByText("Loaded parent")).toBeVisible();
+  onRender.mockClear();
+
+  await act(() => registry.set(parent, { title: "Loaded parent", status: "running" }));
+  expect(onRender).not.toHaveBeenCalled();
+
+  await act(() => registry.set(parent, { title: "Renamed parent", status: "running" }));
+  await expect.element(screen.getByText("Renamed parent")).toBeVisible();
 });
 
 it("leaves the user where they went when the parent read answers late", async () => {
