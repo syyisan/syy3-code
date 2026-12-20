@@ -12607,6 +12607,125 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
+  // The continuation is checked, then dispatched, so the thread can change in between.
+  it.effect.each([
+    { change: "nothing", continues: true },
+    { change: "settle", continues: false },
+    { change: "snooze", continues: false },
+    { change: "question", continues: false },
+    { change: "secret", continues: false },
+  ] as const)(
+    "a restart continuation dispatched after $change starts a run: $continues",
+    ({ change, continues }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make(`restart-continuation-after-${change}`);
+        const thread = yield* queueTestThread(threadId);
+        yield* thread.send("cut", "user", true);
+        const run = yield* thread.runFor("cut");
+        const now = yield* DateTime.now;
+        const event = {
+          threadId,
+          runId: run.id,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+        };
+        yield* eventSink.write({
+          events: [
+            {
+              ...event,
+              id: EventId.make(`${threadId}:cut`),
+              type: "run.updated",
+              payload: { ...run, status: "cancelled", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+        if (change === "settle") {
+          yield* orchestrator.dispatch({
+            type: "thread.settle",
+            commandId: CommandId.make(`${threadId}:settle`),
+            threadId,
+          });
+        } else if (change === "snooze") {
+          yield* orchestrator.dispatch({
+            type: "thread.snooze",
+            commandId: CommandId.make(`${threadId}:snooze`),
+            threadId,
+            snoozedUntil: "2099-01-01T00:00:00.000Z",
+          });
+        } else if (change === "question") {
+          yield* eventSink.write({
+            events: [
+              {
+                ...event,
+                id: EventId.make(`${threadId}:question`),
+                type: "runtime-request.updated",
+                payload: {
+                  id: RuntimeRequestId.make(`${threadId}:question`),
+                  nodeId: run.rootNodeId!,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "not_resumable", reason: "Test request" },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+            ],
+          });
+        } else if (change === "secret") {
+          yield* eventSink.write({
+            events: [
+              {
+                ...event,
+                id: EventId.make(`${threadId}:secret`),
+                type: "turn-item.updated",
+                payload: {
+                  id: TurnItemId.make(`${threadId}:secret`),
+                  type: "secret_request",
+                  threadId,
+                  runId: run.id,
+                  nodeId: run.rootNodeId,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 2,
+                  status: "waiting",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  label: "Test credential",
+                  reason: "Test pending input",
+                  secretStatus: "pending",
+                },
+              },
+            ],
+          });
+        }
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "agent",
+          creationSource: "server",
+          commandId: CommandId.make(`${threadId}:continue`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:continue`),
+          text: "Continue where you left off.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+          restartContinuationOfRunId: run.id,
+        });
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(projection.runs, continues ? 2 : 1);
+        if (change === "settle") assert.equal(projection.thread.settledOverride, "settled");
+        if (change === "snooze") assert.isNotNull(projection.thread.snoozedUntil);
+      }),
+  );
+
   it.effect("a planned restart sends the first message once, up to three attempts", () =>
     Effect.gen(function* () {
       const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
