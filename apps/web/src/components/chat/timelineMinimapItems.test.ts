@@ -88,4 +88,15 @@ describe("resolveTimelineMinimapPreview", () => {
     });
     expect(preview?.userText).toBe("Deploy takes 2~3 days, review 4~5 days");
   });
+
+  it("keeps task list markers, as copied text does", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: "- [x] Ship it\n- [ ] Tell people",
+      assistantText: "- [x] Tests\n\n- [ ] Docs",
+    });
+    expect(preview?.userText).toBe("[x] Ship it [ ] Tell people");
+    expect(preview?.assistantText).toBe("[x] Tests [ ] Docs");
+  });
 });
