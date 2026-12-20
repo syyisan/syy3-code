@@ -376,7 +376,7 @@ describe("DesktopLifecycle", () => {
               .listeners("SIGTERM")
               .find((listener) => !runnerListeners.has(listener));
             const askToQuit = () => {
-              if (source === "SIGTERM") onSigterm?.("SIGTERM", 15);
+              if (source === "SIGTERM") onSigterm?.("SIGTERM");
               else appListeners.get("before-quit")?.({ preventDefault: () => undefined });
             };
 
