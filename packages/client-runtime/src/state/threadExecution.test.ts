@@ -38,7 +38,7 @@ import {
   presentPendingBackgroundWork,
   presentProviderGoal,
   presentRunStop,
-  readSelectedEffortValue,
+  formatSelectedEffort,
   threadRuntimeHasInterruptibleRun,
 } from "./threadExecution.ts";
 import { INDEFINITE_SNOOZE_UNTIL } from "./threadSettled.ts";
@@ -904,9 +904,15 @@ describe("formatModelSelectionEffort", () => {
         provider: { driver: ProviderDriverKind.make("antigravity"), models },
       }),
     ).toBe("high");
-    expect(
-      readSelectedEffortValue(customSelection, models[1]?.capabilities?.optionDescriptors),
-    ).toBe("deep");
+    expect(formatSelectedEffort(customSelection, models[1]?.capabilities?.optionDescriptors)).toBe(
+      "Deep",
+    );
+    expect(formatSelectedEffort(customSelection)).toBeNull();
+    expect(formatSelectedEffort(uncatalogedSelection)).toBe("high");
+    const piSelection = createModelSelection(ProviderInstanceId.make("pi"), "pi-model", [
+      { id: "thinking", value: "high" },
+    ]);
+    expect(formatSelectedEffort(piSelection)).toBe("high");
   });
 });
 

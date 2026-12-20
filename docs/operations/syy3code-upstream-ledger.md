@@ -10,8 +10,11 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
 - [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
 - [#253 #246 で見送った修正と前提機能](upstream-ledger/253.md)
+- [#267 再開したサブエージェントの作業中表示と、利用上限からの再開](upstream-ledger/267.md)
+- [#268 Claude の裏の子スレッド](upstream-ledger/268.md)
 - [#269 Pi と ACP のサブエージェントの完了と失敗](upstream-ledger/269.md)
 - [#270 委譲した子の起動情報](upstream-ledger/270.md)
+- [#271 サブエージェントのカードの文字と開閉状態](upstream-ledger/271.md)
 - [#274 委譲先がワークツリーに書いたファイルをリンクから開く](upstream-ledger/274.md)
 - [#275 サブエージェントが多いスレッドの性能](upstream-ledger/275.md)
 
