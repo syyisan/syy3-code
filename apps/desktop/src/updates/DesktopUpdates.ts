@@ -12,6 +12,7 @@ import {
 import { findDeprecatedRelease, type DeprecatedRelease } from "@t3tools/shared/deprecationList";
 import { errorTag } from "@t3tools/shared/errorTag";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -224,6 +225,8 @@ export class DesktopUpdates extends Context.Service<
     readonly getState: Effect.Effect<DesktopUpdateState>;
     readonly isActionActive: Effect.Effect<boolean>;
     readonly isInstallActive: Effect.Effect<boolean>;
+    /** When the active install began to stop the backends; none once they have stopped. */
+    readonly installStoppingSinceNanos: Effect.Effect<Option.Option<bigint>>;
     readonly subscribe: Effect.Effect<
       {
         readonly latest: DesktopUpdateState;
@@ -427,6 +430,7 @@ export const make = Effect.gen(function* () {
 
   const appUpdateYmlConfigRef = yield* Ref.make<Option.Option<AppUpdateYmlConfig>>(Option.none());
   const activeUpdateActionRef = yield* Ref.make<Option.Option<UpdateAction>>(Option.none());
+  const installStoppingSinceNanosRef = yield* Ref.make<Option.Option<bigint>>(Option.none());
   const installRunningBackendsRef = yield* Ref.make<
     ReadonlyArray<DesktopBackendPool.DesktopBackendInstance>
   >([]);
@@ -1142,6 +1146,7 @@ export const make = Effect.gen(function* () {
           return { accepted: false, completed: false, failed: false };
         }
 
+        yield* Ref.set(installStoppingSinceNanosRef, Option.some(yield* Clock.monotonicTimeNanos));
         yield* Ref.set(desktopState.quitting, true);
         yield* Ref.set(installRunningBackendsRef, []);
 
@@ -1176,6 +1181,7 @@ export const make = Effect.gen(function* () {
             ],
             { concurrency: "unbounded" },
           );
+          yield* Ref.set(installStoppingSinceNanosRef, Option.none());
           yield* electronUpdater.quitAndInstall({
             isSilent: true,
             isForceRunAfter: true,
@@ -1559,6 +1565,7 @@ export const make = Effect.gen(function* () {
     isInstallActive: activeUpdateAction.pipe(
       Effect.map((action) => Option.isSome(action) && action.value === "install"),
     ),
+    installStoppingSinceNanos: Ref.get(installStoppingSinceNanosRef),
     subscribe: stateMutex.withPermits(1)(
       Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(stateChanges);

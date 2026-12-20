@@ -7,6 +7,7 @@ import { APP_UPDATE_FEED_URL, APP_UPDATE_PUBLIC_KEYS } from "@t3tools/shared/app
 import type { DeprecatedRelease } from "@t3tools/shared/deprecationList";
 import { computeReleaseNotes } from "electron-updater/out/providers/GitHubProvider.js";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -520,8 +521,11 @@ describe("DesktopUpdates", () => {
           harness.emit("update-downloaded", { version: "1.2.4" });
           yield* flushCallbacks;
 
+          const requestedAt = yield* Clock.monotonicTimeNanos;
           const installFiber = yield* updates.install.pipe(Effect.forkScoped);
           yield* Deferred.await(installStarted);
+          yield* TestClock.adjust("10 seconds");
+          assert.deepEqual(yield* updates.installStoppingSinceNanos, Option.some(requestedAt));
           const checksBefore = harness.checkCount();
 
           const checkResult = yield* updates.check("manual");
@@ -531,6 +535,8 @@ describe("DesktopUpdates", () => {
           yield* Deferred.succeed(releaseInstall, undefined);
           const installResult = yield* Fiber.join(installFiber);
           assert.isTrue(installResult.accepted);
+          assert.isTrue(yield* updates.isInstallActive);
+          assert.deepEqual(yield* updates.installStoppingSinceNanos, Option.none());
         }),
       ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
     }),
