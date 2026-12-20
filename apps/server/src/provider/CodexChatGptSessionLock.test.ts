@@ -9,6 +9,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProviderInstanceId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { withChatGptSessionLock } from "./CodexChatGptSessionLock.ts";
@@ -117,29 +118,60 @@ it.live("a lost lease does not let a second update in while the first still runs
   ).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.live("a lost lease fails the held check until the lease is taken again", () =>
+it.live("an update that takes a lost lease again keeps its result", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const directory = yield* fs.makeTempDirectoryScoped();
       const checks: Array<string> = [];
-      yield* withChatGptSessionLock(directory, "session", instanceId, (assertHeld, reacquire) =>
-        Effect.gen(function* () {
-          const check = assertHeld.pipe(
-            Effect.match({
-              onSuccess: () => void checks.push("held"),
-              onFailure: (error) => void checks.push(error.operation),
-            }),
-          );
-          yield* check;
-          yield* fs.remove(NodePath.join(directory, "session.bin.lock"), { recursive: true });
-          lease.compromise!();
-          yield* check;
-          yield* reacquire;
-          yield* check;
-        }).pipe(Effect.uninterruptible),
-      ).pipe(Effect.ignore);
+      const saved = NodePath.join(directory, "session.bin");
+      const result = yield* withChatGptSessionLock(
+        directory,
+        "session",
+        instanceId,
+        (assertHeld, reacquire) =>
+          Effect.gen(function* () {
+            const check = assertHeld.pipe(
+              Effect.match({
+                onSuccess: () => void checks.push("held"),
+                onFailure: (error) => void checks.push(error.operation),
+              }),
+            );
+            yield* check;
+            yield* fs.remove(NodePath.join(directory, "session.bin.lock"), { recursive: true });
+            lease.compromise!();
+            yield* check;
+            yield* reacquire;
+            yield* check;
+            yield* fs.writeFileString(saved, "renewed");
+            return "renewed";
+          }).pipe(Effect.uninterruptible),
+      );
       assert.deepStrictEqual(checks, ["held", "credential-lock", "held"]);
+      assert.strictEqual(result, "renewed");
+      assert.strictEqual(yield* fs.readFileString(saved), "renewed");
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("a lease that another server took stays lost", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const held = yield* withChatGptSessionLock(
+        directory,
+        "session",
+        instanceId,
+        (assertHeld, reacquire) =>
+          Effect.gen(function* () {
+            // The lock folder stays, as it does when an older server holds the lease.
+            lease.compromise!();
+            assert.isTrue(Exit.isFailure(yield* Effect.exit(reacquire)));
+            return yield* Effect.exit(assertHeld);
+          }),
+      );
+      assert.isTrue(Exit.isFailure(held));
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
 );
