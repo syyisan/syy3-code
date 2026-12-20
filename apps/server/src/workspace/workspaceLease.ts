@@ -11,8 +11,16 @@ import * as Semaphore from "effect/Semaphore";
 
 const leases = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
 
+const readLink = (target: string): string | undefined => {
+  try {
+    return NodeFS.readlinkSync(target);
+  } catch {
+    return undefined;
+  }
+};
+
 // A worktree cleanup removed has no real path, so its nearest existing parent supplies one.
-const realPath = (target: string): string => {
+const realPath = (target: string, linksLeft = 40): string => {
   for (const resolve of [NodeFS.realpathSync.native, NodeFS.realpathSync]) {
     try {
       return resolve(target);
@@ -21,7 +29,12 @@ const realPath = (target: string): string => {
     }
   }
   const parent = NodePath.dirname(target);
-  return parent === target ? target : NodePath.join(realPath(parent), NodePath.basename(target));
+  if (parent === target) return target;
+  // A link whose target was removed still names that folder, which a restore brings back.
+  const linkedTo = linksLeft > 0 ? readLink(target) : undefined;
+  return linkedTo === undefined
+    ? NodePath.join(realPath(parent, linksLeft), NodePath.basename(target))
+    : realPath(NodePath.resolve(realPath(parent, linksLeft), linkedTo), linksLeft - 1);
 };
 
 /** Every spelling of a directory shares one lease: linked parents and Windows letter case. */
