@@ -1216,7 +1216,10 @@ it.live("gives every repository one branch name when one of them already has it"
           oldBranch: "feature-2",
           newBranch: "fix-login",
         }),
-        { branch: "fix-login-2" },
+        {
+          branch: "fix-login-2",
+          checkouts: taskFolder.repositories.map((entry) => entry.worktreePath),
+        },
       );
       assert.equal(
         yield* run(path.join(taskFolder.root, "web"), "symbolic-ref", "--short", "HEAD"),
@@ -1607,6 +1610,42 @@ it.live("holds the folder while it renames a branch or removes a worktree", () =
         assert.deepEqual(heldDuring, [true], target);
         assert.isFalse(yield* fileSystem.exists(target));
       }
+    }),
+  ),
+);
+
+it.live("names a checkout added while the rename waited among the renamed ones", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(api, web);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const { taskFolder, branch } = yield* create("feature", [{ path: api }]);
+      state.thread = { worktreePath: taskFolder.projectPath, branch };
+      const renaming =
+        yield* Deferred.make<
+          Effect.Effect<{ branch: string; checkouts: ReadonlyArray<string> }, TaskFolderError>
+        >();
+      state.onCreateWorktree = () =>
+        taskFolders
+          .renameBranch({ root: taskFolder.root, oldBranch: branch, newBranch: "renamed" })
+          .pipe(
+            Effect.forkDetach({ startImmediately: true }),
+            Effect.flatMap((fiber) => Deferred.succeed(renaming, Fiber.join(fiber))),
+          );
+      const added = yield* taskFolders.addRepository({
+        threadId: ThreadId.make("thread:adds"),
+        repositoryPath: web,
+      });
+      const renamed = yield* Effect.flatten(Deferred.await(renaming));
+      const checkouts = added.repositories.map((entry) => entry.worktreePath);
+      assert.equal(checkouts.length, 2);
+      assert.sameMembers([...renamed.checkouts], checkouts);
+      for (const checkout of checkouts)
+        assert.equal(yield* run(checkout, "branch", "--show-current"), "renamed");
     }),
   ),
 );

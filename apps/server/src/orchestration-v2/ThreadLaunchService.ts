@@ -1045,24 +1045,22 @@ const make = Effect.gen(function* () {
               const taskFolderRoot = createdTaskFolder ?? existingFolder?.root ?? null;
               const renamed =
                 taskFolderRoot === null
-                  ? yield* git.renameBranch({
-                      cwd: worktreeCwd,
-                      oldBranch,
-                      newBranch,
-                      ...(exactName ? { exactName: true } : {}),
-                    })
+                  ? yield* git
+                      .renameBranch({
+                        cwd: worktreeCwd,
+                        oldBranch,
+                        newBranch,
+                        ...(exactName ? { exactName: true } : {}),
+                      })
+                      .pipe(Effect.map(({ branch }) => ({ branch, checkouts: [worktreeCwd] })))
                   : yield* taskFolders.renameBranch({
                       root: taskFolderRoot,
                       oldBranch,
                       newBranch,
                       ...(exactName ? { exactName: true } : {}),
                     });
-              const sharedPaths = [
-                worktreeCwd,
-                ...(existingFolder?.repositories ?? [])
-                  .map((repository) => repository.worktreePath)
-                  .filter((checkout) => checkout !== worktreeCwd),
-              ];
+              // The rename waits for the folder, so a repository can have joined since `existingFolder`.
+              const sharedPaths = new Set([worktreeCwd, ...renamed.checkouts]);
               createdBranch = renamed.branch;
               yield* threads
                 .dispatch({

@@ -238,7 +238,14 @@ export class TaskFolders extends Context.Service<
       readonly oldBranch: string;
       readonly newBranch: string;
       readonly exactName?: boolean;
-    }) => Effect.Effect<{ readonly branch: string }, TaskFolderError>;
+    }) => Effect.Effect<
+      {
+        readonly branch: string;
+        /** The renamed checkouts, which can be more than the caller last saw in the folder. */
+        readonly checkouts: ReadonlyArray<string>;
+      },
+      TaskFolderError
+    >;
     /**
      * Puts back whatever is missing; `recreate` checks a branch out again at a path. When the
      * project's layout command may not run, every missing checkout comes back plain.
@@ -1810,7 +1817,7 @@ const make = Effect.gen(function* () {
       ...taskFolder.repositories.map((repository) => repository.worktreePath),
     ];
     if (cwds.length === 0 || input.oldBranch === input.newBranch)
-      return { branch: input.oldBranch };
+      return { branch: input.oldBranch, checkouts: [] };
     const renameFailed = fail("create", "Could not rename the branch");
     const branch =
       input.exactName === true
@@ -1844,7 +1851,7 @@ const make = Effect.gen(function* () {
       ),
       Effect.mapError(renameFailed),
     );
-    return { branch };
+    return { branch, checkouts: renamed };
   });
 
   const renameBranch: TaskFolders["Service"]["renameBranch"] = Effect.fn(
