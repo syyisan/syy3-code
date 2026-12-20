@@ -145,7 +145,9 @@ describe("sidebar shift guard", () => {
       screen.container.dispatchEvent(new PointerEvent("pointerup", other));
       vi.advanceTimersByTime(1_000);
     });
-    await userEvent.click(list.button("B"));
+    // One scripted press: a real click can be sent again by the browser driver on a slow runner,
+    // and that second press, after the 1,000 ms advance above, is rightly accepted.
+    press(list.button("B"));
     expect(list.pressed).toEqual([]);
   });
 

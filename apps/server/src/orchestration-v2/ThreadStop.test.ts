@@ -2211,11 +2211,27 @@ it.effect.each([
   { followUp: "was promoted", startedBeforeRelease: false },
   { followUp: "switched provider instance", startedBeforeRelease: true, switchesInstance: true },
   { followUp: "has fresh context", startedBeforeRelease: true, freshContext: true },
+  // The reaction to the ended run is held at its queue start while Force stop goes on.
+  {
+    followUp: "is promoted after a delayed queue start",
+    startedBeforeRelease: false,
+    delaysQueueStart: true,
+  },
 ])(
   "Force stop keeps only the session of a queued follow-up that $followUp",
-  ({ startedBeforeRelease, switchesInstance = false, freshContext = false }) =>
+  ({
+    startedBeforeRelease,
+    switchesInstance = false,
+    freshContext = false,
+    delaysQueueStart = false,
+  }) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("thread-stop-force-stop-follow-up");
+      const queueStartGate = yield* Deferred.make<void>();
+      const queueStartParked = yield* Deferred.make<void>();
+      const stopAwaitsQueueStart = yield* Deferred.make<void>();
+      const stopDecided = yield* Deferred.make<void>();
+      let queueStartDelayed = false;
       const driver = adapter.driver;
       const otherInstanceId = ProviderInstanceId.make("codex-other");
       const eventQueues = new Map<
@@ -2328,14 +2344,38 @@ it.effect.each([
           return ProviderSessionManager.ProviderSessionManagerV2.of({
             ...sessions,
             releaseUnlessBusy: (input) =>
-              (startedBeforeRelease ? worker.drain().pipe(Effect.orDie) : Effect.void).pipe(
-                Effect.andThen(sessions.releaseUnlessBusy(input)),
+              Effect.gen(function* () {
+                if (startedBeforeRelease) yield* worker.drain().pipe(Effect.orDie);
+                if (!delaysQueueStart || input.keepIf === undefined) {
+                  return yield* sessions.releaseUnlessBusy(input);
+                }
+                // Take Force stop's keep-or-release decision now, before the held start goes on.
+                const keep = yield* input.keepIf;
+                yield* Deferred.succeed(stopDecided, undefined);
+                return yield* sessions.releaseUnlessBusy({
+                  ...input,
+                  keepIf: Effect.succeed(keep),
+                });
+              }),
+          });
+        }),
+      );
+      const layerOrchestratorSeenByForceStop = Layer.effect(
+        Orchestrator.OrchestratorV2,
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          return Orchestrator.OrchestratorV2.of({
+            ...orchestrator,
+            startQueuedRunAfterRunEnd: (input) =>
+              Deferred.succeed(stopAwaitsQueueStart, undefined).pipe(
+                Effect.andThen(orchestrator.startQueuedRunAfterRunEnd(input)),
               ),
           });
         }),
       );
       const layerLive = ThreadManagementService.layer.pipe(
         Layer.provide(layerSessionsStartingFollowUpFirst),
+        Layer.provide(layerOrchestratorSeenByForceStop),
         Layer.provideMerge(
           Layer.mergeAll(
             layerDatabase,
@@ -2351,7 +2391,20 @@ it.effect.each([
                 liveAdapter(instanceId),
                 liveAdapter(otherInstanceId),
               ]),
-              { databaseLayer: layerDatabase, runEffectWorker: false },
+              {
+                databaseLayer: layerDatabase,
+                runEffectWorker: false,
+                wrapProjectionStore: (store) => ({
+                  ...store,
+                  canStartQueuedRun: (threadId) =>
+                    queueStartDelayed
+                      ? Deferred.succeed(queueStartParked, undefined).pipe(
+                          Effect.andThen(Deferred.await(queueStartGate)),
+                          Effect.andThen(store.canStartQueuedRun(threadId)),
+                        )
+                      : store.canStartQueuedRun(threadId),
+                }),
+              },
             ),
           ),
         ),
@@ -2407,7 +2460,18 @@ it.effect.each([
           creationSource: "web",
         });
 
-        const result = yield* threads.forceStopThread({ threadId });
+        queueStartDelayed = delaysQueueStart;
+        const stopping = yield* threads.forceStopThread({ threadId }).pipe(Effect.forkScoped);
+        if (delaysQueueStart) {
+          yield* Deferred.await(queueStartParked);
+          // Force stop either decides now, ahead of the held queue start, or waits for it first.
+          yield* Effect.raceFirst(
+            Deferred.await(stopAwaitsQueueStart),
+            Deferred.await(stopDecided),
+          );
+          yield* Deferred.succeed(queueStartGate, undefined);
+        }
+        const result = yield* Fiber.join(stopping);
         yield* worker.drain();
 
         assert.deepEqual(

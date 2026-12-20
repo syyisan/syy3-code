@@ -5,7 +5,11 @@ import type {
   DesktopUpdateState,
 } from "@t3tools/contracts";
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
-import { compareSemverVersions } from "@t3tools/shared/semver";
+import {
+  compareSemverVersions,
+  isFinalReleaseVersion,
+  isReleaseCandidateVersion,
+} from "@t3tools/shared/semver";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../i18n/messages";
@@ -347,10 +351,14 @@ export function getDesktopUpdateDeprecationNotice(
   const deprecation = state?.deprecation;
   if (!state || !deprecation) return null;
   const { fixedIn } = deprecation;
-  // A deprecated release is never offered, so an offer at or past `fixedIn` carries the fix.
+  // A deprecated release is never offered, so an offer at or past `fixedIn` carries the fix, except
+  // an rc past a final `fixedIn`: it can have been cut before the fix.
   const offered = state.downloadedVersion ?? state.availableVersion;
   const offeredFix =
-    fixedIn !== undefined && offered !== null && compareSemverVersions(offered, fixedIn) >= 0
+    fixedIn !== undefined &&
+    offered !== null &&
+    compareSemverVersions(offered, fixedIn) >= 0 &&
+    !(isReleaseCandidateVersion(offered) && isFinalReleaseVersion(fixedIn))
       ? offered
       : null;
   const fix = offeredFix ?? fixedIn;

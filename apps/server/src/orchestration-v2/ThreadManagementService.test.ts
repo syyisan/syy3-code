@@ -1427,6 +1427,7 @@ it.effect.each([
     const providerThreadId = ProviderThreadId.make("provider-thread:force-stop");
     const runId = RunId.make("run:thread-management:force-stop");
     const dispatched: Array<OrchestrationV2Command | { readonly type: string }> = [];
+    const queueStartsAfter: Array<RunId> = [];
     const teardowns: Array<string> = [];
     const tornDown = yield* Deferred.make<void>();
     const layerTest = ThreadManagementService.layer.pipe(
@@ -1477,6 +1478,10 @@ it.effect.each([
               dispatched.push(command);
               return { sequence: 1, storedEvents: [] } as never;
             }),
+          startQueuedRunAfterRunEnd: (input) =>
+            Effect.sync(() => {
+              queueStartsAfter.push(input.runId);
+            }),
         }),
       ),
       Layer.provide(
@@ -1500,6 +1505,8 @@ it.effect.each([
           reason: "Force stopped by user",
         },
       ]);
+      // Only the run Force stop ends owes the queue a start it must see before closing sessions.
+      expect(queueStartsAfter).toEqual("settledRun" in row ? [] : [runId]);
       if (teardown.at(-1) === "detach") yield* Deferred.await(tornDown);
       expect(teardowns).toEqual(teardown);
     }).pipe(Effect.provide(layerTest));
