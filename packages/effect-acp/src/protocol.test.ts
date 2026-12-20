@@ -1313,13 +1313,17 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
     }),
   );
 
-  it.effect("fails pending and later requests when input ends before the process exits", () =>
+  it.effect.each([
+    { exitCheck: "never answers", terminationError: Effect.never },
+    { exitCheck: "dies", terminationError: Effect.die("boom") },
+    { exitCheck: "is interrupted", terminationError: Effect.interrupt },
+  ])("fails pending and later requests when input ends and the exit check $exitCheck", (testCase) =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();
       const termination = yield* Deferred.make<AcpError.AcpError>();
       const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
         stdio,
-        terminationError: Effect.never,
+        terminationError: testCase.terminationError,
         serverRequestMethods: new Set(),
         onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
       });
