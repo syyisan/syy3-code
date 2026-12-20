@@ -22,9 +22,27 @@ import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { vi } from "vite-plus/test";
+
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import { type AntigravityCliReleaseAsset } from "./antigravityCliRelease.ts";
+
+const managedLock = vi.hoisted(() => ({ lose: async () => {} }));
+vi.mock("proper-lockfile", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("proper-lockfile")>();
+  return {
+    ...actual,
+    lock: async (file: string, options: Parameters<typeof actual.lock>[1]) => {
+      const release = await actual.lock(file, options);
+      managedLock.lose = async () => {
+        await release();
+        options?.onCompromised?.(new Error("lock lost"));
+      };
+      return release;
+    },
+  };
+});
 
 const serverContents = "antigravity runtime\n";
 const previousReleaseId = "1".repeat(64);
@@ -1680,6 +1698,64 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
       }),
   );
 
+  it.effect("an install that loses its lock leaves the active runtime in place", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { installation } = yield* makeHarness({
+        previous: true,
+        fileSystem: FileSystem.FileSystem.of({
+          ...fs,
+          rename: (source, target) =>
+            fs
+              .rename(source, target)
+              .pipe(
+                Effect.tap(() =>
+                  path.basename(path.dirname(target)) === "versions"
+                    ? Effect.promise(() => managedLock.lose())
+                    : Effect.void,
+                ),
+              ),
+        }),
+      });
+      yield* installation.start;
+      expect(yield* terminalState(installation)).toMatchObject({
+        phase: "failed",
+        message: "Lost the lock on the managed Antigravity directory. Try again.",
+      });
+      yield* expectPreviousRelease(installation);
+    }),
+  );
+
+  it.effect("a removal that loses its lock deletes nothing and can be retried", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      let loseLock = false;
+      const { installation } = yield* makeHarness({
+        previous: true,
+        fileSystem: FileSystem.FileSystem.of({
+          ...fs,
+          realPath: (target) =>
+            fs.realPath(target).pipe(
+              Effect.tap(() => {
+                if (!loseLock) return Effect.void;
+                loseLock = false;
+                return Effect.promise(() => managedLock.lose());
+              }),
+            ),
+        }),
+      });
+      loseLock = true;
+      expect(yield* installation.remove().pipe(Effect.flip)).toMatchObject({
+        operation: "remove",
+        message: "Lost the lock on the managed Antigravity directory. Try again.",
+      });
+      yield* expectPreviousRelease(installation);
+      yield* installation.remove();
+      expect(yield* fs.exists(installation.managedDirectory)).toBe(false);
+    }),
+  );
+
   it.effect(
     "reuses an immutable Windows release and preserves the pointer when rename is denied",
     () =>
@@ -1697,7 +1773,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
           fileSystem: FileSystem.FileSystem.of({
             ...fs,
             rename: (source, target) => {
-              renameTargets.push(target);
+              // Pruning the replaced release moves it aside first; only publishing renames count.
+              if (!path.basename(target).startsWith(".remove-")) renameTargets.push(target);
               return denyPointerRename
                 ? Effect.fail(
                     PlatformError.systemError({
