@@ -619,10 +619,16 @@ describe("readEnvironmentFromWindowsShell", () => {
         );
         expect(registry).toBeDefined();
         // PowerShell 7 can also insert its own home into PATH on startup.
+        // The product's 5 s probe timeout is for a live app; here a loaded CI runner can take longer
+        // than that just to start powershell.exe, and the comparison is what this test checks.
         const shell = yield* readEnvironmentFromWindowsShell(["PATH"], {}, (file, args, options) =>
           file === "pwsh.exe"
             ? Effect.succeedNone
-            : Effect.sync(() => Option.some(NodeChildProcess.execFileSync(file, args, options))),
+            : Effect.sync(() =>
+                Option.some(
+                  NodeChildProcess.execFileSync(file, args, { ...options, timeout: 45_000 }),
+                ),
+              ),
         );
         expect(registry).toEqual(shell.PATH);
       }),
