@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import {
   userInputAnswerEntries,
@@ -16,6 +17,7 @@ import {
 import {
   latestProviderTurnForAttempt,
   OrchestrationV2CheckpointFileSummary,
+  OrchestrationV2ConversationMessageJson,
   repositoryRewindCheckpoint,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
@@ -762,6 +764,62 @@ describe("withMessageSenderNote", () => {
     [{ createdBy: "agent", creationSource: "server" }, "Hi", "Hi"],
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);
+  });
+});
+
+describe("linked message sender compatibility", () => {
+  const linkedSender = { environmentId: "laptop", threadId: "parent", title: "Parent" };
+  const initialMessage = { messageId: "message", text: "Review the change.", attachments: [] };
+
+  it("decodes thread creation commands with or without a linked sender", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2Command);
+    const command = {
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "mobile",
+      commandId: "command",
+      threadId: "child",
+      projectId: "project",
+      title: "Review",
+      modelSelection: { instanceId: "codex", model: "model" },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    };
+    expect(decode({ ...command, initialMessage })).toMatchObject({ initialMessage });
+    expect(
+      decode({
+        ...command,
+        createdBy: "agent",
+        creationSource: "mcp",
+        initialMessage: { ...initialMessage, linkedSender },
+      }),
+    ).toMatchObject({ initialMessage: { ...initialMessage, linkedSender } });
+  });
+
+  it("lets a pre-sender client decode an attributed message", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2ConversationMessageJson);
+    const decodeLegacy = Schema.decodeUnknownSync(
+      OrchestrationV2ConversationMessageJson.mapFields(Struct.omit(["linkedSender"])),
+    );
+    const message = {
+      id: initialMessage.messageId,
+      text: initialMessage.text,
+      attachments: initialMessage.attachments,
+      threadId: "child",
+      runId: null,
+      nodeId: null,
+      role: "user",
+      createdBy: "agent",
+      creationSource: "mcp",
+      streaming: false,
+      createdAt: "2026-04-20T00:00:00.000Z",
+      updatedAt: "2026-04-20T00:00:00.000Z",
+    };
+    const attributed = { ...message, linkedSender };
+    expect(decode(attributed).linkedSender).toEqual(linkedSender);
+    expect(decodeLegacy(attributed)).toEqual(decode(message));
   });
 });
 

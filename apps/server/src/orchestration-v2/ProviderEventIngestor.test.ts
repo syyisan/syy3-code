@@ -5,6 +5,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  EventId,
   MessageId,
   GitCommandError,
   type ModelSelection,
@@ -2319,6 +2320,159 @@ layer("ProviderEventIngestorV2", (it) => {
         assert.deepEqual(yield* ingest(recovered, true), []);
         assert.deepEqual(yield* projectionStore.getThread(childThreadId), saved);
       }),
+  );
+
+  it.effect("unsettles a settled native child when its parent resumes the task", () =>
+    Effect.gen(function* () {
+      const started = yield* DateTime.now;
+      const at = (seconds: number) => DateTime.add(started, { seconds });
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const rootEvent = yield* threadCreatedEvent(started);
+      if (rootEvent.type !== "thread.created") {
+        throw new Error("Expected a thread.created fixture event");
+      }
+      const childThreadId = idAllocator.derive.threadFromProviderThread({
+        driver: CODEX_DRIVER,
+        nativeThreadId: "native-resumed-subagent",
+      });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId: rootEvent.threadId,
+      });
+      const ingest = (event: ProviderEventIngestor.ProviderEventIngestInput["event"]) =>
+        ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: modelSelection.instanceId,
+          threadId: rootEvent.threadId,
+          event,
+        });
+      const childRootNodeId = NodeId.make("node:resumed-subagent:root");
+      const reportTask = (
+        status: "running" | "completed",
+        startedAt: DateTime.Utc,
+        completedAt: DateTime.Utc | null = null,
+      ) =>
+        Effect.gen(function* () {
+          yield* ingest({
+            type: "subagent.updated",
+            driver: CODEX_DRIVER,
+            subagent: {
+              id: NodeId.make("node:resumed-subagent"),
+              threadId: rootEvent.threadId,
+              runId: null,
+              parentNodeId: NodeId.make("node:root"),
+              origin: "provider_native",
+              createdBy: "agent",
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              providerThreadId: null,
+              childThreadId,
+              nativeTaskRef: null,
+              prompt: "Review the design",
+              title: "review design",
+              model: modelSelection.model,
+              status,
+              result: null,
+              startedAt,
+              completedAt,
+              updatedAt: completedAt ?? startedAt,
+            },
+          });
+          yield* ingest({
+            type: "node.updated",
+            driver: CODEX_DRIVER,
+            node: {
+              id: childRootNodeId,
+              threadId: childThreadId,
+              runId: null,
+              parentNodeId: null,
+              rootNodeId: childRootNodeId,
+              kind: "root_turn",
+              status,
+              countsForRun: false,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: null,
+              checkpointScopeId: null,
+              startedAt,
+              completedAt,
+            },
+          });
+        });
+      const settle = (id: string, settledAt: DateTime.Utc) =>
+        Effect.gen(function* () {
+          const thread = yield* projections.getThread(childThreadId);
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`event:resumed-subagent:${id}`),
+                type: "thread.settled",
+                threadId: childThreadId,
+                occurredAt: settledAt,
+                payload: { ...thread, settledOverride: "settled", settledAt, updatedAt: settledAt },
+              },
+            ],
+          });
+        });
+      const childActivity = Effect.gen(function* () {
+        const projection = yield* projections.getThreadProjection(childThreadId);
+        const fromProjection = ProjectionStore.threadShellFromProjection(projection);
+        const fromSql = yield* projections.getThreadShell(childThreadId);
+        const index = yield* projections.listActiveShellIndex();
+        assert.lengthOf(projection.runs, 0);
+        assert.deepEqual(fromSql?.activityRunStatus, fromProjection.activityRunStatus);
+        assert.deepEqual(fromSql?.activityRunStartedAt, fromProjection.activityRunStartedAt);
+        return {
+          status: fromSql?.activityRunStatus,
+          startedAt: fromSql?.activityRunStartedAt,
+          mayBeLive: index.find((entry) => entry.id === childThreadId)?.mayBeLive,
+        };
+      });
+      yield* eventSink.write({ events: [rootEvent] });
+      yield* ingest({
+        type: "app_thread.created",
+        driver: CODEX_DRIVER,
+        appThread: {
+          ...rootEvent.payload,
+          id: childThreadId,
+          title: "review design",
+          createdBy: "agent",
+          creationSource: "provider",
+          activeProviderThreadId: null,
+          lineage: {
+            parentThreadId: rootEvent.threadId,
+            relationshipToParent: "subagent",
+            rootThreadId: rootEvent.threadId,
+          },
+        },
+      });
+      yield* reportTask("running", started);
+      yield* reportTask("completed", started, at(10));
+      assert.deepEqual(yield* childActivity, { status: null, startedAt: null, mayBeLive: false });
+      yield* settle("settled", at(20));
+
+      yield* reportTask("running", at(30));
+      const resumed = yield* projections.getThread(childThreadId);
+      assert.isNull(resumed.settledOverride);
+      assert.isNull(resumed.settledAt);
+      assert.deepEqual(yield* childActivity, {
+        status: "running",
+        startedAt: at(30),
+        mayBeLive: true,
+      });
+
+      // Settling it while it works is the user's choice; more progress keeps it.
+      yield* settle("settled-mid-task", at(40));
+      yield* reportTask("running", at(30));
+      assert.equal((yield* projections.getThread(childThreadId)).settledOverride, "settled");
+
+      yield* reportTask("completed", at(30), at(50));
+      assert.deepEqual(yield* childActivity, { status: null, startedAt: null, mayBeLive: false });
+    }),
   );
 
   it.effect("moves a native subagent's thread to its later model through a database lock", () =>

@@ -685,6 +685,34 @@ it.effect("retains automation and sender attribution while a message waits in th
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("retains a linked sender on the initial message while preparing the workspace", () => {
+  const harness = makeHarness({ runSetup: () => Effect.never });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const linkedSender = {
+      environmentId: EnvironmentId.make("environment:laptop"),
+      threadId: ThreadId.make("thread:linked-parent"),
+      title: "Linked parent",
+    };
+    const input = launchInput({
+      command: "command:linked-sender",
+      thread: "thread:linked-child",
+      message: "Do the work.",
+      workspace: { type: "worktree", baseRef: "main" },
+    });
+    const initialMessage = { ...input.initialMessage!, linkedSender };
+    const launched = yield* launches.launch({
+      ...input,
+      createdBy: "agent",
+      creationSource: "mcp",
+      initialMessage,
+    });
+    const [message] = (yield* threads.getThreadProjection(launched.threadId)).messages;
+    assert.deepEqual(message?.linkedSender, linkedSender);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("a run asked for a result stores what its agent submits once it fits the schema", () => {
   const harness = makeHarness({ runSetup: () => Effect.never });
   const outputSchema = {

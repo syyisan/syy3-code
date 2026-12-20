@@ -62,7 +62,7 @@ import {
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
 } from "./threadHistoryPaging.ts";
 import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
-import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 
@@ -856,6 +856,12 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
         turnItemNodeIds: [nodeId],
       })
       .pipe(Effect.withTracer(byId.tracer));
+    yield* store
+      .getThreadRecords(threadId, ["subagents"], {
+        subagentRunIds: [found.runs[0]!.id],
+        subagentStatuses: ["idle", "pending", "running", "waiting"],
+      })
+      .pipe(Effect.withTracer(byId.tracer));
     for (const [table, index] of [
       ...[
         "runs",
@@ -867,6 +873,7 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
         "checkpoints",
       ].map((name) => [name, `sqlite_autoindex_orchestration_v2_projection_${name}_1`] as const),
       ["subagents", "orchestration_v2_projection_subagents_child_thread_idx"],
+      ["subagents", "orchestration_v2_projection_subagents_settled_idx (thread_id=? AND status=?)"],
       ["turn_items", "orchestration_v2_projection_turn_items_node_ordinal_idx"],
     ] as const) {
       const plans = yield* Effect.forEach(
@@ -3195,7 +3202,45 @@ const recordsThreadCreated = (threadId: ThreadId) =>
       lastVisitedAt: null,
       deletedAt: null,
     },
-  }) as never;
+  }) as const;
+
+it.effect("limits PR backfill after filtering and retries only pending settled threads", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const saved = {
+      projectId: ProjectId.make("project:records"),
+      repository: "acme/project",
+      number: 42,
+      url: "https://github.com/acme/project/pull/42",
+    };
+    for (const name of ["active", "b", "a", "new", "linked", "branchless"]) {
+      const event = recordsThreadCreated(ThreadId.make(name));
+      yield* store.apply({
+        ...event,
+        payload: {
+          ...event.payload,
+          updatedAt: recordsAt(name === "a" || name === "b" ? 1 : 2),
+          branch: name === "branchless" ? null : name,
+          branchPullRequest: name === "linked" ? saved : null,
+          settledOverride: name === "new" ? "settled" : null,
+          settledAt: name === "active" || name === "new" ? null : recordsAt(1),
+        },
+      });
+    }
+    const startup = yield* store.getPullRequestSnapshot({ settled: { recent: 2 } });
+    assert.deepEqual(
+      startup.threads.map((thread) => thread.id),
+      ["a", "active", "new"],
+    );
+    const retry = yield* store.getPullRequestSnapshot({
+      settled: { threadIds: [ThreadId.make("b"), ThreadId.make("linked")] },
+    });
+    assert.deepEqual(
+      retry.threads.map((thread) => thread.id),
+      ["b", "active", "linked"],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
 
 const snapshotsReadDeletedThreadAsMissing = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -3602,6 +3647,20 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
     assert.sameMembers([...(yield* family(id("root")))], tree);
     assert.sameMembers([...(yield* family(id("grandchild")))], tree);
     assert.deepEqual([...(yield* family(id("missing")))], []);
+
+    const discovery = yield* store.getPullRequestSnapshot({});
+    const sweep = yield* store.getPullRequestSnapshot({
+      excludeSubagents: true,
+      settled: "none",
+    });
+    assert.deepEqual(
+      sweep.threads,
+      discovery.threads.filter((thread) => thread.lineage.relationshipToParent !== "subagent"),
+    );
+    const child = discovery.threads.find((thread) => thread.id === id("child"));
+    assert.isDefined(child);
+    const direct = yield* store.getPullRequestSnapshot({ threadId: id("child") });
+    assert.deepEqual(direct.threads, [child]);
 
     // Includes another root's idle child on the same path, which a shell may leave out, under any
     // spelling of that path. POSIX paths keep their case.
@@ -4195,6 +4254,148 @@ it.effect("SQL snapshot windows leave handoff bodies in SQLite without changing 
         projection: { ...window.projection, contextHandoffs: handoffs.slice(0, 2) },
       }),
     );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a history window reads only the subagents it shows out of many finished ones", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:window-subagents");
+    const otherThreadId = ThreadId.make("thread:window-subagents-other");
+    yield* store.apply(recordsThreadCreated(threadId));
+    yield* store.apply(recordsThreadCreated(otherThreadId));
+    const shownRunId = RunId.make("run:window-subagents:shown");
+    const laterRunId = RunId.make("run:window-subagents:later");
+    const shownNodeId = NodeId.make("node:window-subagents:shown");
+    const laterNodeId = NodeId.make("node:window-subagents:later");
+    for (const [ordinal, runId, nodeId] of [
+      [1, shownRunId, shownNodeId],
+      [2, laterRunId, laterNodeId],
+    ] as const) {
+      yield* store.apply({
+        id: EventId.make(`event:window-subagents:item:${ordinal}`),
+        type: "turn-item.updated",
+        threadId,
+        runId,
+        nodeId,
+        occurredAt: recordsAt(ordinal),
+        payload: {
+          id: TurnItemId.make(`item:window-subagents:${ordinal}`),
+          type: "dynamic_tool",
+          threadId,
+          runId,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: null,
+          toolName: "tool",
+          input: {},
+          startedAt: recordsAt(ordinal),
+          completedAt: recordsAt(ordinal),
+          updatedAt: recordsAt(ordinal),
+        },
+      });
+    }
+    const addSubagent = (
+      name: string,
+      options: {
+        readonly status: "completed" | "running" | "idle";
+        readonly thread?: ThreadId;
+        readonly runId?: RunId | null;
+        readonly parentNodeId?: NodeId;
+      },
+    ) => {
+      const id = NodeId.make(`node:window-subagents:task:${name}`);
+      return store.apply({
+        id: EventId.make(`event:${id}`),
+        type: "subagent.updated",
+        threadId: options.thread ?? threadId,
+        nodeId: id,
+        driver,
+        providerInstanceId,
+        occurredAt: recordsAt(3),
+        payload: {
+          id,
+          threadId: options.thread ?? threadId,
+          runId: options.runId === undefined ? laterRunId : options.runId,
+          parentNodeId: options.parentNodeId ?? laterNodeId,
+          origin: "app_owned",
+          createdBy: "agent",
+          driver,
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Do the work",
+          title: name,
+          model: null,
+          status: options.status,
+          result: null,
+          startedAt: recordsAt(3),
+          completedAt: options.status === "completed" ? recordsAt(3) : null,
+          updatedAt: recordsAt(3),
+        },
+      });
+    };
+    for (let index = 0; index < 20; index += 1) {
+      yield* addSubagent(`later-${index}`, { status: "completed" });
+    }
+    yield* addSubagent("later-idle", { status: "idle" });
+    // A live task also shows its siblings under the same parent, so it gets a parent of its own.
+    yield* addSubagent("later-running", {
+      status: "running",
+      parentNodeId: NodeId.make("node:window-subagents:live"),
+    });
+    // Matches every branch of the read, and must still come back once.
+    yield* addSubagent("shown-all", {
+      status: "running",
+      runId: shownRunId,
+      parentNodeId: shownNodeId,
+    });
+    yield* addSubagent("shown-node", {
+      status: "completed",
+      runId: null,
+      parentNodeId: shownNodeId,
+    });
+    yield* addSubagent("shown-run", { status: "completed", runId: shownRunId });
+    yield* addSubagent("other-thread", {
+      status: "running",
+      thread: otherThreadId,
+      runId: shownRunId,
+      parentNodeId: shownNodeId,
+    });
+
+    const { statements, tracer } = traceSqlStatements();
+    const window = yield* store
+      .getThreadSnapshotWindow(threadId, {
+        rowLimit: 10,
+        anchorItemId: TurnItemId.make("item:window-subagents:1"),
+      })
+      .pipe(Effect.withTracer(tracer));
+    assert.deepEqual(
+      window.projection.subagents.map((task) => task.title),
+      ["later-running", "shown-all", "shown-node", "shown-run"],
+    );
+
+    const plan = yield* queryPlan(
+      statements.find((query) =>
+        /SELECT payload_json FROM orchestration_v2_projection_subagents/.test(query),
+      ),
+    );
+    const reads = plan.filter((detail) =>
+      /^(SCAN|SEARCH) orchestration_v2_projection_subagents/.test(detail),
+    );
+    // A task's prompt sits in its row, so the rows a thread has are told apart on indexes alone.
+    assert.isNotEmpty(reads);
+    for (const detail of reads) {
+      if (detail.includes("(thread_id=?"))
+        assert.include(detail, "COVERING INDEX", plan.join("\n"));
+      else assert.match(detail, /rowid=\?|parent_node_id=\?/, plan.join("\n"));
+    }
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -7805,7 +8006,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       `;
       yield* settledPayload(DateTime.formatIso(now), null);
       assert.isFalse(
-        (yield* projectionStore.getPullRequestSnapshot({ unsettledOnly: true })).threads.some(
+        (yield* projectionStore.getPullRequestSnapshot({ settled: "none" })).threads.some(
           (thread) => thread.id === readThreadId,
         ),
       );
@@ -9834,6 +10035,21 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           (row) => row.id === threadId,
         ),
       );
+      const pendingResume = {
+        ...recoveryOptions,
+        threadId,
+        includePendingResumes: true,
+      };
+      assert.deepEqual(
+        (yield* store.getLimitRecoveryCandidates(pendingResume)).map((row) => row.id),
+        [threadId],
+      );
+      // A thread moved to another provider instance does not wait for the old one's reset.
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET provider_instance_id = 'another-instance' WHERE thread_id = ${threadId}`;
+      assert.isEmpty(yield* store.getLimitRecoveryCandidates(pendingResume));
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET provider_instance_id = ${providerInstanceId} WHERE thread_id = ${threadId}`;
       assert.strictEqual(yield* store.getLimitRecoveryWakeAt(now), DateTime.toEpochMillis(reset));
       assert.isNull(yield* store.getLimitRecoveryWakeAt(reset));
       const due = (yield* store.getLimitRecoveryCandidates({

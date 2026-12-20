@@ -2419,7 +2419,12 @@ describe("OrchestratorMcpService provider resolution", () => {
           driver: ProviderDriverKind.make("opencode"),
         }),
         models: [
-          ...opencodeSlugs.map((slug) => model(slug, { isLegacy: slug === "oc/m03" })),
+          ...opencodeSlugs.map((slug) =>
+            model(slug, {
+              isLegacy: slug === "oc/m03",
+              ...(slug === "oc/m10" ? { aliases: ["oc/m10-previous"] } : {}),
+            }),
+          ),
           model("oc-custom", { isCustom: true }),
         ],
       },
@@ -2445,7 +2450,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 ServerSettings.layerTest({
                   favorites: [
                     { provider: codexInstanceId, model: "gpt-4" },
-                    { provider: opencodeInstanceId, model: "oc/m10" },
+                    { provider: opencodeInstanceId, model: "oc/m10-previous" },
                   ],
                   providerModelPreferences: {
                     [opencodeInstanceId]: { hiddenModels: ["oc/m02"], modelOrder: ["oc/m12"] },
@@ -5005,6 +5010,11 @@ describe("OrchestratorMcpService provider resolution", () => {
             { id: "serviceTier", value: "priority" },
           ],
         } as const;
+        const peerProvider = providerSnapshot({
+          instanceId: peerId,
+          driver,
+          model: inherited.model,
+        });
         const override = [{ id: "reasoningEffort", value: "max" }] as const;
         const cases = [
           {
@@ -5042,6 +5052,56 @@ describe("OrchestratorMcpService provider resolution", () => {
             name: "change provider with override",
             target: { providerInstanceId: peerId, options: { reasoningEffort: "max" } },
             expected: { instanceId: peerId, model: inherited.model, options: override },
+          },
+          {
+            name: "change provider without a model skips hidden models and follows the user's order",
+            settings: {
+              providerModelPreferences: {
+                [peerId]: {
+                  hiddenModels: [inherited.model],
+                  modelOrder: ["removed", "removed", inherited.model, "peer-third"],
+                },
+              },
+            },
+            target: { providerInstanceId: peerId },
+            expected: { instanceId: peerId, model: "peer-third" },
+          },
+          {
+            name: "change provider without a model falls back when every model is hidden",
+            settings: {
+              providerModelPreferences: {
+                [peerId]: {
+                  hiddenModels: [inherited.model, "peer-second", "peer-third"],
+                  modelOrder: [],
+                },
+              },
+            },
+            target: { providerInstanceId: peerId },
+            expected: { instanceId: peerId, model: inherited.model },
+          },
+          {
+            name: "a retry ignores a changed favorite",
+            retry: true,
+            settings: { favorites: [{ provider: peerId, model: "peer-third" }] },
+            target: { providerInstanceId: peerId },
+            expected: { instanceId: peerId, model: inherited.model },
+          },
+          {
+            name: "a retry accepts options its model no longer advertises",
+            retry: true,
+            target: { model: "ultracode-model", options: { effort: "low" } },
+            expected: { instanceId: codexInstanceId, model: "ultracode-model" },
+          },
+          {
+            name: "change provider without a model prefers a visible favorite, including aliases",
+            settings: {
+              favorites: [{ provider: peerId, model: "peer-second-previous" }],
+              providerModelPreferences: {
+                [peerId]: { hiddenModels: [inherited.model], modelOrder: ["peer-third"] },
+              },
+            },
+            target: { providerInstanceId: peerId },
+            expected: { instanceId: peerId, model: "peer-second" },
           },
           {
             name: "Antigravity model with a thinking suffix",
@@ -5099,7 +5159,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(ThreadManagementService.ThreadManagementService)({
-              hasReceipt: () => Effect.succeed(false),
+              hasReceipt: () => Effect.succeed("retry" in testCase),
               assertProviderInstanceEnabled: () => Effect.void,
               getThreadRecords: (threadId) =>
                 Effect.succeed(
@@ -5119,7 +5179,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                   } as never;
                 }),
             }),
-            ServerSettings.layerTest(),
+            ServerSettings.layerTest("settings" in testCase ? testCase.settings : {}),
             providerRegistryLayer([
               {
                 ...providerSnapshot({
@@ -5156,7 +5216,19 @@ describe("OrchestratorMcpService provider resolution", () => {
                   },
                 ],
               },
-              providerSnapshot({ instanceId: peerId, driver, model: inherited.model }),
+              {
+                ...peerProvider,
+                models: [
+                  ...peerProvider.models,
+                  ...["peer-second", "peer-third"].map((slug) => ({
+                    slug,
+                    name: slug,
+                    isCustom: false,
+                    capabilities: null,
+                    ...(slug === "peer-second" ? { aliases: ["peer-second-previous"] } : {}),
+                  })),
+                ],
+              },
               {
                 ...providerSnapshot({
                   instanceId: antigravityId,

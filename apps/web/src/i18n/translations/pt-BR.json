@@ -13782,5 +13782,7 @@
   "8d5cae422ef84b98": "Voltar para a janela principal para ver o navegador",
   "aba0d50522c68b5e": "Volte para a janela principal para iniciar um chat paralelo.",
   "3db0b5e07ab5b983": "Thread: abrir em janela separada",
-  "ef6a7afd9deb92ee": "Abra uma thread em sua própria janela pelo menu do título ou pelo menu do botão direito."
+  "ef6a7afd9deb92ee": "Abra uma thread em sua própria janela pelo menu do título ou pelo menu do botão direito.",
+  "fa1dd5414b4a1f73": "Não é possível abrir este arquivo aqui",
+  "91001c704e6acdd2": "Ele não está neste ambiente. Uma tarefa delegada a outro ambiente pode tê-lo gravado lá."
 }

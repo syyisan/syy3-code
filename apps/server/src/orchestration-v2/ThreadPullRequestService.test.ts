@@ -709,14 +709,14 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
           streamDomainEvents: Stream.fromQueue(domainEvents),
-          getPullRequestSnapshot: ({ threadId }) =>
+          getPullRequestSnapshot: ({ threadId, excludeSubagents }) =>
             threadId !== undefined
               ? Effect.succeed({ snapshotSequence: 1, threads: [child] })
               : Queue.offer(sweeps, undefined).pipe(
                   Effect.as({
                     schemaVersion: 2,
                     snapshotSequence: 1,
-                    threads: [parent, child],
+                    threads: excludeSubagents ? [parent] : [parent, child],
                     archivedThreads: [],
                   }),
                 ),
@@ -834,12 +834,15 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
           streamDomainEvents: Stream.never,
-          getPullRequestSnapshot: () =>
+          getPullRequestSnapshot: ({ settled }) =>
             Queue.offer(sweeps, undefined).pipe(
               Effect.as({
                 schemaVersion: 2,
                 snapshotSequence: 1,
-                threads,
+                threads:
+                  typeof settled === "object" && "recent" in settled
+                    ? threads.slice(-settled.recent)
+                    : [],
                 archivedThreads: [],
               }),
             ),

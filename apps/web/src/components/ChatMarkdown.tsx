@@ -172,7 +172,8 @@ import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { projectEnvironment } from "../state/projects";
 import { filesystemEnvironment } from "../state/filesystem";
 import {
-  findAgentDirectoryMatch,
+  findAgentReplyFile,
+  type AgentDirectoryGroup,
   needsWorkspaceBasenameLookup,
   pickProjectLinkMatch,
   pickWorkspaceLinkMatch,
@@ -249,8 +250,13 @@ interface ChatMarkdownProps {
   inline?: boolean;
   text: string;
   cwd: string | undefined;
-  /** Folders the agent worked in before writing `text`, the latest first; read when a link opens. */
-  agentDirectories?: (() => ReadonlyArray<string>) | undefined;
+  /**
+   * Groups of folders the agent's files can be in, searched in order, each the latest first: where
+   * it worked before writing `text`, then its delegates' worktrees. Read when a link opens.
+   */
+  agentDirectories?: (() => ReadonlyArray<AgentDirectoryGroup>) | undefined;
+  /** Whether the agent delegated a task to another environment, whose folders cannot be opened here. */
+  agentHasRemoteDelegates?: (() => boolean) | undefined;
   threadRef?: ScopedThreadRef | undefined;
   pullRequestPanelRef?: ScopedThreadRef | undefined;
   environmentId?: EnvironmentId | undefined;
@@ -593,6 +599,7 @@ function useChatMarkdownState(
     inline = false,
     cwd,
     agentDirectories,
+    agentHasRemoteDelegates,
     threadRef,
     pullRequestPanelRef,
     environmentId: explicitEnvironmentId,
@@ -914,15 +921,16 @@ function useChatMarkdownState(
     ) {
       return null;
     }
-    const query = workspaceLinkLookupQuery(workspaceRelativePath, cwd);
-    if (query === null) return null;
+    // A `./` path names its file exactly: never searched for, but an agent's folder can have it.
+    const exactPath = workspaceRelativePath.replace(/^(?:\.[\\/]+)+/, "");
+    if (workspaceLinkLookupQuery(exactPath, cwd) === null) return null;
     const basenameLookup = needsWorkspaceBasenameLookup(workspaceRelativePath);
     // Search can be truncated or still scanning, so it cannot rule out the literal
     // path. A path with a folder opens as written whenever it exists.
     if (!basenameLookup) {
       const metadata = await getFilesystemMetadata({
         environmentId,
-        input: { paths: [resolveWorkspaceFilePath(workspaceRelativePath, cwd)] },
+        input: { paths: [resolveWorkspaceFilePath(exactPath, cwd)] },
       });
       if (metadata._tag !== "Success" || metadata.value.entries[0] !== null) return null;
     }
@@ -951,8 +959,7 @@ function useChatMarkdownState(
         ? [project.workspaceRoot]
         : [],
     );
-    const agentRoots = (agentDirectories?.() ?? []).filter((root) => root !== cwd);
-    if (otherRoots.length === 0 && agentRoots.length === 0) return null;
+    if (otherRoots.length === 0 && !agentDirectories) return null;
     // Another project's file never replaces a thread-local file the search missed.
     if (basenameLookup) {
       const metadata = await getFilesystemMetadata({
@@ -961,20 +968,29 @@ function useChatMarkdownState(
       });
       if (metadata._tag !== "Success" || metadata.value.entries[0] !== null) return null;
     }
-    const projectSearches = await Promise.all(otherRoots.map(searchRoot));
-    const projectMatch = pickProjectLinkMatch(workspaceRelativePath, [own, ...projectSearches]);
-    if (projectMatch !== null || agentRoots.length === 0) return projectMatch;
-    // An unresolved project lookup falls back to the agent's working directories.
-    const agentPaths = agentRoots.map((root) =>
-      resolveWorkspaceFilePath(workspaceRelativePath, root),
-    );
-    const metadata = await getFilesystemMetadata({ environmentId, input: { paths: agentPaths } });
-    if (metadata._tag !== "Success") return null;
-    const literal = agentPaths.find((_, index) => metadata.value.entries[index]?.kind === "file");
-    if (literal !== undefined || !basenameLookup) {
-      return literal ?? null;
+    if (otherRoots.length > 0) {
+      const projectSearches = await Promise.all(otherRoots.map(searchRoot));
+      const projectMatch = pickProjectLinkMatch(workspaceRelativePath, [own, ...projectSearches]);
+      if (projectMatch !== null) return projectMatch;
     }
-    return findAgentDirectoryMatch(workspaceRelativePath, agentRoots, searchRoot);
+    if (!agentDirectories) return null;
+    // An unresolved project lookup falls back to the agent's working directories.
+    const groups = agentDirectories().map(
+      (group) => () =>
+        Promise.resolve()
+          .then(group)
+          .then(
+            (roots) => roots.filter((root) => root !== cwd),
+            () => [],
+          ),
+    );
+    const literalFile = async (roots: ReadonlyArray<string>) => {
+      const paths = roots.map((root) => resolveWorkspaceFilePath(exactPath, root));
+      const metadata = await getFilesystemMetadata({ environmentId, input: { paths } });
+      if (metadata._tag !== "Success") return null;
+      return paths.find((_, index) => metadata.value.entries[index]?.kind === "file") ?? null;
+    };
+    return findAgentReplyFile(workspaceRelativePath, groups, literalFile, searchRoot);
   };
   const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
     if (!threadRef) return;
@@ -1010,11 +1026,30 @@ function useChatMarkdownState(
     const userActionRevision = useRightPanelStore.getState().markUserAction(panelRef);
     void (async () => {
       const match = await findWorkspaceFileMatch(fileLinkMeta);
-      if (
+      const superseded = () =>
         scopedThreadKey(rightPanelHostRef(threadRef)) !== panelKey ||
-        useRightPanelStore.getState().getUserActionRevision(panelRef) !== userActionRevision
-      )
-        return;
+        useRightPanelStore.getState().getUserActionRevision(panelRef) !== userActionRevision;
+      if (superseded()) return;
+      // A task delegated to another environment wrote its files on that host, out of reach here.
+      if (match === null && environmentId !== null && agentHasRemoteDelegates?.()) {
+        const metadata = await getFilesystemMetadata({
+          environmentId,
+          input: { paths: [resolveWorkspaceFilePath(panelPath, cwd)] },
+        });
+        if (superseded()) return;
+        if (metadata._tag === "Success" && metadata.value.entries[0] === null) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "warning",
+              title: gt("Can't open this file here"),
+              description: gt(
+                "It is not in this environment. A task delegated to another environment may have written it there.",
+              ),
+            }),
+          );
+          return;
+        }
+      }
       openAt(match ?? panelPath);
     })();
   };
@@ -1127,6 +1162,7 @@ function useChatMarkdownState(
 
   const componentState = {
     agentDirectories,
+    agentHasRemoteDelegates,
     canOperateHost,
     canOperatePreview,
     cwd,
@@ -1996,9 +2032,15 @@ function PreviewableMarkdownFence({
   const gt = useGT();
   const [showPreview, setShowPreview] = useState(false);
   const rendered = showPreview && !isStreaming;
-  const { agentDirectories, cwd, expandMedia, headingLevelOffset, resolvedTheme, threadRef } = use(
-    ChatMarkdownRendererContext,
-  );
+  const {
+    agentDirectories,
+    agentHasRemoteDelegates,
+    cwd,
+    expandMedia,
+    headingLevelOffset,
+    resolvedTheme,
+    threadRef,
+  } = use(ChatMarkdownRendererContext);
   const label = rendered ? gt("Show markdown source") : gt("Show rendered markdown");
 
   return (
@@ -2034,6 +2076,7 @@ function PreviewableMarkdownFence({
           text={maskMarkdownFrontmatter(code)}
           cwd={cwd}
           agentDirectories={agentDirectories}
+          agentHasRemoteDelegates={agentHasRemoteDelegates}
           threadRef={threadRef}
           headingLevelOffset={headingLevelOffset}
           onImageExpand={expandMedia}

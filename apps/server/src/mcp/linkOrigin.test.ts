@@ -87,7 +87,7 @@ const layerOrchestration = ThreadManagement.layer.pipe(
   Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
 );
 
-/** Launches dispatch the real thread.create, and nothing more: no workspace, no run. */
+/** Launches dispatch the real thread.create without preparing a workspace or starting a provider. */
 const layerLaunches = Layer.effect(
   ThreadLaunch.ThreadLaunchService,
   Effect.gen(function* () {
@@ -109,6 +109,14 @@ const layerLaunches = Layer.effect(
             ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
             ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
             ...(input.launchedFrom === undefined ? {} : { launchedFrom: input.launchedFrom }),
+            ...(input.initialMessage?.messageId === undefined
+              ? {}
+              : {
+                  initialMessage: {
+                    ...input.initialMessage,
+                    messageId: input.initialMessage.messageId,
+                  },
+                }),
             createdBy: input.createdBy,
             creationSource: input.creationSource,
           })
@@ -391,8 +399,17 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       // A delegated task is its parent's subagent, not a launched thread.
       const task = yield* launch(overLink, "Delegated over the link", {
         delegatedFrom: { ...sender, title: "Launcher" },
+        message: "Do the work.",
       });
       assert.equal(yield* launchedFrom(task), undefined);
+      assert.deepEqual((yield* projections.getThreadShell(task))?.delegatedFrom, {
+        ...sender,
+        title: "Launcher",
+      });
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const [first] = (yield* threads.getThreadProjection(task)).messages;
+      assert.deepEqual(first?.linkedSender, overLink.client.senderThread);
+      assert.isUndefined(first?.senderThreadId);
 
       // An outside agent has no thread, and a call cannot name one.
       assert.equal(yield* launchedFrom(yield* launch(claudeCode, "No launcher")), undefined);

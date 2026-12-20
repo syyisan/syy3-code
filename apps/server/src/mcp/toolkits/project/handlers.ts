@@ -507,6 +507,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   initialMessage: {
                     messageId,
                     ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+                    ...(caller === undefined && scope.client?.senderThread !== undefined
+                      ? { linkedSender: scope.client.senderThread }
+                      : {}),
                     text: input.message ?? "",
                     attachments,
                     ...(input.outputSchema === undefined

@@ -30,6 +30,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
@@ -1506,7 +1507,12 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
             type: "subagent.updated",
             threadId: parentThreadId,
             occurredAt: now,
-            payload: { ...task, completionDelivery: { state, observedByRunId: null } },
+            payload: {
+              ...task,
+              // The child's question can reach the store before the task leaves idle.
+              status: "idle",
+              completionDelivery: { state, observedByRunId: null },
+            },
           },
         ],
       });
@@ -1885,6 +1891,125 @@ it.effect.each([false, true])(
       );
     }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
 );
+
+it.effect("an answered question reads only the parent's queued runs", () => {
+  const parentThreadId = ThreadId.make("thread:answered-question-parent");
+  const decodedParentRuns: Array<OrchestrationV2Run["status"]> = [];
+  const recordingStore = Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.map(ProjectionStore.ProjectionStoreV2, (store) =>
+      ProjectionStore.ProjectionStoreV2.of({
+        ...store,
+        getThreadRecords: (threadId, parts, filter) =>
+          store.getThreadRecords(threadId, parts, filter).pipe(
+            Effect.tap((records) =>
+              Effect.sync(() => {
+                if (threadId === parentThreadId && "runs" in records) {
+                  const { runs } = records as ProjectionStore.ProjectionRecords<"runs">;
+                  decodedParentRuns.push(...runs.map((run) => run.status));
+                }
+              }),
+            ),
+          ),
+      }),
+    ),
+  );
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+    const eventSink = yield* EventSink.EventSinkV2;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-answered-question-parent"),
+      threadId: parentThreadId,
+      projectId: ProjectId.make("project:answered-question"),
+      title: "Parent",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("start-answered-question-parent"),
+      threadId: parentThreadId,
+      messageId: MessageId.make("message:answered-question-parent"),
+      text: "Delegate the proof",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make("delegate-answered-question-task"),
+      parentThreadId,
+      parentRunId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId!,
+      task: "Capture the proof",
+      completionWake: "settled_only",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const task = (yield* projections.getThreadProjection(parentThreadId)).subagents[0]!;
+    const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"])).runs[0]!;
+    const now = yield* DateTime.now;
+    const question = {
+      id: EventId.make("event:answered-question"),
+      type: "runtime-request.updated",
+      threadId: task.childThreadId!,
+      runId: childRun.id,
+      occurredAt: now,
+      payload: {
+        id: RuntimeRequestId.make("request:answered-question"),
+        nodeId: childRun.rootNodeId!,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: now,
+        resolvedAt: null,
+      },
+    } satisfies OrchestrationV2DomainEvent;
+    yield* eventSink.write({ events: [question] });
+    yield* reactor.handle(question);
+    // A question answered before it ever woke the parent has nothing queued to cancel.
+    const resolved = {
+      ...question,
+      id: EventId.make("event:answered-question-resolved"),
+      payload: {
+        ...question.payload,
+        id: RuntimeRequestId.make("request:answered-before-wake"),
+        status: "resolved" as const,
+        resolvedAt: now,
+      },
+    };
+    yield* eventSink.write({ events: [resolved] });
+
+    decodedParentRuns.length = 0;
+    yield* reactor.handle(resolved);
+    assert.deepEqual(
+      decodedParentRuns.filter((status) => status !== "queued"),
+      [],
+    );
+  }).pipe(
+    Effect.provide(
+      DelegatedTaskQuestionReactor.layer.pipe(
+        Layer.provide(recordingStore),
+        Layer.provideMerge(layerTest),
+      ),
+    ),
+  );
+});
 
 it.effect.each([false, true])("rejects thread.create for an existing id (deleted: %s)", (deleted) =>
   Effect.gen(function* () {
@@ -3641,4 +3766,69 @@ it.effect("refuses a live question answer keyed by an unknown question id", () =
     assert.equal((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
     assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "a running turn on a thread with no projection, such as a nested subagent's, logs nothing",
+  () => {
+    const warnings: Array<unknown> = [];
+    const nestedThreadId = ThreadId.make("thread:subagent:nested");
+    const secondRead = Deferred.makeUnsafe<void>();
+    let reads = 0;
+    const layer = ProviderReplayHarness.layerWithRegistry(
+      { name: "control-reads-no-projection" },
+      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      {
+        runEffectWorker: false,
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getThreadRecords: (threadId, fields, filter) =>
+            Effect.suspend(() => {
+              if (threadId === nestedThreadId && filter?.runStatuses?.includes("queued")) {
+                reads += 1;
+                if (reads === 2) Deferred.doneUnsafe(secondRead, Effect.void);
+              }
+              return store.getThreadRecords(threadId, fields, filter);
+            }),
+        }),
+      },
+    ).pipe(
+      Layer.provideMerge(
+        Logger.layer(
+          [
+            Logger.make(({ logLevel, message }) => {
+              if (logLevel === "Warn") warnings.push(message);
+            }),
+          ],
+          { mergeWithExisting: false },
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const runningTurn = (name: string, ordinal: number): OrchestrationV2DomainEvent => ({
+        id: EventId.make(`event:no-projection:${name}`),
+        type: "provider-turn.updated",
+        threadId: nestedThreadId,
+        occurredAt: now,
+        payload: {
+          id: ProviderTurnId.make(`provider-turn:no-projection:${name}`),
+          providerThreadId: ProviderThreadId.make("provider-thread:no-projection"),
+          nodeId: NodeId.make(`node:no-projection:${name}`),
+          runAttemptId: RunAttemptId.make(`attempt:no-projection:${name}`),
+          nativeTurnRef: { driver: adapter.driver, nativeId: `native:${name}`, strength: "strong" },
+          ordinal,
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+      // Reactions on one thread run in order, so the second read means the first one finished.
+      yield* eventSink.write({ events: [runningTurn("first", 1)] });
+      yield* eventSink.write({ events: [runningTurn("second", 2)] });
+      yield* Deferred.await(secondRead);
+      assert.deepEqual(warnings, []);
+    }).pipe(Effect.provide(layer));
+  },
 );
