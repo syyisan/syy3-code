@@ -1844,7 +1844,9 @@ export class Launcher {
     // Replies have no request id. A late rejection could reach a subsequent retry.
     const reject = async (reason: string) => {
       if (performance.now() - receivedAt < UPDATE_REPLY_TIMEOUT_MS) {
-        await sendMessage(child.process, { type: "update-rejected", reason });
+        await sendMessage(child.process, { type: "update-rejected", reason }).catch(
+          () => undefined,
+        );
       }
     };
     if (child.role !== "active") {
@@ -1904,7 +1906,9 @@ export class Launcher {
       await reject(error instanceof Error ? error.message : String(error));
       return;
     }
-    await sendMessage(child.process, { type: "update-accepted", updateId: pending.id });
+    await sendMessage(child.process, { type: "update-accepted", updateId: pending.id }).catch(
+      () => undefined,
+    );
     this.#timer = setTimeout(() => this.#enqueue(() => this.#beginTrial(child)), HANDOFF_DELAY_MS);
   }
 
@@ -1953,7 +1957,9 @@ export class Launcher {
     // The commit is already durable, so answer before the cleanup: the trial waits only
     // 30 seconds for this reply, and dropping the backup can take longer than that.
     try {
-      await sendMessage(child.process, { type: "committed", updateId: committed.id });
+      await sendMessage(child.process, { type: "committed", updateId: committed.id }).catch(
+        () => undefined,
+      );
     } finally {
       await discardDatabaseBackup(this.#baseDir, committed.id).catch(() => undefined);
       await this.#repointServiceUnit(committed.targetVersion);
