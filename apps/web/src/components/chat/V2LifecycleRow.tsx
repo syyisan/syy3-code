@@ -1,4 +1,7 @@
 import { T, Var, msg, useGT, useMessages } from "gt-react";
+import { textDirection } from "~/textDirection";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import ChatMarkdown from "../ChatMarkdown";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";
 import { projectedSubagentsToRuntime } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -137,7 +140,10 @@ export function V2LifecycleRow(props: {
           <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/60">
             <MessageSquareIcon className="size-4 text-secondary-label" aria-hidden />
           </span>
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">
+          <span
+            className="min-w-0 flex-1 truncate text-sm font-medium"
+            dir={item.title ? textDirection(item.title) : undefined}
+          >
             {item.title ?? gt("Created thread")}
           </span>
           <Button
@@ -442,6 +448,8 @@ export function SubagentNotificationLink(props: {
   );
 }
 
+const SUBAGENT_PREVIEW_SOURCE_LIMIT = 8_192;
+
 function SubagentTimelineLink(props: {
   readonly parentRef: ScopedThreadRef;
   readonly subagentId: NodeId;
@@ -512,7 +520,10 @@ function SubagentTimelineLink(props: {
       />
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
-          <span className="min-w-0 truncate text-xs font-medium text-foreground">
+          <span
+            className="min-w-0 truncate text-xs font-medium text-foreground"
+            dir={textDirection(props.title)}
+          >
             {props.title}
           </span>
           {remote !== undefined ? (
@@ -527,12 +538,25 @@ function SubagentTimelineLink(props: {
             failed ? "text-destructive" : "text-muted-foreground",
           )}
         >
-          {detail === null ? (
+          {detail === null || rawDetail === undefined ? (
             statusLabel
           ) : detail.includes("/") && !detail.includes(" ") ? (
             <MiddleTruncate value={detail} showTitle={false} className="flex" />
           ) : (
-            <span className="block truncate">{detail}</span>
+            <span className="block truncate">
+              <ChatMarkdown
+                inline
+                text={rawDetail.slice(
+                  0,
+                  splitsSurrogatePair(rawDetail, SUBAGENT_PREVIEW_SOURCE_LIMIT)
+                    ? SUBAGENT_PREVIEW_SOURCE_LIMIT - 1
+                    : SUBAGENT_PREVIEW_SOURCE_LIMIT,
+                )}
+                cwd={undefined}
+                parseRawHtml={false}
+                extensions={{ preview: { fallback: detail, maxLength: 2_048, html: "text" } }}
+              />
+            </span>
           )}
         </span>
       </span>

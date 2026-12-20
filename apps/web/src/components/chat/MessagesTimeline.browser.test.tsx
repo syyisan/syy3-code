@@ -516,7 +516,11 @@ describe("MessagesTimeline work rows", () => {
       const tasks = [
         task("original", "interrupted", "Old interrupted progress"),
         task("continued", "completed", "Final implementation report"),
-        task("follow-up", "completed", "Follow-up explanation"),
+        task(
+          "follow-up",
+          "completed",
+          "## Follow-up\n**Result:** `#` starts a comment in <Config>",
+        ),
       ];
       using _threadAtom = vi.spyOn(environmentThreadDetails, "threadAtom").mockReturnValue(
         Atom.make({
@@ -545,7 +549,7 @@ describe("MessagesTimeline work rows", () => {
       );
       if (source === "delegated") {
         expect(screen.text()).toContain("Final implementation report");
-        expect(screen.text()).toContain("Follow-up explanation");
+        expect(screen.text()).toContain("Follow-up Result: # starts a comment in <Config>");
         expect(screen.text()).not.toContain("Old interrupted progress");
         await click(screen.buttons("Open Simplify delivery")[0]!);
         // A subagent's card says how it was clicked, so it opens beside the thread or in its place.
@@ -558,6 +562,44 @@ describe("MessagesTimeline work rows", () => {
       }
     },
   );
+
+  it("keeps a subagent group's disclosure per thread when a fork shares its rows", async () => {
+    setup();
+    using _threadAtom = vi
+      .spyOn(environmentThreadDetails, "threadAtom")
+      .mockReturnValue(Atom.make({ projection: { subagents: [] } }) as never);
+    const entries = ["child-a", "child-b"].map((id): Entry => ({
+      id,
+      kind: "event",
+      createdAt: CREATED_AT,
+      projectedItem: v2Item("subagent", {
+        id,
+        status: "running",
+        subagentId: id,
+        origin: "app_owned",
+        driver: "codex",
+        providerInstanceId: "codex",
+        childThreadId: `${id}-thread`,
+        prompt: `Inspect ${id}`,
+        result: null,
+      }),
+    }));
+    const props = baseProps();
+    const parent = props.routeThreadKey;
+    const timeline = (routeThreadKey: string) => (
+      <MessagesTimeline {...props} routeThreadKey={routeThreadKey} timelineEntries={entries} />
+    );
+    await using screen = await renderElement(timeline(parent));
+    const group = screen.getByRole("button", { name: "2 subagents" });
+    await group.click();
+    await expect.element(group).toHaveAttribute("aria-expanded", "true");
+
+    await screen.rerender(timeline(`${parent}-fork`));
+    await expect.element(group).toHaveAttribute("aria-expanded", "false");
+
+    await screen.rerender(timeline(parent));
+    await expect.element(group).toHaveAttribute("aria-expanded", "true");
+  });
 
   it("resolves a remote subagent tooltip against its child environment and drops the remote driver label when disconnected", async () => {
     const now = DateTime.makeUnsafe(CREATED_AT);
@@ -733,6 +775,7 @@ describe("MessagesTimeline work rows", () => {
         result: "Checked remote files",
       }) as const;
 
+    const rtlTitle = "Codex يراجع الملفات في مساحة العمل البعيدة";
     await using screen = await render(
       <div>
         <V2LifecycleRow
@@ -743,7 +786,7 @@ describe("MessagesTimeline work rows", () => {
         />
         <V2LifecycleRow
           environmentId={ENVIRONMENT_ID}
-          item={makeItem("remote-offline", "Offline prompt title")}
+          item={makeItem("remote-offline", rtlTitle)}
           runs={[]}
           onOpenThread={() => {}}
         />
@@ -770,10 +813,13 @@ describe("MessagesTimeline work rows", () => {
     await vi.waitFor(() => {
       const popup = openPopup();
       const text = popup?.textContent ?? "";
-      expect(text).toContain("Offline prompt title");
+      expect(text).toContain(rtlTitle);
       expect(text).not.toContain("Wrong Model");
       const iconSlot = popup?.querySelector(".grid > div")?.firstElementChild;
       expect(iconSlot?.matches("svg.lucide-bot")).toBe(true);
+      const title = rows[1]?.querySelector<HTMLElement>(".truncate");
+      expect(title?.textContent).toBe(rtlTitle);
+      expect(title).toHaveAttribute("dir", "rtl");
       expect(iconSlot?.textContent).toBe("");
     });
   });
