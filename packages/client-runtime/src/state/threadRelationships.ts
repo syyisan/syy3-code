@@ -53,6 +53,37 @@ function edgeKey(edge: ThreadRelationshipEdge): string {
   return `${edge.sourceThreadId}\u001f${edge.targetThreadId}\u001f${edge.kind}`;
 }
 
+export function selectLatestSubagentsByChildThread<
+  Subagent extends {
+    readonly childThreadId: ThreadId | null;
+    readonly status: Parameters<typeof isOrchestrationV2WorkActive>[0];
+    readonly startedAt: DateTime.Utc | null;
+    readonly updatedAt: DateTime.Utc;
+  },
+>(subagents: ReadonlyArray<Subagent>): Map<ThreadId, Subagent> {
+  // A queued follow-up is stamped startedAt while still pending; only its status says it waits.
+  const isRunning = (subagent: Subagent) =>
+    subagent.status !== "pending" && isOrchestrationV2WorkActive(subagent.status);
+  const orderMs = (subagent: Subagent) =>
+    DateTime.toEpochMillis(subagent.startedAt ?? subagent.updatedAt);
+  const latestByChildId = new Map<ThreadId, Subagent>();
+  for (const subagent of subagents) {
+    if (subagent.childThreadId === null) continue;
+    const previous = latestByChildId.get(subagent.childThreadId);
+    if (previous === undefined) {
+      latestByChildId.set(subagent.childThreadId, subagent);
+      continue;
+    }
+    const previousRunning = isRunning(previous);
+    const nextRunning = isRunning(subagent);
+    if (previousRunning && !nextRunning) continue;
+    if ((!previousRunning && nextRunning) || orderMs(subagent) >= orderMs(previous)) {
+      latestByChildId.set(subagent.childThreadId, subagent);
+    }
+  }
+  return latestByChildId;
+}
+
 export function deriveThreadRelationshipGraph(input: {
   readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly projection: ThreadStructure | null;

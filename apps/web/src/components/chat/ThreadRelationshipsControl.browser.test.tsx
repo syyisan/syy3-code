@@ -38,6 +38,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 
 vi.mock(import("../../state/entities"), () => ({
   useReopenedRemoteTasks: () => new Set(),
+  useThreadHasSubagents: (() => false) as never,
   useSideChatRowStatuses: (() => state.sideChatStatuses) as never,
   useQuietThreadShellSelector: (() => null) as never,
   useQuietThreadProjection: ((ref: unknown) =>

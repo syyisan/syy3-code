@@ -947,6 +947,77 @@ describe("v2 thread shell lists", () => {
     }
   });
 
+  // regression: every thread's streaming tick walked and regrouped the environment's subagents
+  it("regroups subagents only when a row really changes", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const runId = RunId.make("subagent-run");
+    let lineageReads = 0;
+    const row = (
+      id: string,
+      parent: ThreadId | null,
+      of: Partial<OrchestrationV2ThreadShell> = {},
+    ): OrchestrationV2ThreadShell => {
+      const lineage: OrchestrationV2ThreadShell["lineage"] = {
+        ...v2ThreadShell.lineage,
+        parentThreadId: parent,
+        relationshipToParent: parent === null ? null : "subagent",
+      };
+      return {
+        ...v2ThreadShell,
+        id: ThreadId.make(id),
+        title: id,
+        latestRunId: runId,
+        activeRunId: runId,
+        status: "running",
+        itemCount: 1,
+        visibleItemCount: 1,
+        ...of,
+        get lineage() {
+          lineageReads += 1;
+          return lineage;
+        },
+      };
+    };
+    const parentA = row("parent-a", null);
+    const parentB = row("parent-b", null);
+    const childA = row("child-a", parentA.id);
+    const childB = row("child-b", parentB.id);
+    const idle = Array.from({ length: 200 }, (_, index) => row(`other-${index}`, null));
+    let rows = [parentA, parentB, childA, childB, ...idle];
+    const publish = () =>
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: rows });
+    publish();
+    const descendants = (threadId: ThreadId) =>
+      threads.descendantSubagentsAtom({ environmentId, threadId });
+    const disposers = [parentA, parentB].map((parent) => registry.mount(descendants(parent.id)));
+    const ofA = registry.get(descendants(parentA.id));
+    const ofB = registry.get(descendants(parentB.id));
+    expect(ofA.map((child) => child.id)).toEqual([childA.id]);
+
+    // A streaming tick compares its own row and leaves the other 203 unread.
+    for (const [index, ticked] of [
+      [10, row("other-6", null, { itemCount: 5 })],
+      [2, row("child-a", parentA.id, { itemCount: 5 })],
+    ] as const) {
+      rows = rows.with(index, ticked);
+      lineageReads = 0;
+      publish();
+      expect(registry.get(descendants(parentA.id))).toBe(ofA);
+      expect(lineageReads).toBeLessThan(10);
+    }
+
+    rows = rows.with(2, row("child-a", parentA.id, { title: "Renamed" }));
+    publish();
+    expect(registry.get(descendants(parentA.id)).map((child) => child.title)).toEqual(["Renamed"]);
+    expect(registry.get(descendants(parentB.id))).toBe(ofB);
+
+    rows = rows.filter((thread) => thread.id !== childA.id);
+    publish();
+    expect(registry.get(descendants(parentA.id))).toEqual([]);
+    for (const dispose of disposers) dispose();
+    registry.dispose();
+  });
+
   it("keeps the quiet shell list through streaming ticks", () => {
     const harness = makeHarness();
     const runId = RunId.make("streaming-list-run");

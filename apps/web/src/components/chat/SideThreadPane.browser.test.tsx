@@ -14,6 +14,11 @@ const state = vi.hoisted(() => ({
   projection: null as unknown,
 }));
 
+const lineage = vi.hoisted(() => ({
+  sideChat: true,
+  parentThreadId: "parent",
+  relationshipToParent: "fork",
+}));
 vi.mock(import("@effect/atom-react"), async (original) => ({
   ...(await original()),
   useAtomValue: (() => state.config) as never,
@@ -39,7 +44,8 @@ vi.mock(import("../../state/entities"), async (original) => ({
   useQuietThreadShell: (() => ({
     id: "side",
     title: "Side chat title",
-    lineage: { sideChat: true, parentThreadId: "parent", relationshipToParent: "fork" },
+    lineage,
+    source: { lineage },
     latestUserMessageAt: state.latestUserMessageAt,
     runtime: null,
     deletedAt: null,
