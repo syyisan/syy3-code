@@ -296,6 +296,13 @@ Third}`;
     ]);
   });
 
+  it("separates text at Word's position tabs in rich text", () => {
+    const tabs = ["pmartabql", "pmartabqc", "pmartabqr", "pindtabql", "pindtabqc", "pindtabqr"];
+    const result = openRtf(bytes(String.raw`{\rtf1 A${tabs.map((tab) => `\\${tab} B`).join("")}}`));
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe(`<p>A${"\tB".repeat(tabs.length)}</p>`);
+  });
+
   it("decodes declared rich text code pages for raw bytes and escaped byte runs", () => {
     const input = new TextEncoder().encode(
       String.raw`{\rtf1\ansi\ansicpg1251 A \'c0\par\ansicpg932\'82\'a0}`,
