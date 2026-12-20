@@ -331,6 +331,69 @@ describe("DesktopLifecycle", () => {
     }),
   );
 
+  it.effect.each(["before-quit", "SIGTERM"] as const)(
+    "ends a stalled settings restart on a repeated %s",
+    (source) =>
+      Effect.gen(function* () {
+        const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+        const exitCodes: number[] = [];
+        const shutdownRequested = yield* Deferred.make<void>();
+        const layer = DesktopLifecycle.layer.pipe(
+          Layer.provideMerge(
+            layerElectronApp(appListeners, Effect.void, (code) =>
+              Effect.sync(() => {
+                exitCodes.push(code);
+              }),
+            ),
+          ),
+          Layer.provideMerge(layerElectronTheme),
+          Layer.provideMerge(layerElectronWindow()),
+          Layer.provideMerge(layerDesktopWindow()),
+          Layer.provideMerge(
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              platform: "darwin",
+              isDevelopment: false,
+            } as DesktopEnvironment.DesktopEnvironment["Service"]),
+          ),
+          Layer.provideMerge(
+            Layer.succeed(DesktopShutdown.DesktopShutdown, {
+              request: Deferred.succeed(shutdownRequested, undefined).pipe(Effect.asVoid),
+              awaitRequest: Deferred.await(shutdownRequested),
+              markComplete: Effect.void,
+              awaitComplete: Effect.never,
+              isComplete: Effect.succeed(false),
+            }),
+          ),
+          Layer.provideMerge(DesktopState.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+            const runnerListeners = new Set(process.listeners("SIGTERM"));
+            yield* lifecycle.register;
+            const onSigterm = process
+              .listeners("SIGTERM")
+              .find((listener) => !runnerListeners.has(listener));
+            const askToQuit = () => {
+              if (source === "SIGTERM") onSigterm?.("SIGTERM", 15);
+              else appListeners.get("before-quit")?.({ preventDefault: () => undefined });
+            };
+
+            yield* lifecycle.relaunch("network access changed");
+            yield* Deferred.await(shutdownRequested);
+            yield* TestClock.adjust("9999 millis");
+            askToQuit();
+            assert.deepEqual(exitCodes, []);
+
+            yield* TestClock.adjust("1 millis");
+            askToQuit();
+            assert.deepEqual(exitCodes, [0]);
+          }),
+        ).pipe(Effect.provide(layer));
+      }),
+  );
+
   it.effect("ignores app activation while quitting", () =>
     Effect.gen(function* () {
       const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
