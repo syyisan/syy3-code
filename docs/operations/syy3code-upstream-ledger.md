@@ -22,6 +22,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#276 サブエージェントの一覧と詳細を見るパネル](upstream-ledger/276.md)
 - [#283 最初のワークツリー送信の基準ブランチ](upstream-ledger/283.md)
 - [#284 WSLg でドラッグ操作が効かない不具合](upstream-ledger/284.md)
+- [#307 再起動後の続行、待機の解除、スレッド整理の競合](upstream-ledger/307.md)
 
 ## 台帳の書き方
 
