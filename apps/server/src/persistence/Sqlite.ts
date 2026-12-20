@@ -6,6 +6,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
+import { findLinkedIncompatibleBackup } from "@t3tools/shared/databaseBackupNames";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
@@ -50,6 +51,29 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
       message: `The ${APP_NAME} database at ${dbPath} is damaged or is not a SQLite database, so ${APP_NAME} cannot start. To recover, quit ${APP_NAME}, then move that file and any -wal and -shm files next to it out of the folder, or replace them with a backup. ${APP_NAME} creates a new database on the next start.`,
     }),
   });
+
+const refuseDatabaseWithTwoNames = Effect.fn("SqlitePersistence.refuseDatabaseWithTwoNames")(
+  function* (dbPath: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    // Without a V2 database, the V1 one is read to create it.
+    const file = (yield* fs.exists(dbPath))
+      ? dbPath
+      : path.join(path.dirname(dbPath), "state.sqlite");
+    const fail = (message: string, cause?: unknown) =>
+      new SqlError.SqlError({
+        reason: new SqlError.UnknownError({ cause, operation: "open", message }),
+      });
+    const backup = yield* Effect.try({
+      try: () => findLinkedIncompatibleBackup(file),
+      catch: (cause) => fail(`Could not check whether ${file} is safe to open.`, cause),
+    });
+    if (backup === undefined) return;
+    return yield* fail(
+      `The ${APP_NAME} database at ${file} is the same file as ${backup}, left by a move that did not finish. Opening it could damage the data, so ${APP_NAME} cannot start. Open the ${APP_NAME} desktop app to finish the move, or quit every app that uses these files and move both, with any -wal, -shm and -journal files next to them, into one new folder without renaming them.`,
+    );
+  },
+);
 
 // CLI commands open the server's database from another process; migrating behind its owner changes the schema it runs on.
 const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* () {
@@ -148,6 +172,7 @@ const makeLayerConfig = <E, R>(
   Layer.unwrap(
     Effect.gen(function* () {
       const { dbPath } = yield* ServerConfig.ServerConfig;
+      yield* refuseDatabaseWithTwoNames(dbPath);
       yield* initializeV2Database(dbPath);
       return fromPath(dbPath);
     }),
