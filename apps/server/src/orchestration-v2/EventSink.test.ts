@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  ContextTransferId,
   EventId,
   ProjectId,
   ProviderInstanceId,
@@ -28,6 +29,34 @@ const layer = EventSink.layer.pipe(
   Layer.provide(Sqlite.layerMemory),
 );
 
+const providerInstanceId = ProviderInstanceId.make("codex");
+
+const makeThread = (id: ThreadId, now: DateTime.Utc): OrchestrationV2AppThread => ({
+  id,
+  projectId: ProjectId.make("project"),
+  title: "Thread",
+  createdBy: "user",
+  creationSource: "web",
+  providerInstanceId,
+  modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  branch: null,
+  worktreePath: null,
+  activeProviderThreadId: null,
+  lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+  forkedFrom: null,
+  createdAt: now,
+  updatedAt: now,
+  archivedAt: null,
+  deletedAt: null,
+  settledOverride: null,
+  settledAt: null,
+  snoozedUntil: null,
+  snoozedAt: null,
+  lastVisitedAt: null,
+});
+
 it.effect("rejects a planned fork whose source was deleted before it committed", () =>
   Effect.gen(function* () {
     const sink = yield* EventSink.EventSinkV2;
@@ -35,32 +64,7 @@ it.effect("rejects a planned fork whose source was deleted before it committed",
     const now = yield* DateTime.now;
     const sourceId = ThreadId.make("fork-source");
     const targetId = ThreadId.make("fork-target");
-    const providerInstanceId = ProviderInstanceId.make("codex");
-    const source: OrchestrationV2AppThread = {
-      id: sourceId,
-      projectId: ProjectId.make("project"),
-      title: "Source",
-      createdBy: "user",
-      creationSource: "web",
-      providerInstanceId,
-      modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { rootThreadId: sourceId, parentThreadId: null, relationshipToParent: null },
-      forkedFrom: null,
-      createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
-      deletedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      snoozedUntil: null,
-      snoozedAt: null,
-      lastVisitedAt: null,
-    };
+    const source = makeThread(sourceId, now);
     yield* sink.write({
       events: [
         {
@@ -111,5 +115,84 @@ it.effect("rejects a planned fork whose source was deleted before it committed",
     assert.isFalse(replayed.committed);
     const missing = yield* projections.getThread(targetId).pipe(Effect.flip);
     assert.instanceOf(missing, ProjectionStore.ProjectionStoreThreadNotFoundError);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("rejects a planned merge-back whose fork was deleted before it committed", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const targetId = ThreadId.make("merge-target");
+    const planMergeBack = (sourceId: ThreadId) => ({
+      commandId: CommandId.make(`merge:${sourceId}`),
+      commandType: "thread.merge_back",
+      threadId: targetId,
+      acceptedAt: now,
+      effects: [],
+      events: [
+        {
+          id: EventId.make(`transfer:${sourceId}`),
+          type: "context-transfer.created" as const,
+          threadId: targetId,
+          occurredAt: now,
+          payload: {
+            id: ContextTransferId.make(`transfer:${sourceId}`),
+            type: "merge_back" as const,
+            sourceThreadId: sourceId,
+            targetThreadId: targetId,
+            sourcePoint: { threadId: sourceId },
+            basePoint: null,
+            sourceProviderInstanceId: providerInstanceId,
+            targetProviderInstanceId: providerInstanceId,
+            targetRunId: null,
+            status: "pending" as const,
+            resolution: null,
+            createdBy: "user" as const,
+            error: null,
+            createdAt: now,
+            updatedAt: now,
+            consumedAt: null,
+          },
+        },
+      ],
+    });
+    const liveId = ThreadId.make("merge-live");
+    const deletedId = ThreadId.make("merge-deleted");
+    yield* sink.write({
+      events: [targetId, liveId, deletedId].map((id) => ({
+        id: EventId.make(`created:${id}`),
+        type: "thread.created" as const,
+        threadId: id,
+        occurredAt: now,
+        payload: makeThread(id, now),
+      })),
+    });
+    const planned = planMergeBack(deletedId);
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("merge-source-deleted"),
+          type: "thread.deleted",
+          threadId: deletedId,
+          occurredAt: now,
+          payload: { ...makeThread(deletedId, now), deletedAt: now },
+        },
+      ],
+    });
+
+    const rejected = yield* sink.commitCommand(planned);
+    assert.equal(rejected.receipt.status, "rejected");
+    assert.include(rejected.receipt.error ?? "", "merge back");
+    assert.isFalse(rejected.committed);
+    assert.isTrue((yield* sink.commitCommand(planMergeBack(liveId))).committed);
+
+    const { contextTransfers } = yield* projections.getThreadRecords(targetId, [
+      "contextTransfers",
+    ]);
+    assert.deepEqual(
+      contextTransfers.map((transfer) => transfer.sourceThreadId),
+      [liveId],
+    );
   }).pipe(Effect.provide(layer)),
 );
