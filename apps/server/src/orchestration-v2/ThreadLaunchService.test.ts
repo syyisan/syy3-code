@@ -4612,6 +4612,84 @@ it.effect(
     }),
 );
 
+it.effect.each([
+  { start: "the whole task folder", worktreePath: "/task/repo", siblingBranch: "generated-branch" },
+  { start: "one of its repositories", worktreePath: "/task/api", siblingBranch: "t3/aaaa1111" },
+])(
+  "a thread started in $start of an existing task folder renames what it works in",
+  ({ worktreePath, siblingBranch }) =>
+    Effect.gen(function* () {
+      const branch = "t3/aaaa1111";
+      const folderRenames: Array<unknown> = [];
+      const harness = makeHarness({
+        generateBranchName: () => Effect.succeed({ branch: "generated-branch" }),
+        taskFolders: Layer.mock(TaskFolders.TaskFolders)({
+          find: (target) =>
+            Effect.succeed(
+              target.startsWith("/task")
+                ? {
+                    root: "/task",
+                    projectId,
+                    projectRoot: project.workspaceRoot,
+                    anchor: "/",
+                    projectPath: "/task/repo",
+                    projectIsWorktree: true,
+                    repositories: ["web", "api"].map((name) => ({
+                      repositoryPath: `/${name}`,
+                      worktreePath: `/task/${name}`,
+                      name,
+                    })),
+                  }
+                : null,
+            ),
+          renameBranch: (input) =>
+            Effect.sync(() => {
+              folderRenames.push(input);
+              return { branch: input.newBranch };
+            }),
+        }),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const siblingId = ThreadId.make("thread:folder-sibling");
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("folder-sibling:create"),
+          threadId: siblingId,
+          projectId,
+          title: "Web",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch,
+          worktreePath: "/task/web",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const launched = yield* launches.launch(
+          launchInput({
+            command: "launch:existing-folder",
+            thread: "thread:existing-folder",
+            message: "Start",
+            workspace: { type: "existing_worktree", worktreePath, branch },
+          }),
+        );
+        const settled = yield* preparationSettled(launched.threadId);
+        assert.equal(settled.thread.branch, "generated-branch");
+        assert.equal((yield* threads.getThreadProjection(siblingId)).thread.branch, siblingBranch);
+        if (worktreePath === "/task/repo") {
+          assert.deepEqual(folderRenames, [
+            { root: "/task", oldBranch: branch, newBranch: "generated-branch" },
+          ]);
+        } else {
+          assert.deepEqual(folderRenames, []);
+          assert.equal(harness.renameBranch.mock.calls[0]?.[0]?.cwd, "/task/api");
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
 it.effect("leaves uncertain Git detection failures to workspace preparation", () =>
   Effect.gen(function* () {
     const harness = makeHarness({
