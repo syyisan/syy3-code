@@ -3,8 +3,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, InferenceServerId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -185,6 +188,49 @@ it.effect("a backward wall clock step neither extends nor revives credentials", 
     yield* TestClock.setTime(0);
     expect(yield* registry.resolve(revived)).toBeUndefined();
     expect((yield* registry.resolve(active))?.thread.threadId).toBe("thread-active");
+  }),
+);
+
+it.effect("a resolve that read the clock early cannot undo a later sign of life", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry(undefined);
+    const threadId = ThreadId.make("thread-1");
+    const issued = yield* registry.issue({
+      threadId,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      capabilities: new Set(["preview"]),
+    });
+    const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
+    const clock = yield* Clock.Clock;
+    const reading = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const slowClock: Clock.Clock = {
+      currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+      currentTimeMillis: clock.currentTimeMillis,
+      currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+      currentTimeNanos: clock.currentTimeNanos,
+      monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+      monotonicTimeNanos: clock.monotonicTimeNanos.pipe(
+        Effect.tap(() => Deferred.succeed(reading, undefined)),
+        Effect.tap(() => Deferred.await(release)),
+      ),
+      sleep: (duration) => clock.sleep(duration),
+    };
+
+    const resolving = yield* registry
+      .resolve(token)
+      .pipe(Effect.provideService(Clock.Clock, slowClock), Effect.forkChild);
+    yield* Deferred.await(reading);
+    yield* TestClock.adjust(90);
+    const touching = yield* registry
+      .touch(threadId)
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(resolving);
+    yield* Fiber.join(touching);
+
+    yield* TestClock.adjust(90);
+    expect((yield* registry.resolve(token))?.thread.threadId).toBe(threadId);
   }),
 );
 
