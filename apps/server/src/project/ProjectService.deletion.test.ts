@@ -536,6 +536,8 @@ it.effect.each([
             [projectId]: {
               providerInstances: { [instanceId]: { enabled: true } },
               defaultAutoPull: true,
+              mcpServers: { tracker: { enabled: false } },
+              disabledSkills: { review: true },
               ...(worktreeCleanup === undefined ? {} : { worktreeCleanup }),
             },
           },
@@ -562,6 +564,8 @@ it.effect.each([
             [projectId]: {
               providerInstances: { [instanceId]: { enabled: true } },
               defaultAutoPull: true,
+              mcpServers: { tracker: { enabled: false } },
+              disabledSkills: { review: true },
               ...(worktreeCleanup === undefined ? {} : { worktreeCleanup }),
             },
             [liveProjectId]: { defaultAutoPull: true },

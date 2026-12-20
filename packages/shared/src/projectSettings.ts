@@ -291,7 +291,12 @@ export function clearProjectSettingsOverrides(
   if (current === undefined) return null;
   const next = { ...current };
   for (const key of keys) delete next[key];
-  return Object.keys(next).length === 0 ? null : next;
+  if (Object.keys(next).length === 0) return null;
+  // An omitted key reads as one an older client doesn't know and is kept, so clear it by value.
+  for (const key of ["mcpServers", "disabledSkills"] as const) {
+    if (keys.includes(key) && current[key] !== undefined) next[key] = {};
+  }
+  return next;
 }
 
 export function resolveWorktreeCleanup(

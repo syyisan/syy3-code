@@ -306,7 +306,34 @@ function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: bo
   );
 }
 
-// Older clients omit providerInstances during whole-entry replacement; preserve it to avoid wiping overrides.
+/**
+ * Older clients drop the keys they don't know from the whole entry they send back, so for these
+ * an omitted key keeps the stored value. `{}` clears one; see `clearProjectSettingsOverrides`.
+ */
+const KEPT_WHEN_OMITTED = ["providerInstances", "mcpServers", "disabledSkills"] as const;
+
+function keptWhenOmitted(
+  stored: ProjectSettingsOverrides | undefined,
+  entry: ProjectSettingsOverrides,
+) {
+  return Object.fromEntries(
+    KEPT_WHEN_OMITTED.flatMap((key) =>
+      // A value that could not be decoded arrives as undefined, which clears nothing either.
+      entry[key] !== undefined || stored?.[key] === undefined ? [] : [[key, stored[key]]],
+    ),
+  );
+}
+
+/** An empty set of switches changes nothing, so it is not stored as an override. */
+function withoutEmptyTools(entry: ProjectSettingsOverrides): ProjectSettingsOverrides {
+  const { mcpServers, disabledSkills, ...rest } = entry;
+  return {
+    ...rest,
+    ...(Object.keys(mcpServers ?? {}).length === 0 ? {} : { mcpServers }),
+    ...(Object.keys(disabledSkills ?? {}).length === 0 ? {} : { disabledSkills }),
+  };
+}
+
 function mergeProjectSettingsOverridesPatch(
   current: Readonly<Record<string, ProjectSettingsOverrides>>,
   patch: Readonly<Record<string, ProjectSettingsOverrides | null>>,
@@ -317,14 +344,11 @@ function mergeProjectSettingsOverridesPatch(
       next.delete(projectId);
       continue;
     }
-    const storedProviderInstances = current[projectId]?.providerInstances;
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
-      ...pickOverrideKeys(entry, true),
-      ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
-        ? {}
-        : { providerInstances: storedProviderInstances }),
+      ...pickOverrideKeys(withoutEmptyTools(entry), true),
+      ...keptWhenOmitted(current[projectId], entry),
     });
   }
   return Object.fromEntries(next);
