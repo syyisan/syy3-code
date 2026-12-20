@@ -4718,6 +4718,32 @@ it.effect("opening a thread seeks its live and window rows, not every attempt it
       attemptOr.map((row) => row.attempt_id),
       window.attempts.map((attempt) => attempt.id),
     );
+
+    // Only the latest-finished branch reaches these two: neither has a run or node in the window.
+    for (const [name, ordinal] of [
+      ["tied-older", runCount],
+      ["tied-newer", runCount + 1],
+    ] as const) {
+      const id = `checkpoint:window-live-reads:${name}`;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_checkpoints
+          (checkpoint_id, thread_id, scope_id, run_id, node_id, ordinal_within_scope,
+            app_run_ordinal, status, captured_at, payload_json)
+        SELECT ${id}, thread_id, scope_id, 'run:gone', 'node:gone', ${ordinal},
+          ${runCount}, status, captured_at, json_set(payload_json, '$.id', ${id})
+        FROM orchestration_v2_projection_checkpoints
+        WHERE checkpoint_id = 'checkpoint:window-live-reads:last-finished'
+      `;
+    }
+    const tied = (yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 2 })).projection;
+    assert.deepEqual(
+      read(tied.checkpoints.map((row) => row.id)),
+      read(
+        ["baseline", "last-finished", "tied-newer"].map(
+          (name) => `checkpoint:window-live-reads:${name}`,
+        ),
+      ),
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

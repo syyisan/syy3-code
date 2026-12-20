@@ -5014,7 +5014,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   INDEXED BY orchestration_v2_projection_checkpoints_latest_ready_idx
                 WHERE thread_id = ${threadId} AND status = 'ready'
                   AND app_run_ordinal IS NOT NULL
-                ORDER BY app_run_ordinal DESC LIMIT 1
+                ORDER BY app_run_ordinal DESC, rowid DESC LIMIT 1
               )
               UNION ALL
               SELECT rowid FROM orchestration_v2_projection_checkpoints
