@@ -439,7 +439,6 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- abandons an in-flight environment change when the draft or project scope changes or unmounts
   useLayoutEffect(
     () => () => {
-      environmentChangeScopeRef.current = "";
       if (environmentChangeRef.current?.scope === environmentChangeScope) {
         environmentChangeRef.current.controller.abort();
         environmentChangeRef.current = null;
