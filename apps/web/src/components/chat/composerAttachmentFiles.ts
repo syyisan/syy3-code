@@ -13,7 +13,7 @@ import type { ComposerFileAttachment, ComposerImageAttachment } from "../../comp
 import { m, type MessageResolver } from "../../i18n/messages";
 import { isHeicImageFile } from "../../lib/imageCompression";
 import { isVideoAttachment, videoMimeType } from "../../types";
-import { isSvgAttachment } from "@t3tools/shared/image";
+import { GENERIC_MIME_TYPES, isSvgAttachment } from "@t3tools/shared/image";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 
 type ComposerAttachmentFileKind = "image" | "file" | "unsupported-image";
@@ -46,7 +46,7 @@ function inferImageMimeTypeFromName(name: string): string | null {
 
 function composerImageMimeTypeOverride(file: Pick<File, "name" | "type">): string | null {
   const mimeType = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  if (mimeType !== "" && mimeType !== "application/octet-stream" && mimeType !== "image/jpg") {
+  if (mimeType !== "" && !GENERIC_MIME_TYPES.has(mimeType) && mimeType !== "image/jpg") {
     return null;
   }
   return inferImageMimeTypeFromName(file.name);
