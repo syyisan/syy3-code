@@ -1,6 +1,6 @@
 import "~/index.css";
 import * as DateTime from "effect/DateTime";
-import { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, NodeId, ThreadId, type OrchestrationV2Subagent } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   commandSucceeds: false,
   relatedShells: [] as unknown[],
   threadTitles: {} as Record<string, string>,
+  threadTitlesLookup: "settled" as "settled" | "pending" | "failed",
   archivedThreads: [] as unknown[],
   sideChatStatuses: new Map<string, string | null>(),
 }));
@@ -21,8 +22,13 @@ vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: ((atom: unknown) =>
     atom === null
-      ? { data: null, isSuccess: false, isPending: false }
-      : { data: state.threadTitles, isSuccess: true, isPending: false }) as never,
+      ? { data: null, isSuccess: false, isPending: false, error: null }
+      : {
+          data: state.threadTitlesLookup === "settled" ? state.threadTitles : null,
+          isSuccess: state.threadTitlesLookup === "settled",
+          isPending: state.threadTitlesLookup === "pending",
+          error: state.threadTitlesLookup === "failed" ? "Lookup failed" : null,
+        }) as never,
 }));
 
 vi.mock(import("@effect/atom-react"), async (original) => ({
@@ -33,7 +39,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 vi.mock(import("../../state/entities"), () => ({
   useReopenedRemoteTasks: () => new Set(),
   useSideChatRowStatuses: (() => state.sideChatStatuses) as never,
-  useQuietThreadShell: (() => null) as never,
+  useQuietThreadShellSelector: (() => null) as never,
   useQuietThreadProjection: ((ref: unknown) =>
     ref === null ? null : { projection: state.projection }) as never,
   useThreadRelationshipShells: (() =>
@@ -85,6 +91,7 @@ function setup() {
   state.commandSucceeds = false;
   state.relatedShells = [];
   state.threadTitles = { source: "Source" };
+  state.threadTitlesLookup = "settled";
   state.archivedThreads = [];
   state.sideChatStatuses = new Map();
   state.projection = {
@@ -282,9 +289,9 @@ it("keeps focus on the list when Show more pages reveal the last rows", async ()
   await expect.element(screen.getByRole("list", { name: "Related threads" })).toHaveFocus();
 });
 
-it("shows a lineage thread's full title in its tooltip", async () => {
+it("shows a lineage thread's full title with its text direction in the row and tooltip", async () => {
   setup();
-  const longTitle = "Compare the lineage tooltip against a title that the row truncates";
+  const longTitle = "عنوان المحادثة الرئيسية مع تفاصيل العمل في المشروع";
   const sourceThread = {
     ...(state.projection as { thread: Record<string, unknown> }).thread,
     id: "source",
@@ -301,10 +308,13 @@ it("shows a lineage thread's full title in its tooltip", async () => {
     />,
   );
 
-  await userEvent.hover(page.getByText(longTitle, { exact: true }));
-  await vi.waitFor(() =>
-    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(longTitle),
-  );
+  const rowTitle = page.getByText(longTitle, { exact: true });
+  await expect.element(rowTitle).toHaveAttribute("dir", "rtl");
+  await userEvent.hover(rowTitle);
+  await vi.waitFor(() => {
+    const title = document.querySelector('[data-slot="tooltip-popup"] [dir="rtl"]');
+    expect(title?.textContent).toBe(longTitle);
+  });
 });
 
 it("shows a side chat's full title in its tooltip", async () => {
@@ -446,6 +456,26 @@ it("shows how long a running remote subagent has been running, as a local one do
       },
     ],
   };
+  const [running] = (state.projection as { subagents: [OrchestrationV2Subagent] }).subagents;
+  state.projection = {
+    ...(state.projection as object),
+    subagents: [
+      running,
+      {
+        ...running,
+        id: NodeId.make("running-follow-up"),
+        title: "Earlier running task",
+        startedAt: DateTime.makeUnsafe("2026-11-23T11:59:00.000Z"),
+      },
+      {
+        ...running,
+        id: NodeId.make("queued-follow-up"),
+        title: "Queued follow-up",
+        status: "pending",
+        startedAt: null,
+      },
+    ],
+  };
   await using screen = await render(
     <ThreadRelationshipsPanel
       environmentId={environmentId}
@@ -459,6 +489,9 @@ it("shows how long a running remote subagent has been running, as a local one do
   // Assert synchronously: expect.element polls on timers this test fakes.
   const row = screen.getByRole("button", { name: new RegExp(remoteTitle) });
   expect(row.element().textContent).toContain("12m");
+  expect(screen.getByText("Queued follow-up", { exact: true }).query()).toBeNull();
+  expect(screen.getByText("Earlier running task", { exact: true }).query()).toBeNull();
+  expect(screen.getByRole("heading", { name: "Lineage · 1 running" }).query()).not.toBeNull();
 });
 
 it("explains why Merge back is unavailable before the fork completes a run", async () => {
@@ -557,6 +590,40 @@ it("hides a deleted fork and keeps unloaded and archived forks with their curren
   await expect.element(screen.getByText("Archived fork", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("deleted-fork", { exact: true })).not.toBeInTheDocument();
 });
+
+it.each([
+  { lookup: "pending", visible: false },
+  { lookup: "settled", visible: false },
+  { lookup: "failed", visible: true },
+] as const)(
+  "handles a transfer-only side chat when the title lookup is $lookup",
+  async ({ lookup, visible }) => {
+    setup();
+    const target = "side-chat-without-shell";
+    state.threadTitlesLookup = lookup;
+    state.projection = {
+      ...(state.projection as object),
+      contextTransfers: [
+        { sourceThreadId: threadId, targetThreadId: ThreadId.make(target), status: "completed" },
+      ],
+    };
+    await using screen = await render(
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={threadId}
+        showLineage
+        showSideChats
+      />,
+    );
+
+    await expect
+      .element(screen.getByRole("heading", { name: "Lineage", exact: true }))
+      .toBeVisible();
+    const row = screen.getByText(target, { exact: true });
+    if (visible) await expect.element(row).toBeVisible();
+    else expect(row.query()).toBeNull();
+  },
+);
 
 it.each([1, 18])("continues scrolling the panel past a list of %i subagents", async (count) => {
   setup();

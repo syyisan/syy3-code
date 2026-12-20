@@ -15,6 +15,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#269 Pi と ACP のサブエージェントの完了と失敗](upstream-ledger/269.md)
 - [#270 委譲した子の起動情報](upstream-ledger/270.md)
 - [#271 サブエージェントのカードの文字と開閉状態](upstream-ledger/271.md)
+- [#273 Lineage の行の状態・題名・再描画](upstream-ledger/273.md)
 - [#274 委譲先がワークツリーに書いたファイルをリンクから開く](upstream-ledger/274.md)
 - [#275 サブエージェントが多いスレッドの性能](upstream-ledger/275.md)
 
