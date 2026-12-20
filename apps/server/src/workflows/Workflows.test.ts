@@ -1908,7 +1908,11 @@ it.effect(
   "a schedule starts one run when it is due, and one for all the times a restart missed",
   () =>
     Effect.gen(function* () {
-      const { boot } = yield* harness();
+      const exposed = exposedStore();
+      const { boot } = yield* harness(exposed.layer);
+      const nextDue = Effect.flatMap(exposed.store, (store) =>
+        store.triggerNext("nightly/every:3600000"),
+      ).pipe(Effect.map((due) => Date.parse(due!)));
       const nightly = (workflows: Workflows.Workflows["Service"]) =>
         Effect.map(workflows.list(), (runs) => runs.filter((run) => run.workflow === "nightly"));
       yield* boot(
@@ -1916,6 +1920,7 @@ it.effect(
           const workflows = yield* Workflows.Workflows;
           // The first look only notes when it is next due.
           yield* workflows.sweep;
+          const firstDue = yield* nextDue;
           assert.deepStrictEqual(yield* nightly(workflows), []);
           // A start that fails is tried again, not passed over for the next time it is due.
           ticks.refused = true;
@@ -1927,6 +1932,8 @@ it.effect(
           yield* workflows.sweep;
           const [run] = yield* nightly(workflows);
           assert.equal((yield* nightly(workflows)).length, 1);
+          // The sweep that started it was late, which does not push back the times after it.
+          assert.equal((yield* nextDue) - firstDue, 3_600_000);
           const done = yield* workflows.waitFor(run!.runId, status("completed"));
           assert.match(String(done.result), /^1970-01-01T01:/);
         }),
