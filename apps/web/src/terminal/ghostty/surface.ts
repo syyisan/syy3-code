@@ -316,10 +316,13 @@ function terminalColumnAtOffset(row: GhosttySnapshot["rowData"][number], offset:
   return Math.max(0, row.cells.length - 1);
 }
 
+type TerminalLinkExtractor = (line: string) => ReturnType<typeof extractTerminalLinks>;
+
 export function terminalLinkAtPositionWithRange(
   rows: GhosttySnapshot["rowData"],
   rowIndex: number,
   column: number,
+  extract: TerminalLinkExtractor = extractTerminalLinks,
 ): TerminalLinkWithRange | null {
   if (rows[rowIndex]?.cells[column]?.wide === GHOSTTY_CELL_WIDE.spacerHead) return null;
   const wrappedLine = collectWrappedTerminalLinkLine(rowIndex + 1, (index) => {
@@ -370,7 +373,7 @@ export function terminalLinkAtPositionWithRange(
     };
   };
   let link: TerminalLinkWithRange | null = null;
-  for (const match of extractTerminalLinks(wrappedLine.text).toReversed()) {
+  for (const match of extract(wrappedLine.text).toReversed()) {
     if (offset < match.start || offset >= match.end) continue;
     if (match.end === wrappedLine.text.length && continuesBelowViewport) continue;
     const range = rangeOf(match.start, match.end);
@@ -723,6 +726,11 @@ export class GhosttyTerminalSurface {
   } | null = null;
   private hoveredLink: TerminalLinkWithRange | null = null;
   private explicitHoverRange: TerminalLinkWithRange | null = null;
+  // Pointer moves and repaints rescan the same wrapped line; extraction depends only on its text.
+  private hoverLinkScan: {
+    readonly line: string;
+    readonly matches: ReturnType<TerminalLinkExtractor>;
+  } | null = null;
   private hoverPointer: { x: number; y: number } | null = null;
   private linkHoverCandidate: TerminalLinkWithRange | null = null;
   private linkHoverTimer: number | null = null;
@@ -2050,6 +2058,7 @@ export class GhosttyTerminalSurface {
 
   private clearHoveredLink(cursor = ""): void {
     this.hoverPointer = null;
+    this.hoverLinkScan = null;
     this.updateLinkHover(null);
     this.setHoveredLink(null);
     this.canvas.style.cursor = cursor;
@@ -2729,6 +2738,13 @@ export class GhosttyTerminalSurface {
     return allowValidation && this.options.validateLink ? link : this.activatableLink(link);
   }
 
+  private readonly extractHoverLinks: TerminalLinkExtractor = (line) => {
+    if (this.hoverLinkScan?.line === line) return this.hoverLinkScan.matches;
+    const matches = extractTerminalLinks(line);
+    this.hoverLinkScan = { line, matches };
+    return matches;
+  };
+
   private findLinkAt(
     clientX: number,
     clientY: number,
@@ -2790,7 +2806,12 @@ export class GhosttyTerminalSurface {
       if (cacheable) this.explicitHoverRange = link;
       return link;
     }
-    return terminalLinkAtPositionWithRange(this.snapshot.rowData, cell.y, cell.x);
+    return terminalLinkAtPositionWithRange(
+      this.snapshot.rowData,
+      cell.y,
+      cell.x,
+      hover ? this.extractHoverLinks : extractTerminalLinks,
+    );
   }
 
   private sendMouse(
