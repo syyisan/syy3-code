@@ -23,6 +23,7 @@ import {
   withIdleCompaction,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -38,6 +39,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
@@ -515,6 +517,19 @@ function readMcpServerSnippets(file: unknown): unknown {
   });
 }
 
+const formatSchemaIssue = SchemaIssue.makeFormatterStandardSchemaV1();
+
+/** Where a file was rejected, never why: the issue's own message quotes the value, which may be a secret. */
+function settingsFileProblems(cause: Cause.Cause<unknown>, validJson: boolean) {
+  if (!validJson) return ["The file is not valid JSON."];
+  const error = Cause.squash(cause);
+  if (!Schema.isSchemaError(error)) return [];
+  const paths = formatSchemaIssue(error.issue).issues.map(({ path }) =>
+    (path ?? []).map((key) => String(Predicate.isObject(key) ? key.key : key)).join("."),
+  );
+  return [...new Set(paths)].map((path) => `Invalid value at ${path || "the top level"}.`);
+}
+
 /**
  * A settings file as the server reads it: its settings, or the defaults when the file or its
  * legacy fields are rejected, with the cause. Pure, so the CLI reads files as the server does.
@@ -551,7 +566,12 @@ function decodeSettingsFile(
           sidebarAutoSettleAfterDays: null,
           sidebarAutoSettleOnMerge: false,
         };
-  return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
+  return {
+    settings,
+    legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
+    failure,
+    problems: failure === undefined ? [] : settingsFileProblems(failure, Exit.isSuccess(parsed)),
+  };
 }
 
 const LEGACY_BITBUCKET_SECRET_NAMES: Readonly<Record<string, string>> = {
@@ -1003,6 +1023,7 @@ const make = Effect.gen(function* () {
         parseFailure = Option.some(new Error("settings.json contains invalid settings."));
         yield* Effect.logWarning("failed to parse settings.json, using defaults", {
           path: settingsPath,
+          problems: file.problems,
         });
       }
     }

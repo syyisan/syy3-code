@@ -85,9 +85,37 @@ it.effect("keeps malformed MCP variables out of settings logs and update errors"
     );
     const logs = logged.join("\n");
     assert.include(logs, "failed to parse settings.json");
+    assert.include(logs, "mcpServers.tracker.transport.headers.0.value");
     assert.notInclude(logs, secret);
   }),
 );
+
+it.effect("logs that settings.json is not valid JSON without quoting the file", () =>
+  Effect.gen(function* () {
+    const logged: string[] = [];
+    const logger = Logger.map(Logger.formatJson, (entry) => {
+      logged.push(entry);
+    });
+    yield* Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(config.settingsPath, '{"token": private-unquoted-value}');
+      yield* settings.getSettings;
+    }).pipe(
+      Effect.provide(
+        layerServerSettingsWithSecrets().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      ),
+    );
+    const logs = logged.join("\n");
+    assert.include(logs, "not valid JSON");
+    assert.notInclude(logs, "private-unquoted-value");
+  }),
+);
+
 // Clients from before HTTP sources decode only "cliproxy" and reject the whole settings payload.
 const decodePreHttpUsageLimitSources = Schema.decodeUnknownSync(
   Schema.Record(
