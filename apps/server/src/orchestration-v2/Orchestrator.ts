@@ -491,6 +491,15 @@ export interface OrchestratorV2Shape {
   readonly dispatch: (
     command: DispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
+  /**
+   * Returns once the queue start owed to an ended run has been decided, by the run-end reaction or
+   * by this call, whichever takes the thread first. For a caller that acts on whether a queued
+   * message began.
+   */
+  readonly startQueuedRunAfterRunEnd: (input: {
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+  }) => Effect.Effect<void>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -18697,6 +18706,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
   });
+  // Under the thread lock. Unread steers go first, then the next waiting message starts.
+  const startQueueAfterRunEnd = Effect.fn("Orchestrator.startQueueAfterRunEnd")(function* (
+    threadId: ThreadId,
+    run: OrchestrationV2Run,
+    skipIfSuperseded: boolean,
+  ) {
+    yield* requeueUnreadSteers(threadId, [run.id]).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to read unread steers", { threadId, cause }),
+      ),
+    );
+    // A newer run that ended since has its own reaction decide on the queue.
+    if (skipIfSuperseded) {
+      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+      if (latestStartedRun(runs)?.id !== run.id) return;
+    }
+    yield* startNextQueuedRun(threadId, {
+      endedRunId: run.id,
+      ...(run.status === "failed" ? { failedRunId: run.id } : {}),
+    });
+  });
+
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent, afterCaptureFailure = false) {
       if (stored.event.type !== "run.updated") return;
@@ -18738,28 +18769,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (run.status === "completed"
               ? releaseUnattendedHolds(threadId, run.id)
               : Effect.void
-            ).pipe(
-              Effect.andThen(
-                requeueUnreadSteers(threadId, [run.id]).pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("Failed to read unread steers", { threadId, cause }),
-                  ),
-                ),
-              ),
-              Effect.andThen(
-                Effect.gen(function* () {
-                  // A newer run that ended since has its own reaction decide on the queue.
-                  if (afterCaptureFailure) {
-                    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
-                    if (latestStartedRun(runs)?.id !== run.id) return;
-                  }
-                  yield* startNextQueuedRun(threadId, {
-                    endedRunId: run.id,
-                    ...(run.status === "failed" ? { failedRunId: run.id } : {}),
-                  });
-                }),
-              ),
-            ),
+            ).pipe(Effect.andThen(startQueueAfterRunEnd(threadId, run, afterCaptureFailure))),
           )
           .pipe(
             Effect.catchCause((cause) =>
@@ -19232,6 +19242,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: dispatchWithReceipt,
+    startQueuedRunAfterRunEnd: Effect.fn("OrchestratorV2.startQueuedRunAfterRunEnd")(
+      function* ({ threadId, runId }) {
+        const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+        const run = runs.find((candidate) => candidate.id === runId);
+        // A run still running, or waiting on its checkpoint capture, leaves the queue to the
+        // reaction that follows.
+        if (
+          run === undefined ||
+          delegatedTaskTerminalStatus(run.status) === null ||
+          (yield* awaitsCheckpointCapture(run))
+        ) {
+          return;
+        }
+        yield* threadDispatch.withLock(threadId, startQueueAfterRunEnd(threadId, run, true));
+      },
+      (effect, { threadId, runId }) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to start the next queued V2 run after a run ended", {
+              threadId,
+              runId,
+              cause,
+            }),
+          ),
+        ),
+    ),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,
