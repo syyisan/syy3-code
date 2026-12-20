@@ -350,6 +350,18 @@ describe("resolveTranscriptCommit", () => {
   });
 });
 
+describe("select-all drafts", () => {
+  it("keeps the draft when its whole text was selected as dictation started", () => {
+    const text = "first dictation. second dictation.";
+    const captured = draft({ text, selection: { start: 0, end: text.length } });
+    expect(resolveTranscriptCommit(captured, captured, "third dictation", "en-US")).toEqual({
+      kind: "commit",
+      text: `${text} third dictation`,
+      selection: { start: text.length + 16, end: text.length + 16 },
+    });
+  });
+});
+
 describe("VoiceInputController", () => {
   beforeEach(() => resetVoiceInputGlobalsForTests());
 
