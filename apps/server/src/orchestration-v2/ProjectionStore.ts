@@ -1428,8 +1428,8 @@ const SETTLED_SUBAGENT_STATUSES: ReadonlySet<OrchestrationV2Subagent["status"]> 
 ]);
 
 /**
- * About 0.5 KB each, so a full answer stays near 250 KB before compression, no more than the
- * thread rows of a family that size. Older tasks appear once their history is loaded.
+ * About 1 KB each (65 KB in all once compressed), and SQLite opens each task's prompt and result
+ * to read its title. Older tasks appear once their history is loaded.
  */
 export const SETTLED_DELEGATION_LIMIT = 500;
 const SETTLED_DELEGATION_TITLE_LENGTH = 200;

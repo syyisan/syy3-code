@@ -23,7 +23,10 @@ import {
   type ThreadRelationshipEdge,
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
-import { partitionProjectionSubagents } from "@t3tools/client-runtime/state/thread-subagents";
+import {
+  partitionProjectionSubagents,
+  withSettledDelegations,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import {
   canDetachThreadProviderSession,
   resolveLatestMergeBackRun,
@@ -73,6 +76,7 @@ import {
   useSideChatRowStatuses,
   useThreadRelationshipShells,
   useReopenedRemoteTasks,
+  useSettledDelegations,
   useHiddenThreadKeys,
   useAnyEnvironmentHiding,
   useThreadHasSubagents,
@@ -526,6 +530,7 @@ export function ThreadRelationshipsPanel(props: {
   const relationshipShells = useThreadRelationshipShells(ref);
   const sideChatStatuses = useSideChatRowStatuses(ref);
   const threadHasSubagents = useThreadHasSubagents(ref);
+  const settledDelegations = useSettledDelegations(ref);
   const hiddenKeys = useHiddenThreadKeys();
   const hidingAnywhere = useAnyEnvironmentHiding();
   const allProjects = useProjects();
@@ -601,7 +606,12 @@ export function ThreadRelationshipsPanel(props: {
   const parentNativeStatus = parentProjection
     ? deriveProviderSubagentStatus(parentProjection)?.status
     : undefined;
-  const projected = projection?.subagents ?? [];
+  const projectionWithSettled = withSettledDelegations(
+    projection,
+    props.threadId,
+    settledDelegations,
+  );
+  const projected = projectionWithSettled?.subagents ?? [];
   const runtimeSubagents = projectedSubagentsToRuntime(projected);
   const byId = new Map(runtimeSubagents.map((agent) => [agent.id, agent]));
   const subagentsByThreadId = new Map(
@@ -771,7 +781,8 @@ export function ThreadRelationshipsPanel(props: {
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;
-  const hasProjectionSubagents = partitionProjectionSubagents(projection).eligible.length > 0;
+  const hasProjectionSubagents =
+    partitionProjectionSubagents(projectionWithSettled).eligible.length > 0;
 
   const lineageVisible =
     props.showLineage &&

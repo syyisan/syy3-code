@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   threadTitles: {} as Record<string, string>,
   threadTitlesLookup: "settled" as "settled" | "pending" | "failed",
   archivedThreads: [] as unknown[],
+  settledDelegations: [] as unknown[],
   sideChatStatuses: new Map<string, string | null>(),
 }));
 
@@ -38,6 +39,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 
 vi.mock(import("../../state/entities"), () => ({
   useReopenedRemoteTasks: () => new Set(),
+  useSettledDelegations: (() => state.settledDelegations) as never,
   useThreadHasSubagents: (() => false) as never,
   useSideChatRowStatuses: (() => state.sideChatStatuses) as never,
   useQuietThreadShellSelector: (() => null) as never,
@@ -94,6 +96,7 @@ function setup() {
   state.threadTitles = { source: "Source" };
   state.threadTitlesLookup = "settled";
   state.archivedThreads = [];
+  state.settledDelegations = [];
   state.sideChatStatuses = new Map();
   state.projection = {
     thread: {
@@ -418,6 +421,62 @@ it("shows a remote subagent's full title in its tooltip even when its environmen
 
   await row.click({ force: true });
   expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+});
+
+it("lists a finished remote subagent whose record is outside the loaded history, once", async () => {
+  setup();
+  const at = DateTime.makeUnsafe("2026-10-31T20:00:00.000Z");
+  const remote = (name: string, title: string) => ({
+    id: NodeId.make(name),
+    runId: null,
+    parentNodeId: NodeId.make("parent"),
+    origin: "app_owned",
+    driver: "remote",
+    providerInstanceId: "provider",
+    title,
+    model: null,
+    status: "completed",
+    startedAt: at,
+    completedAt: at,
+    updatedAt: at,
+    remoteChild: {
+      environmentId: EnvironmentId.make("remote-env"),
+      threadId: ThreadId.make(`thread-${name}`),
+      label: "Remote",
+    },
+  });
+  state.settledDelegations = [remote("older", "Older task"), remote("loaded", "Summary title")];
+  state.projection = {
+    ...(state.projection as Record<string, unknown>),
+    subagents: [
+      {
+        ...remote("loaded", "Loaded title"),
+        threadId,
+        createdBy: "agent",
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: null,
+        prompt: "Run remote task",
+        result: null,
+      },
+    ],
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats={false}
+    />,
+    { router: "/environment/fork" },
+  );
+
+  const previous = screen.getByRole("button", { name: /Previous agents/ });
+  await expect.element(previous).toHaveTextContent(/agents\W*2/);
+  await previous.click();
+  await expect.element(screen.getByRole("button", { name: /Older task/ })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /Loaded title/ })).toBeVisible();
+  expect(screen.getByText("Summary title").query()).toBeNull();
 });
 
 it("shows how long a running remote subagent has been running, as a local one does", async () => {
