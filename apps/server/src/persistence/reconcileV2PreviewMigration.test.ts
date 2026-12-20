@@ -115,6 +115,7 @@ describe("V2 preview upgrade", () => {
         [154, "StripStoredToolOutputImageBytes"],
         [155, "ActiveThreadGroupIndex"],
         [156, "ThreadMessageCjkSearch"],
+        [157, "ActiveShellIndexDelegatedFrom"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -273,6 +274,7 @@ describe("V2 preview upgrade", () => {
         [154, "StripStoredToolOutputImageBytes"],
         [155, "ActiveThreadGroupIndex"],
         [156, "ThreadMessageCjkSearch"],
+        [157, "ActiveShellIndexDelegatedFrom"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
