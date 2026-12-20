@@ -4,9 +4,16 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
+import {
+  LAST_SHARED_MIGRATION_ID,
+  migrationManifest,
+} from "@t3tools/shared/databaseMigrationHistory";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const fsSpies = vi.hoisted(() => ({
+  unlinkSyncOverride: undefined as
+    | ((path: Parameters<typeof import("node:fs").unlinkSync>[0]) => void)
+    | undefined,
   copyFileSyncOverride: undefined as
     | ((
         src: Parameters<typeof import("node:fs").copyFileSync>[0],
@@ -21,6 +28,10 @@ vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
   return {
     ...original,
+    unlinkSync: (path: Parameters<typeof original.unlinkSync>[0]) => {
+      fsSpies.unlinkSyncOverride?.(path);
+      return original.unlinkSync(path);
+    },
     copyFileSync: (
       src: Parameters<typeof original.copyFileSync>[0],
       dest: Parameters<typeof original.copyFileSync>[1],
@@ -47,6 +58,7 @@ beforeEach(() => {
 
 afterEach(() => {
   fsSpies.copyFileSyncOverride = undefined;
+  fsSpies.unlinkSyncOverride = undefined;
   vi.restoreAllMocks();
   for (const database of open.splice(0)) database.close();
   NodeFS.rmSync(root, { recursive: true, force: true });
@@ -145,6 +157,37 @@ const run = (platform: NodeJS.Platform = "win32") =>
     now: "2026-11-28T00:00:00.000Z",
   });
 
+const start = () =>
+  importHomeAtStartup({
+    env: {},
+    homeDirectory: root,
+    isPackaged: true,
+    platform: "win32",
+    now: "2026-11-28T00:00:00.000Z",
+  });
+
+function writeHistory(file: string, history: ReadonlyArray<readonly [number, string]>) {
+  NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+  using db = new NodeSqlite.DatabaseSync(file);
+  db.exec("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
+  const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
+  for (const [id, name] of history) insert.run(id, name);
+}
+
+const upstreamHistory = [
+  ...migrationManifest.filter(([id]) => id <= LAST_SHARED_MIGRATION_ID),
+  [1000, "UpstreamSchema"],
+] as const;
+
+const release120rc4 = migrationManifest.filter(([id]) => id <= 154);
+const release121rc5 = [
+  ...release120rc4,
+  [155, "ActiveThreadGroupIndex"],
+  [156, "ThreadMessageCjkSearch"],
+] as const;
+const backupFiles = () =>
+  NodeFS.readdirSync(imported()).filter((name) => name.startsWith("statev2.sqlite.incompatible-"));
+
 const imported = (...names: ReadonlyArray<string>) =>
   NodePath.join(destination, "userdata", ...names);
 
@@ -157,6 +200,140 @@ const query = (sql: string) => {
 };
 
 describe("DesktopHomeImport", () => {
+  it("leaves an incompatible history and its attachments at the source while importing settings", () => {
+    const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
+    writeHistory(sourceDb, upstreamHistory);
+    write(NodePath.join(source, "userdata", "attachments", "file"), "attachment");
+    write(NodePath.join(source, "userdata", "keybindings.json"), "[]");
+    const before = sourceFiles();
+
+    expect(start()).toMatchObject({ _tag: "Imported", databaseIssue: "incompatible" });
+    expect(NodeFS.existsSync(imported("statev2.sqlite"))).toBe(false);
+    expect(NodeFS.existsSync(imported("attachments"))).toBe(false);
+    expect(read(imported("keybindings.json"))).toBe("[]");
+    expect(sourceFiles()).toEqual(before);
+  });
+
+  it("recovers an existing incompatible database and leaves settings and attachments in place", () => {
+    const file = imported("statev2.sqlite");
+    writeHistory(file, upstreamHistory);
+    const writer = database(file);
+    writer.exec(
+      "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE projects (name TEXT); INSERT INTO projects VALUES ('from WAL');",
+    );
+    const wal = NodeFS.readFileSync(`${file}-wal`);
+    const shm = NodeFS.readFileSync(`${file}-shm`);
+    const original = NodeFS.readFileSync(file);
+    for (const connection of open.splice(0)) connection.close();
+    NodeFS.writeFileSync(file, original);
+    NodeFS.writeFileSync(`${file}-wal`, wal);
+    NodeFS.writeFileSync(`${file}-shm`, shm);
+    write(imported("settings.json"), "{}");
+    write(imported("attachments", "file"), "attachment");
+
+    expect(start()._tag).toBe("Recovered");
+    expect([file, `${file}-wal`, `${file}-shm`].some(NodeFS.existsSync)).toBe(false);
+    expect(read(imported("settings.json"))).toBe("{}");
+    expect(read(imported("attachments", "file"))).toBe("attachment");
+    const backups = backupFiles();
+    expect(backups).toHaveLength(1);
+    using db = new NodeSqlite.DatabaseSync(imported(backups[0]!), { readOnly: true });
+    expect(
+      db.prepare("SELECT name FROM effect_sql_migrations WHERE migration_id = 1000").get()?.name,
+    ).toBe("UpstreamSchema");
+    expect(db.prepare("SELECT name FROM projects").get()?.name).toBe("from WAL");
+  });
+
+  it("resumes after the backup link was created and keeps an existing backup", () => {
+    const file = imported("statev2.sqlite");
+    writeHistory(file, upstreamHistory);
+    const oldBackup = imported("statev2.sqlite.incompatible-2026-11-27");
+    write(oldBackup, "earlier backup");
+    fsSpies.unlinkSyncOverride = (path) => {
+      if (path === file) throw new Error("interrupted before removing the original name");
+    };
+
+    expect(start()._tag).toBe("NotNeeded");
+    expect(NodeFS.existsSync(file)).toBe(true);
+    const backups = backupFiles();
+    expect(backups).toHaveLength(2);
+    fsSpies.unlinkSyncOverride = undefined;
+
+    expect(start()._tag).toBe("Recovered");
+    expect(NodeFS.existsSync(file)).toBe(false);
+    expect(backupFiles()).toEqual(backups);
+    expect(read(oldBackup)).toBe("earlier backup");
+  });
+
+  it("leaves the database alone while a server owns its folder", () => {
+    const file = imported("statev2.sqlite");
+    writeHistory(file, upstreamHistory);
+    const owner = database(imported("server-owner.sqlite"));
+    owner.exec("CREATE TABLE owner (id INTEGER); BEGIN EXCLUSIVE;");
+    const before = NodeFS.readFileSync(file);
+
+    expect(start()._tag).toBe("NotNeeded");
+    expect(backupFiles()).toEqual([]);
+    expect(NodeFS.readFileSync(file)).toEqual(before);
+  });
+
+  it.each([
+    { version: "v1.2.0-rc.4", history: release120rc4 },
+    { version: "v1.2.1-rc.5", history: release121rc5 },
+    {
+      version: "a newer syy3code",
+      history: [...release121rc5, [1000, "NewForkMigration"]] as const,
+    },
+    {
+      version: "an upstream ledger with one syy3code migration",
+      history: [
+        ...upstreamHistory,
+        migrationManifest.find(([id]) => id > LAST_SHARED_MIGRATION_ID)!,
+      ],
+    },
+    { version: "an incomplete upstream ledger", history: upstreamHistory.slice(1) },
+  ])("preserves the database from $version", ({ history }) => {
+    const file = imported("statev2.sqlite");
+    writeHistory(file, history);
+    const before = NodeFS.readFileSync(file);
+
+    expect(start()._tag).toBe("NotNeeded");
+    expect(backupFiles()).toEqual([]);
+    expect(NodeFS.readFileSync(file)).toEqual(before);
+  });
+
+  it("imports a compatible database history", () => {
+    const file = NodePath.join(source, "userdata", "statev2.sqlite");
+    writeHistory(file, release120rc4);
+
+    expect(start()).toMatchObject({ _tag: "Imported" });
+    expect(query("SELECT migration_id, name FROM effect_sql_migrations")).toEqual(
+      release120rc4.map(([migration_id, name]) => ({ migration_id, name })),
+    );
+  });
+
+  it("imports an upstream history that the server can adopt", () => {
+    const firstForkMigration = migrationManifest.find(([id]) => id > LAST_SHARED_MIGRATION_ID)!;
+    const adoptable = [
+      ...upstreamHistory.slice(0, -1),
+      [upstreamHistory.at(-1)![0], firstForkMigration[1]],
+    ] as const;
+    writeHistory(NodePath.join(source, "userdata", "statev2.sqlite"), adoptable);
+
+    expect(start()).toMatchObject({ _tag: "Imported" });
+    expect(query("SELECT migration_id, name FROM effect_sql_migrations")).toEqual(
+      adoptable.map(([migration_id, name]) => ({ migration_id, name })),
+    );
+  });
+
+  it("leaves an unreadable existing database in place", () => {
+    write(imported("statev2.sqlite"), "not a database");
+
+    expect(start()._tag).toBe("NotNeeded");
+    expect(read(imported("statev2.sqlite"))).toBe("not a database");
+    expect(backupFiles()).toEqual([]);
+  });
+
   it("copies a fresh install's data from a T3 Code home without changing it", () => {
     createSourceHome();
     const before = sourceFiles();
@@ -354,8 +531,8 @@ describe("DesktopHomeImport", () => {
     bytes.fill(0xff, 4096, Math.min(bytes.length, 4200));
     NodeFS.writeFileSync(dbPath, bytes);
 
-    expect(() => run()).toThrow();
-    expect(NodeFS.existsSync(NodePath.join(destination, "userdata"))).toBe(false);
+    expect(run()).toMatchObject({ _tag: "Imported", databaseIssue: "unreadable" });
+    expect(NodeFS.existsSync(imported("statev2.sqlite"))).toBe(false);
   });
 
   it("skips tokens encrypted with another app's keychain key outside Windows", () => {
@@ -421,18 +598,20 @@ describe("DesktopHomeImport", () => {
     const state = createSourceHome();
     for (const connection of open.splice(0)) connection.close();
     const databasePath = NodePath.join(state, "statev2.sqlite");
-    const healthy = NodeFS.readFileSync(databasePath);
-    NodeFS.writeFileSync(databasePath, "not a database".repeat(100));
+    fsSpies.copyFileSyncOverride = (src, dest, mode, original) => {
+      if (src === databasePath) throw new Error("copy interrupted");
+      return original(src, dest, mode);
+    };
     // What a killed process leaves behind.
     write(NodePath.join(destination, ".home-import-killed", "userdata", "statev2.sqlite"), "torn");
 
-    expect(() => run()).toThrow();
+    expect(() => run()).toThrow("copy interrupted");
     expect(NodeFS.existsSync(NodePath.join(destination, "userdata"))).toBe(false);
     expect(
       NodeFS.readdirSync(destination).filter((name) => name.startsWith(".home-import-")),
     ).toEqual([]);
 
-    NodeFS.writeFileSync(databasePath, healthy);
+    fsSpies.copyFileSyncOverride = undefined;
     expect(run()._tag).toBe("Imported");
     expect(query("SELECT title FROM threads")).toEqual([{ title: "only in the log" }]);
   });

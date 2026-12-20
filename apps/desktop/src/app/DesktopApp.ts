@@ -367,25 +367,52 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
 
 const announceHomeImport = Effect.gen(function* () {
   const homeImport = yield* DesktopHomeImport.DesktopHomeImport;
-  if (homeImport._tag !== "Imported") return;
-  const title = m(msg("Your data was imported"));
-  const detail = [
-    m(
-      msg("Threads, settings, and sign-ins were copied from {source}. Nothing there was changed."),
-      {
-        source: homeImport.source,
-      },
-    ),
-    ...(homeImport.sourceWasRunning
-      ? [
-          m(
-            msg(
-              "The other app was still running, so unfinished work, scheduled tasks, and workflows were left paused here.",
-            ),
+  if (homeImport._tag === "NotNeeded") return;
+  const title =
+    homeImport._tag === "Recovered" || homeImport.databaseIssue !== undefined
+      ? m(msg("Your history could not be imported"))
+      : m(msg("Your data was imported"));
+  const detail =
+    homeImport._tag === "Recovered"
+      ? m(
+          msg(
+            "This version cannot use the imported database’s migration history. The database was moved to {backup} so the app can start. Your original data is still in {source}.",
           ),
-        ]
-      : []),
-  ].join("\n\n");
+          { backup: homeImport.backup, source: homeImport.source },
+        )
+      : homeImport.databaseIssue === "incompatible"
+        ? m(
+            msg(
+              "This version cannot use the database’s migration history. Settings were copied. Your original history and attachments are still in {source}.",
+            ),
+            { source: homeImport.source },
+          )
+        : homeImport.databaseIssue === "unreadable"
+          ? m(
+              msg(
+                "The copied database could not be read. Settings were copied. Your original history and attachments are still in {source}.",
+              ),
+              { source: homeImport.source },
+            )
+          : [
+              m(
+                msg(
+                  "Threads, settings, and sign-ins were copied from {source}. Nothing there was changed.",
+                ),
+                {
+                  source: homeImport.source,
+                },
+              ),
+              ...(homeImport.sourceWasRunning
+                ? [
+                    m(
+                      msg(
+                        "The other app was still running, so unfinished work, scheduled tasks, and workflows were left paused here.",
+                      ),
+                    ),
+                  ]
+                : []),
+            ].join("\n\n");
   yield* (yield* ElectronDialog.ElectronDialog).showMessageBox({
     type: "info",
     title,
@@ -437,8 +464,18 @@ const startup = Effect.gen(function* () {
 
   yield* logStartupInfo("runtime logging configured", { logDir: environment.logDir });
   const homeImport = yield* DesktopHomeImport.DesktopHomeImport;
-  if (homeImport._tag === "Imported") {
-    yield* logStartupInfo("imported data from another app's home", { ...homeImport });
+  if (homeImport._tag === "Recovered") {
+    yield* logStartupInfo("moved database with incompatible migration history", {
+      ...homeImport,
+      sourceUnchanged: true,
+    });
+  } else if (homeImport._tag === "Imported") {
+    yield* logStartupInfo(
+      homeImport.databaseIssue === undefined
+        ? "imported data from another app's home"
+        : "imported settings without database history",
+      { ...homeImport, sourceUnchanged: true },
+    );
   }
   yield* desktopSettings.load;
 
