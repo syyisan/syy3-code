@@ -9,46 +9,73 @@ import {
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
+import { APP_BASE_NAME } from "~/branding";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import { variablesNeedingValue } from "./McpServerSettings.logic";
+import { persistScopedSettingsPatch } from "./scopedSettings";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 const decodeName = Schema.decodeUnknownOption(McpServerName);
-const decodeConfig = Schema.decodeUnknownOption(Schema.fromJsonString(McpServerConfig));
+// A key the schema doesn't know would be dropped with its value, such as `env` on an HTTP server.
+const decodeConfig = Schema.decodeUnknownOption(Schema.fromJsonString(McpServerConfig), {
+  onExcessProperty: "error",
+});
 
 export function McpServerSettings({ environmentId }: { environmentId: EnvironmentId }) {
   const gt = useGT();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const supported = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.agentTools === true,
+  );
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings);
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const [draft, setDraft] = useState<{ name: string; json: string; original?: string } | null>(
     null,
   );
-  const [invalid, setInvalid] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   if (settings === null) return null;
+  const current = settings;
   const servers = settings.mcpServers;
-  const canEdit = canManageProviders && canWriteSettings && !saving;
+  const invalidMessage = gt("Check the server name and JSON configuration.");
+  const canEdit = supported && canManageProviders && canWriteSettings && !saving;
 
   function edit(name: string, config: McpServerConfig) {
     const json = JSON.stringify(config, null, 2);
     setDraft({ name, json, ...(name === "" ? {} : { original: json }) });
-    setInvalid(false);
+    setProblem(null);
   }
 
   function write(name: string, config: McpServerConfig | null) {
     setSaving(true);
-    return updateSettings({
-      environmentId,
-      input: { patch: { mcpServers: { [name]: config } } },
-    })
-      .then((result) => {
-        if (result._tag === "Success") setDraft(null);
+    setProblem(null);
+    return persistScopedSettingsPatch(
+      {
+        clientPatch: {},
+        hasClientWrite: false,
+        serverWrites: [
+          {
+            environmentId,
+            label: environmentId,
+            previous: current,
+            patch: { mcpServers: { [name]: config } },
+          },
+        ],
+        unavailableReason: null,
+      },
+      updateSettings,
+      () => {},
+    )
+      .then(({ failedEnvironments: [failed] }) => {
+        if (failed === undefined) setDraft(null);
+        else setProblem(failed.message);
       })
       .finally(() => setSaving(false));
   }
@@ -62,7 +89,17 @@ export function McpServerSettings({ environmentId }: { environmentId: Environmen
       config._tag === "None" ||
       draft.original !== JSON.stringify(servers[name.value], null, 2)
     ) {
-      setInvalid(true);
+      setProblem(invalidMessage);
+      return;
+    }
+    const missing = variablesNeedingValue(servers[name.value], config.value);
+    if (missing.length > 0) {
+      setProblem(
+        gt(
+          "Enter the value again for {names}. A saved secret is kept only under the same name, with sensitive and valueRedacted left as they are.",
+          { names: missing.join(", ") },
+        ),
+      );
       return;
     }
     void write(name.value, config.value);
@@ -88,17 +125,29 @@ export function McpServerSettings({ environmentId }: { environmentId: Environmen
         </Button>
       }
     >
+      <p className="p-3 text-xs text-muted-foreground">
+        {supported
+          ? gt("Changes apply when an agent's next session starts.")
+          : gt("This environment does not support this setting. Update {appName} on it.", {
+              appName: APP_BASE_NAME,
+            })}
+      </p>
       {Object.entries(servers).map(([name, config]) => (
-        <SettingsRow key={name} title={name} description={config.enabled ? gt("On") : gt("Off")}>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!canEdit}
-            onClick={() => edit(name, config)}
-          >
-            <T>Edit</T>
-          </Button>
-        </SettingsRow>
+        <SettingsRow
+          key={name}
+          title={name}
+          description={config.enabled ? gt("On") : gt("Off")}
+          control={
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canEdit}
+              onClick={() => edit(name, config)}
+            >
+              <T>Edit</T>
+            </Button>
+          }
+        />
       ))}
       {draft && canManageProviders && canWriteSettings ? (
         <form
@@ -131,11 +180,7 @@ export function McpServerSettings({ environmentId }: { environmentId: Environmen
               value.
             </T>
           </p>
-          {invalid ? (
-            <p role="alert">
-              <T>Check the server name and JSON configuration.</T>
-            </p>
-          ) : null}
+          {problem === null ? null : <p role="alert">{problem}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             {draft.original === undefined ? null : (
               <Button
@@ -147,7 +192,7 @@ export function McpServerSettings({ environmentId }: { environmentId: Environmen
                   if (draft.original === JSON.stringify(servers[draft.name], null, 2)) {
                     void write(draft.name, null);
                   } else {
-                    setInvalid(true);
+                    setProblem(invalidMessage);
                   }
                 }}
               >

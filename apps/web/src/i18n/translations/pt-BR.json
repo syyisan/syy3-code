@@ -13819,5 +13819,10 @@
     },
     " para segredos. Deixe um segredo salvo em branco para manter seu valor."
   ],
-  "aa18fa871a74570b": "Verifique o nome do servidor e a configuração JSON."
+  "6ccd5305dfbd28c8": "Verifique o nome do servidor e a configuração JSON.",
+  "97a404bf39c56660": "O agente desta conversa não pode usar estes servidores MCP.",
+  "459c68de81a9c09e": "O agente desta conversa não pode desativar skills.",
+  "421e06dd252c6ea0": "Insira novamente o valor de {names}. Um segredo salvo só é mantido com o mesmo nome e sem alterar sensitive e valueRedacted.",
+  "293fe7c9a789337a": "As alterações valem quando a próxima sessão de um agente começar.",
+  "cbb1dea26e476497": "model context protocol ferramentas adicionar remover stdio http comando url cabeçalhos segredos agente"
 }

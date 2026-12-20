@@ -1,0 +1,138 @@
+import {
+  type AgentToolsList,
+  EnvironmentId,
+  ProviderInstanceId,
+  ThreadId,
+  type ThreadToolOverrides,
+} from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+
+import "../../index.css";
+import { render } from "../../../test/render";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+
+const threadRef = {
+  environmentId: EnvironmentId.make("thread-tools"),
+  threadId: ThreadId.make("thread-tools"),
+};
+const state = vi.hoisted(() => ({
+  agentTools: true,
+  provider: undefined as unknown,
+  overrides: undefined as ThreadToolOverrides | undefined,
+  setOverrides: vi.fn(async () => ({ _tag: "Success" as const })),
+}));
+const list = (): AgentToolsList => ({
+  provider: {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    mcpServers: true,
+    skills: true,
+    ...(state.provider as object | undefined),
+  },
+  mcpServers: [
+    {
+      name: "tracker",
+      summary: "tracker-mcp",
+      definedBy: "settings",
+      settingsEnabled: true,
+      enabled: true,
+    },
+  ],
+  skills: [{ name: "review", providers: [], settingsEnabled: true, enabled: true }],
+});
+
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: () => true,
+}));
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  useQuietThreadShell: (() => ({ toolOverrides: state.overrides })) as never,
+}));
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      toolsList: () => Atom.make(() => AsyncResult.success(list())),
+      configValueAtom: () =>
+        Atom.make(() => ({ environment: { capabilities: { agentTools: state.agentTools } } })),
+    } as never,
+  };
+});
+vi.mock(import("../../state/use-orchestration-command"), async (original) => ({
+  ...(await original()),
+  useOrchestrationCommand: (() => state.setOverrides) as never,
+}));
+
+import { ThreadToolsButton, ThreadToolsDialogHost } from "./ThreadToolsDialog";
+
+const ui = (
+  <AppAtomRegistryProvider>
+    <ThreadToolsButton threadRef={threadRef} />
+    <ThreadToolsDialogHost />
+  </AppAtomRegistryProvider>
+);
+const open = () => page.getByRole("button", { name: "Thread tools" }).click();
+const setting = (name: string) => page.getByRole("combobox", { name: `Setting for ${name}` });
+
+function renderTools(options: {
+  readonly agentTools?: boolean;
+  readonly provider?: object;
+  readonly overrides?: ThreadToolOverrides;
+}) {
+  state.agentTools = options.agentTools ?? true;
+  state.provider = options.provider;
+  state.overrides = options.overrides;
+  state.setOverrides.mockClear();
+  return render(ui);
+}
+
+it("switches a server off for the thread and keeps its other switches", async () => {
+  await using _screen = await renderTools({ overrides: { skills: { review: false } } });
+  await open();
+  await expect.element(setting("review")).toHaveTextContent("Off");
+  await expect.element(setting("tracker")).toHaveTextContent("Default (On)");
+  await setting("tracker").click();
+  await page.getByRole("option", { name: "Off", exact: true }).click();
+
+  expect(state.setOverrides).toHaveBeenCalledWith({
+    environmentId: threadRef.environmentId,
+    input: {
+      threadId: threadRef.threadId,
+      toolOverrides: { skills: { review: false }, mcpServers: { tracker: false } },
+    },
+  });
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect.element(setting("tracker")).not.toBeInTheDocument();
+});
+
+it("goes back to the default by dropping the thread's switch", async () => {
+  await using _screen = await renderTools({ overrides: { mcpServers: { tracker: false } } });
+  await open();
+  await setting("tracker").click();
+  await page.getByRole("option", { name: "Default (On)" }).click();
+
+  expect(state.setOverrides).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: { threadId: threadRef.threadId, toolOverrides: { mcpServers: {} } },
+    }),
+  );
+  await page.getByRole("button", { name: "Close" }).click();
+});
+
+it("disables the switches this thread's provider ignores and says why", async () => {
+  await using _screen = await renderTools({ provider: { skills: false } });
+  await open();
+  await expect.element(setting("review")).toBeDisabled();
+  await expect.element(page.getByText("This thread's agent can't turn skills off.")).toBeVisible();
+  await expect.element(setting("tracker")).toBeEnabled();
+  await page.getByRole("button", { name: "Close" }).click();
+});
+
+it("has no button on an environment without thread tools", async () => {
+  await using _screen = await renderTools({ agentTools: false });
+  await expect.element(page.getByRole("button", { name: "Thread tools" })).not.toBeInTheDocument();
+});

@@ -13830,5 +13830,10 @@
     },
     " for secrets. Leave a saved secret blank to keep its value."
   ],
-  "aa18fa871a74570b": "Check the server name and JSON configuration."
+  "6ccd5305dfbd28c8": "Check the server name and JSON configuration.",
+  "97a404bf39c56660": "This thread's agent can't use these MCP servers.",
+  "459c68de81a9c09e": "This thread's agent can't turn skills off.",
+  "421e06dd252c6ea0": "Enter the value again for {names}. A saved secret is kept only under the same name, with sensitive and valueRedacted left as they are.",
+  "293fe7c9a789337a": "Changes apply when an agent's next session starts.",
+  "cbb1dea26e476497": "model context protocol tools add remove stdio http command url headers secrets agent"
 }

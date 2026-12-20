@@ -6,6 +6,7 @@ import {
   globalIdleCompaction,
   idleCompactionPatch,
   isNullableProjectSettingsOverride,
+  type McpServerVariable,
   readsIdleCompactionModes,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectId,
@@ -517,10 +518,43 @@ function writeWasDropped(value: unknown, before: unknown, saved: unknown): boole
   return !unchanged && Equal.equals(saved, before);
 }
 
+const redactedVariables = (variables: readonly McpServerVariable[]) =>
+  variables.map(({ name, value, sensitive, valueRedacted }) => ({
+    name,
+    value: sensitive ? "" : value,
+    sensitive,
+    ...(sensitive && (value.length > 0 || valueRedacted === true) ? { valueRedacted: true } : {}),
+  }));
+
+/** MCP servers as the response shows them: replacing a saved secret changes nothing visible. */
+function redactedMcpServers(servers: NonNullable<ServerSettingsPatch["mcpServers"]>) {
+  return Object.fromEntries(
+    Object.entries(servers).map(([name, server]) => {
+      if (server === null) return [name, null];
+      const { transport } = server;
+      return [
+        name,
+        {
+          ...server,
+          transport:
+            transport.type === "stdio"
+              ? { ...transport, env: redactedVariables(transport.env) }
+              : { ...transport, headers: redactedVariables(transport.headers) },
+        },
+      ];
+    }),
+  );
+}
+
 /** Older servers silently drop unknown keys; report them so rows cannot stay mixed forever. */
 function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | undefined) {
   if (saved === undefined) return [];
-  return Object.entries(write.patch).flatMap(([key, value]) =>
+  const { mcpServers } = write.patch;
+  const patch = {
+    ...write.patch,
+    ...(mcpServers === undefined ? {} : { mcpServers: redactedMcpServers(mcpServers) }),
+  };
+  return Object.entries(patch).flatMap(([key, value]) =>
     writeWasDropped(
       value,
       write.previous[key as keyof ServerSettings],

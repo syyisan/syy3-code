@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
   type AgentToolsList,
@@ -13,37 +14,66 @@ import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { DialogWindow } from "../DialogWindow";
 import { Button } from "../ui/button";
-import {
-  Dialog,
-  DialogDescription,
-  DialogHeader,
-  DialogPopup,
-  DialogTitle,
-  DialogTrigger,
-} from "../ui/dialog";
+import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { openThreadToolsDialog, threadToolsDialog } from "./threadToolsDialogState";
 
 type ToolKind = keyof ThreadToolOverrides;
 type ToolSwitch = "inherit" | "on" | "off";
 
-export function ThreadToolsDialog({ threadRef }: { threadRef: ScopedThreadRef }) {
+/** Hidden where the environment's server has no thread tools. */
+export function ThreadToolsButton({ threadRef }: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
+  const supported = useAtomValue(
+    serverEnvironment.configValueAtom(threadRef.environmentId),
+    (config) => config?.environment.capabilities.agentTools === true,
+  );
+  if (!supported) return null;
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={gt("Thread tools")}
+      title={gt("Thread tools")}
+      onClick={() => openThreadToolsDialog(threadRef)}
+    >
+      <WrenchIcon aria-hidden />
+    </Button>
+  );
+}
+
+export function ThreadToolsDialogHost() {
+  const request = useAtomValue(threadToolsDialog.atom);
+  if (request === null) return null;
+  const close = () => threadToolsDialog.close(request);
+  return (
+    <DialogWindow key={request.id} onWindowClosed={close}>
+      <ThreadToolsDialog threadRef={request.threadRef} onClose={close} />
+    </DialogWindow>
+  );
+}
+
+function ThreadToolsDialog({
+  threadRef,
+  onClose,
+}: {
+  threadRef: ScopedThreadRef;
+  onClose: () => void;
+}) {
   const { environmentId, threadId } = threadRef;
-  const [open, setOpen] = useState(false);
   const mayOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const configuration = useEnvironmentQuery(
-    open ? serverEnvironment.toolsList({ environmentId, input: { threadId } }) : null,
+    serverEnvironment.toolsList({ environmentId, input: { threadId } }),
   );
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger
-        render={<Button variant="ghost" size="icon-sm" />}
-        aria-label={gt("Thread tools")}
-        title={gt("Thread tools")}
-      >
-        <WrenchIcon aria-hidden />
-      </DialogTrigger>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
       <DialogPopup>
         <DialogHeader>
           <DialogTitle>
@@ -82,8 +112,22 @@ function ThreadToolRows({
   const [saving, setSaving] = useState(false);
   const setOverrides = useOrchestrationCommand(threadEnvironment.setToolOverrides);
   const groups = [
-    { kind: "mcpServers", label: gt("MCP servers"), rows: data.mcpServers },
-    { kind: "skills", label: gt("Skills"), rows: data.skills },
+    {
+      kind: "mcpServers",
+      label: gt("MCP servers"),
+      rows: data.mcpServers,
+      unsupported:
+        data.provider?.mcpServers === false
+          ? gt("This thread's agent can't use these MCP servers.")
+          : null,
+    },
+    {
+      kind: "skills",
+      label: gt("Skills"),
+      rows: data.skills,
+      unsupported:
+        data.provider?.skills === false ? gt("This thread's agent can't turn skills off.") : null,
+    },
   ] as const;
   const overrides = shell?.toolOverrides;
   function setTool(kind: ToolKind, name: string, value: ToolSwitch) {
@@ -110,9 +154,12 @@ function ThreadToolRows({
     <div className="grid max-h-[55vh] gap-4 overflow-auto">
       {groups
         .filter(({ rows }) => rows.length > 0)
-        .map(({ kind, label, rows }) => (
+        .map(({ kind, label, rows, unsupported }) => (
           <fieldset key={kind} className="grid gap-2">
             <legend className="mb-1 text-sm font-medium">{label}</legend>
+            {unsupported === null ? null : (
+              <p className="text-xs text-muted-foreground">{unsupported}</p>
+            )}
             {rows.map(({ name, settingsEnabled }) => {
               const entry = Object.entries(overrides?.[kind] ?? {}).find(([key]) =>
                 kind === "skills" ? key.toLowerCase() === name.toLowerCase() : key === name,
@@ -131,7 +178,7 @@ function ThreadToolRows({
                   <Select<ToolSwitch>
                     items={items}
                     value={selected}
-                    disabled={!mayOperate || shell === null || saving}
+                    disabled={!mayOperate || shell === null || saving || unsupported !== null}
                     onValueChange={(value) => {
                       if (value !== null) void setTool(kind, name, value);
                     }}

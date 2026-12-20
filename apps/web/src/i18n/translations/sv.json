@@ -13827,5 +13827,10 @@
     },
     " för hemligheter. Lämna en sparad hemlighet tom för att behålla dess värde."
   ],
-  "aa18fa871a74570b": "Kontrollera servernamnet och JSON-konfigurationen."
+  "6ccd5305dfbd28c8": "Kontrollera servernamnet och JSON-konfigurationen.",
+  "97a404bf39c56660": "Agenten i den här tråden kan inte använda de här MCP-servrarna.",
+  "459c68de81a9c09e": "Agenten i den här tråden kan inte stänga av färdigheter.",
+  "421e06dd252c6ea0": "Ange värdet för {names} igen. En sparad hemlighet behålls bara under samma namn när sensitive och valueRedacted är oförändrade.",
+  "293fe7c9a789337a": "Ändringar gäller när en agents nästa session startar.",
+  "cbb1dea26e476497": "model context protocol verktyg lägg till ta bort stdio http kommando url rubriker hemligheter agent"
 }

@@ -13815,5 +13815,10 @@
     },
     " para los secretos. Deja en blanco un secreto guardado para conservar su valor."
   ],
-  "aa18fa871a74570b": "Comprueba el nombre del servidor y la configuración JSON."
+  "6ccd5305dfbd28c8": "Comprueba el nombre del servidor y la configuración JSON.",
+  "97a404bf39c56660": "El agente de este hilo no puede usar estos servidores MCP.",
+  "459c68de81a9c09e": "El agente de este hilo no puede desactivar skills.",
+  "421e06dd252c6ea0": "Vuelve a introducir el valor de {names}. Un secreto guardado solo se conserva con el mismo nombre y sin cambiar sensitive ni valueRedacted.",
+  "293fe7c9a789337a": "Los cambios se aplican cuando empieza la siguiente sesión de un agente.",
+  "cbb1dea26e476497": "model context protocol herramientas añadir quitar stdio http comando url encabezados secretos agente"
 }
