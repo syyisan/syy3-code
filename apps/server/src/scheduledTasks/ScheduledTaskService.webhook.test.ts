@@ -1871,6 +1871,106 @@ it.effect("dispatches an overdue window exactly once after its deadline passed w
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+const recordAcceptedLaunch = (sql: SqlClient.SqlClient, launched: LaunchInput) =>
+  Effect.gen(function* () {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+         created_at, updated_at, payload_json)
+      VALUES ('thread-1', ${launched.projectId}, 'Hook', 'codex', 'full-access', 'default',
+        ${now}, ${now}, '{}')
+    `;
+    yield* sql`
+      INSERT INTO orchestration_command_receipts
+        (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error)
+      VALUES (${launched.commandId}, 'thread', 'thread-1', 'thread.create', ${now}, 1, 'accepted', NULL)
+    `;
+  });
+
+it.effect.each([{ paused: false }, { paused: true }])(
+  "a restart finishes an accepted webhook launch without sending it again ($paused)",
+  ({ paused }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const schedule = {
+        type: "webhook",
+        dedupe: { replayKey: "{{body}}", coalesceKey: "{{body}}", coalesceWindowSeconds: 10 },
+      };
+      const workers = new Map<string, Effect.Effect<void>>();
+      const gate = yield* Deferred.make<void>();
+      yield* withService(
+        ({ service, launches }) =>
+          Effect.gen(function* () {
+            const { task } = yield* service.upsert(
+              yield* webhookTaskInput({ schedule, threadMode: "continue" }),
+            );
+            yield* service.triggerWebhook(requestFor(task));
+            yield* TestClock.adjust("10 seconds");
+            yield* workers.get("webhook-coalescing")!;
+            yield* recordAcceptedLaunch(sql, yield* Queue.take(launches));
+            if (paused)
+              yield* service.upsert(
+                yield* webhookTaskInput({ schedule, threadMode: "continue", enabled: false }),
+              );
+          }),
+        { sql, workers, gate },
+      );
+      const restartedWorkers = new Map<string, Effect.Effect<void>>();
+      yield* withService(
+        ({ service, launches }) =>
+          Effect.gen(function* () {
+            yield* drainPendingDispatch(restartedWorkers);
+            assert.equal(yield* Queue.size(launches), 0);
+            assert.equal((yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`).length, 0);
+            assert.equal((yield* sql`SELECT 1 FROM scheduled_task_webhook_replay_keys`).length, 1);
+            const task = (yield* service.list()).tasks[0]!;
+            assert.equal(task.runCount, 1);
+            assert.equal(task.enabled, !paused);
+            const { deliveries } = yield* service.listWebhookDeliveries({ id: task.id });
+            assert.equal(deliveries[0]?.outcome, "accepted");
+            // An edit after the launch may have unbound the thread on purpose.
+            assert.deepEqual(yield* sql`SELECT thread_id FROM scheduled_tasks`, [
+              { thread_id: paused ? null : "thread-1" },
+            ]);
+          }),
+        { sql, workers: restartedWorkers },
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a webhook launch accepted before its reply failed keeps its replay key", () =>
+  Effect.gen(function* () {
+    const gate = yield* Deferred.make<void>();
+    yield* withService(
+      ({ service, sql, launches }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(
+            yield* webhookTaskInput({
+              threadMode: "continue",
+              schedule: { type: "webhook", dedupe: { replayKey: "{{body}}" } },
+            }),
+          );
+          const delivered = yield* waitForSpan(
+            service.triggerWebhook(requestFor(task)),
+            "ScheduledTaskService.runWebhookDelivery",
+          ).pipe(Effect.forkChild);
+          yield* recordAcceptedLaunch(sql, yield* Queue.take(launches));
+          yield* Deferred.succeed(gate, undefined);
+          yield* Fiber.join(delivered);
+          const retry = yield* service.triggerWebhook(requestFor(task));
+          assert.equal(retry._tag === "accepted" && retry.outcome, "duplicate");
+          assert.equal(yield* Queue.size(launches), 0);
+          assert.equal((yield* service.list()).tasks[0]!.runCount, 1);
+          assert.deepEqual(yield* sql`SELECT last_run_error, thread_id FROM scheduled_tasks`, [
+            { last_run_error: null, thread_id: "thread-1" },
+          ]);
+        }),
+      { gate, failLaunches: { remaining: 1 } },
+    );
+  }),
+);
+
 it.effect("removes a window with a render defect and dispatches the task's next window", () => {
   const workers = new Map<string, Effect.Effect<void>>();
   return withService(
