@@ -5089,6 +5089,88 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("keeps a client stop when an overlapping agent stop found nothing left to stop", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-pull-request-watch-empty-stop");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("pr-watch-empty-stop-create"),
+        threadId,
+        projectId: ProjectId.make("pr-watch-project"),
+        title: "Watch",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const url = "https://github.com/pingdotgg/t3code/pull/7";
+      const hold = Effect.all({ reached: Deferred.make<void>(), release: Deferred.make<void>() });
+      const stopHold = yield* hold;
+      const startHold = yield* hold;
+      // The first start runs through; the stop and the second start wait in their project lookups.
+      const lookups = [undefined, stopHold, startHold];
+      let lookup = 0;
+      const service = yield* PullRequestWatchService.PullRequestWatchService.pipe(
+        Effect.provide(
+          PullRequestWatchService.layer.pipe(
+            Layer.provide(NodeCrypto.layerSecureRandom),
+            Layer.provide(
+              Layer.mock(PullRequestService.PullRequestService)({
+                addressedProject: () =>
+                  Effect.suspend(() => {
+                    const hold = lookups[lookup++];
+                    return hold === undefined
+                      ? Effect.undefined
+                      : Deferred.succeed(hold.reached, undefined).pipe(
+                          Effect.andThen(Deferred.await(hold.release)),
+                          Effect.as(undefined),
+                        );
+                  }),
+                summary: (ref) =>
+                  Effect.succeed({
+                    ...ref,
+                    provider: SourceControlProviderKind.make("github"),
+                    url,
+                    title: "Watch",
+                    state: "open" as const,
+                    headBranch: "feature",
+                    baseBranch: "main",
+                    updatedAt: "2026-10-02T12:30:00Z",
+                  }),
+              }),
+            ),
+          ),
+        ),
+      );
+      const watch = (watching: boolean) =>
+        service.setWatching({ threadId, target: { url }, watching }).pipe(Effect.forkChild);
+      assert.isTrue((yield* Fiber.join(yield* watch(true))).watching);
+      const stopping = yield* watch(false);
+      yield* Deferred.await(stopHold.reached);
+      const starting = yield* watch(true);
+      yield* Deferred.await(startHold.reached);
+      // The person's stop lands last, so the start that looked before it must not undo it.
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("pr-watch-empty-stop-client"),
+        threadId,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 7,
+        watching: false,
+      });
+      yield* Deferred.succeed(stopHold.release, undefined);
+      assert.isFalse((yield* Fiber.join(stopping)).watching);
+      yield* Deferred.succeed(startHold.release, undefined);
+      assert.isFalse((yield* Fiber.join(starting)).watching);
+      assert.isUndefined((yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch);
+    }),
+  );
+
   it.effect("starts, records, and stops a pull request watch", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
