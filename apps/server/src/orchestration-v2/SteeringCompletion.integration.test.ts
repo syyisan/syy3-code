@@ -18,6 +18,7 @@ import {
   RuntimeRequestId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ScheduledTaskId,
+  RunId,
   ThreadId,
   TurnItemId,
   type ModelSelection,
@@ -4726,6 +4727,62 @@ it.effect("reports a restart that stops the running turn as restarted", () =>
         ),
       ),
     );
+  }),
+);
+
+it.effect("resends a message that failed on a missing workspace once the thread moves", () =>
+  Effect.gen(function* () {
+    const name = "missing-workspace-resume";
+    const { cwd, started, layer } = yield* nextTurnSelectionHarness(name);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId: ProjectId.make(`project:${name}`),
+        title: "Missing workspace",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: `${cwd}/removed`,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const send = (key: string, text: string, manualContinuationOfRunId?: RunId) =>
+        orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(key),
+            threadId,
+            messageId: MessageId.make(`message:${key}`),
+            text,
+            attachments: [],
+            modelSelection: runSelection,
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+            ...(manualContinuationOfRunId === undefined ? {} : { manualContinuationOfRunId }),
+          })
+          .pipe(Effect.andThen(worker.drain()));
+      yield* send("first", "Original request");
+      const failed = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      assert.equal(failed.status, "failed");
+      assert.lengthOf(started, 0);
+
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("move"),
+        threadId,
+        worktreePath: cwd,
+      });
+      yield* send("continue", "", failed.id);
+      assert.lengthOf(started, 1);
+      assert.match(started[0]!.message.text, /Original request$/);
+    }).pipe(Effect.provide(layer));
   }),
 );
 
