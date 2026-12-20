@@ -4,7 +4,7 @@ import {
   formatComposerContextReference,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
-import { inlineMarkdownUnitMarks } from "../composer-rich-text";
+import { flanksPunctuation, inlineMarkdownUnitMarks } from "../composer-rich-text";
 
 export interface ComposerContextReference {
   kind: ComposerContextKind;
@@ -65,7 +65,9 @@ export function leadingBoundary(prompt: string, start: number): "" | " " {
   let before = at - 1;
   while (before >= 0 && marks[before] === null) before -= 1;
   const outer = marks[before] ?? [];
-  return /\s/.test(prompt[lineStart + before] ?? " ") &&
+  // A reference starts with punctuation, so the run stays an opener only after the same flanking.
+  const beforeUnits = prompt.slice(lineStart + Math.max(0, before - 1), lineStart + before + 1);
+  return flanksPunctuation(Array.from(beforeUnits).at(-1) ?? "") &&
     inner.some((mark) => !outer.includes(mark)) &&
     !startsInsideFence(prompt, lineStart)
     ? ""
