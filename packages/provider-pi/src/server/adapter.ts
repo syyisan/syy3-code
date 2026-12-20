@@ -1,5 +1,5 @@
+import { PI_PROVIDER as PI_PROVIDER_KIND, PiProviderCapabilitiesV2 } from "./capabilities.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeUtil from "node:util";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
@@ -7,11 +7,10 @@ import { readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import * as Predicate from "effect/Predicate";
 import {
-  ProviderDriverKind,
+  type ProviderDriverKind,
   type ChatAttachment,
   type ModelSelection,
   type OrchestrationV2ExecutionNode,
-  type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderRef,
   type OrchestrationV2ProviderRetry,
@@ -27,7 +26,7 @@ import {
   type MessageId,
   type OrchestrationV2ProviderTurnTokenUsage,
 } from "@t3tools/contracts";
-import { PiSettings } from "../settings.ts";
+import type { PiSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -49,17 +48,11 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { makePiGatewaySource, type PiGatewaySource, unmanagedPiGatewaySource } from "./gateway.ts";
+import { type PiGatewaySource, unmanagedPiGatewaySource } from "./gateway.ts";
 import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import {
-  ProviderAdapterDriverCreateError,
-  type ProviderAdapterDriver,
-  type ProviderAdapterDriverCreateInput,
-} from "@t3tools/provider-core/server/adapterDriver";
+import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
   makeProviderFailure,
   makeProviderRetryTurnItem,
@@ -84,11 +77,6 @@ import {
 } from "./mcpInjection.ts";
 import { PI_FILE_CHANGE_TOOLS, PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
-import { PI_FLAVOR, type PiFlavor } from "./flavor.ts";
-
-export const PI_PROVIDER = ProviderDriverKind.make("pi");
-const PI_DRIVER_KIND = PI_PROVIDER;
-const DEFAULT_PI_SETTINGS = Schema.decodeSync(PiSettings)({});
 
 // Inherit Pi's configured defaultProvider/defaultModel without calling set_model.
 const PI_INHERIT_MODEL_SLUG = "default";
@@ -107,101 +95,6 @@ const SETTLE_PROBE_MAX_ATTEMPTS = 3;
 const SETTLE_PROBE_RETRY_DELAY = Duration.millis(100);
 // pi-subagents batches an idle parent's completion wake for up to 1 s by default.
 const PI_ASYNC_COMPLETION_WAKE_GRACE = Duration.seconds(5);
-
-const PiProviderCapabilitiesV2 = {
-  runtimePolicy: { enforcement: "client-boundary" },
-  sessions: {
-    supportsMultipleProviderThreadsPerSession: false,
-    supportsModelSwitchInSession: true,
-    supportsProviderSwitchingViaHandoff: true,
-    // Restart on mode changes so the permission hook retains one immutable lifetime policy.
-    supportsRuntimeModeSwitchInSession: false,
-    pendingRequestsSurviveRestart: false,
-  },
-  threads: {
-    canCreateEmptyThread: true,
-    canReadThreadSnapshot: true,
-    canRollbackThread: true,
-    canForkThread: true,
-    canForkFromTurn: true,
-    canForkFromSubagentThread: false,
-    exposesNativeThreadId: true,
-  },
-  turns: {
-    exposesNativeTurnId: false,
-    emitsTurnStarted: true,
-    emitsTurnCompleted: true,
-    supportsInterrupt: true,
-    supportsNativeResume: false,
-    supportsActiveSteering: true,
-    supportsSteeringByInterruptRestart: false,
-    supportsQueuedMessages: true,
-    terminalStatusQuality: "strong",
-  },
-  streaming: {
-    streamsAssistantText: true,
-    streamsReasoning: true,
-    streamsToolOutput: true,
-    streamsPlanText: false,
-    emitsMessageCompleted: true,
-  },
-  tools: {
-    exposesToolItemIds: true,
-    emitsToolStarted: true,
-    emitsToolCompleted: true,
-    emitsToolOutput: true,
-    supportsMcpTools: true,
-    supportsDynamicToolCallbacks: false,
-  },
-  approvals: {
-    supportsCommandApproval: true,
-    supportsFileReadApproval: false,
-    supportsFileChangeApproval: true,
-    supportsApplyPatchApproval: false,
-    approvalsHaveNativeRequestIds: true,
-    approvalCallbacksAreLiveOnly: true,
-    approvalsCanOriginateFromSubagents: false,
-  },
-  planning: {
-    emitsPlanUpdated: false,
-    emitsTodoList: false,
-    emitsProposedPlan: false,
-    supportsStructuredQuestions: true,
-    planDeltasHaveItemIds: false,
-  },
-  subagents: {
-    supportsSubagents: true,
-    exposesSubagentThreadIds: false,
-    emitsSubagentLifecycle: true,
-    canWaitForSubagents: false,
-    canCloseSubagents: false,
-    canForkSubagentThread: false,
-  },
-  context: {
-    acceptsSystemContext: false,
-    acceptsDeveloperContext: false,
-    acceptsSyntheticUserContext: true,
-    canGenerateSummaries: false,
-    canConsumeHandoffSummaries: true,
-    supportsDeltaHandoff: true,
-    supportsFullThreadHandoff: true,
-    maxRecommendedHandoffChars: null,
-  },
-  checkpointing: {
-    appCanCheckpointFilesystem: true,
-    supportsNestedCheckpointScopes: false,
-    providerCanRollbackConversation: true,
-    // CommandPolicy requires a snapshot for rollback; rollbackThread returns the updated provider thread.
-    providerRollbackReturnsSnapshot: true,
-    providerCanReadConversationSnapshot: true,
-  },
-  identity: {
-    nativeThreadIds: "strong",
-    nativeTurnIds: "weak",
-    nativeItemIds: "strong",
-    nativeRequestIds: "strong",
-  },
-} satisfies OrchestrationV2ProviderCapabilities;
 
 export interface PiAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
@@ -478,7 +371,7 @@ interface PiWake {
 export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
   options: PiAdapterV2Options,
 ) {
-  const PI_PROVIDER = options.driverKind ?? PI_DRIVER_KIND;
+  const PI_PROVIDER = options.driverKind ?? PI_PROVIDER_KIND;
   const defaultBinary = options.defaultBinary ?? "pi";
   const providerRef = (
     nativeId: string,
@@ -4409,7 +4302,7 @@ function piForkEntry<E>(
       return entryId === undefined
         ? Effect.fail(
             new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: PI_PROVIDER,
+              driver: PI_PROVIDER_KIND,
               detail: `Pi turn ${boundary.turn.ordinal} has no captured session-tree entry and none was found in the session tree`,
             }),
           )
@@ -4655,61 +4548,3 @@ function piUiResponse(
   if (typeof answer === "string") return { value: answer };
   return { cancelled: true };
 }
-
-export type PiAdapterV2DriverEnv =
-  | ChildProcessSpawner.ChildProcessSpawner
-  | FileSystem.FileSystem
-  | Path.Path
-  | IdAllocator.IdAllocatorV2
-  | McpProviderSessions.McpProviderSessions
-  | ProviderHost.ProviderHost;
-
-export function createPiAdapterV2Driver(options: {
-  readonly flavor: PiFlavor;
-  readonly configSchema: typeof PiSettings;
-  readonly defaultConfig: () => PiSettings;
-}): ProviderAdapterDriver<PiSettings, PiAdapterV2DriverEnv> {
-  const { flavor, configSchema, defaultConfig } = options;
-  return {
-    driverKind: flavor.driverKind,
-    configSchema,
-    defaultConfig,
-    create: Effect.fn(`${flavor.displayName}AdapterV2Driver.create`)(
-      function* (input: ProviderAdapterDriverCreateInput<PiSettings>) {
-        const hostEnvironment = yield* HostProcess.Environment;
-        const continuationRequests =
-          yield* ProviderContinuationRequests.ProviderContinuationRequests;
-        const host = yield* ProviderHost.ProviderHost;
-        return yield* makePiAdapterV2({
-          instanceId: input.instanceId,
-          gateway: yield* makePiGatewaySource(input.instanceId, host.paths.providerStatusCacheDir),
-          settings: { ...input.config, enabled: input.enabled },
-          environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
-          linkedToInferenceServer: input.inferenceServerId !== undefined,
-          driverKind: flavor.driverKind,
-          defaultBinary: flavor.binaryName,
-          continuationRequests,
-        });
-      },
-      (effect, input) =>
-        effect.pipe(
-          Effect.mapError(
-            (cause) =>
-              new ProviderAdapterDriverCreateError({
-                driver: flavor.driverKind,
-                instanceId: input.instanceId,
-                detail: `Failed to create ${flavor.displayName} adapter.`,
-                cause,
-              }),
-          ),
-        ),
-    ),
-  };
-}
-
-export const PiAdapterV2Driver: ProviderAdapterDriver<PiSettings, PiAdapterV2DriverEnv> =
-  createPiAdapterV2Driver({
-    flavor: PI_FLAVOR,
-    configSchema: PiSettings,
-    defaultConfig: () => DEFAULT_PI_SETTINGS,
-  });

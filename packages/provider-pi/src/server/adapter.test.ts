@@ -50,12 +50,9 @@ import { handoffBudget } from "@t3tools/provider-core/server/handoffBudget";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { toolOutputImages, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
-import {
-  makePiAdapterV2,
-  PiAdapterV2Driver,
-  PI_PROVIDER,
-  type PiAdapterV2Options,
-} from "./adapter.ts";
+import { makePiAdapterV2, type PiAdapterV2Options } from "./adapter.ts";
+import { PiAdapterV2Driver } from "./adapterDriver.ts";
+import { PI_PROVIDER } from "./capabilities.ts";
 import { makePiRpcConnection, type PiRpcRecord } from "./rpc.ts";
 import { loadMcpBridge } from "./mcpBridge.testkit.ts";
 import { PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
