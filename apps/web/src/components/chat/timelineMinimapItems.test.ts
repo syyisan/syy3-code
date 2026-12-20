@@ -132,3 +132,14 @@ describe("resolveTimelineMinimapPreview", () => {
     expect(preview?.assistantText).toBe("Term One. Two.");
   });
 });
+
+it("keeps adjacent badge labels apart, linked or not", () => {
+  const preview = resolveTimelineMinimapPreview({
+    id: "turn-1",
+    rowIndex: 0,
+    userText: null,
+    assistantText:
+      "[![build](https://x/b.svg)](https://x/ci)[![coverage](https://x/c.svg)](https://x/cov)![](https://x/e.svg)![license](https://x/l.svg)",
+  });
+  expect(preview?.assistantText).toBe("build coverage license");
+});
