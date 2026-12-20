@@ -5038,6 +5038,7 @@
   "329ae56f86cc3cef": "Searching the web for {label}",
   "c63f0fdfb05dc589": "Searching for {label}",
   "d95a88b656587157": "{text} More in the thread.",
+  "8556ab3c951ab5a0": "Waiting to retry",
   "af069a1193510a70": "Reset {time}; resumes after you wake the thread",
   "dab390ef7594de2b": "Resets {time}; resumes after you wake the thread",
   "2b07985d23563374": "Resumes {time}",

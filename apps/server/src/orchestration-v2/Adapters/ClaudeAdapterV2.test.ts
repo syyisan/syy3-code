@@ -25201,7 +25201,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
   it.effect("records explicit effort, else the effort a subagent's transcript reports", () => {
     const UNSPECIFIED_TOOL_USE_ID = "toolu-effort-nested-unspecified";
-    const firstRead = Deferred.makeUnsafe<void>();
+    const flushWait = Deferred.makeUnsafe<void>();
+    let firstRead = false;
     return Effect.gen(function* () {
       const OUTER_TOOL_USE_ID = "toolu-effort-outer";
       const OVERRIDING_TOOL_USE_ID = "toolu-effort-nested-overriding";
@@ -25321,8 +25322,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ]) {
         yield* Queue.offer(harness.sdkMessages, frame);
       }
-      // The settled subagent's reply lands after the first lookup, beyond one read's cap.
-      yield* Deferred.await(firstRead);
+      // The settled subagent's reply lands after the first lookup, beyond one read's cap. The
+      // clock may only move once the flush wait that follows that lookup is registered.
+      yield* Deferred.await(flushWait);
       NodeFS.appendFileSync(
         transcriptPath,
         `${"x".repeat(512 * 1024 + 1)}\n{"type":"assistant","effort":"low","uuid":"effort-line-1","message":{"role":"assistant","id":"msg_effort_child","content":[{"type":"text","text":"OK"}]}}\n`,
@@ -25368,10 +25370,17 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepEqual(childEfforts, ["low", undefined, "max"]);
     }).pipe(
       Effect.provideService(WorkflowAgentTranscriptReadObserver, (read) =>
-        read.agentId === `task-${UNSPECIFIED_TOOL_USE_ID}`
-          ? Deferred.succeed(firstRead, undefined).pipe(Effect.asVoid)
-          : Effect.void,
+        Effect.sync(() => {
+          if (read.agentId === `task-${UNSPECIFIED_TOOL_USE_ID}`) firstRead = true;
+        }),
       ),
+      Effect.updateService(Clock.Clock, (clock) => ({
+        ...clock,
+        sleep: (duration) =>
+          firstRead && Duration.toMillis(duration) === 500
+            ? Effect.andThen(Deferred.succeed(flushWait, undefined), clock.sleep(duration))
+            : clock.sleep(duration),
+      })),
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
