@@ -1052,6 +1052,97 @@ it.effect("waitForThread returns the cut run once its continuation is declined",
   }),
 );
 
+it.effect.each(["cut while waiting", "one blocker after another"] as const)(
+  "waitForThread wakes when a continuation that became pending later is declined (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:thread-management:wait-late");
+      const threadId = ThreadId.make("thread:thread-management:wait-late");
+      const runId = RunId.make("run:thread-management:wait-late");
+      const cut = scenario === "cut while waiting";
+      const makeRun = (id: RunId, ordinal: number, status: string) =>
+        ({ id, ordinal, status }) as unknown as OrchestrationV2Run;
+      let runs = [makeRun(runId, 1, cut ? "running" : "completed")];
+      const blockers = cut
+        ? [runId]
+        : [RunId.make(`${runId}:blocker-1`), RunId.make(`${runId}:blocker-2`)];
+      const declined = new Map<RunId, Deferred.Deferred<void>>();
+      for (const id of blockers) declined.set(id, yield* Deferred.make<void>());
+      let pending: ReadonlyArray<RunId> = cut ? [] : blockers;
+      const subscribed = yield* Deferred.make<void>();
+      const watched = yield* Queue.unbounded<RunId>();
+      const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: (run) => Effect.succeed(pending.includes(run.id)),
+            delegatedTaskResultPending: (_threadId, _taskId, onPending) =>
+              Effect.sync(() => {
+                const blocker = pending[0];
+                if (blocker === undefined) return false;
+                onPending?.(makeRun(blocker, 2, "cancelled"));
+                return true;
+              }),
+            awaitRestartContinuation: (run) =>
+              Queue.offer(watched, run.id).pipe(
+                Effect.andThen(Deferred.await(declined.get(run.id)!)),
+              ),
+            streamStoredEventsFrom: (input) =>
+              input?.eventType === "run.updated"
+                ? Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
+                    Stream.drain,
+                    Stream.concat(Stream.fromQueue(events)),
+                  )
+                : Stream.never,
+            getThreadRecords: () =>
+              Effect.sync(
+                () =>
+                  ({
+                    thread: { id: threadId, projectId, deletedAt: null },
+                    runs,
+                    messages: [],
+                    subagents: [],
+                    providerThreads: [],
+                  }) as unknown as OrchestrationV2ThreadProjection,
+              ),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+        Effect.provide(layerTest),
+      );
+      const fiber = yield* service
+        .waitForThread({
+          projectId,
+          threadId,
+          ...(cut ? { runId } : {}),
+          timeoutMs: 60 * 60 * 1_000,
+          untilDelegatedWorkSettled: !cut,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(subscribed);
+      if (cut) {
+        runs = [makeRun(runId, 1, "cancelled")];
+        pending = blockers;
+        yield* Queue.offer(events, {
+          sequence: 1,
+          event: { threadId, type: "run.updated", payload: runs[0] },
+        } as unknown as OrchestrationV2StoredEvent);
+      }
+      for (const blocker of blockers) {
+        expect(yield* Queue.take(watched)).toBe(blocker);
+        pending = pending.filter((id) => id !== blocker);
+        yield* Deferred.succeed(declined.get(blocker)!, undefined);
+      }
+
+      expect(yield* Fiber.join(fiber)).toMatchObject({ timedOut: false, run: { id: runId } });
+    }),
+);
+
 it.effect.each([
   "live",
   "no-match",
