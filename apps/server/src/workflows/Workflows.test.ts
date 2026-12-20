@@ -696,8 +696,23 @@ const asTheServerReads = <A>(answer: () => A) =>
 
 const fakeForge = () => {
   const open: Array<Issue> = [];
+  const unreadableIssueScopes = new Set<string>();
   const asked: Array<Parameters<WorkflowForge["Service"]["issues"]["list"]>[0]> = [];
   const comments: Array<string> = [];
+  const listIssuePage = (query: Parameters<WorkflowForge["Service"]["issues"]["list"]>[0]) =>
+    asTheServerReads(() => {
+      asked.push(query);
+      let incomplete = false;
+      const entries: Array<Issue> = [];
+      for (const issue of open) {
+        if (unreadableIssueScopes.has(issue.scope)) {
+          incomplete = true;
+          continue;
+        }
+        entries.push(issue);
+      }
+      return { entries, incomplete };
+    });
   const pullRequest = {
     state: "open",
     mergeability: "mergeable",
@@ -706,6 +721,7 @@ const fakeForge = () => {
   };
   return {
     open,
+    unreadableIssueScopes,
     asked,
     comments,
     pullRequest,
@@ -734,11 +750,8 @@ const fakeForge = () => {
       },
       issues: {
         ...unavailable.issues,
-        list: (query) =>
-          asTheServerReads(() => {
-            asked.push(query);
-            return open;
-          }),
+        list: (query) => Effect.map(listIssuePage(query), (page) => page.entries),
+        listPage: listIssuePage,
         comment: (issue, body) =>
           asTheServerReads(
             () => void comments.push(`${"key" in issue ? issue.key : issue.url}: ${body}`),
@@ -2122,6 +2135,60 @@ it.effect("an issue opened after the workflow loaded starts one run, which can c
           query: undefined,
         });
       }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an issue in a temporarily unreadable tracker scope still starts a run", () =>
+  Effect.gen(function* () {
+    const { boot, forge } = yield* harness();
+    const triage = workflow(
+      "triage",
+      {
+        version: 1,
+        payload: Issue,
+        returns: Schema.String,
+        triggers: [issues.opened({ project: PROJECT })],
+      },
+      (issue) => Effect.succeed(issue.key),
+    );
+    const older = decodeIssue({
+      ...issueAt("1000", "1970-01-01T00:01:00.000Z"),
+      tracker: "linear",
+      host: "linear.app",
+      scope: "ENG",
+      url: "https://linear.app/me/issue/ENG-1000",
+    });
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        forge.unreadableIssueScopes.add(older.scope);
+        forge.open.push(older, issueAt("2000", "1970-01-01T00:01:45.000Z"));
+        yield* TestClock.adjust("2 minutes");
+        yield* workflows.sweep;
+        const runs = yield* workflows.list();
+        assert.lengthOf(runs, 1);
+        assert.equal(
+          (yield* workflows.waitFor(runs[0]!.runId, status("completed"))).result,
+          "2000",
+        );
+      }),
+      [triage],
+    );
+
+    forge.unreadableIssueScopes.delete(older.scope);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        const runs = yield* workflows.list();
+        const results = yield* Effect.forEach(runs, (run) =>
+          Effect.map(workflows.waitFor(run.runId, status("completed")), (done) => done.result),
+        );
+        assert.deepStrictEqual(results.toSorted(), ["1000", "2000"]);
+      }),
+      [triage],
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

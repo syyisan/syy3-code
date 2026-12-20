@@ -122,6 +122,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const forge = WorkflowForge.of({
     issues: {
       list: plain(trackers.issues.list),
+      listPage: plain(trackers.issues.listPage),
       read: plain(trackers.issues.read),
       comment: plain(trackers.issues.comment),
       setState: plain(trackers.issues.setState),
@@ -444,7 +445,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         lookedAt.set(id, at);
         const found =
           trigger.kind === "issues"
-            ? forge.issues.list({
+            ? forge.issues.listPage({
                 project: trigger.project,
                 // Closed ones too: an item can open and close between two looks.
                 state: "all",
@@ -453,16 +454,24 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                 labels: trigger.labels,
                 query: trigger.query,
               })
-            : forge.pullRequests.list({
-                project: trigger.project,
-                state: "all",
-                limit: LOOK_AT_MOST,
-                query: trigger.query,
-              });
+            : forge.pullRequests
+                .list({
+                  project: trigger.project,
+                  state: "all",
+                  limit: LOOK_AT_MOST,
+                  query: trigger.query,
+                })
+                .pipe(Effect.map((entries) => ({ entries, incomplete: false })));
         const sinceMillis = millisOf(since) ?? at;
         yield* found.pipe(
           Effect.flatMap(
-            Effect.fnUntraced(function* (entries: ReadonlyArray<Issue | PullRequest>) {
+            Effect.fnUntraced(function* ({
+              entries,
+              incomplete,
+            }: {
+              entries: ReadonlyArray<Issue | PullRequest>;
+              incomplete: boolean;
+            }) {
               // From the mark on, not after it: two items can share a moment. As times, since a
               // host writes them in its own format and the mark is ours.
               const fresh = entries
@@ -510,7 +519,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                     }),
                   );
                 }
-                yield* store.triggerSet(id, DateTime.formatIso(DateTime.makeUnsafe(created)));
+                // A failed tracker scope read may hide an earlier opening until the next poll.
+                if (!incomplete)
+                  yield* store.triggerSet(id, DateTime.formatIso(DateTime.makeUnsafe(created)));
               }
             }),
           ),
