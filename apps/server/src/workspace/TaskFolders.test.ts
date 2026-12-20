@@ -39,6 +39,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
+import { withWorkspaceLease } from "./workspaceLease.ts";
 import {
   approveLayoutCommands,
   inSh,
@@ -1516,6 +1517,96 @@ it.live("adds a repository to an existing task folder on the thread's branch", (
         })
         .pipe(Effect.flip);
       assert.include(refused.detail, "is not a worktree of");
+    }),
+  ),
+);
+
+it.live.each(["is deleted", "leaves the worktree"] as const)(
+  "adds no repository for a thread that %s while the add waits its turn",
+  (change) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+        const web = yield* repository("shop/web");
+        const api = yield* repository("shop/api");
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(web, api);
+        const { taskFolder, branch } = yield* create("feature", [{ path: web }]);
+        const thread = { worktreePath: taskFolder.projectPath, branch };
+        state.thread = thread;
+        const held = yield* Deferred.make<void>();
+        const threadRead = yield* Deferred.make<void>();
+        state.onThreadRead = Deferred.succeed(threadRead, undefined);
+        const holder = yield* withWorkspaceLease(
+          taskFolder.projectPath,
+          Effect.gen(function* () {
+            yield* Deferred.succeed(held, undefined);
+            yield* Deferred.await(threadRead);
+            state.thread =
+              change === "is deleted"
+                ? { ...thread, deletedAt: yield* DateTime.now }
+                : { worktreePath: null, branch: null };
+          }),
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(held);
+
+        const refused = yield* (yield* TaskFolders.TaskFolders)
+          .addRepository({ threadId, repositoryPath: api })
+          .pipe(Effect.flip);
+        yield* Fiber.join(holder);
+
+        assert.include(refused.detail, "does not work in a worktree");
+        assert.isFalse(yield* fileSystem.exists(path.join(taskFolder.root, "api", ".git")));
+        assert.equal(yield* worktreeCount(api), 1);
+        assert.equal(yield* run(api, "branch", "--list", branch), "");
+      }),
+    ),
+);
+
+it.live("holds the folder while it renames a branch or removes a worktree", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(web);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const { taskFolder, branch } = yield* create("feature", [{ path: web }]);
+      const single = path.join(tmp, "single");
+      yield* run(web, "worktree", "add", "-b", "single", single);
+      let heldDuring: boolean[] = [];
+      const contend = (folder: string) =>
+        Effect.gen(function* () {
+          let entered = false;
+          yield* withWorkspaceLease(
+            folder,
+            Effect.sync(() => {
+              entered = true;
+            }),
+          ).pipe(Effect.forkDetach({ startImmediately: true }));
+          heldDuring.push(!entered);
+        });
+
+      state.onBranchListing = contend(taskFolder.projectPath);
+      yield* taskFolders.renameBranch({
+        root: taskFolder.root,
+        oldBranch: branch,
+        newBranch: "renamed",
+      });
+      assert.deepEqual(heldDuring, [true]);
+
+      for (const target of [single, taskFolder.projectPath]) {
+        heldDuring = [];
+        state.onWorktreePathsRead = contend(target);
+        yield* taskFolders.removeWorktree({
+          cwd: web,
+          path: target,
+          force: true,
+          projectCommands: "permitted",
+        });
+        assert.deepEqual(heldDuring, [true], target);
+        assert.isFalse(yield* fileSystem.exists(target));
+      }
     }),
   ),
 );
