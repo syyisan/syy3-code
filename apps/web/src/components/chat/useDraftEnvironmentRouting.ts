@@ -24,6 +24,7 @@ import {
 import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triagePrompt";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { shallow } from "zustand/vanilla/shallow";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -32,13 +33,15 @@ import {
 import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
 import { type EnvironmentPresentation, useEnvironmentProviders } from "../../state/environments";
 import { currentClientMetadata } from "../../connection/platform";
-import { useProjects } from "../../state/entities";
+import { readProject, useProjects } from "../../state/entities";
+import { readInitialBranchRefs } from "../../state/queries";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { DraftSessionState } from "../../composerDraftStore";
 import { loadBalancingSendWarning } from "./composerSend.logic";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { seedDraftModelSelection } from "../../lib/seedDraftModelSelection";
+import { resolveDefaultWorktreeBaseBranch } from "../BranchToolbar.logic";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
 
 interface DraftEnvironmentRoutingInput {
@@ -151,16 +154,65 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     loadBalancingSettings.loadBalancingWeights,
   );
   const readRouting = useStableCallback(() => ({ input, loadBalancingCandidates }));
-  const refreshBeforeSend = () => {
+  const refreshBeforeSend = (isGitRepo: boolean) => {
+    if (!draftId || !draftThread || draftThread.promotedTo) return null;
+    const originalDraft = getDraftSession(draftId);
+    if (!originalDraft || originalDraft.promotedTo) return null;
     if (
       !automaticEnvironment ||
-      !draftId ||
-      !draftThread?.loadBalancedEnvironmentId ||
-      draftThread.promotedTo ||
+      !originalDraft.loadBalancedEnvironmentId ||
       composerHasAttachments
-    )
-      return null;
-    const originalDraft = getDraftSession(draftId);
+    ) {
+      if (
+        !isGitRepo ||
+        activeProjectIsScratch ||
+        originalDraft.envMode !== "worktree" ||
+        originalDraft.worktreePath !== null ||
+        originalDraft.branch !== null
+      )
+        return null;
+      const { environmentId, projectId } = originalDraft;
+      const projectRef = scopeProjectRef(environmentId, projectId);
+      const cwd = readProject(projectRef)?.workspaceRoot;
+      if (!cwd) return null;
+      return readInitialBranchRefs(environmentId, cwd).then((refs): boolean | "changed" => {
+        if (environmentChangeScopeRef.current !== environmentChangeScope) return false;
+        const current = readRouting().input;
+        const latestDraft = getDraftSession(draftId);
+        // Both the picker and the user can set a base while the refs are loading.
+        const pickedBase =
+          latestDraft?.branch != null &&
+          shallow(latestDraft, {
+            ...originalDraft,
+            branch: latestDraft.branch,
+            loadBalancedEnvironmentId: originalDraft.loadBalancedEnvironmentId ?? null,
+            environmentSelection:
+              latestDraft.environmentSelection === "manual"
+                ? "manual"
+                : (originalDraft.environmentSelection ?? "auto"),
+          });
+        if (
+          current.selectedProvider !== selectedProvider ||
+          current.activeProviderInstanceId !== activeProviderInstanceId ||
+          readProject(projectRef)?.workspaceRoot !== cwd ||
+          !latestDraft ||
+          (latestDraft !== originalDraft && !pickedBase)
+        )
+          return "changed";
+        const branch = resolveDefaultWorktreeBaseBranch(refs);
+        if (latestDraft.branch !== null)
+          return branch === null || latestDraft.branch === branch || "changed";
+        if (branch !== null) {
+          flushSync(() =>
+            setDraftThreadContext(draftId, {
+              branch,
+              environmentSelection: originalDraft.environmentSelection ?? "auto",
+            }),
+          );
+        }
+        return true;
+      });
+    }
     const composerDraft = useComposerDraftStore.getState().getComposerDraft(draftId);
     return loadBalancing.refreshSelection(loadBalancingCandidates).then((environmentId) => {
       const current = readRouting();
@@ -281,6 +333,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- abandons an in-flight environment change when the draft or project scope changes or unmounts
   useLayoutEffect(
     () => () => {
+      environmentChangeScopeRef.current = "";
       if (environmentChangeRef.current?.scope === environmentChangeScope) {
         environmentChangeRef.current = null;
       }

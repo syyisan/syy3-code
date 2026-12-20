@@ -15,6 +15,7 @@ import {
   type IssueRef,
   type OrchestrationV2Subagent,
   type ThreadIssueLink,
+  type VcsListRefsResult,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -520,6 +521,79 @@ it("a new draft does not load its reserved thread before the server lists it", a
     .filter((url) => url.includes(`/api/orchestration/threads/${threadId}/`));
   // A 404 here marks the thread deleted, and the view never loads it once the send creates it.
   expect(threadRequests).toEqual([]);
+});
+
+it("sends a first worktree message once with the default ref after the branch list arrives", async () => {
+  using _environment = installFakeEnvironment([]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-first-worktree-send");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      envMode: "worktree",
+      environmentSelection: "manual",
+    });
+  useComposerDraftStore.getState().setPrompt(draftId, "Check this");
+  const refs = Promise.withResolvers<VcsListRefsResult>();
+  const readRefs = vi.fn(() => Effect.promise(() => refs.promise));
+  using _refs = answerRpc(WS_METHODS.vcsListRefs, readRefs);
+  using _status = answerRpc(WS_METHODS.subscribeVcsStatus, () =>
+    Stream.make({
+      _tag: "snapshot",
+      local: {
+        isRepo: true,
+        hasPrimaryRemote: false,
+        isDefaultRef: false,
+        refName: "feature",
+        hasWorkingTreeChanges: false,
+        workingTree: { files: [], insertions: 0, deletions: 0 },
+      },
+      remote: null,
+    }).pipe(Stream.concat(Stream.never)),
+  );
+  using _layout = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+    Effect.succeed({ commands: [] }),
+  );
+  using launch = holdRpc(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toHaveTextContent("Check this");
+  await vi.waitFor(() => expect(readRefs).toHaveBeenCalledOnce());
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}{Enter}");
+  expect(launch.calls).toEqual([]);
+  await act(() =>
+    refs.resolve({
+      refs: [
+        { name: "feature", current: true, isDefault: false, worktreePath: null },
+        { name: "trunk", current: false, isDefault: true, worktreePath: null },
+      ],
+      isRepo: true,
+      hasPrimaryRemote: false,
+      nextCursor: null,
+      totalCount: 2,
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(launch.calls).toEqual([
+      expect.objectContaining({
+        workspaceStrategy: { type: "worktree", baseRef: "trunk" },
+      }),
+    ]),
+  );
+  expect(readRefs).toHaveBeenCalledOnce();
+  launch.release();
 });
 
 it("a failed image-only first send of a new thread keeps the new draft", async () => {
