@@ -5621,6 +5621,27 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("shows a submodule update in a single commit when Git hides submodule changes", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const [oldSha, newSha] = ["1".repeat(40), "2".repeat(40)];
+        yield* git(cwd, ["update-index", "--add", "--cacheinfo", `160000,${oldSha},sub`]);
+        yield* git(cwd, ["commit", "-m", "Add submodule"]);
+        yield* git(cwd, ["update-index", "--cacheinfo", `160000,${newSha},sub`]);
+        yield* git(cwd, ["commit", "-m", "Update submodule"]);
+        yield* git(cwd, ["config", "diff.ignoreSubmodules", "all"]);
+        const commitSha = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const source = (yield* driver.getReviewDiffPreview({ cwd, commitSha })).sources[0]!;
+
+        assert.deepInclude(source.files?.[0], { path: "sub", additions: 1, deletions: 1 });
+        assert.include(source.diff, `-Subproject commit ${oldSha}`);
+        assert.include(source.diff, `+Subproject commit ${newSha}`);
+      }),
+    );
+
     it.effect("reviews untracked files outside the sparse-checkout cone", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
