@@ -134,6 +134,8 @@ export const migrationManifest = [
   [154, "StripStoredToolOutputImageBytes"],
   [155, "ActiveThreadGroupIndex"],
   [156, "ThreadMessageCjkSearch"],
+  [157, "ActiveShellIndexDelegatedFrom"],
+  [158, "LiveWindowReadIndexes"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
