@@ -1,3 +1,4 @@
+import { makeLazySessionAdapter } from "@t3tools/provider-core/server/lazySessionAdapter";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,7 +17,7 @@ import {
 } from "@t3tools/provider-core/server/adapterDriver";
 
 import { PiSettings } from "../settings.ts";
-import { makePiAdapterV2 } from "./adapter.ts";
+import { PiProviderCapabilitiesV2 } from "./capabilities.ts";
 import { PI_FLAVOR, type PiFlavor } from "./flavor.ts";
 import { makePiGatewaySource } from "./gateway.ts";
 
@@ -46,7 +47,7 @@ export function createPiAdapterV2Driver(options: {
         const continuationRequests =
           yield* ProviderContinuationRequests.ProviderContinuationRequests;
         const host = yield* ProviderHost.ProviderHost;
-        return yield* makePiAdapterV2({
+        const adapterOptions = {
           instanceId: input.instanceId,
           gateway: yield* makePiGatewaySource(input.instanceId, host.paths.providerStatusCacheDir),
           settings: { ...input.config, enabled: input.enabled },
@@ -55,6 +56,13 @@ export function createPiAdapterV2Driver(options: {
           driverKind: flavor.driverKind,
           defaultBinary: flavor.binaryName,
           continuationRequests,
+        };
+        return yield* makeLazySessionAdapter({
+          instanceId: input.instanceId,
+          driver: flavor.driverKind,
+          capabilities: PiProviderCapabilitiesV2,
+          load: () => import("./adapter.ts"),
+          make: ({ makePiAdapterV2 }) => makePiAdapterV2(adapterOptions),
         });
       },
       (effect, input) =>

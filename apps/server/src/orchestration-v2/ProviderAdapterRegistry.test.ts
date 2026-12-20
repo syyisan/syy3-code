@@ -1,3 +1,5 @@
+import { makeLazySessionAdapter } from "@t3tools/provider-core/server/lazySessionAdapter";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -8,6 +10,8 @@ import {
   ThreadId,
   ProviderSetupError,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -239,4 +243,48 @@ it.effect("interrupts admitted session startup when a shared peer signs out", ()
     yield* Deferred.await(stopped);
     assert.isTrue(Exit.isFailure(yield* Fiber.await(startup)));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("reports the first adapter import failure through session open and retries later", () =>
+  Effect.gen(function* () {
+    const cause = new Error("provider module unavailable");
+    const nativeError = new ProviderAdapter.ProviderAdapterOpenSessionError({
+      driver,
+      providerSessionId: ProviderSessionId.make("gated-session"),
+      requiresSignIn: true,
+    });
+    let loads = 0;
+    const adapter = yield* makeLazySessionAdapter({
+      instanceId: personalId,
+      driver,
+      capabilities: CodexProviderCapabilitiesV2,
+      load: async () => {
+        loads++;
+        if (loads === 1) throw cause;
+        return { ...personalAdapter, openSession: () => Effect.fail(nativeError) };
+      },
+      make: Effect.succeed,
+    });
+    const instance = makeInstance(personalId, adapter);
+    assert.deepEqual(yield* adapter.getCapabilities(), CodexProviderCapabilitiesV2);
+    assert.equal(loads, 0);
+
+    const first = yield* openOn(instance);
+    assert.isTrue(Exit.isFailure(first));
+    const firstError = Exit.isFailure(first) ? Cause.findErrorOption(first.cause) : Option.none();
+    assert.isTrue(Option.isSome(firstError));
+    if (Option.isSome(firstError)) {
+      assert.instanceOf(firstError.value, ProviderAdapter.ProviderAdapterOpenSessionError);
+      assert.nestedPropertyVal(firstError.value, "cause.cause", cause);
+    }
+    for (const result of yield* Effect.all([openOn(instance), openOn(instance)], {
+      concurrency: "unbounded",
+    })) {
+      assert.deepEqual(
+        Exit.isFailure(result) ? Cause.findErrorOption(result.cause) : Option.none(),
+        Option.some(nativeError),
+      );
+    }
+    assert.equal(loads, 2);
+  }),
 );

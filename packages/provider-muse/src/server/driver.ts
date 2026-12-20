@@ -1,3 +1,4 @@
+import { makeLazySessionAdapter } from "@t3tools/provider-core/server/lazySessionAdapter";
 import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { MuseSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -16,7 +17,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { makeMuseTextGeneration } from "./textGeneration.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
-import { makeMuseAdapterV2 } from "./adapter.ts";
+import { MuseProviderCapabilitiesV2 } from "./capabilities.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkMuseProviderStatus, makePendingMuseProvider } from "./status.ts";
@@ -203,7 +204,7 @@ export const MuseDriver: ProviderDriver<
       ),
     );
     const modelCatalog = snapshot.getSnapshot.pipe(Effect.map((current) => current.models));
-    const orchestrationAdapter = yield* makeMuseAdapterV2({
+    const adapterOptions = {
       instanceId,
       settings: effectiveConfig,
       environment: processEnvironment,
@@ -219,6 +220,13 @@ export const MuseDriver: ProviderDriver<
             yield* snapshot.applyUsageLimits({ ...report, complete: true });
           }),
         ),
+    } satisfies import("./adapter.ts").MuseAdapterV2Options;
+    const orchestrationAdapter = yield* makeLazySessionAdapter({
+      instanceId,
+      driver: DRIVER_KIND,
+      capabilities: MuseProviderCapabilitiesV2,
+      load: () => import("./adapter.ts"),
+      make: ({ makeMuseAdapterV2 }) => makeMuseAdapterV2(adapterOptions),
     });
     const textGeneration = yield* makeMuseTextGeneration(effectiveConfig, {
       environment: processEnvironment,
