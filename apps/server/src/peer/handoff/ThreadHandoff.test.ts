@@ -342,7 +342,7 @@ const makeLaptop = (
     /** Answers a refused import as another version of the box would. */
     readonly answerRefusal?: (refusal: OrchestratorMcpFailure) => OrchestratorMcpFailure;
     /** Answers an import here, without the box, as another version of the box would. */
-    readonly answerBefore?: (input: object) => OrchestratorMcpFailure | undefined;
+    readonly answerBefore?: (input: unknown) => OrchestratorMcpFailure | undefined;
     /** Fails the first two imports here and keeps them, still to reach the box. */
     readonly delayed?: Array<Effect.Effect<unknown, OrchestratorMcpFailure>>;
   },
@@ -870,8 +870,8 @@ it.live("a thread whose subagents were stopped moves with their task and their w
 );
 
 /** As a box from before moves carried subagent branches answers an import that has some. */
-const olderBox = (input: object) =>
-  "subagentBranches" in input
+const olderBox = (input: unknown) =>
+  typeof input === "object" && input !== null && "subagentBranches" in input
     ? new OrchestratorMcpFailure({
         code: "invalid_request",
         message: `Invalid parameters for tool 't3_thread_import': Unknown argument "subagentBranches". Accepted arguments: source, projectId, bundle, messages.`,

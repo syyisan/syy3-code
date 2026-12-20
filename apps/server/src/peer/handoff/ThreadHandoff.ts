@@ -760,9 +760,11 @@ const make = Effect.gen(function* () {
       const importArgs = argsFor(extras);
       const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
-      const group = thread.group;
+      const group = thread.group ?? undefined;
       // An older peer refuses arguments it does not know. Resend without the ones it named.
-      const importThere = importWith(group ? { ...importArgs, group } : importArgs).pipe(
+      const importThere = importWith(
+        group === undefined ? importArgs : { ...importArgs, group },
+      ).pipe(
         Effect.catchIf(
           (error) =>
             (group !== undefined && refusesArgument(error, "group")) ||
