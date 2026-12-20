@@ -31,6 +31,7 @@ type RecoveryProps = {
   runId: RunId;
   errorCode: string | null;
   resetAt: string | null;
+  isRetry: boolean;
   stoppedAt: string;
   settled: boolean;
   requestPending: boolean;
@@ -105,19 +106,23 @@ export function usageLimitRecoveryBannerItem(
     ? formatUpcomingTimestamp(shownAt, timestampFormat, undefined, undefined, resolve)
     : null;
   const resetDescription =
-    formattedTime !== null
-      ? waitsForWake
-        ? resetPassed
-          ? resolve(msg("Reset {time}; resumes after you wake the thread", { time: formattedTime }))
-          : resolve(
-              msg("Resets {time}; resumes after you wake the thread", { time: formattedTime }),
-            )
-        : resumesUpcoming
-          ? resolve(msg("Resumes {time}", { time: formattedTime }))
-          : resetPassed
-            ? resolve(msg("Reset {time}", { time: formattedTime }))
-            : resolve(msg("Resets {time}", { time: formattedTime }))
-      : resolve(msg("Reset time unavailable; retry manually"));
+    props.isRetry && displayPassed
+      ? resolve(msg("Waiting to retry"))
+      : formattedTime !== null
+        ? waitsForWake
+          ? resetPassed
+            ? resolve(
+                msg("Reset {time}; resumes after you wake the thread", { time: formattedTime }),
+              )
+            : resolve(
+                msg("Resets {time}; resumes after you wake the thread", { time: formattedTime }),
+              )
+          : resumesUpcoming
+            ? resolve(msg("Resumes {time}", { time: formattedTime }))
+            : resetPassed
+              ? resolve(msg("Reset {time}", { time: formattedTime }))
+              : resolve(msg("Resets {time}", { time: formattedTime }))
+        : resolve(msg("Reset time unavailable; retry manually"));
   if (!chatGptLimit) {
     return {
       id: `usage-limit-recovery:${runId}`,
@@ -143,6 +148,9 @@ export function usageLimitRecoveryBannerItem(
       : resetDescription,
     actions: (
       <>
+        {workspaceLimit && props.isRetry && resumes ? (
+          <span className="text-muted-foreground">{resetDescription}</span>
+        ) : null}
         {recoveryActions}
         {workspaceLimit ? (
           <Button size="xs" variant="ghost" onClick={copyAdminRequest}>

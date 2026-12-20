@@ -12,6 +12,7 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2DelegatedFrom,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
@@ -3740,6 +3741,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly settledDay: number | null;
       readonly project?: string;
       readonly subagent?: boolean;
+      readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
       readonly archived?: boolean;
       readonly snoozedUntilDay?: number;
     }) =>
@@ -3766,6 +3768,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
             relationshipToParent: input.subagent === true ? "subagent" : null,
             rootThreadId: input.subagent === true ? id("b") : id(input.name),
           },
+          delegatedFrom: input.delegatedFrom,
           forkedFrom: null,
           createdAt: now,
           updatedAt: now,
@@ -3785,6 +3788,12 @@ it.effect("SQL list older settled threads below a cursor", () =>
     yield* createThread({ name: "recent", settledDay: 20 });
     yield* createThread({ name: "unsettled", settledDay: null });
     yield* createThread({ name: "child", settledDay: 1, subagent: true });
+    yield* createThread({
+      name: "remote",
+      project: "project:b",
+      settledDay: 3,
+      delegatedFrom: { environmentId: EnvironmentId.make("remote"), threadId: id("b"), title: "b" },
+    });
     yield* createThread({ name: "archived", settledDay: 1, archived: true });
 
     const list = (
@@ -3793,8 +3802,22 @@ it.effect("SQL list older settled threads below a cursor", () =>
       projectIds?: ReadonlyArray<ProjectId>,
     ) => store.listOlderSettledThreads({ before, projectIds, limit });
     const before = { settledAt: DateTime.formatIso(at(10)) };
-    const first = yield* list(before, 2);
+    const traced = traceSqlStatements();
+    const first = yield* list(before, 2).pipe(Effect.withTracer(traced.tracer));
     assert.deepEqual(first, { threadIds: [id("a"), id("b")], counts: [] });
+    const olderQuery = traced.statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_threads t"),
+    );
+    assert.isDefined(olderQuery);
+    assert.notInclude(olderQuery, "json_type(t.payload_json, '$.delegatedFrom')");
+    const sql = yield* SqlClient.SqlClient;
+    const olderPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${olderQuery}`,
+      [before.settledAt, 2],
+    ))
+      .map((row) => row.detail)
+      .join("\n");
+    assert.include(olderPlan, "orchestration_v2_projection_threads_active_shell_idx");
     assert.sameDeepMembers(
       [...(yield* list(before, 0)).counts],
       [
@@ -3821,6 +3844,77 @@ it.effect("SQL list older settled threads below a cursor", () =>
       counts: [{ projectId: ProjectId.make("project:b"), count: 1 }],
     });
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "reads listActiveShellIndex delegatedFrom fields from the active shell index without parsing payloads",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:active-shell-delegated-from");
+      const delegatedFrom = {
+        environmentId: EnvironmentId.make("env:origin"),
+        threadId: ThreadId.make("thread:origin"),
+        title: "Origin thread",
+      };
+      yield* store.apply({
+        id: EventId.make("event:active-shell-delegated-from:created"),
+        type: "thread.created",
+        threadId,
+        occurredAt: now,
+        payload: {
+          createdBy: "user",
+          creationSource: "web",
+          id: threadId,
+          projectId: ProjectId.make("project:active-shell-delegated-from"),
+          title: "Delegated child",
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: {
+            parentThreadId: null,
+            rootThreadId: threadId,
+            relationshipToParent: null,
+          },
+          forkedFrom: null,
+          delegatedFrom,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          snoozedUntil: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+      });
+
+      const traced = traceSqlStatements();
+      const entries = yield* store.listActiveShellIndex().pipe(Effect.withTracer(traced.tracer));
+      const entry = entries.find((candidate) => candidate.id === threadId);
+      assert.deepEqual(entry?.delegatedFrom, delegatedFrom);
+
+      const query = traced.statements.find((statement) =>
+        statement.includes("FROM orchestration_v2_projection_threads t"),
+      );
+      assert.isDefined(query);
+      const plan = (yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`))
+        .map((row) => row.detail)
+        .join("\n");
+      assert.include(plan, "orchestration_v2_projection_threads_active_shell_idx");
+      assert.notInclude(plan, "TEMP B-TREE");
+
+      const bytecode = yield* sql.unsafe<{ readonly p4: string | null }>(`EXPLAIN ${query}`);
+      assert.isFalse(
+        bytecode.some((op) => typeof op.p4 === "string" && op.p4.includes("$.delegatedFrom")),
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("a new settlement of a worktree thread queues its settle script in the same write", () =>
@@ -4396,6 +4490,260 @@ it.effect("a history window reads only the subagents it shows out of many finish
         assert.include(detail, "COVERING INDEX", plan.join("\n"));
       else assert.match(detail, /rowid=\?|parent_node_id=\?/, plan.join("\n"));
     }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("opening a thread seeks its live and window rows, not every attempt it ever made", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:window-live-reads");
+    yield* store.apply(recordsThreadCreated(threadId));
+    const providerThreadId = ProviderThreadId.make("provider-thread:window-live-reads");
+    const runCount = 12;
+    const runId = (ordinal: number) => RunId.make(`run:window-live-reads:${ordinal}`);
+    const nodeId = (ordinal: number) => NodeId.make(`node:window-live-reads:${ordinal}`);
+    const attemptId = (ordinal: number) =>
+      RunAttemptId.make(`attempt:window-live-reads:${ordinal}`);
+    const scopeId = CheckpointScopeId.make("scope:window-live-reads");
+    // The newest run is still working. Every other run is finished.
+    for (let ordinal = 1; ordinal <= runCount; ordinal += 1) {
+      const live = ordinal === runCount;
+      const status = live ? "running" : "completed";
+      const at = recordsAt(ordinal);
+      const common = { threadId, runId: runId(ordinal), nodeId: nodeId(ordinal), occurredAt: at };
+      yield* store.apply({
+        ...common,
+        id: EventId.make(`event:window-live-reads:run:${ordinal}`),
+        type: "run.created",
+        driver,
+        providerInstanceId,
+        payload: {
+          id: runId(ordinal),
+          threadId,
+          ordinal,
+          providerInstanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make(`message:window-live-reads:${ordinal}`),
+          rootNodeId: nodeId(ordinal),
+          activeAttemptId: attemptId(ordinal),
+          status,
+          requestedAt: at,
+          startedAt: at,
+          completedAt: live ? null : at,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      yield* store.apply({
+        ...common,
+        id: EventId.make(`event:window-live-reads:attempt:${ordinal}`),
+        type: "run-attempt.created",
+        driver,
+        payload: {
+          id: attemptId(ordinal),
+          runId: runId(ordinal),
+          attemptOrdinal: 1,
+          rootNodeId: nodeId(ordinal),
+          providerInstanceId,
+          providerThreadId,
+          providerTurnId: null,
+          reason: "initial",
+          status,
+          startedAt: at,
+          completedAt: live ? null : at,
+        },
+      });
+      yield* store.apply({
+        ...common,
+        id: EventId.make(`event:window-live-reads:node:${ordinal}`),
+        type: "node.updated",
+        driver,
+        payload: {
+          id: nodeId(ordinal),
+          threadId,
+          runId: runId(ordinal),
+          rootNodeId: nodeId(ordinal),
+          parentNodeId: null,
+          kind: "root_turn",
+          status,
+          countsForRun: true,
+          providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt: at,
+          completedAt: live ? null : at,
+        },
+      });
+      yield* store.apply({
+        ...common,
+        id: EventId.make(`event:window-live-reads:turn:${ordinal}`),
+        type: "provider-turn.updated",
+        driver,
+        payload: {
+          id: ProviderTurnId.make(`turn:window-live-reads:${ordinal}`),
+          providerThreadId,
+          nodeId: nodeId(ordinal),
+          runAttemptId: attemptId(ordinal),
+          nativeTurnRef: null,
+          ordinal,
+          status,
+          startedAt: at,
+          completedAt: live ? null : at,
+        },
+      });
+      yield* store.apply({
+        ...common,
+        id: EventId.make(`event:window-live-reads:item:${ordinal}`),
+        type: "turn-item.updated",
+        driver,
+        payload: {
+          id: TurnItemId.make(`item:window-live-reads:${ordinal}`),
+          type: "dynamic_tool",
+          threadId,
+          runId: runId(ordinal),
+          nodeId: nodeId(ordinal),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: null,
+          toolName: "tool",
+          input: {},
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+        },
+      });
+    }
+    const checkpoint = (name: string, ordinal: number, options: { readonly run: number | null }) =>
+      store.apply({
+        id: EventId.make(`event:window-live-reads:checkpoint:${name}`),
+        type: "checkpoint.captured",
+        threadId,
+        occurredAt: recordsAt(ordinal),
+        payload: {
+          id: CheckpointId.make(`checkpoint:window-live-reads:${name}`),
+          threadId,
+          scopeId,
+          runId: options.run === null ? null : runId(options.run),
+          nodeId: nodeId(options.run ?? 1),
+          parentCheckpointId: null,
+          ordinalWithinScope: ordinal,
+          appRunOrdinal: options.run,
+          ref: CheckpointRef.make(`refs/t3/window-live-reads/${name}`),
+          status: "ready",
+          files: [],
+          capturedAt: recordsAt(ordinal),
+        },
+      });
+    // The thread's baseline and the diff of the last finished turn.
+    yield* checkpoint("baseline", 0, { run: null });
+    yield* checkpoint("last-finished", runCount - 1, { run: runCount - 1 });
+    // The history a window never shows. Its payloads cannot decode, so a read that reaches one
+    // fails instead of returning it.
+    const history = 8;
+    yield* sql`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${history})
+      INSERT INTO orchestration_v2_projection_checkpoints
+        (checkpoint_id, thread_id, scope_id, run_id, node_id, ordinal_within_scope, status,
+          captured_at, payload_json)
+      SELECT 'checkpoint:window-live-reads:old:' || i, ${threadId}, ${scopeId},
+        'run:window-live-reads:' || i, 'node:window-live-reads:' || i, i, 'ready', '0', '{}'
+      FROM n
+    `;
+
+    const traced = traceSqlStatements();
+    const window = (yield* store
+      .getThreadSnapshotWindow(threadId, { rowLimit: 2 })
+      .pipe(Effect.withTracer(traced.tracer))).projection;
+    const read = (ids: ReadonlyArray<string>) => [...ids].toSorted();
+    // The live run, and the run behind each of the window's two rows.
+    const shown = [runCount - 1, runCount];
+    assert.deepEqual(
+      read(window.attempts.map((attempt) => attempt.id)),
+      read(shown.map((ordinal) => attemptId(ordinal))),
+    );
+    assert.deepEqual(
+      read(window.providerTurns.map((turn) => turn.id)),
+      read(shown.map((ordinal) => `turn:window-live-reads:${ordinal}`)),
+    );
+    assert.deepEqual(
+      read(window.checkpoints.map((row) => row.id)),
+      read(["baseline", "last-finished"].map((name) => `checkpoint:window-live-reads:${name}`)),
+    );
+
+    const tables = ["run_attempts", "provider_turns", "checkpoints"] as const;
+    const indexes = {
+      run_attempts: ["run_attempts_live_idx", "run_attempts_thread_idx"],
+      provider_turns: ["provider_turns_live_idx", "provider_turns_node_idx"],
+      checkpoints: [
+        "checkpoints_live_idx",
+        "checkpoints_baseline_idx",
+        "checkpoints_latest_ready_idx",
+        "checkpoints_run_idx",
+        "checkpoints_node_idx",
+      ],
+    } as const;
+    for (const table of tables) {
+      const statement = traced.statements.find((query) =>
+        query
+          .trimStart()
+          .startsWith(`SELECT payload_json FROM orchestration_v2_projection_${table}`),
+      );
+      const plan = yield* queryPlan(statement);
+      const text = plan.join("\n");
+      for (const index of indexes[table]) {
+        assert.include(text, `orchestration_v2_projection_${index}`, text);
+      }
+      assert.notMatch(
+        text,
+        new RegExp(`SCAN (${table}|orchestration_v2_projection_${table})\\b`),
+        text,
+      );
+    }
+    // The set of rows is the same one the OR over all of a thread's attempts picks.
+    const attemptOr = yield* sql<{ readonly attempt_id: string }>`
+      SELECT attempt_id FROM orchestration_v2_projection_run_attempts
+      WHERE thread_id = ${threadId} AND (status IN ('pending','starting','running','waiting')
+        OR run_id IN (${runId(runCount - 1)}, ${runId(runCount)}))
+      ORDER BY run_id ASC, attempt_ordinal ASC
+    `;
+    assert.deepEqual(
+      attemptOr.map((row) => row.attempt_id),
+      window.attempts.map((attempt) => attempt.id),
+    );
+
+    // Only the latest-finished branch reaches these two: neither has a run or node in the window.
+    for (const [name, ordinal] of [
+      ["tied-older", runCount],
+      ["tied-newer", runCount + 1],
+    ] as const) {
+      const id = `checkpoint:window-live-reads:${name}`;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_checkpoints
+          (checkpoint_id, thread_id, scope_id, run_id, node_id, ordinal_within_scope,
+            app_run_ordinal, status, captured_at, payload_json)
+        SELECT ${id}, thread_id, scope_id, 'run:gone', 'node:gone', ${ordinal},
+          ${runCount}, status, captured_at, json_set(payload_json, '$.id', ${id})
+        FROM orchestration_v2_projection_checkpoints
+        WHERE checkpoint_id = 'checkpoint:window-live-reads:last-finished'
+      `;
+    }
+    const tied = (yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 2 })).projection;
+    assert.deepEqual(
+      read(tied.checkpoints.map((row) => row.id)),
+      read(
+        ["baseline", "last-finished", "tied-newer"].map(
+          (name) => `checkpoint:window-live-reads:${name}`,
+        ),
+      ),
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -10657,7 +11005,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           (detail) =>
             /^SEARCH (?:item|error) /.test(detail) && !detail.includes("(turn_item_id=?)"),
         );
-        assert.lengthOf(errorLookups, marker.includes("blocking") ? 2 : 1, marker);
+        // The recovery query also reads the failures of up to three refused continuations it retries.
+        assert.lengthOf(errorLookups, marker.includes("blocking") ? 2 : 4, marker);
         for (const errorLookup of errorLookups) {
           assert.include(errorLookup, "turn_items_failed_error_idx");
           assert.include(errorLookup, "(thread_id=? AND run_id=? AND node_id=?)");
