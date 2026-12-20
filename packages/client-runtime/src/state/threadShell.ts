@@ -21,6 +21,7 @@ import type { EnvironmentThreadShell, PendingSubagentRequest } from "./models.ts
 import {
   delegatedChildIsWorking,
   presentThreadShell,
+  shellRuntime,
   threadFollowsConnection,
   threadRuntimeIsActive,
 } from "./models.ts";
@@ -279,21 +280,10 @@ export interface ThreadWorkspace {
 // latest message several times a second. Only the zero crossing of the counts
 // says anything (whether the thread has started). Once the run stops every
 // field counts again, so snooze wakes and failure times read the current value.
-function sameApartFromStreaming(
-  previous: EnvironmentThreadShell,
-  next: EnvironmentThreadShell,
+function sameRunningThread(
+  before: OrchestrationV2ThreadShell,
+  after: OrchestrationV2ThreadShell,
 ): boolean {
-  if (
-    previous.environmentId !== next.environmentId ||
-    previous.connectionPhase !== next.connectionPhase ||
-    previous.pendingSubagentRequest !== next.pendingSubagentRequest ||
-    previous.remoteWorking !== next.remoteWorking ||
-    !threadRuntimeIsActive(next.runtime)
-  ) {
-    return false;
-  }
-  const before = previous.source;
-  const after = next.source;
   return (
     before.itemCount > 0 === after.itemCount > 0 &&
     before.visibleItemCount > 0 === after.visibleItemCount > 0 &&
@@ -307,6 +297,20 @@ function sameApartFromStreaming(
       },
       after,
     )
+  );
+}
+
+function sameApartFromStreaming(
+  previous: EnvironmentThreadShell,
+  next: EnvironmentThreadShell,
+): boolean {
+  return (
+    previous.environmentId === next.environmentId &&
+    previous.connectionPhase === next.connectionPhase &&
+    previous.pendingSubagentRequest === next.pendingSubagentRequest &&
+    previous.remoteWorking === next.remoteWorking &&
+    threadRuntimeIsActive(next.runtime) &&
+    sameRunningThread(previous.source, next.source)
   );
 }
 
@@ -982,37 +986,37 @@ export function createEnvironmentThreadShellAtoms(input: {
     readListedGroups(get(navigationThreadShellsAtom)),
   );
 
-  // Quiet subagent children grouped by parent thread; suppresses streaming ticks on running subagents.
+  // Quiet subagent children grouped by parent thread. Only rows that changed are compared, and the
+  // groups are rebuilt only for a change other than a running thread's streaming ticks.
   const subagentChildrenByParentAtomFamily = Atom.family((environmentId: EnvironmentId) => {
-    let previous = new Map<ThreadId, ReadonlyArray<OrchestrationV2ThreadShell>>();
-    return Atom.make((get) => {
-      const threads = get(environmentThreadsAtom(environmentId));
+    const quietThreads = quietRows(
+      environmentThreadsAtom(environmentId),
+      (thread) => thread.id,
+      (held, live) => threadRuntimeIsActive(shellRuntime(live)) && sameRunningThread(held, live),
+    );
+    type ChildrenByParent = ReadonlyMap<ThreadId, ReadonlyArray<OrchestrationV2ThreadShell>>;
+    return Atom.make((get): ChildrenByParent => {
+      const previous = Option.getOrNull(get.self<ChildrenByParent>());
       const next = new Map<ThreadId, OrchestrationV2ThreadShell[]>();
-      for (const thread of threads) {
+      for (const thread of get(quietThreads)) {
         if (thread.lineage.relationshipToParent !== "subagent") continue;
         if (thread.lineage.sideChat === true) continue;
         const parentId = thread.lineage.parentThreadId;
         if (parentId === null || parentId === thread.id) continue;
-        const quiet =
-          get(quietThreadShellAtomFamily(threadKey({ environmentId, threadId: thread.id })))
-            ?.source ?? thread;
-        const existing = next.get(parentId);
-        if (existing) existing.push(quiet);
-        else next.set(parentId, [quiet]);
+        const siblings = next.get(parentId);
+        if (siblings) siblings.push(thread);
+        else next.set(parentId, [thread]);
       }
+      if (previous === null) return next;
       let same = next.size === previous.size;
-      if (same) {
-        for (const [parentId, children] of next) {
-          const prevChildren = previous.get(parentId);
-          if (prevChildren === undefined || !arrayElementsEqual(prevChildren, children)) {
-            same = false;
-            break;
-          }
-        }
+      const reused = new Map<ThreadId, ReadonlyArray<OrchestrationV2ThreadShell>>();
+      for (const [parentId, children] of next) {
+        const held = previous.get(parentId);
+        const unchanged = held !== undefined && arrayElementsEqual(held, children);
+        same &&= unchanged;
+        reused.set(parentId, unchanged ? held : children);
       }
-      if (same) return previous;
-      previous = next;
-      return next;
+      return same ? previous : reused;
     }).pipe(Atom.withLabel(`environment-subagent-children-by-parent:${environmentId}`));
   });
 
