@@ -401,7 +401,7 @@ it.effect("folded work ends at its own last row, not at an unknown item beside i
             ...command!,
             id: TurnItemId.make(`item:${sourceId}:command:${index}`),
             ordinal: 1_000 + index,
-          });
+          } as OrchestrationV2TurnItem);
         for (const item of runItems(sourceId, 2)) yield* apply("turn-item.updated", item);
         // Its id sorts after the command's on the same ordinal.
         if (withUnknown) yield* insertUnknownItem(sourceId, "unknown", runId, last);
@@ -430,10 +430,7 @@ it.effect("folded work ends at its own last row, not at an unknown item beside i
 
 it.effect("a fork's inherited window ends where it ends without the source's unknown items", () =>
   Effect.gen(function* () {
-    const inheritedWindow = (
-      runOrdinal: number,
-      unknown: Effect.Effect<void, unknown, SqlClient.SqlClient>,
-    ) =>
+    const inheritedWindow = (runOrdinal: number, unknownOrdinal?: number) =>
       Effect.gen(function* () {
         const store = yield* ProjectionStore.ProjectionStoreV2;
         const apply = (
@@ -450,7 +447,13 @@ it.effect("a fork's inherited window ends where it ends without the source's unk
           type: "command_execution",
           input: "echo late",
         } as OrchestrationV2TurnItem);
-        yield* unknown;
+        if (unknownOrdinal !== undefined)
+          yield* insertUnknownItem(
+            sourceId,
+            "unknown",
+            RunId.make(`run:${sourceId}:${runOrdinal}`),
+            unknownOrdinal,
+          );
         yield* apply(
           "thread.created",
           forkId,
@@ -470,16 +473,8 @@ it.effect("a fork's inherited window ends where it ends without the source's unk
       // The only item of the fork's run.
       [2, 2_000],
     ] as const) {
-      const expected = yield* inheritedWindow(runOrdinal, Effect.void);
-      const actual = yield* inheritedWindow(
-        runOrdinal,
-        insertUnknownItem(
-          sourceId,
-          "unknown",
-          RunId.make(`run:${sourceId}:${runOrdinal}`),
-          ordinal,
-        ),
-      );
+      const expected = yield* inheritedWindow(runOrdinal);
+      const actual = yield* inheritedWindow(runOrdinal, ordinal);
       assert.lengthOf(
         expected.projection.visibleTurnItems.filter((row) => row.visibility === "inherited"),
         10,
