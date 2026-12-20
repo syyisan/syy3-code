@@ -224,11 +224,33 @@ function readHistory(database: NodeSqlite.DatabaseSync): MigrationRow[] {
     });
 }
 
+const SQLITE_HEADER = Buffer.from("SQLite format 3\0");
+
+/** A file with SQLite's header holds at least its first page, so it is not empty. */
+function isSqliteFile(file: string) {
+  try {
+    using handle = {
+      fd: NodeFS.openSync(file, "r"),
+      [Symbol.dispose]() {
+        NodeFS.closeSync(this.fd);
+      },
+    };
+    const header = Buffer.alloc(SQLITE_HEADER.length);
+    return (
+      NodeFS.readSync(handle.fd, header, 0, header.length, 0) === header.length &&
+      header.equals(SQLITE_HEADER)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function emptyDatabaseError(database: string) {
   const older = NodePath.join(NodePath.dirname(database), "state.sqlite");
-  const size =
-    older === database ? undefined : NodeFS.statSync(older, { throwIfNoEntry: false })?.size;
-  return new EmptySourceDatabaseError({ database, ...(size ? { olderDatabase: older } : {}) });
+  return new EmptySourceDatabaseError({
+    database,
+    ...(older !== database && isSqliteFile(older) ? { olderDatabase: older } : {}),
+  });
 }
 
 function copyLiveDatabase(source: string, destination: string) {
@@ -335,8 +357,11 @@ const hasPendingWrites = (file: string) =>
     return info !== undefined && (!info.isFile() || info.size !== 0n);
   });
 
-function checkRecoveryDatabase(file: string) {
-  using database = new NodeSqlite.DatabaseSync(file, { readOnly: true });
+function checkRecoveryDatabase(file: string, { immutable = false } = {}) {
+  // `immutable` reads the file alone, creating no -wal or -shm and ignoring any log.
+  const url = NodeURL.pathToFileURL(file);
+  if (immutable) url.searchParams.set("immutable", "1");
+  using database = new NodeSqlite.DatabaseSync(url.href, { readOnly: true });
   return isRejectedUpstreamHistory(database);
 }
 
@@ -365,12 +390,13 @@ function recoverDatabase(stateDir: string, now: string) {
     if (name === undefined) return undefined;
     const file = NodePath.join(stateDir, name);
     const original = fileInfo(file);
-    if (
-      !original?.isFile() ||
-      isOwnedByLiveServer(stateDir) ||
-      hasLinkedSidecar(file) ||
-      !checkRecoveryDatabase(file)
-    ) {
+    if (!original?.isFile()) return undefined;
+    // Decide from names and logs alone: opening the file would start a log under its own name.
+    const linkedBackup = original.nlink === 1n ? undefined : findLinkedIncompatibleBackup(file);
+    if (original.nlink !== 1n && (linkedBackup === undefined || hasPendingWrites(linkedBackup))) {
+      return undefined;
+    }
+    if (isOwnedByLiveServer(stateDir) || hasLinkedSidecar(file) || !checkRecoveryDatabase(file)) {
       return undefined;
     }
 
@@ -382,14 +408,15 @@ function recoverDatabase(stateDir: string, now: string) {
     owner.prepare("SELECT 1 FROM sqlite_schema").get();
     const locked = fileInfo(file);
     if (!locked || !sameFile(original, locked) || hasLinkedSidecar(file)) return undefined;
-
-    const linkedBackup = locked.nlink === 2n ? findLinkedIncompatibleBackup(file) : undefined;
-    if (locked.nlink !== 1n && linkedBackup === undefined) return undefined;
+    if (locked.nlink !== (linkedBackup === undefined ? 1n : 2n)) return undefined;
+    if (linkedBackup !== undefined && !sameFile(locked, fileInfo(linkedBackup))) return undefined;
     // A leftover V1 file would be copied back to V2 by the server on startup.
     const legacy = NodePath.join(stateDir, "state.sqlite");
     const legacyInfo = name === "state.sqlite" ? undefined : fileInfo(legacy);
     if (legacyInfo) {
-      if (!legacyInfo.isFile() || hasLinkedSidecar(legacy)) return undefined;
+      if (!legacyInfo.isFile() || legacyInfo.nlink !== 1n || hasLinkedSidecar(legacy)) {
+        return undefined;
+      }
       using database = new NodeSqlite.DatabaseSync(legacy, { readOnly: true });
       if (startupMigrationHistoryProblem(readHistory(database))) return undefined;
       verifyQuickCheck(database, legacy);
@@ -438,10 +465,14 @@ function requireSingleDatabaseName(stateDir: string) {
     }
     const info = fileInfo(database);
     if (!info?.isFile() || info.nlink === 1n) return;
-    // A user may hard link a working database; only one this app would have moved is suspect.
+    // The server copies a V1 database into a new V2 one, which would then miss what the other name
+    // holds. A V2 database it opens in place may be hard linked by the user if this app can use it.
     let rejected = true;
+    if (NodePath.basename(database) === "state.sqlite") {
+      throw new DatabaseHasTwoNamesError({ database, backupHasPendingWrites: false });
+    }
     try {
-      rejected = checkRecoveryDatabase(database);
+      rejected = checkRecoveryDatabase(database, { immutable: true });
     } catch {
       // An unreadable database may be half-written through its other name.
     }

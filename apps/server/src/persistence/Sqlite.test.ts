@@ -277,6 +277,39 @@ it.effect.each(["statev2.sqlite", "state.sqlite"])(
     ),
 );
 
+it.effect("does not copy a V1 database whose other name is in another folder", () =>
+  Effect.gen(function* () {
+    const { dbPath } = yield* ServerConfig.ServerConfig;
+    const directory = NodePath.dirname(dbPath);
+    const legacy = NodePath.join(directory, "state.sqlite");
+    NodeFS.mkdirSync(directory, { recursive: true });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE projects (name TEXT)`;
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: legacy })));
+    const elsewhere = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-elsewhere-"));
+    NodeFS.linkSync(legacy, NodePath.join(elsewhere, "moved-backup.sqlite"));
+    const before = NodeFS.readdirSync(directory);
+
+    const opened = yield* Effect.void.pipe(
+      Effect.provide(SqlitePersistence.layerConfig),
+      Effect.result,
+    );
+
+    assert.equal(opened._tag, "Failure");
+    if (opened._tag === "Failure") assert.include(opened.failure.message, legacy);
+    assert.deepEqual(NodeFS.readdirSync(directory), before);
+    assert.isFalse(NodeFS.existsSync(dbPath));
+    NodeFS.rmSync(elsewhere, { recursive: true, force: true });
+  }).pipe(
+    Effect.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-v1-names-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
+
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig", (it) => {
   it.effect("does not migrate a T3 home a running server owns", () =>
     Effect.gen(function* () {

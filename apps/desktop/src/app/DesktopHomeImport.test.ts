@@ -339,13 +339,15 @@ describe("DesktopHomeImport", () => {
     { state: "closed", older: release120rc4 },
     { state: "running", older: release120rc4 },
     { state: "closed", older: undefined },
+    { state: "closed", older: "not a database" },
   ])(
     "names the older database only when it has data (source $state)",
     ({ state, older: history }) => {
       const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
       const older = NodePath.join(source, "userdata", "state.sqlite");
       write(sourceDb, "");
-      if (history) writeHistory(older, history);
+      if (typeof history === "string") write(older, history);
+      else if (history) writeHistory(older, history);
       else write(older, "");
       if (state === "running") {
         write(`${sourceDb}-shm`, "");
@@ -357,7 +359,7 @@ describe("DesktopHomeImport", () => {
       expect(server).not.toHaveBeenCalled();
       expect(exit).toHaveBeenCalledExactlyOnceWith(1);
       expect(detail).toContain(sourceDb);
-      expect(detail?.includes(older)).toBe(history !== undefined);
+      expect(detail?.includes(older)).toBe(Array.isArray(history));
       expect(NodeFS.existsSync(imported())).toBe(false);
     },
   );
@@ -445,9 +447,11 @@ describe("DesktopHomeImport", () => {
     leave(backup);
     const files = [file, backup, backup + suffix];
     const before = files.map((path) => NodeFS.readFileSync(path));
+    const listed = NodeFS.readdirSync(imported());
 
     const { server, exit, detail } = launch();
 
+    expect(NodeFS.readdirSync(imported())).toEqual(listed);
     expect(server).not.toHaveBeenCalled();
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(detail).toContain(`${file}\n${backup}`);
@@ -506,6 +510,20 @@ describe("DesktopHomeImport", () => {
     expect(server).not.toHaveBeenCalled();
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(detail).toContain(names.file);
+  });
+
+  it("starts no server while a V1 database it would copy has another name elsewhere", () => {
+    const file = imported("state.sqlite");
+    writeHistory(file, release120rc4);
+    NodeFS.linkSync(file, NodePath.join(root, "elsewhere.sqlite"));
+    const listed = NodeFS.readdirSync(imported());
+
+    const { server, exit, detail } = launch();
+
+    expect(server).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(detail).toContain(file);
+    expect(NodeFS.readdirSync(imported())).toEqual(listed);
   });
 
   it("starts with a usable database that the user hard linked", () => {

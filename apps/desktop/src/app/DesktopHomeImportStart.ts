@@ -20,7 +20,7 @@ const twoNamesReason = ({ backup, backupHasPendingWrites }: DatabaseHasTwoNamesE
   if (backup === undefined) {
     return m(
       msg(
-        "This version cannot use the database, and the file also has another name outside its folder. Opening it could damage the data.",
+        "The database file also has another name outside its folder, so the app cannot tell whether it holds all your data. Opening it could damage the data.",
       ),
     );
   }

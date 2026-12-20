@@ -6,7 +6,10 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
-import { findLinkedIncompatibleBackup } from "@t3tools/shared/databaseBackupNames";
+import {
+  databaseNameCount,
+  findLinkedIncompatibleBackup,
+} from "@t3tools/shared/databaseBackupNames";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
@@ -68,7 +71,19 @@ const refuseDatabaseWithTwoNames = Effect.fn("SqlitePersistence.refuseDatabaseWi
       try: () => findLinkedIncompatibleBackup(file),
       catch: (cause) => fail(`Could not check whether ${file} is safe to open.`, cause),
     });
-    if (backup === undefined) return;
+    if (backup === undefined) {
+      if (file === dbPath) return;
+      // The V2 database is copied from this one. Another name, which can be anywhere, may hold
+      // newer rows in its own log, and the copy would then be kept as V2 without them.
+      const names = yield* Effect.try({
+        try: () => databaseNameCount(file),
+        catch: (cause) => fail(`Could not check whether ${file} is safe to copy.`, cause),
+      });
+      if (names === undefined || names === 1n) return;
+      return yield* fail(
+        `The ${APP_NAME} database at ${file} is also another file name, so ${APP_NAME} cannot tell whether it holds all your data and does not copy it to ${dbPath}. Quit every app that uses this file, find its other name, then keep one copy of the file, with any -wal, -shm and -journal files next to it, at ${file} and start ${APP_NAME} again.`,
+      );
+    }
     return yield* fail(
       `The ${APP_NAME} database at ${file} is the same file as ${backup}, left by a move that did not finish. Opening it could damage the data, so ${APP_NAME} cannot start. Open the ${APP_NAME} desktop app to finish the move, or quit every app that uses these files and move both, with any -wal, -shm and -journal files next to them, into one new folder without renaming them.`,
     );

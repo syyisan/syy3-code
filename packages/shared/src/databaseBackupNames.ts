@@ -6,6 +6,10 @@ import * as NodePath from "node:path";
 export const incompatibleBackupPrefix = (file: string) =>
   `${NodePath.basename(file)}.incompatible-`;
 
+/** How many names the file has; more than one means another name can write to it unseen. */
+export const databaseNameCount = (file: string) =>
+  NodeFS.statSync(file, { bigint: true, throwIfNoEntry: false })?.nlink;
+
 /**
  * Finds a backup name that is still the same file as `file`. syy3code 1.2.0 linked the backup
  * before it removed the original name, so an interrupted move left both. SQLite finds a write-ahead

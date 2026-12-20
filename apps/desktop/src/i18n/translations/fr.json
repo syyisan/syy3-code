@@ -9,7 +9,7 @@
   "a04aa0f5b0a32db4": "Les fils, réglages et connexions ont été copiés depuis {source}. Rien n’y a été modifié.",
   "295c30d33e5adf92": "L’autre application était encore ouverte : le travail inachevé, les tâches planifiées et les workflows sont en pause ici.",
   "b6e5b31255e011c5": "OK",
-  "a14d63c87d34ac29": "Cette version ne peut pas utiliser la base de données, et le fichier porte aussi un autre nom en dehors de son dossier. L’ouvrir pourrait endommager les données.",
+  "c147d74a142b0573": "Le fichier de la base de données porte aussi un autre nom en dehors de son dossier : l’application ne peut donc pas savoir s’il contient toutes vos données. L’ouvrir pourrait endommager les données.",
   "15e66e5ee505709f": "Une version antérieure s’est arrêtée pendant le déplacement de la base de données : un même fichier porte donc deux noms. Des modifications non appliquées se trouvent à côté du nom de sauvegarde, et ouvrir la base de données pourrait endommager les données.",
   "9a60881ad2ba88ee": "Une version antérieure s’est arrêtée pendant le déplacement de la base de données : un même fichier porte donc deux noms. Le déplacement n’a pas pu être terminé, et ouvrir la base de données pourrait endommager les données.",
   "cd30f3acb05a2275": "Votre base de données nécessite votre attention",
