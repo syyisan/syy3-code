@@ -66,7 +66,10 @@ import {
   useSettledDelegations,
   useServerConfigs,
 } from "~/state/entities";
-import { useEnvironment, useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments";
+import {
+  useEnvironmentConnected,
+  useEnvironmentProvidersIgnoringCheckedAt,
+} from "~/state/environments";
 import { useLinkedThreadOpener } from "~/state/linkedThreadView";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
@@ -360,7 +363,7 @@ function RemoteSubagentRow(props: {
   const { remoteChild } = subagent;
   const childRef = scopeThreadRef(remoteChild.environmentId, remoteChild.threadId);
   const childShell = useQuietThreadShell(childRef);
-  const connected = useEnvironment(remoteChild.environmentId)?.connection.phase === "connected";
+  const connected = useEnvironmentConnected(remoteChild.environmentId);
   const titles = useEnvironmentQuery(
     connected && childShell === null
       ? orchestrationEnvironment.threadTitles({

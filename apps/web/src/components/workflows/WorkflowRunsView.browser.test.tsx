@@ -84,8 +84,6 @@ function setup(
   state.linked = [];
 }
 
-const environment = { environmentId, label: "Laptop" };
-
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const permissionAtom = () => (state.permitted ? canOperate : cannotOperate);
@@ -154,8 +152,8 @@ vi.mock(import("../../state/peerLinks"), async (original) => ({
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironment: ((id: EnvironmentId | null) =>
-    id === environmentId ? environment : null) as never,
+  useEnvironmentLabel: ((id: EnvironmentId | null) =>
+    id === environmentId ? "Laptop" : null) as never,
 }));
 // The chat's renderer loads its highlighter; a question's body only has to reach the page.
 vi.mock("../ChatMarkdown", () => ({
