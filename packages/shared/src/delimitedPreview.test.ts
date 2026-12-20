@@ -83,6 +83,11 @@ describe("delimited file previews", () => {
       [""],
       ["1", "2"],
     ]);
+    expect(parseDelimitedPreview("Name;Qty;Note\nTea;2\nCoffee;1;hot", ",").rows).toEqual([
+      ["Name", "Qty", "Note"],
+      ["Tea", "2"],
+      ["Coffee", "1", "hot"],
+    ]);
   });
   it.each([
     ["inside the header", "Name;Role", ["Name;Role"]],
