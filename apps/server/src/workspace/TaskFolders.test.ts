@@ -2007,6 +2007,54 @@ it.live(
     ),
 );
 
+it.live("keeps a branch that was already there when an incomplete rollback is retried", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      yield* run(web, "branch", "feature");
+      // Git refuses to remove a locked worktree, so the rollback leaves this checkout behind.
+      yield* fileSystem.writeFileString(
+        path.join(shop, "t3.json"),
+        JSON.stringify({
+          worktreeLayout: {
+            create: inSh(
+              'mkdir -p "$T3_WORKTREE_PROJECT_PATH" && git -C "$T3_PROJECT_ROOT/web" worktree add -q "$T3_WORKTREE_PROJECT_PATH/web" "$T3_WORKTREE_BRANCH" && git -C "$T3_PROJECT_ROOT/web" worktree lock "$T3_WORKTREE_PROJECT_PATH/web" && exit 1',
+            ),
+          },
+        }),
+      );
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      yield* approveLayoutCommands;
+      yield* create("feature", [{ path: api }]).pipe(Effect.flip);
+      const [left] = yield* (yield* TaskFolderStore.TaskFolderStore).list;
+      assert.deepEqual(
+        left?.repositories.map((entry) => entry.repositoryPath),
+        [web],
+      );
+      yield* run(web, "worktree", "unlock", left!.repositories[0]!.worktreePath);
+
+      const { kept } = yield* (yield* TaskFolders.TaskFolders).remove({
+        root: left!.root,
+        force: true,
+        forget: true,
+        deleteBranch: "feature",
+        projectCommands: "permitted",
+      });
+
+      assert.deepEqual(kept, []);
+      assert.isFalse(yield* fileSystem.exists(left!.root));
+      assert.equal(
+        yield* run(web, "branch", "--list", "--format=%(refname:short)", "feature"),
+        "feature",
+      );
+    }),
+  ),
+);
+
 /**
  * The first request's command holds the project's turn; `second` is cleared when it asks, then
  * waits, and `meanwhile` runs during that wait. The second request's outcome.
