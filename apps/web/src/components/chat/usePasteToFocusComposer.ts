@@ -38,7 +38,12 @@ export function usePasteToFocusComposer(
       if (text === null || clipboardData === null) return;
       const bypassAutoAttachment = Date.now() <= pasteAsTextShortcutUntilRef.current;
       pasteAsTextShortcutUntilRef.current = 0;
-      if (composerRef.current?.pasteTextAtEnd(clipboardData, { bypassAutoAttachment })) {
+      if (
+        composerRef.current?.pasteTextAtEnd(clipboardData, {
+          bypassAutoAttachment,
+          trusted: event.isTrusted,
+        })
+      ) {
         event.preventDefault();
         event.stopPropagation();
       }
