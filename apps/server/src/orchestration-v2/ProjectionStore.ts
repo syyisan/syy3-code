@@ -755,7 +755,7 @@ export interface ProjectionStoreV2Shape {
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
   /**
    * The thread's finished tasks without a child thread here, newest first, up to
-   * `SETTLED_DELEGATION_LIMIT`. Tasks of rolled-back runs are left out.
+   * `SETTLED_DELEGATION_LIMIT`. Tasks of rolled-back runs and rows that do not decode are left out.
    */
   readonly listSettledDelegations: (
     threadId: ThreadId,
@@ -1629,7 +1629,7 @@ const decodePullRequestThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(PullRequestThread),
 );
 
-const decodeSettledDelegationRow = Schema.decodeUnknownEffect(
+const decodeSettledDelegationRow = Schema.decodeUnknownResult(
   OrchestrationV2SettledDelegation.mapFields((fields) => ({
     ...fields,
     startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -10943,12 +10943,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ORDER BY task.started_at DESC, task.subagent_id DESC
         LIMIT ${SETTLED_DELEGATION_LIMIT}
       `;
-      return yield* Effect.forEach(rows, ({ remote_child_json, ...row }) =>
-        decodeSettledDelegationRow({
+      const delegations = rows.flatMap(({ remote_child_json, ...row }) => {
+        const decoded = decodeSettledDelegationRow({
           ...row,
           ...(remote_child_json === null ? {} : { remoteChild: remote_child_json }),
-        }),
-      );
+        });
+        return Result.isSuccess(decoded) ? [decoded.success] : [];
+      });
+      if (delegations.length < rows.length) {
+        yield* Effect.logWarning("Skipped unreadable settled delegations", {
+          threadId,
+          count: rows.length - delegations.length,
+        });
+      }
+      return delegations;
     }, Effect.mapError(shellSnapshotReadError));
 
     const findGuestShareThreadId = Effect.fn("ProjectionStore.findGuestShareThreadId")(function* (

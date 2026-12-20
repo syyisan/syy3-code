@@ -41,6 +41,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
@@ -3746,6 +3747,34 @@ it.effect("finished tasks without a thread here are summarized without their his
       summaryPlan.some((detail) => /^SCAN |TEMP B-TREE/.test(detail)),
       summaryPlan.join("\n"),
     );
+
+    // Another version's database can hold values this one does not know.
+    const copyRemoteTask = (name: string, origin: string, payload: Statement.Fragment) =>
+      sql`INSERT INTO orchestration_v2_projection_subagents (
+          subagent_id, thread_id, run_id, parent_node_id, provider, driver, provider_instance_id,
+          origin, status, started_at, completed_at, updated_at, payload_json
+        )
+        SELECT ${taskId(name)}, thread_id, run_id, parent_node_id, provider, driver,
+          provider_instance_id, ${origin}, status, started_at, completed_at, updated_at, ${payload}
+        FROM orchestration_v2_projection_subagents
+        WHERE subagent_id = ${taskId("remote")}`;
+    yield* copyRemoteTask("unknown-origin", "SECRET ORIGIN", sql`payload_json`);
+    yield* copyRemoteTask(
+      "unknown-remote-child",
+      "app_owned",
+      sql`json_set(payload_json, '$.remoteChild', json('{"future":"SECRET CHILD"}'))`,
+    );
+    const logs: Array<unknown> = [];
+    const logger = Logger.make(({ message }) => {
+      logs.push(message);
+    });
+    const readable = yield* store
+      .listSettledDelegations(id("parent"))
+      .pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+    assert.deepEqual(readable, summaries);
+    assert.deepEqual(logs, [
+      ["Skipped unreadable settled delegations", { threadId: id("parent"), count: 2 }],
+    ]);
 
     const limit = ProjectionStore.SETTLED_DELEGATION_LIMIT;
     yield* sql`
