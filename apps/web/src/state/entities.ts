@@ -4,8 +4,10 @@ import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
 import { resolveSideChatRowStatus } from "@t3tools/client-runtime/state/thread-relationships";
 import {
   hasAnyThreadSubagents,
-  hasSettledDelegatedChild,
+  threadSubagentsNeedFamily,
+  withSettledDelegations,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import { selectEnvironmentQueryData } from "@t3tools/client-runtime/state/runtime";
 import { isLiveSubagentShell } from "@t3tools/contracts";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type {
@@ -32,6 +34,7 @@ import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2RemoteTaskChild,
+  OrchestrationV2SettledDelegation,
   OrchestrationV2ThreadShell,
   NodeId,
   ThreadId,
@@ -327,6 +330,12 @@ export function readProjects(): ReadonlyArray<EnvironmentProject> {
   return appAtomRegistry.get(environmentProjects.projectsAtom);
 }
 
+export function subscribeProjects(
+  listener: (projects: ReadonlyArray<EnvironmentProject>) => void,
+): () => void {
+  return appAtomRegistry.subscribe(environmentProjects.projectsAtom, listener);
+}
+
 export function waitForProject(
   ref: ScopedProjectRef,
   timeoutMs = 10_000,
@@ -575,7 +584,10 @@ const NO_FAMILY_MOUNT_ATOM = Atom.make(null);
 const threadNeedsFamilyAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
   return Atom.make((get) =>
-    hasSettledDelegatedChild(get(environmentThreadDetails.quietThreadAtom(ref))?.projection),
+    threadSubagentsNeedFamily(
+      get(environmentThreadDetails.quietThreadAtom(ref))?.projection,
+      get(environmentThreadShells.quietThreadShellAtom(ref))?.source ?? null,
+    ),
   ).pipe(Atom.withLabel(`web-thread-subagents-needs-family:${key}`));
 });
 
@@ -589,9 +601,34 @@ const threadSubagentFamilySettledAtomFamily = Atom.family((key: string) => {
   ).pipe(Atom.withLabel(`web-thread-subagents-family-settled:${key}`));
 });
 
+const NO_SETTLED_DELEGATIONS: ReadonlyArray<OrchestrationV2SettledDelegation> = [];
+const NO_SETTLED_DELEGATIONS_ATOM = Atom.make(NO_SETTLED_DELEGATIONS);
+
+const settledDelegationsAtomFamily = Atom.family((key: string) => {
+  const ref = parseThreadKey(key);
+  return Atom.make((get) =>
+    get(threadNeedsFamilyAtomFamily(key))
+      ? (selectEnvironmentQueryData(get(threadFamilies.familyAtom(ref.environmentId, ref.threadId)))
+          ?.settledDelegations ?? NO_SETTLED_DELEGATIONS)
+      : NO_SETTLED_DELEGATIONS,
+  ).pipe(Atom.withLabel(`web-thread-settled-delegations:${key}`));
+});
+
+/**
+ * Finished tasks of `ref` without a child thread here, loaded history or not; merge them with
+ * `withSettledDelegations`. Empty until the family is read, and on servers that do not send them.
+ */
+export function useSettledDelegations(
+  ref: ScopedThreadRef | null,
+): ReadonlyArray<OrchestrationV2SettledDelegation> {
+  return useAtomValue(
+    ref === null ? NO_SETTLED_DELEGATIONS_ATOM : settledDelegationsAtomFamily(threadKey(ref)),
+  );
+}
+
 /**
  * Whether `ref`'s descendant shells are backed by a settled family read, so a settled delegated
- * child missing from them was archived or deleted. Mounts the family only while such a child exists.
+ * child missing from them was archived or deleted. Mounts the family only while a child finished.
  */
 export function useSubagentChildShellsComplete(ref: ScopedThreadRef | null): boolean {
   const key = ref === null ? null : threadKey(ref);
@@ -613,7 +650,11 @@ const threadHasSubagentsAtomFamily = Atom.family((key: string) => {
   return Atom.make((get) =>
     hasAnyThreadSubagents({
       currentThreadId: ref.threadId,
-      projection: get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null,
+      projection: withSettledDelegations(
+        get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null,
+        ref.threadId,
+        get(settledDelegationsAtomFamily(key)),
+      ),
       shells: get(environmentThreadShells.descendantSubagentsAtom(ref)),
       childShellsComplete: get(threadSubagentFamilySettledAtomFamily(key)),
     }),
@@ -636,7 +677,12 @@ const reopenedRemoteTasksAtomFamily = Atom.family((key: string) => {
   return Atom.make((get) => {
     const reopened = new Set<NodeId>();
     const seen = new Set<string>();
-    const tasks = get(environmentThreadDetails.quietThreadAtom(ref))?.projection.subagents ?? [];
+    const tasks =
+      withSettledDelegations(
+        get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null,
+        ref.threadId,
+        get(settledDelegationsAtomFamily(key)),
+      )?.subagents ?? [];
     // Follow-ups share a child thread, so only its newest task shows the live work.
     for (const task of tasks.toReversed()) {
       const child = task.remoteChild;
