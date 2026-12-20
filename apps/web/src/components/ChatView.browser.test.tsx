@@ -57,6 +57,7 @@ import {
   threadWithHistory,
   threadWithQuestion,
   type FakeDriver,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 
@@ -1265,7 +1266,7 @@ const reportSubagent = (
   });
 
 // The shell loaded by the file's first test stays; a family read serves children added later.
-const familyChild = (name: string, of: Pick<FakeThread, "providerSubagentOf" | "sideChatOf">) => ({
+const familyChild = (name: string, of: Partial<FakeThread>) => ({
   ...threadWithHistory(name, 1),
   ...of,
   olderSettled: true as const,

@@ -39,6 +39,7 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
 }));
 
 import { render } from "../../../test/render";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { useThreadLifecycle } from "./useThreadLifecycle";
 
@@ -52,7 +53,13 @@ function setup() {
 
 function threadInput(threadId: string, branch: string) {
   const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
-  const thread = { id: ref.threadId, environmentId, branch, worktreePath: null };
+  const thread = {
+    id: ref.threadId,
+    environmentId,
+    branch,
+    worktreePath: null,
+    lineage: { parentThreadId: null },
+  };
   return {
     routeThreadKey: scopedThreadKey(ref),
     activeThread: thread as never,
@@ -68,12 +75,13 @@ type ThreadInput = ReturnType<typeof threadInput>;
 type Shortcuts = ReturnType<typeof useThreadLifecycle>["shortcuts"];
 
 it.each([
-  { remote: false, approval: false, link: "Open question" },
   { remote: true, approval: false, link: "Open question" },
   { remote: true, approval: false, link: "Child" },
   { remote: true, approval: true, link: "Open approval" },
-])("opens the child in its environment ($remote, $link)", async ({ remote, approval, link }) => {
+  { remote: false, approval: false, link: "Open question" },
+])("opens the child where it runs ($remote, $link)", async ({ remote, approval, link }) => {
   setup();
+  useRightPanelStore.setState(useRightPanelStore.getInitialState());
   const parent = threadInput("parent", "main");
   const childEnvironmentId = remote ? EnvironmentId.make("remote") : environmentId;
   state.childThreadInputs = [
@@ -95,11 +103,17 @@ it.each([
     { router: "/environment:test/parent" },
   );
   await screen.getByRole("button", { name: link, exact: true }).click();
-  await vi.waitFor(() =>
+  // A child of this environment opens beside its parent; the panel cannot show another's.
+  await vi.waitFor(() => {
+    const panel = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      parent.activeThreadRef,
+    );
+    expect(panel.surfaces.map((surface) => surface.kind)).toEqual(remote ? [] : ["thread"]);
     expect(screen.router?.state.location.pathname).toBe(
-      `/${encodeURIComponent(childEnvironmentId)}/child`,
-    ),
-  );
+      remote ? "/remote/child" : "/environment:test/parent",
+    );
+  });
 });
 
 function RestoreBranchHarness(props: {
