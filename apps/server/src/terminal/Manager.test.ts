@@ -2116,6 +2116,24 @@ it.layer(
       ),
   );
 
+  it.effect.each(["close", "closeIdle"] as const)(
+    "%s leaves a terminal whose process is not the expected one",
+    (method) =>
+      Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager(5, {
+          processTable: Effect.succeed([]),
+        }).pipe(Effect.provide(layerWithHostPlatform("linux")));
+        yield* manager.open(openInput());
+        const { pid } = ptyAdapter.processes[0]!;
+        const target = { threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID };
+
+        yield* manager[method]({ ...target, expectedPid: pid + 1 });
+        expect(ptyAdapter.processes[0]!.killed).toBe(false);
+        yield* manager[method]({ ...target, expectedPid: pid });
+        expect(ptyAdapter.processes[0]!.killed).toBe(true);
+      }),
+  );
+
   it.effect("keeps terminals that get input or output while closeIdle checks them", () =>
     Effect.gen(function* () {
       const ptyAdapter = new FakePtyAdapter();
