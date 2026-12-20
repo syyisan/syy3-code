@@ -7,7 +7,7 @@
   "5c7e8f0644c30e56": "Não foi possível importar seu histórico",
   "15756bc442ddc5ce": "Esta versão não consegue usar o histórico de migrações do banco de dados importado. O banco foi movido para {backup} para que o aplicativo possa iniciar. Seus dados originais continuam em {source}.",
   "a921af3698437f08": "Esta versão não consegue usar o histórico de migrações do banco de dados. As configurações foram copiadas. Seu histórico e seus anexos originais continuam em {source}.",
-  "66d97067cf3844b6": "Não foi possível ler a cópia do banco de dados. As configurações foram copiadas. Seu histórico e seus anexos originais continuam em {source}.",
+  "e37db02e3c5507a5": "Esta versão não consegue usar o histórico de migrações do banco de dados importado. O banco foi movido para {backup} para que o aplicativo possa iniciar. Guarde esta cópia de segurança para preservar seu histórico.",
   "a04aa0f5b0a32db4": "Conversas, configurações e logins foram copiados de {source}. Nada foi alterado lá.",
   "295c30d33e5adf92": "O outro app ainda estava aberto, então o trabalho inacabado, as tarefas agendadas e os fluxos de trabalho ficaram pausados aqui.",
   "b6e5b31255e011c5": "OK",

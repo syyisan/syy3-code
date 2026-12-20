@@ -374,12 +374,19 @@ const announceHomeImport = Effect.gen(function* () {
       : m(msg("Your data was imported"));
   const detail =
     homeImport._tag === "Recovered"
-      ? m(
-          msg(
-            "This version cannot use the imported database’s migration history. The database was moved to {backup} so the app can start. Your original data is still in {source}.",
-          ),
-          { backup: homeImport.backup, source: homeImport.source },
-        )
+      ? homeImport.source === undefined
+        ? m(
+            msg(
+              "This version cannot use the imported database’s migration history. The database was moved to {backup} so the app can start. Keep this backup to preserve your history.",
+            ),
+            { backup: homeImport.backup },
+          )
+        : m(
+            msg(
+              "This version cannot use the imported database’s migration history. The database was moved to {backup} so the app can start. Your original data is still in {source}.",
+            ),
+            { backup: homeImport.backup, source: homeImport.source },
+          )
       : homeImport.databaseIssue === "incompatible"
         ? m(
             msg(
@@ -387,32 +394,25 @@ const announceHomeImport = Effect.gen(function* () {
             ),
             { source: homeImport.source },
           )
-        : homeImport.databaseIssue === "unreadable"
-          ? m(
+        : [
+            m(
               msg(
-                "The copied database could not be read. Settings were copied. Your original history and attachments are still in {source}.",
+                "Threads, settings, and sign-ins were copied from {source}. Nothing there was changed.",
               ),
-              { source: homeImport.source },
-            )
-          : [
-              m(
-                msg(
-                  "Threads, settings, and sign-ins were copied from {source}. Nothing there was changed.",
-                ),
-                {
-                  source: homeImport.source,
-                },
-              ),
-              ...(homeImport.sourceWasRunning
-                ? [
-                    m(
-                      msg(
-                        "The other app was still running, so unfinished work, scheduled tasks, and workflows were left paused here.",
-                      ),
+              {
+                source: homeImport.source,
+              },
+            ),
+            ...(homeImport.sourceWasRunning
+              ? [
+                  m(
+                    msg(
+                      "The other app was still running, so unfinished work, scheduled tasks, and workflows were left paused here.",
                     ),
-                  ]
-                : []),
-            ].join("\n\n");
+                  ),
+                ]
+              : []),
+          ].join("\n\n");
   yield* (yield* ElectronDialog.ElectronDialog).showMessageBox({
     type: "info",
     title,
@@ -467,7 +467,7 @@ const startup = Effect.gen(function* () {
   if (homeImport._tag === "Recovered") {
     yield* logStartupInfo("moved database with incompatible migration history", {
       ...homeImport,
-      sourceUnchanged: true,
+      ...(homeImport.source !== undefined ? { sourceUnchanged: true } : {}),
     });
   } else if (homeImport._tag === "Imported") {
     yield* logStartupInfo(

@@ -7,7 +7,7 @@
   "5c7e8f0644c30e56": "Det gick inte att importera din historik",
   "15756bc442ddc5ce": "Den här versionen kan inte använda den importerade databasens migreringshistorik. Databasen flyttades till {backup} så att appen kan starta. Dina ursprungliga data finns kvar i {source}.",
   "a921af3698437f08": "Den här versionen kan inte använda databasens migreringshistorik. Inställningarna kopierades. Din ursprungliga historik och dina bilagor finns kvar i {source}.",
-  "66d97067cf3844b6": "Det gick inte att läsa den kopierade databasen. Inställningarna kopierades. Din ursprungliga historik och dina bilagor finns kvar i {source}.",
+  "e37db02e3c5507a5": "Den här versionen kan inte använda den importerade databasens migreringshistorik. Databasen flyttades till {backup} så att appen kan starta. Spara säkerhetskopian för att behålla din historik.",
   "a04aa0f5b0a32db4": "Trådar, inställningar och inloggningar kopierades från {source}. Inget där har ändrats.",
   "295c30d33e5adf92": "Den andra appen kördes fortfarande, så oavslutat arbete, schemalagda uppgifter och arbetsflöden är pausade här.",
   "b6e5b31255e011c5": "OK",

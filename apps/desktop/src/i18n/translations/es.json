@@ -7,7 +7,7 @@
   "5c7e8f0644c30e56": "No se pudo importar tu historial",
   "15756bc442ddc5ce": "Esta versión no puede usar el historial de migraciones de la base de datos importada. La base de datos se movió a {backup} para que la aplicación pueda iniciarse. Los datos originales siguen en {source}.",
   "a921af3698437f08": "Esta versión no puede usar el historial de migraciones de la base de datos. Se copiaron los ajustes. El historial y los archivos adjuntos originales siguen en {source}.",
-  "66d97067cf3844b6": "No se pudo leer la copia de la base de datos. Se copiaron los ajustes. El historial y los archivos adjuntos originales siguen en {source}.",
+  "e37db02e3c5507a5": "Esta versión no puede usar el historial de migraciones de la base de datos importada. La base de datos se movió a {backup} para que la aplicación pueda iniciarse. Conserva esta copia de seguridad para preservar tu historial.",
   "a04aa0f5b0a32db4": "Los hilos, ajustes e inicios de sesión se copiaron desde {source}. Allí no se cambió nada.",
   "295c30d33e5adf92": "La otra app seguía abierta, así que el trabajo sin terminar, las tareas programadas y los flujos de trabajo quedaron en pausa aquí.",
   "b6e5b31255e011c5": "Aceptar",

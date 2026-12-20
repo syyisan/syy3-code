@@ -7,7 +7,7 @@
   "5c7e8f0644c30e56": "Dein Verlauf konnte nicht importiert werden",
   "15756bc442ddc5ce": "Diese Version kann den Migrationsverlauf der importierten Datenbank nicht verwenden. Die Datenbank wurde nach {backup} verschoben, damit die App starten kann. Deine ursprünglichen Daten liegen weiterhin in {source}.",
   "a921af3698437f08": "Diese Version kann den Migrationsverlauf der Datenbank nicht verwenden. Die Einstellungen wurden kopiert. Dein ursprünglicher Verlauf und deine Anhänge liegen weiterhin in {source}.",
-  "66d97067cf3844b6": "Die kopierte Datenbank konnte nicht gelesen werden. Die Einstellungen wurden kopiert. Dein ursprünglicher Verlauf und deine Anhänge liegen weiterhin in {source}.",
+  "e37db02e3c5507a5": "Diese Version kann den Migrationsverlauf der importierten Datenbank nicht verwenden. Die Datenbank wurde nach {backup} verschoben, damit die App starten kann. Bewahre diese Sicherung auf, um deinen Verlauf zu erhalten.",
   "a04aa0f5b0a32db4": "Threads, Einstellungen und Anmeldungen wurden aus {source} kopiert. Dort wurde nichts geändert.",
   "295c30d33e5adf92": "Die andere App lief noch, daher wurden unfertige Arbeiten, geplante Aufgaben und Workflows hier pausiert.",
   "b6e5b31255e011c5": "OK",

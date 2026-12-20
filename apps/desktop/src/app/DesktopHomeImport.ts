@@ -29,13 +29,13 @@ export interface HomeImportReport {
   /** The source was linked to Remote Connect; the link is not copied. */
   readonly leftConnectLink: boolean;
   readonly skipped: ReadonlyArray<string>;
-  readonly databaseIssue?: "unreadable" | "incompatible";
+  readonly databaseIssue?: "incompatible";
 }
 
 export type HomeImportOutcome =
   | { readonly _tag: "NotNeeded" }
   | ({ readonly _tag: "Imported" } & HomeImportReport)
-  | { readonly _tag: "Recovered"; readonly source: string; readonly backup: string };
+  | { readonly _tag: "Recovered"; readonly source?: string; readonly backup: string };
 
 /** What this launch's import did, for startup to log and show. */
 export const DesktopHomeImport = Context.Reference<HomeImportOutcome>(
@@ -110,12 +110,6 @@ const isSqliteBusy = (error: unknown): boolean =>
   "errcode" in error &&
   typeof error.errcode === "number" &&
   (error.errcode & 0xff) === 5;
-
-const isDamagedDatabase = (error: unknown) =>
-  error instanceof Error &&
-  "errcode" in error &&
-  typeof error.errcode === "number" &&
-  [11, 26].includes(error.errcode & 0xff);
 
 const RENAME_PAUSE = new Int32Array(new SharedArrayBuffer(4));
 
@@ -242,14 +236,13 @@ function copyDatabase(source: string, destination: string, stateDir: string): bo
 }
 
 function stagedDatabaseIssue(path: string): HomeImportReport["databaseIssue"] {
-  try {
-    using database = new NodeSqlite.DatabaseSync(path);
-    if (NodeFS.existsSync(`${path}-wal`)) database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    verifyQuickCheck(database, path);
-    return startupMigrationHistoryProblem(readHistory(database)) ? "incompatible" : undefined;
-  } catch {
-    return "unreadable";
+  using database = new NodeSqlite.DatabaseSync(path);
+  if (NodeFS.existsSync(`${path}-wal`)) {
+    const checkpoint = database.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+    if (checkpoint?.busy !== 0) throw new Error("Could not checkpoint the copied SQLite database.");
   }
+  verifyQuickCheck(database, path);
+  return startupMigrationHistoryProblem(readHistory(database)) ? "incompatible" : undefined;
 }
 
 const manifestNames = new Map<number, string>(migrationManifest);
@@ -301,7 +294,7 @@ function makeStandaloneDatabase(file: string) {
   );
 }
 
-function recoverDatabase(stateDir: string, now: string): string | undefined {
+function recoverDatabase(stateDir: string, now: string) {
   try {
     if (
       !fileInfo(stateDir)?.isDirectory() ||
@@ -352,13 +345,7 @@ function recoverDatabase(stateDir: string, now: string): string | undefined {
 
     // Checkpoint before creating another name for the same inode. A crash between the link and
     // unlink leaves two names for the complete DB, and the next launch can finish the unlink.
-    if (linkedBackup === undefined) {
-      if (!makeStandaloneDatabase(file)) return undefined;
-    } else {
-      using database = new NodeSqlite.DatabaseSync(file, { readOnly: true });
-      if (!isRejectedUpstreamHistory(database)) return undefined;
-      verifyQuickCheck(database, file);
-    }
+    if (!makeStandaloneDatabase(file)) return undefined;
     if (databaseSidecars(file).some((path) => fileInfo(path))) return undefined;
     if (!sameFile(locked, fileInfo(file))) return undefined;
     const backup =
@@ -369,7 +356,7 @@ function recoverDatabase(stateDir: string, now: string): string | undefined {
       );
     if (linkedBackup === undefined) NodeFS.linkSync(file, backup);
     NodeFS.unlinkSync(file);
-    return backup;
+    return { backup, name };
   } catch {
     return undefined;
   }
@@ -467,14 +454,9 @@ function stageHome(input: {
   let databaseIssue: HomeImportReport["databaseIssue"];
   if (databaseName !== undefined) {
     const database = NodePath.join(staged, databaseName);
-    try {
-      const dbUsedLive = copyDatabase(NodePath.join(source, databaseName), database, source);
-      sourceWasRunning ||= dbUsedLive;
-      databaseIssue = stagedDatabaseIssue(database);
-    } catch (error) {
-      if (!isDamagedDatabase(error)) throw error;
-      databaseIssue = "unreadable";
-    }
+    const dbUsedLive = copyDatabase(NodePath.join(source, databaseName), database, source);
+    sourceWasRunning ||= dbUsedLive;
+    databaseIssue = stagedDatabaseIssue(database);
     if (databaseIssue) {
       removeDatabaseArtifacts(database);
       skipped.push(databaseName, "attachments");
@@ -625,7 +607,16 @@ export function importHomeAtStartup(input: {
   const { sourceHome, destinationHome, destinationStateDir } = startupImportHomes(
     input.homeDirectory,
   );
-  const backup = recoverDatabase(destinationStateDir, input.now);
-  if (backup !== undefined) return { _tag: "Recovered", source: sourceHome, backup };
+  const recovered = recoverDatabase(destinationStateDir, input.now);
+  if (recovered !== undefined) {
+    const sourceDatabase = NodePath.join(sourceHome, "userdata", recovered.name);
+    let source: string | undefined;
+    try {
+      if (NodeFS.statSync(sourceDatabase).isFile()) source = sourceHome;
+    } catch {
+      // The backup notice can stand on its own if the source cannot be verified.
+    }
+    return { _tag: "Recovered", backup: recovered.backup, ...(source ? { source } : {}) };
+  }
   return importHome({ sourceHome, destinationHome, platform: input.platform, now: input.now });
 }

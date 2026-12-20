@@ -49,10 +49,11 @@ To take it off the launcher, delete `~/.local/share/applications/syy3code.deskto
 syy3code keeps its data in `~/.syy3code`, separate from T3 Code and M3 Code, so
 it can be installed next to either. On first launch it copies settings and
 compatible history from `~/.t3` if `~/.syy3code/userdata` does not exist. If this
-version cannot read the copied database or use its migration history, syy3code
+version cannot use the copied database’s migration history, syy3code
 copies settings and starts without the history and attachments. You can still
 access the original data in T3 Code or M3 Code. A custom `T3CODE_HOME` disables
-automatic import.
+automatic import. If the copy cannot be read, the app reports the error and
+retries the import the next time you open it.
 
 If a previous import prevents startup, syy3code can move aside a database whose
 migration history shows it came from T3 Code or M3 Code without having been
