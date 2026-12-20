@@ -817,7 +817,7 @@ describe("MessagesTimeline work rows", () => {
       expect(text).not.toContain("Wrong Model");
       const iconSlot = popup?.querySelector(".grid > div")?.firstElementChild;
       expect(iconSlot?.matches("svg.lucide-bot")).toBe(true);
-      const title = rows[1]?.querySelector<HTMLElement>(".truncate");
+      const title = rows[1]?.querySelector<HTMLElement>(".truncate[dir]");
       expect(title?.textContent).toBe(rtlTitle);
       expect(title).toHaveAttribute("dir", "rtl");
       expect(iconSlot?.textContent).toBe("");
