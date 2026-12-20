@@ -1115,6 +1115,11 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
     instanceId: options.instanceId,
     driver: OPENCODE_PROVIDER,
     checksVersionAtHandshake: true,
+    // An external server gets none of the user's servers; see `openSession`.
+    threadTools: Effect.succeed({
+      mcpServers: options.settings.serverUrl.trim().length === 0,
+      skills: true,
+    }),
     getCapabilities: Effect.fn("OpencodeAdapter.getCapabilities")(function () {
       return Effect.succeed(OpenCodeProviderCapabilitiesV2);
     }),

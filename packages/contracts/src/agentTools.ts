@@ -184,7 +184,17 @@ export const AgentToolsSkill = Schema.Struct({
 });
 export type AgentToolsSkill = typeof AgentToolsSkill.Type;
 
+/** Which switches the thread's provider applies. One it doesn't apply changes nothing. */
+export const AgentToolsProvider = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  mcpServers: Schema.Boolean,
+  skills: Schema.Boolean,
+});
+export type AgentToolsProvider = typeof AgentToolsProvider.Type;
+
 export const AgentToolsList = Schema.Struct({
+  /** Set for a thread; `skills` then holds only this provider's. */
+  provider: Schema.optionalKey(AgentToolsProvider),
   mcpServers: Schema.Array(AgentToolsMcpServer),
   skills: Schema.Array(AgentToolsSkill),
 });

@@ -1576,6 +1576,8 @@ export function createServerEnvironmentAtoms<R, E>(
     toolsList: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:tools-list",
       tag: WS_METHODS.toolsList,
+      // The answer depends on the thread's provider too, which the trigger doesn't watch.
+      staleTimeMs: 0,
       refreshTrigger: ({ environmentId }) => toolsListInputs(environmentId),
     }),
     inferenceServersValueAtom,

@@ -101,6 +101,24 @@ describe("listAgentTools", () => {
     ).toEqual(["github", "tracker"]);
   });
 
+  it("lists only the skills of a thread's own provider and says which switches it applies", () => {
+    const listed = listAgentTools({
+      settings,
+      projectId,
+      overrides: undefined,
+      provider: { instanceId: codex, mcpServers: true, skills: false },
+      providers: [
+        provider(claude, [skill("claude-only"), skill("review")]),
+        provider(codex, [skill("review")]),
+      ],
+    });
+
+    expect(listed.provider).toEqual({ instanceId: codex, mcpServers: true, skills: false });
+    expect(listed.skills.map(({ name, providers }) => [name, providers])).toEqual([
+      ["review", [codex]],
+    ]);
+  });
+
   it("lists a provider's skills for the thread's folder when it scanned one, as the composer does", () => {
     const claudeInFolder = {
       ...provider(claude, [skill("machine-only")]),

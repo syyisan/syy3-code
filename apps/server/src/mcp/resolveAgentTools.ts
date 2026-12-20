@@ -1,6 +1,7 @@
 import {
   type AgentToolsList,
   type AgentToolsMcpServer,
+  type AgentToolsProvider,
   type AgentToolsSkill,
   mcpServerTransportSummary,
   type ProjectId,
@@ -56,6 +57,8 @@ export function listAgentTools(input: {
   readonly projectId: ProjectId | null;
   readonly overrides: ThreadToolOverrides | undefined;
   readonly providers: ReadonlyArray<ServerProvider>;
+  /** The provider the thread runs on. Its skills are the only ones the thread's agent loads. */
+  readonly provider?: AgentToolsProvider | undefined;
   /** The folder the thread's agents work in; its scanned skills replace the machine's, as in the composer. */
   readonly cwd?: string | undefined;
 }): AgentToolsList {
@@ -82,6 +85,7 @@ export function listAgentTools(input: {
     { name: string; description?: string; providers: ProviderInstanceId[] }
   >();
   for (const provider of input.providers) {
+    if (input.provider !== undefined && provider.instanceId !== input.provider.instanceId) continue;
     const workspace = provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === input.cwd);
     for (const skill of workspace?.skills ?? provider.skills) {
       if (!skill.enabled) continue;
@@ -96,6 +100,7 @@ export function listAgentTools(input: {
     }
   }
   return {
+    ...(input.provider === undefined ? {} : { provider: input.provider }),
     mcpServers,
     skills: [...skills.values()]
       .map((skill): AgentToolsSkill => ({

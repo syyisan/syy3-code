@@ -2858,6 +2858,17 @@ export const layerWsRpc = (
                   ),
                 )).thread;
           const projectId = thread?.projectId ?? input.projectId ?? null;
+          const instanceId = thread?.modelSelection.instanceId;
+          const provider =
+            instanceId === undefined
+              ? undefined
+              : {
+                  instanceId,
+                  ...(yield* (
+                    (yield* providerInstances.getInstance(instanceId))?.orchestrationAdapter
+                      .threadTools ?? Effect.succeed({ mcpServers: false, skills: false })
+                  )),
+                };
           // Some providers (Claude) scan skills per folder: the thread's worktree or project root.
           const cwd =
             thread?.worktreePath ??
@@ -2874,10 +2885,14 @@ export const layerWsRpc = (
           if (cwd !== undefined) {
             const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
             yield* Effect.forEach(
-              (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
-              (provider) =>
+              (yield* providerRegistry.getProviders).filter(
+                (candidate) =>
+                  candidate.enabled &&
+                  (instanceId === undefined || candidate.instanceId === instanceId),
+              ),
+              (candidate) =>
                 providerRegistry.refreshWorkspaceSnapshot({
-                  instanceId: provider.instanceId,
+                  instanceId: candidate.instanceId,
                   cwd,
                   scanCwd,
                 }),
@@ -2885,6 +2900,7 @@ export const layerWsRpc = (
             );
           }
           return listAgentTools({
+            provider,
             settings: yield* serverSettings.getSettings,
             projectId,
             overrides: thread?.toolOverrides,
