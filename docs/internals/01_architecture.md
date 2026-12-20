@@ -46,6 +46,12 @@ The event log retains only a bounded replay window, so projections cannot be reb
 from the log. Retained events must remain decodable across upgrades: schema changes affect stored
 history at startup, not just live RPC traffic.
 
+A database can hold turn items of types this build does not know, written by another build such as
+upstream T3 Code. They stay stored, and reads leave them out by the `type` column, so a row of a
+known type with a broken payload still fails. Any new query that counts, pages, or positions turn
+items of every type must leave them out too, or its numbers stop matching the rows a client gets.
+Only the next ordinal counts them, since their places are taken.
+
 ## Turn completion and checkpoints
 
 A provider turn ending and follow-up work settling (checkpoints, diffs, PR sync) are separate

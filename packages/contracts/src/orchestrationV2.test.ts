@@ -8,6 +8,8 @@ import {
   OrchestrationV2Command,
   EnvironmentId,
   NodeId,
+  ProviderDriverKind,
+  ProviderInstanceId,
   RunAttemptId,
   RunId,
   ScheduledTaskId,
@@ -23,7 +25,9 @@ import {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
+  OrchestrationV2SettledDelegation,
   OrchestrationV2Subagent,
+  OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadShellJson,
   OrchestrationV2SubagentJson,
   OrchestrationV2ThreadHistoryPage,
@@ -471,6 +475,46 @@ describe("orchestration V2 contracts", () => {
     expect(runtimeThread.pendingBackgroundTasks).toEqual([]);
     expect(runtimeThread.contextUsage).toBeNull();
     expect(runtimeThread.nativeMetadata).toBeNull();
+  });
+});
+
+describe("thread families from older or newer servers", () => {
+  const family = Schema.toCodecJson(OrchestrationV2ThreadFamily);
+  const decode = Schema.decodeUnknownSync(family);
+  const delegation: OrchestrationV2SettledDelegation = {
+    id: NodeId.make("task"),
+    runId: null,
+    parentNodeId: NodeId.make("parent"),
+    origin: "app_owned",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    title: "Task",
+    model: null,
+    status: "completed",
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+  };
+
+  it("decodes without finished tasks, and drops only the ones it cannot read", () => {
+    expect(decode({ snapshotSequence: 1, threads: [] })).toEqual({
+      snapshotSequence: 1,
+      threads: [],
+    });
+    const encoded = Schema.encodeSync(family)({
+      snapshotSequence: 1,
+      threads: [],
+      settledDelegations: [delegation],
+    }) as { readonly settledDelegations: ReadonlyArray<object> };
+    expect(
+      decode({
+        ...encoded,
+        settledDelegations: [
+          { ...encoded.settledDelegations[0], status: "from-the-future" },
+          ...encoded.settledDelegations,
+        ],
+      }).settledDelegations,
+    ).toEqual([delegation]);
   });
 });
 
