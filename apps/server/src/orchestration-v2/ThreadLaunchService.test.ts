@@ -77,6 +77,7 @@ import {
   type TaskFoldersTestState,
   inSh,
 } from "../workspace/TaskFolders.testkit.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -3831,6 +3832,99 @@ it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (con
         assert.equal(yield* run(folder, "branch", "--list", "feature/launch"), "");
         assert.notInclude(yield* run(folder, "worktree", "list", "--porcelain"), taskFolder!.root);
       }
+    }).pipe(Effect.provide(harness.layer));
+  }).pipe(Effect.provide(layerGit), Effect.scoped);
+});
+
+it.live("keeps the branch a repository already had when setup is cancelled after adding it", () => {
+  const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
+  const layerGit = GitVcsDriver.layer.pipe(
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-launch-added-" })),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  return Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+      git
+        .execute({ operation: "launch-test", cwd, args })
+        .pipe(Effect.map((result) => result.stdout.trim()));
+    const shop = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-added-" }),
+    );
+    const api = path.join(shop, "api");
+    const web = path.join(shop, "web");
+    for (const folder of [api, web]) {
+      yield* fileSystem.makeDirectory(folder);
+      yield* run(folder, "init", "-b", "main");
+      yield* run(folder, "config", "user.email", "launch@example.test");
+      yield* run(folder, "config", "user.name", "Launch");
+      yield* run(folder, "commit", "--allow-empty", "-m", "initial");
+    }
+    const branch = "feature/launch";
+    yield* run(web, "branch", branch);
+    state.workspaceRoot = shop;
+    state.trackedFolders = [api, web].map((folder) => ({
+      path: folder,
+      name: path.basename(folder),
+    }));
+    const entered = yield* Deferred.make<void>();
+    let heldDuringCleanup: boolean | undefined;
+    const harness = makeHarness({
+      taskFolders: layerTaskFoldersWithGit(state).pipe(Layer.provide(layerGit), Layer.orDie),
+      runSetup: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+      dispatch: (command, dispatch) =>
+        Effect.gen(function* () {
+          if (command.commandId.endsWith(":cancel-workspace")) {
+            let joined = false;
+            yield* withWorkspaceLease(
+              state.thread!.worktreePath!,
+              Effect.sync(() => {
+                joined = true;
+              }),
+            ).pipe(Effect.forkDetach({ startImmediately: true }));
+            heldDuringCleanup = !joined;
+          }
+          return yield* dispatch(command);
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "launch:added-repository",
+          thread: "thread:added-repository",
+          workspace: {
+            type: "worktree",
+            baseRef: "main",
+            branch,
+            repositories: [{ path: api }],
+          },
+        }),
+      );
+      yield* Deferred.await(entered);
+      const { thread } = yield* threads.getThreadProjection(launched.threadId);
+      state.thread = { worktreePath: thread.worktreePath, branch: thread.branch };
+      const taskFolder = yield* taskFolders.addRepository({
+        threadId: launched.threadId,
+        repositoryPath: web,
+      });
+      assert.equal(taskFolder.repositories.length, 2);
+
+      assert.isTrue(yield* tracker.cancel(launched.threadId));
+
+      assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+      assert.equal(yield* run(api, "branch", "--list", branch), "");
+      assert.equal(
+        yield* run(web, "branch", "--list", "--format=%(refname:short)", branch),
+        branch,
+      );
+      // A repository add that is still running finishes before the cleanup reads the folder.
+      assert.isTrue(heldDuringCleanup);
     }).pipe(Effect.provide(harness.layer));
   }).pipe(Effect.provide(layerGit), Effect.scoped);
 });
