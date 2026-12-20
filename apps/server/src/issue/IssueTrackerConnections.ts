@@ -214,11 +214,8 @@ const make = Effect.gen(function* () {
         : []),
     ];
     const previous = yield* Effect.forEach(names, (name) =>
-      secrets.get(name).pipe(
-        Effect.catch(() => Effect.succeedNone),
-        Effect.map((value) => ({ name, value })),
-      ),
-    );
+      secrets.get(name).pipe(Effect.map((value) => ({ name, value }))),
+    ).pipe(Effect.mapError(secretFailure(api.kind, "The stored credential could not be read.")));
     yield* Effect.gen(function* () {
       yield* secrets
         .remove(issueTrackerSecretName(api.kind, accountId))
@@ -235,18 +232,18 @@ const make = Effect.gen(function* () {
           Effect.mapError(secretFailure(api.kind, "The project bindings could not be cleared.")),
         );
     }).pipe(
-      Effect.tapCause((failure) => {
-        const restoreFailed = secretFailure(
-          api.kind,
-          "Could not clear project bindings or restore the credential. Reconnect this account.",
-        );
-        return Effect.forEach(
-          previous,
-          ({ name, value }) =>
+      Effect.tapCause((failure) =>
+        Effect.gen(function* () {
+          const [, errors] = yield* Effect.partition(previous, ({ name, value }) =>
             Option.isNone(value) ? Effect.void : secrets.set(name, value.value),
-          { discard: true },
-        ).pipe(Effect.mapError((error) => restoreFailed(new AggregateError([failure, error]))));
-      }),
+          );
+          if (errors.length === 0) return;
+          return yield* secretFailure(
+            api.kind,
+            "Could not finish disconnecting or restore the credential. Reconnect this account.",
+          )(new AggregateError([failure, ...errors]));
+        }),
+      ),
     );
     if (accountId === null) {
       primaryDisconnectEpochs.set(api.kind, (primaryDisconnectEpochs.get(api.kind) ?? 0) + 1);
