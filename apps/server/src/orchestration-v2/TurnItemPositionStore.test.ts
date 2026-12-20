@@ -77,3 +77,41 @@ it.effect("places a run-start item ahead of the run's items, then appends once t
     assert.equal(yield* allocate("item:reply"), message + 2);
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("treats the ordinals of stored items without a position as taken", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const threadId = ThreadId.make("thread:stored-items");
+    const store = (id: string, ordinal: number) =>
+      sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        VALUES (${id}, ${threadId}, ${ordinal}, 'feedback_request', 'completed',
+          '2026-01-01T00:00:00.000Z', '{}')`;
+    const allocate = (
+      id: string,
+      runOrdinal: number,
+      options: { readonly placement?: "run_start"; readonly moveToEnd?: boolean } = {},
+    ) =>
+      positions.allocate({
+        threadId,
+        turnItemId: TurnItemId.make(id),
+        runId: RunId.make(`run:${runOrdinal}`),
+        runOrdinal,
+        ...options,
+      });
+    yield* store("stored:1", 1_000_001);
+    yield* store("stored:3", 3_000_000);
+    // Another run's items do not count.
+    assert.equal(yield* allocate("item:other-run", 2), 2_000_001);
+    assert.equal(yield* allocate("item:first", 1), 1_000_002);
+    assert.equal(yield* allocate("item:run-start", 3, { placement: "run_start" }), 3_000_001);
+
+    yield* store("stored:1:later", 1_000_005);
+    assert.equal(yield* allocate("item:first", 1), 1_000_002);
+    assert.equal(yield* allocate("item:first", 1, { moveToEnd: true }), 1_000_006);
+    // The item's own stored row does not push it further.
+    yield* store("item:first", 1_000_006);
+    assert.equal(yield* allocate("item:first", 1, { moveToEnd: true }), 1_000_006);
+  }).pipe(Effect.provide(layerTest)),
+);

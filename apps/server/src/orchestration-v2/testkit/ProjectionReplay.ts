@@ -122,6 +122,8 @@ export const layer: Layer.Layer<
           yield* sql`DELETE FROM orchestration_v2_projection_threads`;
           yield* sql`DELETE FROM orchestration_v2_turn_item_positions`;
 
+          // Test only: events that carry an item of an unknown type are skipped, so the rebuilt
+          // projection loses those rows. The server never rebuilds and keeps them stored.
           const events = yield* eventStore
             .read({ throughSequence, skipUnknownEventTypes: true })
             .pipe(Stream.runCollect);

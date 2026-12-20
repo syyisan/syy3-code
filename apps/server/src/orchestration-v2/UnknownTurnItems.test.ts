@@ -11,6 +11,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -31,7 +32,10 @@ import * as EventStore from "./EventStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
-import { encodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
+import {
+  encodeThreadHistoryCursor,
+  THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
+} from "./threadHistoryPaging.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 
@@ -47,6 +51,7 @@ const layerTest = Layer.mergeAll(
 ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 
 const providerInstanceId = ProviderInstanceId.make("codex");
+const driver = ProviderDriverKind.make("codex");
 const modelSelection = { instanceId: providerInstanceId, model: "gpt-5.4" };
 const sourceId = ThreadId.make("thread:unknown-items:source");
 const forkId = ThreadId.make("thread:unknown-items:fork");
@@ -121,7 +126,7 @@ const itemBase = (threadId: ThreadId, name: string, runId: RunId | null, ordinal
   updatedAt: at(1),
 });
 
-/** Each run: a prompt, enough commands for their group to fold, and a reply. */
+/** Each run: a prompt, a few commands, and a reply. */
 const runItems = (
   threadId: ThreadId,
   ordinal: number,
@@ -253,7 +258,7 @@ const seed = Effect.fn("seed")(function* (withUnknown: boolean) {
   yield* insertUnknownItem(sourceId, "unknown:runless", null, 1);
   for (let ordinal = 1; ordinal <= QUEUED; ordinal += 1) {
     const runId = RunId.make(`run:${sourceId}:${ordinal}`);
-    // Between the prompt and the work, inside the folded work, and after the reply.
+    // Between the prompt and the work, inside the work, and after the reply.
     for (const offset of [5, 35, 900])
       yield* insertUnknownItem(
         sourceId,
@@ -377,6 +382,151 @@ it.effect("reads show a thread as if its items of unknown types were not there",
   }),
 );
 
+it.effect("folded work ends at its own last row, not at an unknown item beside it", () =>
+  Effect.gen(function* () {
+    const commands = THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT + 1;
+    const runId = RunId.make(`run:${sourceId}:1`);
+    const last = 1_000 + commands;
+    const read = (withUnknown: boolean) =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const apply = (type: OrchestrationV2DomainEvent["type"], payload: { id: string }) =>
+          store.apply(event(type, sourceId, payload.id, payload));
+        yield* apply("thread.created", thread(sourceId));
+        for (const ordinal of [1, 2]) yield* apply("run.created", run(sourceId, ordinal));
+        const [prompt, command] = runItems(sourceId, 1);
+        yield* apply("turn-item.updated", prompt!);
+        for (let index = 1; index <= commands; index += 1)
+          yield* apply("turn-item.updated", {
+            ...command!,
+            id: TurnItemId.make(`item:${sourceId}:command:${index}`),
+            ordinal: 1_000 + index,
+          });
+        for (const item of runItems(sourceId, 2)) yield* apply("turn-item.updated", item);
+        // Its id sorts after the command's on the same ordinal.
+        if (withUnknown) yield* insertUnknownItem(sourceId, "unknown", runId, last);
+
+        const window = yield* store.getThreadSnapshotWindow(sourceId, {
+          rowLimit: 50,
+          deferWork: true,
+          userTurnLimit: 2,
+        });
+        const folded = window.projection.turnItems.flatMap((item) => item.deferredWork ?? []);
+        assert.lengthOf(folded, 1);
+        const first = window.projection.turnItems.find((item) => item.deferredWork !== undefined)!;
+        const work = yield* store.getThreadHistoryPage(
+          sourceId,
+          folded[0]!.cursor,
+          first.id,
+          false,
+          "work",
+        );
+        assert.equal(work.items.at(-1)?.sourceItemId, `item:${sourceId}:command:${commands}`);
+        return { window, work };
+      }).pipe(Effect.provide(layerTest));
+    assert.deepEqual(yield* read(true), yield* read(false));
+  }),
+);
+
+it.effect("a fork's inherited window ends where it ends without the source's unknown items", () =>
+  Effect.gen(function* () {
+    const inheritedWindow = (
+      runOrdinal: number,
+      unknown: Effect.Effect<void, unknown, SqlClient.SqlClient>,
+    ) =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const apply = (
+          type: OrchestrationV2DomainEvent["type"],
+          id: ThreadId,
+          payload: { id: string },
+        ) => store.apply(event(type, id, payload.id, payload));
+        yield* apply("thread.created", sourceId, thread(sourceId, { historyOrigin: "v1_import" }));
+        for (const ordinal of [1, 2]) yield* apply("run.created", sourceId, run(sourceId, ordinal));
+        for (const item of runItems(sourceId, 1)) yield* apply("turn-item.updated", sourceId, item);
+        // Outside the runs and after the fork point, so only the boundary keeps it out.
+        yield* apply("turn-item.updated", sourceId, {
+          ...itemBase(sourceId, "runless", null, 1_500),
+          type: "command_execution",
+          input: "echo late",
+        } as OrchestrationV2TurnItem);
+        yield* unknown;
+        yield* apply(
+          "thread.created",
+          forkId,
+          thread(forkId, {
+            forkedFrom: {
+              type: "run",
+              threadId: sourceId,
+              runId: RunId.make(`run:${sourceId}:${runOrdinal}`),
+            },
+          }),
+        );
+        return yield* store.getThreadSnapshotWindow(forkId, { rowLimit: 50 });
+      }).pipe(Effect.provide(layerTest));
+    for (const [runOrdinal, ordinal] of [
+      // After the last known item of the fork's run.
+      [1, 1_900],
+      // The only item of the fork's run.
+      [2, 2_000],
+    ] as const) {
+      const expected = yield* inheritedWindow(runOrdinal, Effect.void);
+      const actual = yield* inheritedWindow(
+        runOrdinal,
+        insertUnknownItem(
+          sourceId,
+          "unknown",
+          RunId.make(`run:${sourceId}:${runOrdinal}`),
+          ordinal,
+        ),
+      );
+      assert.lengthOf(
+        expected.projection.visibleTurnItems.filter((row) => row.visibility === "inherited"),
+        10,
+      );
+      assert.deepEqual(actual, expected, `fork of run ${runOrdinal}`);
+    }
+  }),
+);
+
+it.effect("a waiting unknown item does not pull a provider thread into recovery", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const apply = (type: OrchestrationV2DomainEvent["type"], payload: { id: string }) =>
+      store.apply(event(type, sourceId, payload.id, payload));
+    const providerThreadId = ProviderThreadId.make("provider-thread:unknown-items");
+    yield* apply("thread.created", thread(sourceId));
+    yield* apply("provider-thread.updated", {
+      id: providerThreadId,
+      appThreadId: sourceId,
+      ownerNodeId: null,
+      driver,
+      providerInstanceId,
+      providerSessionId: null,
+      nativeThreadRef: null,
+      nativeConversationHeadRef: null,
+      status: "idle",
+      firstRunOrdinal: 1,
+      lastRunOrdinal: 1,
+      handoffIds: [],
+      forkedFrom: null,
+      createdAt: at(1),
+      updatedAt: at(1),
+    } as { id: string });
+    yield* apply("run.created", { ...run(sourceId, 1), providerThreadId } as { id: string });
+    yield* insertUnknownItem(
+      sourceId,
+      "unknown",
+      RunId.make(`run:${sourceId}:1`),
+      1_000,
+      "waiting",
+    );
+    yield* sql`UPDATE orchestration_v2_projection_turn_items SET provider_thread_id = ${providerThreadId}`;
+    assert.deepEqual((yield* store.getRuntimeRecoveryProjection(sourceId)).providerThreads, []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 const captureWarnings = () => {
   const warnings: string[] = [];
   const layer = Logger.layer([
@@ -458,7 +608,6 @@ it.effect("a projection replay goes on past an event that carries an unknown ite
   }).pipe(Effect.provide(layerTest)),
 );
 
-const driver = ProviderDriverKind.make("codex");
 const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
   { name: "unknown-turn-items" },
   ProviderAdapterRegistry.layerFromAdapters([
@@ -472,6 +621,41 @@ const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
   ]),
   { runEffectWorker: false, databaseLayer: SqlitePersistence.layerMemory },
 ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
+
+it.effect("an item added to a run goes after the run's unknown item, not on its ordinal", () =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const runId = RunId.make(`run:${sourceId}:1`);
+    const write = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+      eventSink.write({
+        events: items.map((item) => event("turn-item.updated", sourceId, item.id, item)),
+      });
+    yield* eventSink.write({
+      events: [
+        event("thread.created", sourceId, sourceId, thread(sourceId)),
+        event("run.created", sourceId, "run", run(sourceId, 1)),
+      ],
+    });
+    const items = runItems(sourceId, 1);
+    const reply = items.at(-1)!;
+    yield* write(items.slice(0, -1));
+    const [stored] = yield* sql<{ ordinal: number }>`
+      SELECT MAX(ordinal) AS ordinal FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${sourceId}`;
+    const taken = stored!.ordinal + 1;
+    yield* insertUnknownItem(sourceId, "unknown", runId, taken);
+    yield* write([reply]);
+    const after = yield* orchestrator.getThreadProjection(sourceId);
+    assert.equal(after.turnItems.find((item) => item.id === reply.id)?.ordinal, taken + 1);
+    assert.deepEqual(
+      yield* sql`SELECT ordinal FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${sourceId} GROUP BY ordinal HAVING COUNT(*) > 1`,
+      [],
+    );
+  }).pipe(Effect.provide(layerOrchestrator)),
+);
 
 it.effect("a thread with an unknown item continues, replays its commands and forks", () =>
   Effect.gen(function* () {
