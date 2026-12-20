@@ -327,4 +327,104 @@ describe("buildResourceMonitorHistory", () => {
       "electron-main",
     );
   });
+
+  it("summarizes per-process deltas from the preceding baseline and splits a reused PID", () => {
+    const windowMs = 20_000;
+    const bucketMs = 10_000;
+    const readAtMs = STARTED_AT_MS + 30_000;
+    const precedingAtMs = STARTED_AT_MS + 5_000;
+    const firstInWindowAtMs = STARTED_AT_MS + 15_000;
+    const secondInWindowAtMs = STARTED_AT_MS + 25_000;
+
+    const makeSnap = (
+      sequence: number,
+      sampledAtUnixMs: number,
+      processes: ReadonlyArray<ResourceMonitorProcessSample>,
+    ): ResourceMonitorSnapshotEvent => ({
+      version: 3,
+      type: "snapshot",
+      sequence,
+      sampledAtUnixMs,
+      collectionDurationMicros: 100,
+      scannedProcessCount: processes.length,
+      retainedProcessCount: processes.length,
+      inaccessibleProcessCount: 0,
+      externalProcesses: [],
+      processes: [...processes],
+    });
+
+    const preceding = makeSnap(1, precedingAtMs, [
+      processSample({ pid: SERVER_PID, ppid: 1, startTimeMs: 10 }),
+      processSample({
+        pid: CHILD_PID,
+        ppid: SERVER_PID,
+        startTimeMs: 30,
+        cpuTimeMs: 100,
+        cpuPercent: 90,
+        residentBytes: 99_999,
+        ioWriteBytes: 1_000,
+      }),
+    ]);
+    const inWindow1 = makeSnap(2, firstInWindowAtMs, [
+      processSample({ pid: SERVER_PID, ppid: 1, startTimeMs: 10 }),
+      processSample({
+        pid: CHILD_PID,
+        ppid: SERVER_PID,
+        startTimeMs: 30,
+        cpuTimeMs: 300,
+        cpuPercent: 2,
+        residentBytes: 2_048,
+        ioWriteBytes: 3_000,
+      }),
+    ]);
+    const inWindow2 = makeSnap(3, secondInWindowAtMs, [
+      processSample({ pid: SERVER_PID, ppid: 1, startTimeMs: 10 }),
+      processSample({
+        pid: CHILD_PID,
+        ppid: SERVER_PID,
+        startTimeMs: 99,
+        cpuTimeMs: 50,
+        cpuPercent: 5,
+        residentBytes: 4_096,
+        ioWriteBytes: 500,
+      }),
+    ]);
+
+    const history = buildResourceMonitorHistory({
+      readAt: DateTime.makeUnsafe(readAtMs),
+      windowMs,
+      bucketMs,
+      sampleIntervalMs: 1_000,
+      serverPid: SERVER_PID,
+      sidecarPid: Option.none(),
+      desktopSnapshot: Option.none(),
+      snapshots: [preceding, inWindow1, inWindow2],
+      health,
+    });
+
+    const originalChild = history.topProcesses.find(
+      (process) => process.identity.pid === CHILD_PID && process.identity.startTimeMs === 30,
+    );
+    const reusedChild = history.topProcesses.find(
+      (process) => process.identity.pid === CHILD_PID && process.identity.startTimeMs === 99,
+    );
+
+    expect(originalChild).toMatchObject({
+      sampleCount: 1,
+      firstSeenAt: DateTime.makeUnsafe(precedingAtMs),
+      lastSeenAt: DateTime.makeUnsafe(firstInWindowAtMs),
+      cpuTimeMs: 100,
+      ioWriteBytes: 1_000,
+      peakRssBytes: 2_048,
+      maxCpuPercent: 2,
+    });
+    expect(reusedChild).toMatchObject({
+      sampleCount: 1,
+      firstSeenAt: DateTime.makeUnsafe(secondInWindowAtMs),
+      lastSeenAt: DateTime.makeUnsafe(secondInWindowAtMs),
+      cpuTimeMs: 0,
+      ioWriteBytes: 0,
+      peakRssBytes: 4_096,
+    });
+  });
 });
