@@ -1308,6 +1308,52 @@ it.layer(
     }).pipe(Effect.provide([TestClock.layer(), layerWithHostPlatform("linux")])),
   );
 
+  it.effect(
+    "Ctrl+C drops a held line that an open paste still blocks, not the input after it",
+    () =>
+      Effect.gen(function* () {
+        const probes = yield* Queue.unbounded<Deferred.Deferred<boolean>>();
+        const { manager, ptyAdapter } = yield* createManager(5, {
+          canonicalInput: () =>
+            Effect.gen(function* () {
+              const probe = yield* Deferred.make<boolean>();
+              yield* Queue.offer(probes, probe);
+              return yield* Deferred.await(probe);
+            }),
+        });
+        yield* manager.open(openInput());
+        const target = { threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID };
+        const process = ptyAdapter.processes[0]!;
+        process.onKill = () => process.emitExit({ exitCode: 0, signal: 0 });
+        const answerProbe = (canonical: boolean) =>
+          Queue.take(probes).pipe(Effect.flatMap((probe) => Deferred.succeed(probe, canonical)));
+
+        yield* manager.write({ ...target, data: "y\r" });
+        yield* manager.write({ ...target, data: "p", plainWrite: "start" }, "paste");
+        const held = yield* manager
+          .write({ ...target, data: `echo ${"x".repeat(5_000)}` })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* answerProbe(true);
+        // The shell is ready now, so only the open paste still holds the line.
+        process.emitData("$ ");
+        yield* TestClock.adjust("250 millis");
+        yield* answerProbe(false);
+        yield* Effect.yieldNow;
+
+        const typed = yield* manager
+          .write({ ...target, data: "\x03" })
+          .pipe(
+            Effect.andThen(manager.write({ ...target, data: "n\r" })),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+        yield* manager.write({ ...target, data: "", plainWrite: "end" }, "paste");
+        yield* Fiber.join(typed);
+        yield* Fiber.await(held);
+        expect(process.writes).toEqual(["y\r", "p", "", "\x03", "n\r"]);
+        expect((yield* Fiber.join(held).pipe(Effect.flip))._tag).toBe("TerminalWriteError");
+      }).pipe(Effect.provide([TestClock.layer(), layerWithHostPlatform("linux")])),
+  );
+
   it.effect("does not reserve the terminal when writing a paste start fails", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager();
