@@ -3,17 +3,22 @@ import {
   CommandId,
   ContextTransferId,
   EventId,
+  MessageId,
+  NodeId,
   ProjectId,
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
+import * as Stream from "effect/Stream";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
@@ -235,4 +240,137 @@ it.effect("skips a project command's pre-commit write when a thread command owns
       .pipe(Effect.flip);
     assert.isFalse(wrote);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect("streams reactors every event they read in commit order across replay and live", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:reactor-stream"), now);
+    const base = (id: string) => ({
+      id: EventId.make(`event:reactor-stream:${id}`),
+      threadId: thread.id,
+      occurredAt: now,
+    });
+    const message = (id: string): OrchestrationV2DomainEvent => ({
+      ...base(id),
+      type: "message.updated",
+      payload: {
+        id: MessageId.make("message:reactor-stream"),
+        threadId: thread.id,
+        runId: null,
+        nodeId: null,
+        role: "assistant",
+        text: id,
+        attachments: [],
+        streaming: true,
+        createdBy: "agent",
+        creationSource: "provider",
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    const nodeId = NodeId.make("node:reactor-stream");
+    const node = (id: string): OrchestrationV2DomainEvent => ({
+      ...base(id),
+      type: "node.updated",
+      payload: {
+        id: nodeId,
+        threadId: thread.id,
+        runId: null,
+        parentNodeId: null,
+        rootNodeId: nodeId,
+        kind: "root_turn",
+        status: "running",
+        countsForRun: true,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+    const tool = (id: string): OrchestrationV2DomainEvent => ({
+      ...base(id),
+      type: "turn-item.updated",
+      payload: {
+        id: TurnItemId.make("tool:reactor-stream"),
+        threadId: thread.id,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running",
+        title: id,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "command_execution",
+        input: "echo",
+      },
+    });
+    const renamed = (id: string): OrchestrationV2DomainEvent => ({
+      ...base(id),
+      type: "thread.metadata-updated",
+      payload: { ...thread, title: id },
+    });
+    const [created] = yield* sink.write({
+      events: [{ ...base("created"), type: "thread.created", payload: thread }],
+    });
+    const afterSequence = created!.sequence;
+    // A replay page holding only streaming progress must not end the catch-up.
+    const history = [
+      ...(yield* sink.write({
+        events: Array.from({ length: 300 }, (_, index) =>
+          index % 2 === 0 ? message(`history:${index}`) : node(`history:${index}`),
+        ),
+      })),
+      ...(yield* sink.write({ events: [tool("history:tool"), renamed("history:renamed")] })),
+    ];
+    const readTypes = {
+      withTurnItems: new Set(["turn-item.updated", "thread.metadata-updated"]),
+      lifecycle: new Set(["thread.metadata-updated"]),
+    };
+    const reads = (reactor: EventSink.ReactorEventStream, events: typeof history) =>
+      events
+        .filter((stored) => readTypes[reactor].has(stored.event.type))
+        .map((stored) => stored.sequence);
+    // Drain each replay before writing so every live event arrives through the subscription.
+    const readers = {
+      withTurnItems: yield* Stream.toPull(sink.stream({ afterSequence, reactor: "withTurnItems" })),
+      lifecycle: yield* Stream.toPull(sink.stream({ afterSequence, reactor: "lifecycle" })),
+    };
+    const take = Effect.fnUntraced(function* (
+      reactor: EventSink.ReactorEventStream,
+      count: number,
+    ) {
+      const sequences: Array<number> = [];
+      while (sequences.length < count) {
+        sequences.push(...(yield* readers[reactor]).map((stored) => stored.sequence));
+      }
+      return sequences;
+    });
+    for (const reactor of ["withTurnItems", "lifecycle"] as const) {
+      const expected = reads(reactor, history);
+      assert.deepEqual(yield* take(reactor, expected.length), expected);
+    }
+    // The trailing singletons check a skipped one-event batch is not delivered.
+    const live = [];
+    for (const events of [
+      [message("live:message"), tool("live:tool"), node("live:node"), renamed("live:renamed")],
+      [message("live:singleton")],
+      [renamed("live:last")],
+    ]) {
+      live.push(...(yield* sink.write({ events })));
+    }
+    for (const reactor of ["withTurnItems", "lifecycle"] as const) {
+      const expected = reads(reactor, live);
+      assert.deepEqual(yield* take(reactor, expected.length), expected);
+    }
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
