@@ -1,3 +1,7 @@
+import {
+  canPerformPullRequestAction,
+  type PullRequestActionSubject,
+} from "@t3tools/client-runtime/pull-request-actions";
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import {
   GitCommandError,
@@ -30,7 +34,6 @@ import {
   resolveThreadPanelPullRequestAction,
   buildPullRequestCommentContext,
   buildFixFindingHandoff,
-  canDeletePullRequestBranch,
   buildFixFindingsHandoff,
   groupPullRequestTimelineConversations,
   filterPullRequestConversationItems,
@@ -1565,10 +1568,10 @@ describe("how the branch stands against its base", () => {
       mergeability: "mergeable",
       baseComparison: "behind",
       behindBy: 12,
-      capabilities: { updateMethods: ["merge", "rebase"] },
-      viewerPermissions: { updateMethods: ["merge", "rebase"] },
+      capabilities: { actions: ["update-branch"], updateMethods: ["merge", "rebase"] },
+      viewerPermissions: { actions: ["update-branch"], updateMethods: ["merge", "rebase"] },
       ...overrides,
-    }) as Parameters<typeof resolveBaseFreshness>[0];
+    }) as unknown as Parameters<typeof resolveBaseFreshness>[0];
 
   it("says nothing where the host could not compare, rather than claiming it is current", () => {
     expect(resolveBaseFreshness(detail({ baseComparison: "unknown" }))).toBeNull();
@@ -1577,7 +1580,9 @@ describe("how the branch stands against its base", () => {
 
   it("narrows to what this reader may actually take", () => {
     expect(
-      resolveBaseFreshness(detail({ viewerPermissions: { updateMethods: ["merge"] } }))?.methods,
+      resolveBaseFreshness(
+        detail({ viewerPermissions: { actions: ["update-branch"], updateMethods: ["merge"] } }),
+      )?.methods,
     ).toEqual(["merge"]);
   });
 });
@@ -1744,9 +1749,13 @@ describe("when the source branch can be deleted", () => {
   const branchDetail = (
     state: PullRequestState,
     overrides: { deleteBranch?: boolean; allowed?: boolean } = {},
-  ) => ({
+  ): PullRequestActionSubject => ({
     state,
+    isDraft: false,
+    mergeability: "mergeable",
+    mergeCapabilities: { merge: true, squash: true, rebase: true },
     capabilities: {
+      mergeMethods: ["merge"],
       deleteBranch: overrides.deleteBranch ?? true,
       actions: ["delete-branch" as const],
     },
@@ -1756,8 +1765,12 @@ describe("when the source branch can be deleted", () => {
   });
 
   it("needs both the host capability and the viewer's permission", () => {
-    expect(canDeletePullRequestBranch(branchDetail("merged", { deleteBranch: false }))).toBe(false);
-    expect(canDeletePullRequestBranch(branchDetail("merged", { allowed: false }))).toBe(false);
+    expect(
+      canPerformPullRequestAction(branchDetail("merged", { deleteBranch: false }), "delete-branch"),
+    ).toBe(false);
+    expect(
+      canPerformPullRequestAction(branchDetail("merged", { allowed: false }), "delete-branch"),
+    ).toBe(false);
   });
 });
 
