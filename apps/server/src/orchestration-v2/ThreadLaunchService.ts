@@ -814,10 +814,6 @@ const make = Effect.gen(function* () {
                     }),
                   ),
               }),
-              Effect.map((result) => ({
-                branch: result.branch,
-                exactName: settings.branchNamingMode === "custom",
-              })),
             );
         },
       );
@@ -1134,7 +1130,7 @@ const make = Effect.gen(function* () {
             ? generateBranchNameFor(worktreeCwd, initialMessage)
             : Fiber.join(branchName);
         branchRename = yield* generatedName.pipe(
-          Effect.flatMap(({ branch: newBranch, exactName }) =>
+          Effect.flatMap(({ branch: newBranch }) =>
             Effect.gen(function* () {
               // Finish the rename and all shared thread updates before cleanup or retry.
               // A reused task folder renames as a whole only when the thread owns all of it.
@@ -1159,14 +1155,12 @@ const make = Effect.gen(function* () {
                         cwd: worktreeCwd,
                         oldBranch,
                         newBranch,
-                        ...(exactName ? { exactName: true } : {}),
                       })
                       .pipe(Effect.map(({ branch }) => ({ branch, checkouts: [worktreeCwd] })))
                   : yield* taskFolders.renameBranch({
                       root: taskFolderRoot,
                       oldBranch,
                       newBranch,
-                      ...(exactName ? { exactName: true } : {}),
                     });
               // The rename waits for the folder, so a repository can have joined since `existingFolder`.
               const sharedPaths = new Set([worktreeCwd, ...renamed.checkouts]);

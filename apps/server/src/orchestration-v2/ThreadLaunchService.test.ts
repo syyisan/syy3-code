@@ -1402,6 +1402,27 @@ it.effect("renames a temporary branch with a configured prefix when generation s
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("a custom generated branch name that is taken gets a free suffix", () => {
+  const harness = makeHarness({
+    serverSettings: { branchNamingMode: "custom" },
+    renameBranch: (input) =>
+      Effect.succeed({ branch: input.exactName ? input.newBranch : `${input.newBranch}-1` }),
+  });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "custom-taken",
+        thread: "custom-taken-thread",
+        message: "Start",
+        workspace: { type: "worktree", baseRef: "main" },
+      }),
+    );
+    const settled = yield* preparationSettled(launched.threadId);
+    assert.equal(settled.thread.branch, "generated-branch-1");
+  }).pipe(Effect.provide(harness.layer));
+});
+
 function scheduledTaskInput(id: string, targetProjectId: ProjectId) {
   return {
     id: ScheduledTaskId.make(id),

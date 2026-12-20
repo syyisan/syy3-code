@@ -279,7 +279,6 @@ export class TaskFolders extends Context.Service<
       readonly root: string;
       readonly oldBranch: string;
       readonly newBranch: string;
-      readonly exactName?: boolean;
     }) => Effect.Effect<
       {
         readonly branch: string;
@@ -2151,16 +2150,13 @@ const make = Effect.gen(function* () {
     if (cwds.length === 0 || input.oldBranch === input.newBranch)
       return { branch: input.oldBranch, checkouts: [] };
     const renameFailed = fail("create", "Could not rename the branch");
-    const branch =
-      input.exactName === true
-        ? input.newBranch
-        : yield* freeBranchName(
-            "create",
-            input.newBranch,
-            (yield* branchNames(cwds).pipe(Effect.mapError(renameFailed))).map((list) =>
-              list.filter((existing) => existing !== input.oldBranch),
-            ),
-          );
+    const branch = yield* freeBranchName(
+      "create",
+      input.newBranch,
+      (yield* branchNames(cwds).pipe(Effect.mapError(renameFailed))).map((list) =>
+        list.filter((existing) => existing !== input.oldBranch),
+      ),
+    );
     const renamed: string[] = [];
     yield* Effect.forEach(
       cwds,
