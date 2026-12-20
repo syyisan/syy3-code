@@ -6507,6 +6507,155 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  // thread/name/set waits for every resume on the app-server and holds its thread's next turn.
+  it.effect("sends renames made during another thread's resume once it ends", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "renamed-thread";
+      const slowThreadId = "slow-resume-thread";
+      const resumeSent = yield* Deferred.make<void>();
+      const releaseResume = yield* Deferred.make<void>();
+      const renameSent = yield* Deferred.make<void>();
+      const turn = (
+        id: number,
+        nativeTurnId: string,
+      ): Array<CodexReplay.CodexAppServerReplayEntry> => {
+        const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" });
+        return [
+          withReplayRequestId(entries[5]!, id),
+          withReplayRequestId(entries[6]!, id),
+          {
+            type: "emit_inbound",
+            label: "turn/completed",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              },
+            },
+          },
+        ];
+      };
+      const renames: Array<unknown> = [];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-rename-during-slow-resume",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: "unused",
+              prompt: "work",
+            }).slice(0, 5),
+            ...turn(3, "turn-before-resume"),
+            {
+              type: "expect_outbound",
+              label: "slow resume",
+              frame: {
+                id: 4,
+                method: "thread/resume",
+                params: {
+                  threadId: slowThreadId,
+                  excludeTurns: true,
+                  cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
+                  model: CODEX_TEST_MODEL_SELECTION.model,
+                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "slow resume received",
+              frame: { method: "thread/closed", params: { threadId: "unrelated-thread" } },
+            },
+            ...turn(5, "turn-during-resume"),
+            {
+              type: "emit_inbound",
+              label: "slow resume result",
+              frame: {
+                id: 4,
+                result: { thread: { id: slowThreadId, updatedAt: 1782622450, turns: [] } },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "thread/name/set",
+              frame: {
+                id: 6,
+                method: "thread/name/set",
+                params: { threadId: nativeThreadId, name: "Newest title" },
+              },
+            },
+            { type: "emit_inbound", label: "thread/name/set", frame: { id: 6, result: {} } },
+          ],
+        }),
+        undefined,
+        (method, params) =>
+          Effect.suspend(() => {
+            if (method !== "thread/name/set" || !Deferred.isDoneUnsafe(resumeSent))
+              return Effect.void;
+            renames.push(params);
+            return Deferred.succeed(renameSent, undefined);
+          }),
+        undefined,
+        (entry) =>
+          entry.label === "slow resume received"
+            ? Deferred.succeed(resumeSent, undefined)
+            : entry.label === "slow resume result"
+              ? Deferred.await(releaseResume)
+              : Effect.void,
+      );
+      const runTurn = Effect.fnUntraced(function* (ordinal: number) {
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`rename-during-resume-${ordinal}`),
+            text: "work",
+          }),
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+        });
+        yield* harness.awaitTerminal(ordinal);
+      });
+      yield* runTurn(1);
+      const resuming = yield* harness.runtime
+        .resumeThread({
+          providerThread: {
+            ...harness.providerThread,
+            nativeThreadRef: { ...harness.providerThread.nativeThreadRef!, nativeId: slowThreadId },
+          },
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(resumeSent);
+
+      yield* runTurn(2);
+      for (const title of ["New title", "Newest title"]) {
+        yield* harness.runtime.applyThreadTitle!({
+          providerThread: harness.providerThread,
+          title,
+        });
+      }
+      assert.deepEqual(renames, []);
+
+      yield* Deferred.succeed(releaseResume, undefined);
+      yield* Fiber.join(resuming);
+      yield* Deferred.await(renameSent);
+      assert.deepEqual(renames, [{ threadId: nativeThreadId, name: "Newest title" }]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // regression: #33747 Codex refuses thread/resume until an unsubscribed thread finishes closing
   it.effect.each([
     { name: "waits for thread/closed after a closing error", closedFirst: false },
