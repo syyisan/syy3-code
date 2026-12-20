@@ -397,6 +397,20 @@ describe("pull request timeline", () => {
     expect(events.map((event) => event.id)).toEqual(["c1", "commit", "created"]);
   });
 
+  it("puts the later-listed event first at equal instants with different UTC offsets", () => {
+    const commit = TIMELINE_SOURCE.commits[0]!;
+    const events = buildPullRequestTimeline({
+      ...TIMELINE_SOURCE,
+      comments: [],
+      commits: [
+        { ...commit, oid: "a", committedDate: "2026-07-02T03:00:00+03:00" },
+        { ...commit, oid: "b", committedDate: "2026-07-02T00:00:00Z" },
+        { ...commit, oid: "c", committedDate: "2026-07-02T00:01:00Z" },
+      ],
+    });
+    expect(events.map((e) => e.id)).toEqual(["c", "b", "a", "created"]);
+  });
+
   it("drops a body that is nothing but a bot's HTML comment, and keeps one that says more", () => {
     const events = buildPullRequestTimeline({
       ...TIMELINE_SOURCE,
