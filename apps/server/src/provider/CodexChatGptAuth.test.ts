@@ -76,6 +76,7 @@ const makeHarnessFor = Effect.fnUntraced(function* (
   let authorize: URL | undefined;
   let refreshes = 0;
   let revoked = false;
+  let onTokenRequest: (() => void) | undefined;
   let refreshError: string | undefined;
   let revocationStatus = 200;
   let codeError: string | undefined;
@@ -120,6 +121,7 @@ const makeHarnessFor = Effect.fnUntraced(function* (
               let text = "";
               for await (const chunk of request) text += chunk.toString();
               revocations.push(new URLSearchParams(text));
+              onTokenRequest?.();
               response.statusCode = revocationStatus;
               response.end();
               return;
@@ -138,6 +140,7 @@ const makeHarnessFor = Effect.fnUntraced(function* (
               exchanges.push(body);
               if (body.get("grant_type") === "refresh_token") {
                 refreshes++;
+                onTokenRequest?.();
                 if (transient) {
                   response.statusCode = 503;
                   response.end(JSON.stringify({ error: "temporarily_unavailable" }));
@@ -371,6 +374,10 @@ const makeHarnessFor = Effect.fnUntraced(function* (
       codeError = value;
     },
     refreshes: () => refreshes,
+    /** Runs while a renewal or revocation is at the provider, as another server would. */
+    duringTokenRequest: (action: () => void) => {
+      onTokenRequest = action;
+    },
     setRevoked: () => {
       revoked = true;
     },
@@ -774,6 +781,42 @@ it.effect("clears revoked refresh credentials and does not replay them", () =>
       assert.isTrue(Option.isNone(yield* h.auth.read));
     }),
   ),
+);
+
+it.effect.each(["renewal", "rejected renewal", "sign-out"] as const)(
+  "a %s leaves a session that another server saved meanwhile",
+  (request) =>
+    provision(
+      Effect.gen(function* () {
+        const h = yield* makeHarness;
+        yield* h.signIn;
+        yield* h.phase("succeeded");
+        yield* h.seedExpired;
+        if (request === "rejected renewal") h.setRevoked();
+        h.duringTokenRequest(() => {
+          for (const [name, value] of h.bytes) {
+            const text = new TextDecoder().decode(value);
+            h.bytes.set(
+              name,
+              new TextEncoder().encode(
+                text.replace("initial-refresh", "refresh-from-other-server"),
+              ),
+            );
+          }
+        });
+
+        const error = yield* Effect.flip(
+          request === "sign-out"
+            ? h.auth.controller.logout(Effect.void)
+            : Effect.asVoid(h.auth.access),
+        );
+        assert.strictEqual(error._tag, "ProviderSetupError");
+        assert.strictEqual(
+          Option.getOrThrow(yield* h.auth.read).refreshToken,
+          "refresh-from-other-server",
+        );
+      }),
+    ),
 );
 
 it.effect(
