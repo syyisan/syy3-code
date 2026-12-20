@@ -13,7 +13,7 @@ import { parse as parseYamlDocument } from "yaml";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
-import { quoteColonPlainScalars } from "./skillFrontmatter.ts";
+import { quoteColonPlainScalars, quoteSpecialValues } from "./skillFrontmatter.ts";
 
 type ClaudeSkillScope = "user" | "project";
 
@@ -75,7 +75,11 @@ function parseSkillFrontmatter(contents: string): SkillFrontmatter {
     try {
       parsed = parseYamlDocument(repaired);
     } catch {
-      return { kind: "malformed" };
+      try {
+        parsed = parseYamlDocument(quoteSpecialValues(repaired));
+      } catch {
+        return { kind: "malformed" };
+      }
     }
   }
   if (typeof parsed !== "object" || parsed === null) {
