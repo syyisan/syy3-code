@@ -16006,6 +16006,23 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       autoResume: true,
       manualSnooze: true,
     },
+    // The user ends the retry after the first refusal: no further continuation is sent.
+    {
+      name: "no-reset, then the user stops the thread",
+      key: "stopped",
+      reset: "none",
+      autoResume: true,
+      manualSnooze: false,
+      thenUser: "thread.stop",
+    },
+    {
+      name: "no-reset, then the user archives the thread",
+      key: "archived",
+      reset: "none",
+      autoResume: true,
+      manualSnooze: false,
+      thenUser: "thread.archive",
+    },
   ] as const)("retries a usage-limit continuation the provider refuses with $name", (row) =>
     Effect.gen(function* () {
       const scenario = row.key;
@@ -16167,6 +16184,35 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         // Codex reports no reset; a probe can report the window that just expired.
         yield* failRun(refused, row.reset === "none" ? null : resetAt);
         let retryAt = DateTime.toEpochMillis(yield* DateTime.now) + (minutes ?? 0) * 60_000;
+        if ("thenUser" in row) {
+          yield* sweep();
+          const { thread } = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(thread.limitRecovery?.runId, refused.id, "the retry was never armed");
+          assert.isTrue(thread.limitRecovery?.autoResume);
+          yield* orchestrator.dispatch(
+            row.thenUser === "thread.stop"
+              ? {
+                  type: "thread.stop",
+                  commandId: CommandId.make(`refused-resume:user-ends:${scenario}`),
+                  threadId,
+                }
+              : {
+                  type: "thread.archive",
+                  commandId: CommandId.make(`refused-resume:user-ends:${scenario}`),
+                  threadId,
+                },
+          );
+          // Past every backoff step, the sweep still sends nothing.
+          for (const waitMinutes of [2, 5, 15, 30]) {
+            yield* TestClock.adjust(`${waitMinutes} minutes`);
+            yield* sweep();
+            assert.isUndefined(
+              yield* continuationOf(refused.id),
+              "retried after the user ended it",
+            );
+          }
+          return;
+        }
         if (row.manualSnooze && minutes === 2) {
           const snoozedUntil = retryAt + 60 * 60_000;
           yield* sweep(
