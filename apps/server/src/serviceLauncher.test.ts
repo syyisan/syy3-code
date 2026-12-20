@@ -2304,6 +2304,63 @@ if (context.update?.status === "pending") {
     }),
   );
 
+  it.effect("keeps running when the server disconnects before its update reply", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-disconnected-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const databasePath = path.join(root, "userdata", "state.sqlite");
+      yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
+      yield* fs.writeFileString(databasePath, "database");
+      const request = { type: "request-update", dbPath: databasePath };
+      // The launcher answers the second request only after the channel has closed.
+      const childSource = `
+process.send(${JSON.stringify({ ...request, targetVersion: "1.1.0" })});
+process.send(${JSON.stringify({ ...request, targetVersion: "latest" })}, () => process.disconnect());
+`;
+      for (const version of ["1.0.0", "1.1.0"]) {
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", version),
+          childSource,
+        );
+      }
+      yield* Effect.promise(() =>
+        writeServiceState(statePath, {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.0.0",
+        }),
+      );
+      const disconnected = Promise.withResolvers<void>();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          spawnHook.current = (child) => child.once("disconnect", () => disconnected.resolve());
+        }),
+        () =>
+          Effect.sync(() => {
+            spawnHook.current = undefined;
+          }),
+      );
+      const launcher = new Launcher(
+        root,
+        yield* Effect.promise(() => readServiceState(statePath)),
+        {
+          backupSpaceProbe: { readFreeBytes: () => disconnected.promise.then(() => 1024 ** 4) },
+        },
+      );
+      const failure = yield* Effect.promise(() =>
+        launcher.run().then(
+          () => "completed",
+          (error: Error) => error.message,
+        ),
+      );
+      // It outlives the failed reply and stops only for the server's own exit.
+      assert.equal(failure, "Active child exited unexpectedly (0).");
+    }),
+  );
+
   it.effect("takes over a restart a local update deferred when asked to update to it", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
