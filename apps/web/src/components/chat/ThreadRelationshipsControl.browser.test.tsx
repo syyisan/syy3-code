@@ -472,7 +472,7 @@ it("lists a finished remote subagent whose record is outside the loaded history,
   );
 
   const previous = screen.getByRole("button", { name: /Previous agents/ });
-  await expect.element(previous).toHaveTextContent(/agents\W*2/);
+  await expect.element(previous).toHaveTextContent("Previous agents2");
   await previous.click();
   await expect.element(screen.getByRole("button", { name: /Older task/ })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: /Loaded title/ })).toBeVisible();
