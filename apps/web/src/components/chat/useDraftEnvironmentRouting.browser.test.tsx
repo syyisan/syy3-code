@@ -2,8 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
 import type { EnvironmentPresentation } from "../../state/environments";
-import type { ServerProvider } from "@t3tools/contracts";
+import type { ServerProvider, VcsListRefsResult } from "@t3tools/contracts";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -19,7 +20,7 @@ import {
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
@@ -29,7 +30,12 @@ const resources = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
   pickedEnvironmentId: null as EnvironmentId | null,
   refreshSelection: vi.fn<(ids: readonly EnvironmentId[]) => Promise<EnvironmentId | null>>(),
+  listRefs: vi.fn(),
 }));
+vi.mock(import("../../state/vcs"), async (original) => {
+  const { vcsEnvironment } = await original();
+  return { vcsEnvironment: { ...vcsEnvironment, listRefs: resources.listRefs } };
+});
 vi.mock("../../hooks/useLoadBalancedEnvironment", () => ({
   useLoadBalancedEnvironment: () => ({
     pending: false,
@@ -50,6 +56,7 @@ vi.mock("../../hooks/useScratchProject", () => ({ useScratchProject: () => ({}) 
 
 function setup() {
   resources.refreshSelection.mockReset();
+  resources.listRefs.mockReset();
   resources.projects = [];
   resources.pickedEnvironmentId = null;
   const a = EnvironmentId.make("machine-a");
@@ -130,7 +137,7 @@ function setup() {
 
 interface HarnessProps {
   input: Parameters<typeof useDraftEnvironmentRouting>[0];
-  onPrepared?: (ready: boolean | null) => void;
+  onPrepared?: (ready: boolean | "changed" | null) => void;
 }
 
 function Harness(props: HarnessProps) {
@@ -165,7 +172,7 @@ function RoutingProbe({ input, onPrepared }: HarnessProps) {
       <span>{draft?.environmentId}</span>
       <button
         onClick={async () => {
-          const ready = await routing.refreshBeforeSend();
+          const ready = await routing.refreshBeforeSend(true);
           onPrepared?.(ready);
         }}
       >
@@ -290,6 +297,64 @@ function fanoutSetup() {
   });
   return { ...routing, selectionsOn, models };
 }
+
+it.each(["refs arrive", "request fails", "request times out"] as const)(
+  "prepares the first worktree send when the %s",
+  async (outcome) => {
+    const { a, draftId, input, store } = fanoutSetup();
+    store.setDraftThreadContext(draftId, { branch: null });
+    const page = Atom.make<AsyncResult.AsyncResult<VcsListRefsResult, Error>>(
+      AsyncResult.initial(),
+    );
+    resources.listRefs.mockReturnValue(page);
+    const prepared = vi.fn();
+    await using screen = await render(
+      <Harness
+        input={{
+          ...input,
+          automaticEnvironment: false,
+          draftThread: store.getDraftSession(draftId),
+        }}
+        onPrepared={prepared}
+      />,
+    );
+    const send = screen.getByRole("button", { name: "Send" }).element() as HTMLButtonElement;
+    using _timers = fakeTimers();
+    await act(() => send.click());
+    expect(resources.listRefs).toHaveBeenCalledWith({
+      environmentId: a,
+      input: { cwd: "/workspace/project", limit: 100 },
+    });
+    expect(prepared).not.toHaveBeenCalled();
+    const refs = AsyncResult.success({
+      refs: [
+        { name: "feature", current: true, isDefault: false, worktreePath: null },
+        { name: "trunk", current: false, isDefault: true, worktreePath: null },
+      ],
+      isRepo: true,
+      hasPrimaryRemote: false,
+      nextCursor: null,
+      totalCount: 2,
+    });
+    if (outcome === "request times out") {
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+    } else {
+      await act(() =>
+        appAtomRegistry.set(
+          page,
+          outcome === "refs arrive" ? refs : AsyncResult.fail(new Error("Refs unavailable")),
+        ),
+      );
+    }
+    expect(prepared.mock.calls).toEqual([[true]]);
+    const expected = outcome === "refs arrive" ? "trunk" : null;
+    expect(store.getDraftSession(draftId)?.branch).toBe(expected);
+
+    await act(() => appAtomRegistry.set(page, refs));
+    expect(prepared.mock.calls).toEqual([[true]]);
+    expect(store.getDraftSession(draftId)?.branch).toBe(expected);
+  },
+);
 
 it("keeps the selected models when the draft switches machine by hand", async () => {
   const { a, b, draftId, input, store, selectionsOn, models } = fanoutSetup();
