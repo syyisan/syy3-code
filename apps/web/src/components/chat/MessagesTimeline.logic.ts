@@ -3,6 +3,7 @@ import { msg } from "gt-react";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import {
+  createSubagentWakeMatcher,
   isLiveSubagentTurnItem,
   waitingOnSubagentsLabel,
 } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -1167,6 +1168,7 @@ function deriveTurnFolds(input: {
      * this index into `entries`, so the steer sits between the work it split.
      */
     steerSegments: Array<{ startIndex: number; steer: TimelineEntry }>;
+    wakeSegments: Array<{ startIndex: number; runId: RunId }>;
   }
   const groupsByRunId = new Map<RunId, TurnGroup>();
   const runlessFailedKeys = new Set<RunId>();
@@ -1175,8 +1177,25 @@ function deriveTurnFolds(input: {
   let runlessKey: RunId | null = null;
   let responseKey: RunId | null = null;
   let pendingBoundary: { createdAt: string; anchorEntryId: string } | null = null;
+  const wakeTargetByRunId = new Map<RunId, RunId>();
+  const foldedWakeNoticeIds = new Set<string>();
+  const wakes = createSubagentWakeMatcher();
+  let previousKey: RunId | null = null;
   for (const [index, entry] of input.timelineEntries.entries()) {
-    if (timelineEntryStartsResponse(entry)) {
+    const wake =
+      entry.kind === "work" && entry.entry.itemType === "notification" ? entry.entry : null;
+    if (
+      previousKey !== null &&
+      wake?.runId != null &&
+      wake.runId !== previousKey &&
+      !input.unfoldedRunIds.has(wake.runId) &&
+      !interruptedRunIds.has(wake.runId) &&
+      !(input.latestRun?.runId === wake.runId && input.latestRun.status !== "completed") &&
+      wakes.matches(wake.projectedItem?.item, previousKey)
+    ) {
+      wakeTargetByRunId.set(wake.runId, previousKey);
+      foldedWakeNoticeIds.add(entry.id);
+    } else if (timelineEntryStartsResponse(entry)) {
       const nextEntry = input.timelineEntries[index + 1];
       pendingBoundary = nextEntry
         ? { createdAt: entry.createdAt, anchorEntryId: nextEntry.id }
@@ -1184,10 +1203,14 @@ function deriveTurnFolds(input: {
       const boundaryRunId = responseBoundaryRunId(entry);
       runlessKey = boundaryRunId == null ? RunId.make(`runless:${entry.id}`) : null;
       responseKey = boundaryRunId ?? runlessKey;
+      previousKey =
+        responseKey === null ? null : (wakeTargetByRunId.get(responseKey) ?? responseKey);
       continue;
     }
     if (entry.kind === "message" && timelineEntryIsSteer(entry)) {
-      const steerRunId = entry.message.runId ?? responseKey;
+      const ownSteerRunId = entry.message.runId ?? responseKey;
+      const steerRunId =
+        ownSteerRunId === null ? null : (wakeTargetByRunId.get(ownSteerRunId) ?? ownSteerRunId);
       const group = steerRunId === null ? undefined : groupsByRunId.get(steerRunId);
       if (group !== undefined && group.entries.length > 0) {
         // Back-to-back steers split once, after the last of them.
@@ -1203,10 +1226,13 @@ function deriveTurnFolds(input: {
       continue;
     }
     // Resumed subagents keep their position and fold with their original turn.
-    const runId =
+    const resolvedRunId =
       responseKey !== null && (promptIndexByRunId.get(ownRunId) ?? -1) > index
         ? responseKey
         : ownRunId;
+    const runId = wakeTargetByRunId.get(resolvedRunId) ?? resolvedRunId;
+    if (entry.kind === "event") wakes.record(entry.projectedItem.item, runId);
+    previousKey = runId;
     if (runId === runlessKey && timelineEntryFailedItem(entry) !== null) {
       runlessFailedKeys.add(runId);
     }
@@ -1219,9 +1245,13 @@ function deriveTurnFolds(input: {
         startBoundary: pendingBoundary?.createdAt ?? null,
         anchorEntryId: pendingBoundary?.anchorEntryId ?? entry.id,
         steerSegments: [],
+        wakeSegments: [],
       };
       pendingBoundary = null;
       groupsByRunId.set(runId, group);
+    }
+    if (foldedWakeNoticeIds.has(entry.id) && group.wakeSegments.at(-1)?.runId !== resolvedRunId) {
+      group.wakeSegments.push({ startIndex: group.entries.length, runId: resolvedRunId });
     }
     group.entries.push(entry);
     if (entry.kind === "message") {
@@ -1273,7 +1303,12 @@ function deriveTurnFolds(input: {
       ) {
         continue;
       }
-      if (entry.kind === "work" && entry.entry.itemType === "notification") continue;
+      if (
+        entry.kind === "work" &&
+        entry.entry.itemType === "notification" &&
+        !foldedWakeNoticeIds.has(entry.id)
+      )
+        continue;
       if (entry.kind === "work" && entry.entry.questionAnswer !== undefined) continue;
       hiddenEntryIds.add(entry.id);
     }
@@ -1306,17 +1341,24 @@ function deriveTurnFolds(input: {
           : [],
       ),
     );
-    const lastTurnEntry =
-      group.entries.findLast((entry) => !lateSubagentIds.has(entry.id)) ?? lastEntry;
-    const lastEntryEnd = timelineEntryEnd(lastTurnEntry);
-    const elapsedMs =
-      input.latestRun?.runId === runId && input.latestRun.startedAt && input.latestRun.completedAt
-        ? computeElapsedMs(input.latestRun.startedAt, input.latestRun.completedAt)
-        : computeElapsedMs(
-            group.startBoundary ?? firstEntry.createdAt,
-            maxIsoTimestamp(group.terminalEntry?.message.updatedAt ?? null, lastEntryEnd) ??
-              lastEntryEnd,
-          );
+    const spans = [{ startIndex: 0, runId }, ...group.wakeSegments];
+    const elapsedMs = spans.reduce<number | null>((total, span, index) => {
+      const latestRun = input.latestRun;
+      const start =
+        index === 0
+          ? (group.startBoundary ?? firstEntry.createdAt)
+          : group.entries[span.startIndex]!.createdAt;
+      const end = group.entries
+        .slice(span.startIndex, spans[index + 1]?.startIndex)
+        .filter((entry) => !lateSubagentIds.has(entry.id))
+        .map(timelineEntryEnd)
+        .reduce<string | null>(maxIsoTimestamp, null);
+      const elapsed =
+        latestRun?.runId === span.runId && latestRun.startedAt && latestRun.completedAt
+          ? computeElapsedMs(latestRun.startedAt, latestRun.completedAt)
+          : computeElapsedMs(start, end ?? start);
+      return total === null || elapsed === null ? null : total + elapsed;
+    }, 0);
     const { resolve } = input;
     const duration = elapsedMs !== null ? formatDuration(elapsedMs, resolve) : null;
     const label = isLatestInterruptedTurn
