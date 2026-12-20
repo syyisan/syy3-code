@@ -82,6 +82,8 @@ import {
   OrchestrationV2RunAttemptJson as OrchestrationV2RunAttemptJsonSchema,
   OrchestrationV2RunJson as OrchestrationV2RunJsonSchema,
   OrchestrationV2RuntimeRequestJson as OrchestrationV2RuntimeRequestJsonSchema,
+  OrchestrationV2RemoteTaskChild,
+  OrchestrationV2SettledDelegation,
   OrchestrationV2SubagentJson as OrchestrationV2SubagentJsonSchema,
   OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema,
   orchestrationV2RunWorkStartedAt,
@@ -751,6 +753,13 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  /**
+   * The thread's finished tasks without a child thread here, newest first, up to
+   * `SETTLED_DELEGATION_LIMIT`. Tasks of rolled-back runs are left out.
+   */
+  readonly listSettledDelegations: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2SettledDelegation>, ProjectionStoreV2Error>;
   /** The thread whose current guest share has this id. Scans thread rows; only redeem uses it. */
   readonly findGuestShareThreadId: (
     shareId: GuestShareId,
@@ -1411,6 +1420,20 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
     | "hasActionableProposedPlan"
   >;
 
+const SETTLED_SUBAGENT_STATUSES: ReadonlySet<OrchestrationV2Subagent["status"]> = new Set([
+  "completed",
+  "interrupted",
+  "failed",
+  "cancelled",
+]);
+
+/**
+ * About 0.5 KB each, so a full answer stays near 250 KB before compression, no more than the
+ * thread rows of a family that size. Older tasks appear once their history is loaded.
+ */
+export const SETTLED_DELEGATION_LIMIT = 500;
+const SETTLED_DELEGATION_TITLE_LENGTH = 200;
+
 type ShellThreadRow = {
   readonly fork_run_ids_json: string | null;
   readonly thread_id: string;
@@ -1445,6 +1468,7 @@ type ShellThreadRow = {
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
+  readonly has_settled_subagents: number;
 };
 
 type ShellRunRow = {
@@ -1603,6 +1627,16 @@ const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
 );
 const decodePullRequestThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(PullRequestThread),
+);
+
+const decodeSettledDelegationRow = Schema.decodeUnknownEffect(
+  OrchestrationV2SettledDelegation.mapFields((fields) => ({
+    ...fields,
+    startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    updatedAt: Schema.DateTimeUtcFromString,
+    remoteChild: Schema.optional(Schema.fromJsonString(OrchestrationV2RemoteTaskChild)),
+  })),
 );
 
 const forkRunIdsJson = Schema.fromJsonString(Schema.Array(RunId));
@@ -2197,6 +2231,9 @@ export function threadShellFromProjection(
     hasActionableProposedPlan: projection.plans.some(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
     ),
+    ...(projection.subagents.some((subagent) => SETTLED_SUBAGENT_STATUSES.has(subagent.status))
+      ? { hasSettledSubagents: true }
+      : {}),
     pendingBackgroundTasks: [...pendingBackgroundTasks],
     providerInstanceHistory: providerInstanceHistoryForShell({
       threadId: projection.thread.id,
@@ -2328,6 +2365,7 @@ type ShellThreadState = {
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
+  readonly hasSettledSubagents: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
   readonly goal: OrchestrationV2ThreadShell["goal"];
@@ -2513,6 +2551,7 @@ function shellFromState(input: {
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
+    ...(input.state.hasSettledSubagents ? { hasSettledSubagents: true } : {}),
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
     providerInstanceHistory: input.state.providerInstanceHistory,
     goal: input.state.goal,
@@ -9538,7 +9577,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE plan.thread_id = t.thread_id
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
-              ) AS has_actionable_proposed_plan
+              ) AS has_actionable_proposed_plan,
+              -- The index alone answers this. Asking for tasks without a child thread here would
+              -- open every task row of every listed thread, so getThreadFamily narrows it down.
+              EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_subagents settled_task
+                  INDEXED BY orchestration_v2_projection_subagents_settled_idx
+                WHERE settled_task.thread_id = t.thread_id
+                  AND settled_task.status IN ('completed', 'interrupted', 'failed', 'cancelled')
+              ) AS has_settled_subagents
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id
@@ -10321,6 +10368,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               : DateTime.makeUnsafe(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
+          hasSettledSubagents: row.has_settled_subagents === 1,
           pendingBackgroundTasks,
           providerInstanceHistory: providerInstanceHistoryForShell({
             threadId: thread.id,
@@ -10870,6 +10918,39 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return Object.fromEntries(rows.map((row) => [row.thread_id, row.title]));
     }, Effect.mapError(shellSnapshotReadError));
 
+    const listSettledDelegations = Effect.fn("ProjectionStore.listSettledDelegations")(function* (
+      threadId: ThreadId,
+    ) {
+      const rows = yield* sql<{
+        readonly id: string;
+        readonly remote_child_json: string | null;
+      }>`
+        SELECT task.subagent_id AS id, task.run_id AS runId, task.parent_node_id AS parentNodeId,
+          task.origin, task.driver, task.provider_instance_id AS providerInstanceId,
+          substr(json_extract(task.payload_json, '$.title'), 1, ${SETTLED_DELEGATION_TITLE_LENGTH}) AS title,
+          json_extract(task.payload_json, '$.model') AS model,
+          task.status, task.started_at AS startedAt, task.completed_at AS completedAt,
+          task.updated_at AS updatedAt,
+          json_extract(task.payload_json, '$.remoteChild') AS remote_child_json
+        -- Pinned: this index is in the returned order, so payloads past the limit stay unread.
+        FROM orchestration_v2_projection_subagents task
+          INDEXED BY orchestration_v2_projection_subagents_thread_idx
+        LEFT JOIN orchestration_v2_projection_runs run ON run.run_id = task.run_id
+        WHERE task.thread_id = ${threadId}
+          AND task.child_thread_id IS NULL
+          AND task.status IN ('completed', 'interrupted', 'failed', 'cancelled')
+          AND run.status IS NOT 'rolled_back'
+        ORDER BY task.started_at DESC, task.subagent_id DESC
+        LIMIT ${SETTLED_DELEGATION_LIMIT}
+      `;
+      return yield* Effect.forEach(rows, ({ remote_child_json, ...row }) =>
+        decodeSettledDelegationRow({
+          ...row,
+          ...(remote_child_json === null ? {} : { remoteChild: remote_child_json }),
+        }),
+      );
+    }, Effect.mapError(shellSnapshotReadError));
+
     const findGuestShareThreadId = Effect.fn("ProjectionStore.findGuestShareThreadId")(function* (
       shareId: GuestShareId,
     ) {
@@ -11051,6 +11132,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
+      listSettledDelegations: readOnReader(listSettledDelegations),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),

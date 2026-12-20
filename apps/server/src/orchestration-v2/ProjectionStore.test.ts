@@ -14,6 +14,7 @@ import {
   type ModelSelection,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -3572,6 +3573,197 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
   }
   return { projectId, activeThreadId, forkThreadId, otherThreadId };
 });
+
+it.effect("finished tasks without a thread here are summarized without their history", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const at = (minute: number) => DateTime.makeUnsafe(Date.UTC(2026, 5, 20, 0, minute));
+    const id = (name: string) => ThreadId.make(`thread:settled-delegations:${name}`);
+    const taskId = (name: string) => NodeId.make(`node:settled-delegations:${name}`);
+    for (const name of ["parent", "plain"]) {
+      yield* store.apply({
+        id: EventId.make(`event:settled-delegations:${name}`),
+        type: "thread.created",
+        threadId: id(name),
+        occurredAt: at(0),
+        payload: {
+          createdBy: "user",
+          creationSource: "web",
+          id: id(name),
+          projectId: ProjectId.make("project:settled-delegations"),
+          title: name,
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: id(name),
+          },
+          forkedFrom: null,
+          createdAt: at(0),
+          updatedAt: at(0),
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+      });
+    }
+    const rolledBackRunId = RunId.make("run:settled-delegations:rolled-back");
+    const remoteChild = {
+      environmentId: EnvironmentId.make("environment:settled-delegations:remote"),
+      threadId: ThreadId.make("thread:settled-delegations:remote"),
+      label: "Remote",
+    };
+    const applyTask = (
+      name: string,
+      minute: number,
+      overrides: Partial<OrchestrationV2Subagent> = {},
+    ) =>
+      store.apply({
+        id: EventId.make(`event:settled-delegations:task:${name}`),
+        type: "subagent.updated",
+        threadId: id("parent"),
+        nodeId: taskId(name),
+        driver,
+        providerInstanceId,
+        occurredAt: at(minute),
+        payload: {
+          id: taskId(name),
+          threadId: id("parent"),
+          runId: null,
+          parentNodeId: taskId("root"),
+          origin: "provider_native",
+          createdBy: "agent",
+          driver,
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "SECRET PROMPT",
+          title: name,
+          model: "gpt-5.4",
+          status: "completed",
+          progress: "SECRET PROGRESS",
+          result: "SECRET RESULT",
+          startedAt: at(minute),
+          completedAt: at(minute + 1),
+          updatedAt: at(minute + 1),
+          ...overrides,
+        },
+      });
+    const shellOf = (name: string) =>
+      store
+        .getShellSnapshot()
+        .pipe(Effect.map(({ threads }) => threads.find((thread) => thread.id === id(name))!));
+
+    yield* applyTask("running", 1, { status: "running", completedAt: null });
+    assert.notProperty(yield* shellOf("parent"), "hasSettledSubagents");
+    yield* applyTask("native", 2, { title: "n".repeat(1_000) });
+    yield* applyTask("remote", 3, { origin: "app_owned", status: "failed", remoteChild });
+    yield* applyTask("local", 4, { childThreadId: id("child") });
+    yield* applyTask("rolled-back", 5, { runId: rolledBackRunId });
+
+    const { statements, tracer } = traceSqlStatements();
+    const shell = yield* shellOf("parent").pipe(Effect.withTracer(tracer));
+    assert.isTrue(shell.hasSettledSubagents);
+    assert.isTrue((yield* store.getThreadShell(id("parent")))?.hasSettledSubagents);
+    assert.isTrue(
+      ProjectionStore.threadShellFromProjection(yield* store.getThreadProjection(id("parent")))
+        .hasSettledSubagents,
+    );
+    assert.notProperty(yield* shellOf("plain"), "hasSettledSubagents");
+
+    yield* sql`INSERT INTO orchestration_v2_projection_runs
+      (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+      VALUES (${rolledBackRunId}, ${id("parent")}, 1, ${providerInstanceId}, ${providerInstanceId},
+        'rolled_back', ${DateTime.formatIso(at(0))}, '{}')`;
+    const summaries = yield* store
+      .listSettledDelegations(id("parent"))
+      .pipe(Effect.withTracer(tracer));
+    assert.deepEqual(summaries, [
+      {
+        id: taskId("remote"),
+        runId: null,
+        parentNodeId: taskId("root"),
+        origin: "app_owned",
+        driver,
+        providerInstanceId,
+        title: "remote",
+        model: "gpt-5.4",
+        status: "failed",
+        startedAt: at(3),
+        completedAt: at(4),
+        updatedAt: at(4),
+        remoteChild,
+      },
+      {
+        id: taskId("native"),
+        runId: null,
+        parentNodeId: taskId("root"),
+        origin: "provider_native",
+        driver,
+        providerInstanceId,
+        title: "n".repeat(200),
+        model: "gpt-5.4",
+        status: "completed",
+        startedAt: at(2),
+        completedAt: at(3),
+        updatedAt: at(3),
+      },
+    ]);
+    assert.notInclude(JSON.stringify(summaries), "SECRET");
+    assert.deepEqual([...(yield* store.listSettledDelegations(id("plain")))], []);
+
+    // The list mark answers from index entries alone, so a shell read opens no task row.
+    const shellPlan = yield* queryPlan(
+      statements.find((query) => query.includes("AS has_settled_subagents")),
+    );
+    assert.isTrue(
+      shellPlan.some((detail) =>
+        /^SEARCH settled_task USING COVERING INDEX orchestration_v2_projection_subagents_settled_idx \(thread_id=\? AND status=\?\)/.test(
+          detail,
+        ),
+      ),
+      shellPlan.join("\n"),
+    );
+    // Newest first straight from the index: no sort, so rows past the limit are never read.
+    const summaryPlan = yield* queryPlan(
+      statements.find((query) => query.includes("AS remote_child_json")),
+    );
+    assert.include(
+      summaryPlan.join("\n"),
+      "SEARCH task USING INDEX orchestration_v2_projection_subagents_thread_idx (thread_id=?)",
+    );
+    assert.isFalse(
+      summaryPlan.some((detail) => /^SCAN |TEMP B-TREE/.test(detail)),
+      summaryPlan.join("\n"),
+    );
+
+    const limit = ProjectionStore.SETTLED_DELEGATION_LIMIT;
+    yield* sql`
+      WITH RECURSIVE copies(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM copies WHERE n < ${limit})
+      INSERT INTO orchestration_v2_projection_subagents (
+        subagent_id, thread_id, run_id, parent_node_id, provider, driver, provider_instance_id,
+        origin, status, started_at, completed_at, updated_at, payload_json
+      )
+      SELECT 'copy:' || printf('%04d', n), thread_id, run_id, parent_node_id, provider, driver,
+        provider_instance_id, origin, status, ${DateTime.formatIso(at(10))}, completed_at, updated_at,
+        payload_json
+      FROM copies CROSS JOIN orchestration_v2_projection_subagents
+      WHERE subagent_id = ${taskId("remote")}`;
+    const capped = yield* store.listSettledDelegations(id("parent"));
+    assert.lengthOf(capped, limit);
+    assert.isTrue(capped.every((summary) => summary.id.startsWith("copy:")));
+  }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect("SQL shells read a subagent family and a worktree's threads", () =>
   Effect.gen(function* () {
