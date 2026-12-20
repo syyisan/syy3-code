@@ -65,6 +65,7 @@ import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { supportsAppleSpeechLocale, useAppleSpeechLocales } from "../../speech/appleSpeech";
 import { cn } from "~/lib/utils";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { textDirection } from "~/textDirection";
 import {
   listAudioInputs,
@@ -169,7 +170,6 @@ function CloudSpeechLogo({ provider }: { provider: CloudSpeechProvider }) {
     />
   );
 }
-const formatSize = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
 const SHORTCUT_MODES: Record<VoiceShortcutMode, { label: string; hint: string }> = {
   auto: {
     label: msg("Auto", { $context: "dictation shortcut mode" }),
@@ -231,6 +231,7 @@ function ModelBadge(props: { icon: ReactNode; label: string; tooltip: string }) 
 }
 
 function ModelCard(props: ModelCardProps) {
+  const formattingLocale = useFormattingLocale();
   const gt = useGT();
   const locale = useLocale();
   const { model } = props;
@@ -316,7 +317,7 @@ function ModelCard(props: ModelCardProps) {
                 : model.benchmark
                   ? []
                   : [speechLanguageLabel(model.languages[0] ?? "", locale)]),
-              formatSize(model.size),
+              `${Math.round(model.size / 1024 / 1024).toLocaleString(formattingLocale, { useGrouping: false })} MB`,
             ]}
           />
           {downloading ? (
