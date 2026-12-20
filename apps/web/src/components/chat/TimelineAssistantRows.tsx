@@ -1,7 +1,11 @@
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
 import { MessageId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
-import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
+import {
+  agentDelegateWorktrees,
+  agentHasRemoteDelegates,
+  agentWorkingDirectories,
+} from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
 import { type MouseEvent, use, useState } from "react";
 import { type ChatMessage } from "../../types";
@@ -20,7 +24,11 @@ import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
-import { readThreadTurnItems } from "../../state/entities";
+import {
+  readThreadShells,
+  readEnvironmentThreadsWithFamily,
+  readThreadTurnItems,
+} from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
@@ -55,10 +63,35 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               renderInsights
               previewMarkdownFences
               cwd={ctx.markdownCwd}
-              agentDirectories={() =>
+              agentDirectories={() => {
+                const { threadRef } = ctx;
+                const reply = row.projectedItem;
+                if (!threadRef || !reply) return [];
+                const items = readThreadTurnItems(threadRef);
+                const visited = agentWorkingDirectories(items, reply);
+                return [
+                  () => visited,
+                  async () =>
+                    agentDelegateWorktrees(
+                      items,
+                      reply,
+                      ctx.markdownCwd ? [ctx.markdownCwd, ...visited] : visited,
+                      await readEnvironmentThreadsWithFamily(
+                        threadRef.environmentId,
+                        reply.sourceThreadId,
+                      ),
+                    ),
+                ];
+              }}
+              agentHasRemoteDelegates={() =>
                 ctx.threadRef && row.projectedItem
-                  ? agentWorkingDirectories(readThreadTurnItems(ctx.threadRef), row.projectedItem)
-                  : []
+                  ? agentHasRemoteDelegates(
+                      readThreadTurnItems(ctx.threadRef),
+                      row.projectedItem,
+                      ctx.threadRef,
+                      readThreadShells(),
+                    )
+                  : false
               }
               threadRef={ctx.threadRef ?? undefined}
               isStreaming={Boolean(row.message.streaming)}

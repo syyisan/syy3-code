@@ -12,6 +12,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#253 #246 で見送った修正と前提機能](upstream-ledger/253.md)
 - [#269 Pi と ACP のサブエージェントの完了と失敗](upstream-ledger/269.md)
 - [#270 委譲した子の起動情報](upstream-ledger/270.md)
+- [#274 委譲先がワークツリーに書いたファイルをリンクから開く](upstream-ledger/274.md)
 
 ## 台帳の書き方
 
