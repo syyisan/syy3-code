@@ -1660,12 +1660,16 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => undefined),
         );
 
-  const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string) =>
+  const scanWorkspace = (
+    instanceId: ServerProvider["instanceId"],
+    cwd: string,
+    options?: { readonly fresh?: boolean; readonly modelsOnly?: boolean },
+  ) =>
     projects
       .workspaceScanDirectory(cwd)
       .pipe(
         Effect.flatMap((scanCwd) =>
-          providerRegistry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd }),
+          providerRegistry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd, ...options }),
         ),
       );
 
@@ -2901,10 +2905,14 @@ const make = Effect.gen(function* () {
                 !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd),
             );
       if (cwd !== undefined && unscanned.length > 0) {
-        yield* Effect.forEach(unscanned, (provider) => scanWorkspace(provider.instanceId, cwd), {
-          concurrency: "unbounded",
-          discard: true,
-        });
+        yield* Effect.forEach(
+          unscanned,
+          (provider) => scanWorkspace(provider.instanceId, cwd, { modelsOnly: true }),
+          {
+            concurrency: "unbounded",
+            discard: true,
+          },
+        );
       }
       const providers = withWorkspaceModels(
         unscanned.length > 0 ? yield* loadProviders : machineProviders,
