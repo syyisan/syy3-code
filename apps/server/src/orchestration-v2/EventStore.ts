@@ -61,6 +61,7 @@ export interface EventStoreV2Shape {
     readonly threadId?: ThreadId;
     readonly eventType?: OrchestrationV2DomainEvent["type"];
     readonly limit?: number;
+    readonly skipUnknownEventTypes?: boolean;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventStoreV2Error>;
   readonly readByCommandId: (input: {
     readonly commandId: CommandId;
@@ -92,6 +93,9 @@ const layerBase: Layer.Layer<EventStoreV2, never, OrchestrationEventStore.Orches
             ...(input?.threadId === undefined ? {} : { threadId: input.threadId }),
             ...(input?.eventType === undefined ? {} : { eventType: input.eventType }),
             ...(input?.limit === undefined ? {} : { limit: input.limit }),
+            ...(input?.skipUnknownEventTypes === undefined
+              ? {}
+              : { skipUnknownEventTypes: input.skipUnknownEventTypes }),
           })
           .pipe(
             Stream.mapError(
@@ -128,7 +132,8 @@ const layerBase: Layer.Layer<EventStoreV2, never, OrchestrationEventStore.Orches
         read,
         readByCommandId: ({ commandId }) =>
           applicationEvents
-            .readAgentEvents({ commandId })
+            // The receipt proves the command ran; these events only describe its result.
+            .readAgentEvents({ commandId, skipUnknownEventTypes: true })
             .pipe(Stream.mapError((cause) => new EventStoreReadEventsError({ cause }))),
         latestSequence: Effect.fn("EventStoreV2.latestSequence")(function (input) {
           return applicationEvents.latestAgentSequence(input?.threadId).pipe(
