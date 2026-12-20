@@ -23,8 +23,8 @@ const LINEAR = IssueTrackerKind.make("linear");
 describe("IssueTrackerConnections", () => {
   it.effect("keeps each account's key and bindings apart, and no key past its account", () => {
     const secrets = new Map<string, string>();
-    const probing = Deferred.makeUnsafe<void>();
-    const released = Deferred.makeUnsafe<void>();
+    let probing = Deferred.makeUnsafe<void>();
+    let released = Deferred.makeUnsafe<void>();
     let random = 0;
     const tracker = {
       kind: LINEAR,
@@ -134,6 +134,26 @@ describe("IssueTrackerConnections", () => {
           }),
         ),
       ).toMatchObject({ detail: "This account is not saved on the server." });
+
+      // Disconnecting the first account during a replacement probe rejects the stale write,
+      // and a failed binding clear restores the removed credential.
+      probing = Deferred.makeUnsafe<void>();
+      released = Deferred.makeUnsafe<void>();
+      const replacingPrimary = yield* connections
+        .connect({ tracker: LINEAR, token: "slow" })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(probing);
+      yield* connections.connect({ tracker: LINEAR, token: null });
+      yield* Deferred.succeed(released, undefined);
+      expect(yield* Effect.flip(Fiber.join(replacingPrimary))).toMatchObject({
+        detail: "This account was disconnected while checking the credential.",
+      });
+      expect(Object.fromEntries(secrets)).toEqual({});
+
+      yield* connections.connect({ tracker: LINEAR, token: "work" });
+      yield* (yield* SqlClient.SqlClient)`DROP TABLE issue_tracker_bindings`;
+      yield* Effect.flip(connections.connect({ tracker: LINEAR, token: null }));
+      expect(Object.fromEntries(secrets)).toEqual({ "issue-tracker-bGluZWFy-token": "work" });
 
       // An account that cannot be saved takes its new key with it.
       yield* (yield* SqlClient.SqlClient)`DROP TABLE issue_tracker_accounts`;
@@ -281,6 +301,14 @@ describe("IssueTrackerConnections", () => {
         accountId: second.accountId,
         token: null,
       });
+      expect(Object.fromEntries(secrets)).toEqual({
+        "issue-tracker-dmlrdW5qYQ-token": "tok-1",
+        "issue-tracker-dmlrdW5qYQ-base-url": "https://work.vikunja.example",
+      });
+
+      // A failed binding clear restores the token and its server URL together.
+      yield* (yield* SqlClient.SqlClient)`DROP TABLE issue_tracker_bindings`;
+      yield* Effect.flip(connections.connect({ tracker: VIKUNJA, token: null }));
       expect(Object.fromEntries(secrets)).toEqual({
         "issue-tracker-dmlrdW5qYQ-token": "tok-1",
         "issue-tracker-dmlrdW5qYQ-base-url": "https://work.vikunja.example",
