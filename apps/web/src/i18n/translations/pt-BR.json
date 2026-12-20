@@ -13862,5 +13862,6 @@
   "391827e2ecaa3170": "Não foi possível inserir as instruções da habilidade. Escolha um arquivo de habilidade local completo e legível.",
   "4c9831cf4c1c7b39": "Ainda inserindo as instruções da habilidade nesta mensagem.",
   "8f9a7ffd7b224c5c": "Envie novamente quando elas aparecerem no rascunho.",
-  "7a3e1434021a96ad": "Proprietário"
+  "7a3e1434021a96ad": "Proprietário",
+  "ada62b41d24cfd85": "{count, plural, one {{count}+ arquivos} other {{count}+ arquivos}}"
 }
