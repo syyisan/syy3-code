@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import JSZip from "jszip";
 import { openRtf, openNotebook, openDocument } from "./extendedDocumentPreview";
 import { unlockOpenDocument } from "./openDocumentEncryption";
@@ -950,5 +951,32 @@ Third}`;
     expect(result.pages[0]!.html).toMatch(
       /^<p><img src="data:image\/png;base64,[^"]+" alt="Logo Research &amp; &quot;Design&quot;">Visible caption<\/p>$/,
     );
+  });
+});
+
+describe("unlockOpenDocument", () => {
+  const fixture = NodeFS.readFileSync(
+    new URL("../../../test/fixtures/file-passwords/locked.odt", import.meta.url),
+  );
+
+  it("unlocks the fixture identically with and without crypto.subtle, and rejects wrong passwords", async () => {
+    const load = () => JSZip.loadAsync(fixture);
+    const native = await load();
+    await unlockOpenDocument(native, "open me");
+    const expected = await native.file("content.xml")?.async("uint8array");
+    expect(expected?.byteLength).toBeGreaterThan(0);
+
+    vi.stubGlobal("crypto", undefined);
+    try {
+      const fallback = await load();
+      await unlockOpenDocument(fallback, "open me");
+      expect(await fallback.file("content.xml")?.async("uint8array")).toEqual(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    await expect(unlockOpenDocument(await load(), "wrong")).rejects.toMatchObject({
+      code: "password-incorrect",
+    });
   });
 });
