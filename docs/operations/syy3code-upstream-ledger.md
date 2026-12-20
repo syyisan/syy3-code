@@ -23,6 +23,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#278 スレッド一覧の読み取りを索引で軽くする](upstream-ledger/278.md)
 - [#283 最初のワークツリー送信の基準ブランチ](upstream-ledger/283.md)
 - [#284 WSLg でドラッグ操作が効かない不具合](upstream-ledger/284.md)
+- [#292 利用上限のリセット直後に拒否された自動再開の再試行](upstream-ledger/292.md)
 
 ## 台帳の書き方
 

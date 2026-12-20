@@ -1581,6 +1581,11 @@ const make = Effect.gen(function* () {
                 reason: FORCE_STOP_REASON,
               });
       }
+      // The queue start the ended run owes runs on its own reaction, which may not have come
+      // yet; the decision below must see the follow-up it promotes.
+      if (run !== undefined && isActiveRun(run)) {
+        yield* orchestrator.startQueuedRunAfterRunEnd({ threadId: input.threadId, runId: run.id });
+      }
       const ownProviderThreadIds = records.providerThreads.flatMap((providerThread) =>
         providerThread.appThreadId === input.threadId ? [providerThread.id] : [],
       );

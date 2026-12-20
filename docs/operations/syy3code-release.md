@@ -207,7 +207,8 @@ the newer version already changed.
 
 Make a [release](#every-release) as usual. Then run `deprecate` for the same version again with
 `fixed_in` set to the new release; it replaces the entry. A `critical` warning gets its **Update
-now** button only once `fixed_in` is set and that version, or a newer one, can be installed.
+now** button only once `fixed_in` is set and that version, or a newer one, can be installed. An rc
+offered after a final `fixed_in` does not count, because it can predate the fix.
 
 ### Take it back
 
