@@ -338,6 +338,8 @@ const makeLaptop = (
     readonly answerRefusal?: (refusal: OrchestratorMcpFailure) => OrchestratorMcpFailure;
     /** Fails the first two imports here and keeps them, still to reach the box. */
     readonly delayed?: Array<Effect.Effect<unknown, OrchestratorMcpFailure>>;
+    /** Sends the imports after the delayed ones with an upload the box cannot use. */
+    readonly unusableUpload?: boolean;
   },
 ) =>
   Effect.gen(function* () {
@@ -364,7 +366,23 @@ const makeLaptop = (
               return PeerForwarding.PeerForwarding.of({
                 ...peer,
                 call: (scope, tool, environmentId, input) => {
-                  const answered = peer.call(scope, tool, environmentId, input).pipe(
+                  const sent =
+                    tool.name === "t3_thread_import" &&
+                    onImport?.unusableUpload === true &&
+                    (onImport.delayed?.length ?? 2) >= 2 &&
+                    typeof input === "object" &&
+                    input !== null &&
+                    "bundle" in input &&
+                    typeof input.bundle === "object"
+                      ? {
+                          ...input,
+                          bundle: {
+                            ...input.bundle,
+                            attachmentId: "pending-00000000-0000-4000-8000-000000000000",
+                          },
+                        }
+                      : input;
+                  const answered = peer.call(scope, tool, environmentId, sent).pipe(
                     Effect.tap(() =>
                       tool.name === "t3_thread_import" && lostImportReplies !== undefined
                         ? Ref.getAndUpdate(lostImportReplies, (count) =>
@@ -1418,6 +1436,58 @@ it.live("the user can take back a thread an older box will not say it refused fo
       expect(yield* handoff).toMatchObject({ state: "departing", confirmingImport: true });
       yield* a.handoff.cancel({ threadId });
       expect(yield* handoff).toBeUndefined();
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+// Before this fork kept refusals, a laptop let go of the thread on any answer but this one.
+const anOlderLaptopLetsGo = (failure: OrchestratorMcpFailure) =>
+  failure.code !== "orchestration_error";
+
+it.live("an older laptop keeps a thread whose retried upload the box could not use", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const delayed: Array<Effect.Effect<unknown, OrchestratorMcpFailure>> = [];
+      const answers: Array<OrchestratorMcpFailure> = [];
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          delayed,
+          unusableUpload: true,
+          answerRefusal: (failure) => {
+            answers.push(failure);
+            return failure;
+          },
+        },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* Effect.flip(
+        a.handoff.start({
+          threadId,
+          environmentId: box.environmentId,
+          projectId: ProjectId.make("project:box"),
+        }),
+      );
+      expect(delayed).toHaveLength(2);
+      yield* a.handoff.settle(threadId);
+      expect(answers.length).toBeGreaterThan(0);
+      expect(answers.filter(anOlderLaptopLetsGo)).toEqual([]);
+
+      // The import it still holds to arrives after all.
+      expect((yield* Effect.result(delayed[0]!))._tag).toBe("Success");
+      expect(yield* flakyThreads(b)).toHaveLength(1);
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

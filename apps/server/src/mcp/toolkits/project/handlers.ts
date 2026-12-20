@@ -695,9 +695,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             Effect.mapError(
               (error) =>
                 new OrchestratorMcpFailure({
+                  // Older senders let go of the thread on any other code, so only a refusal kept
+                  // for this handoff may use one; a later import could still land after the rest.
                   code:
-                    error._tag === "ThreadImportRefusedError" ||
-                    error._tag === "ThreadImportUploadError"
+                    error._tag === "ThreadImportRefusedError"
                       ? "thread_not_found"
                       : "orchestration_error",
                   message:
