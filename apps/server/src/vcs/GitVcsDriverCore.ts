@@ -8550,6 +8550,51 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return yield* resolveCommit({ cwd: input.cwd, revision: "FETCH_HEAD" });
   });
 
+  // Status shows no ignored files, yet a two-way merge writes over one at a path the target adds.
+  // A clean checkout holds only ignored files there, so anything on disk at such a path counts.
+  const overwritesIgnoredFiles = Effect.fn("GitVcsDriver.refreshCheckedOutBranch.ignoredFiles")(
+    function* (cwd: string, from: string, to: string) {
+      const topLevel = (yield* runGitStdout("GitVcsDriver.refreshCheckedOutBranch.topLevel", cwd, [
+        "rev-parse",
+        "--show-toplevel",
+      ])).replace(/\n$/, "");
+      const added = yield* executeGit(
+        "GitVcsDriver.refreshCheckedOutBranch.addedPaths",
+        cwd,
+        ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--diff-filter=A", from, to],
+        { maxOutputBytes: 16 * 1024 * 1024 },
+      );
+      if (added.stdoutTruncated) return true;
+      const checked = new Map<string, boolean>();
+      // Whether the path holds something the checkout would replace: anything at the added path
+      // itself, or a non-directory where it needs a folder.
+      const occupied = (relative: string, leaf: boolean) => {
+        const key = `${leaf ? "f" : "d"}:${relative}`;
+        const known = checked.get(key);
+        if (known !== undefined) return known;
+        let result: boolean;
+        try {
+          const stat = NodeFS.lstatSync(path.join(topLevel, relative));
+          result = leaf || !stat.isDirectory();
+        } catch (error) {
+          result = (error as NodeJS.ErrnoException).code !== "ENOENT";
+        }
+        checked.set(key, result);
+        return result;
+      };
+      for (const entry of added.stdout.split("\0")) {
+        if (entry === "") continue;
+        // A name that is not UTF-8 cannot be looked up from here.
+        if (entry.includes("\uFFFD")) return true;
+        const names = entry.split("/");
+        for (let index = 1; index <= names.length; index++) {
+          if (occupied(names.slice(0, index).join("/"), index === names.length)) return true;
+        }
+      }
+      return false;
+    },
+  );
+
   const refreshCheckedOutBranch: GitVcsDriver.GitVcsDriver["Service"]["refreshCheckedOutBranch"] =
     Effect.fn("refreshCheckedOutBranch")(function* (input) {
       const readHeadRef = executeGit(
@@ -8603,6 +8648,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             `git ${status.join(" ")}`,
           ])))
       ) {
+        return { headCommit, moved: false, onTarget: false };
+      }
+
+      if (yield* overwritesIgnoredFiles(input.cwd, headCommit, input.targetCommit)) {
         return { headCommit, moved: false, onTarget: false };
       }
 

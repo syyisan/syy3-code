@@ -2341,6 +2341,36 @@ describe("pullCurrentBranch", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each([
+    { local: ".env", local_kind: "file", adds: ".env", moves: false },
+    { local: "logs", local_kind: "folder", adds: "logs", moves: false },
+    { local: "out", local_kind: "file", adds: "out/report.txt", moves: false },
+    { local: "notes.local", local_kind: "file", adds: "remote-notes.txt", moves: true },
+  ] as const)(
+    "branch refresh keeps an ignored $local_kind $local when the update adds $adds",
+    ({ local, local_kind, adds, moves }) =>
+      Effect.gen(function* () {
+        const { cwd, updater, initialBranch } = yield* cloneBehindRemote;
+        yield* writeTextFile(updater, adds, "from the pull request\n");
+        yield* git(updater, ["add", "-f", "--", adds]);
+        yield* git(updater, ["commit", "-m", "track a path ignored locally"]);
+        yield* git(updater, ["push", "origin", initialBranch]);
+        const targetCommit = yield* git(updater, ["rev-parse", "HEAD"]);
+        yield* git(cwd, ["fetch", "origin", initialBranch]);
+        yield* writeTextFile(cwd, ".git/info/exclude", `${local}\n`);
+        const localFile = local_kind === "folder" ? `${local}/today.log` : local;
+        yield* writeTextFile(cwd, localFile, "local only\n");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+
+        const result = yield* driver.refreshCheckedOutBranch({ cwd, targetCommit });
+
+        assert.equal(result.moved, moves);
+        assert.equal(result.onTarget, moves);
+        assert.equal(NodeFS.readFileSync(NodePath.join(cwd, localFile), "utf8"), "local only\n");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("branch refresh leaves hidden work in a nested submodule in place", () =>
     Effect.gen(function* () {
       const driver = yield* GitVcsDriver.GitVcsDriver;
