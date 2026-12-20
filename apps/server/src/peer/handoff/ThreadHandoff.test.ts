@@ -13,11 +13,13 @@ import {
   type Project,
   type TaskFolder,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
@@ -339,6 +341,8 @@ const makeLaptop = (
   onImport?: {
     /** Answers a refused import as another version of the box would. */
     readonly answerRefusal?: (refusal: OrchestratorMcpFailure) => OrchestratorMcpFailure;
+    /** Answers an import here, without the box, as another version of the box would. */
+    readonly answerBefore?: (input: object) => OrchestratorMcpFailure | undefined;
     /** Fails the first two imports here and keeps them, still to reach the box. */
     readonly delayed?: Array<Effect.Effect<unknown, OrchestratorMcpFailure>>;
   },
@@ -392,6 +396,9 @@ const makeLaptop = (
                         : failure,
                     ),
                   );
+                  const before =
+                    tool.name === "t3_thread_import" ? onImport?.answerBefore?.(input) : undefined;
+                  if (before !== undefined) return Effect.fail(before);
                   const delayed = onImport?.delayed;
                   if (tool.name === "t3_thread_import" && delayed && delayed.length < 2) {
                     return Effect.suspend(() => {
@@ -858,6 +865,148 @@ it.live("a thread whose subagents were stopped moves with their task and their w
       expect((yield* git(boxRepo, ["show", `${branch}:bisect.md`])).trim()).toBe(
         "# first bad commit",
       );
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+/** As a box from before moves carried subagent branches answers an import that has some. */
+const olderBox = (input: object) =>
+  "subagentBranches" in input
+    ? new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Invalid parameters for tool 't3_thread_import': Unknown argument "subagentBranches". Accepted arguments: source, projectId, bundle, messages.`,
+      })
+    : undefined;
+
+it.live("a thread with subagent work moves to an older box, which keeps it as it was", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { answerBefore: olderBox },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      // A finished subagent left an unpushed commit in a checkout of its own.
+      const own = path.join(root, "laptop-subagent");
+      yield* git(laptopRepo, ["worktree", "add", "--quiet", "-b", "sub/bisect", own]);
+      yield* fileSystem.writeFileString(path.join(own, "bisect.md"), "# first bad commit\n");
+      yield* git(own, ["add", "bisect.md"]);
+      yield* git(own, ["commit", "--quiet", "-m", "subagent: bisect notes"]);
+      const child = ThreadId.make("thread:laptop-login:subagent");
+      yield* createThread(a, own, child);
+      const run = (yield* a.orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+      const now = yield* DateTime.now;
+      yield* a.sink.write({
+        events: [
+          {
+            type: "subagent.updated",
+            threadId,
+            id: EventId.make("event:subagent:bisect"),
+            occurredAt: now,
+            payload: {
+              id: NodeId.make("node:subagent:bisect"),
+              threadId,
+              runId: run.id,
+              parentNodeId: run.rootNodeId!,
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: modelSelection.instanceId,
+              providerThreadId: null,
+              childThreadId: child,
+              nativeTaskRef: null,
+              prompt: "SUBAGENT_TASK: bisect the flake",
+              title: null,
+              model: null,
+              status: "completed",
+              result: "SUBAGENT_RESULT: commit 3 broke it",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+
+      yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      if (moved?.state !== "departed") return yield* Effect.die("the thread did not move");
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      expect(there.thread.movedSubagentBranches).toBeUndefined();
+      const reports = there.messages.find((message) =>
+        message.text.includes("Task: SUBAGENT_TASK: bisect the flake"),
+      );
+      expect(reports?.text).toContain("SUBAGENT_RESULT");
+      expect(reports?.text).toContain(
+        "stayed on that machine. The other machine runs an older version that cannot receive subagent branches.",
+      );
+      expect(reports?.text).not.toContain("t3code/moved/");
+      expect((yield* git(boxRepo, ["branch", "--list", "t3code/moved/*"])).trim()).toBe("");
+      // The work is still where the subagent left it.
+      expect((yield* git(own, ["log", "-1", "--format=%s"])).trim()).toBe("subagent: bisect notes");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a move with Git LFS files to an older box says to update it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          // An older box refuses a bundle with Git LFS pointers, and keeps no record of it.
+          answerBefore: () =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Thread moves do not support repositories with Git LFS files.",
+            }),
+        },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* fileSystem.writeFileString(
+        path.join(laptopRepo, "asset.bin"),
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 123\n`,
+      );
+      yield* git(laptopRepo, ["add", "asset.bin"]);
+      yield* git(laptopRepo, ["commit", "--quiet", "-m", "Add LFS asset"]);
+      yield* git(laptopRepo, ["push", "--quiet", "--no-verify", "origin", "HEAD"]);
+
+      const refused = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(refused.message).toBe(
+        "The other machine runs an older version that cannot receive Git LFS files. Update syy3code there, then move again.",
+      );
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
+        state: "failed",
+        lastError: refused.message,
+      });
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

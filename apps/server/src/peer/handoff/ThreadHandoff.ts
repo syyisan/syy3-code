@@ -146,17 +146,31 @@ const refusesArgument = (failure: OrchestratorMcpFailure, name: string) =>
     ?.split(", ")
     .includes(`"${name}"`) === true;
 
+// An older peer cannot take the branches: the thread moves without them, and its report says so.
+const BRANCHES_TOO_NEW =
+  "The other machine runs an older version that cannot receive subagent branches.";
+const staysBehind = (extra: HandoffGit.HandoffExtra): HandoffGit.HandoffExtra =>
+  extra.commit === null
+    ? extra
+    : { ...extra, commit: null, uncommitted: false, lfs: false, left: BRANCHES_TOO_NEW };
+
+// What an older peer answers a bundle with Git LFS pointers.
+const LFS_TOO_NEW = "Thread moves do not support repositories with Git LFS files.";
+
 // Older peers returned invalid_request for conflicts that prove the thread already landed.
 const ALREADY_IMPORTED_REFUSAL = /^This handoff was already imported /;
 
-const fromRemote = (cause: OrchestratorMcpFailure) =>
-  new ThreadHandoffError({
+const fromRemote = (cause: OrchestratorMcpFailure) => {
+  const reason = reasonRefusedForGood(cause) ?? cause.message;
+  return new ThreadHandoffError({
     reason: "failed",
-    message: refusesArgument(cause, "subagentBranches")
-      ? "Update syy3code on the other machine before moving a thread with subagent branches."
-      : (reasonRefusedForGood(cause) ?? cause.message),
+    message:
+      reason === LFS_TOO_NEW
+        ? "The other machine runs an older version that cannot receive Git LFS files. Update syy3code there, then move again."
+        : reason,
     cause,
   });
+};
 
 const checkoutReport = (moved: HandoffGit.HandoffExtra | undefined) => {
   if (moved === undefined) return undefined;
@@ -453,7 +467,8 @@ const make = Effect.gen(function* () {
     return reportMessages(summary, sections, [...missing, ...inventory]);
   };
 
-  const conversation = (threadId: ThreadId, reports: ReadonlyArray<string>) =>
+  /** The conversation as the thread there will see it, with these reports in it. */
+  const conversation = (threadId: ThreadId) =>
     threads
       .getThreadRecords(threadId, ["messages"], {
         messageRoles: ["user", "assistant"],
@@ -462,7 +477,7 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.flatMap((records) =>
           DateTime.now.pipe(
-            Effect.map((now) => {
+            Effect.map((now) => (reports: ReadonlyArray<string>) => {
               const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
                 role: "assistant",
                 text,
@@ -688,20 +703,11 @@ const make = Effect.gen(function* () {
                   (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
                 ),
               );
-      const extras = packed?.extras ?? [];
-      const subagentBranches = extras.flatMap(({ branch, commit }) =>
-        commit === null ? [] : [{ branch, commit }],
-      );
       const continuation =
         handoff.continuationPrompt ??
         (packed === undefined
           ? "This thread was moved here with its conversation. Continue where it left off."
           : DEFAULT_CONTINUATION);
-      const lfsNotice = packed?.lfs
-        ? ` Git LFS files in this checkout arrived as pointers. ${LFS_DOWNLOAD_GUIDANCE}`
-        : extras.some((extra) => extra.commit !== null && extra.lfs)
-          ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
-          : "";
       const attachmentId =
         packed === undefined ? undefined : yield* upload(scope, handoff.environmentId, packed);
       const repositoryKey =
@@ -709,47 +715,69 @@ const make = Effect.gen(function* () {
           ? undefined
           : (yield* repositoryIdentities.resolve(cwd).pipe(Effect.orElseSucceed(() => null)))
               ?.canonicalKey;
-      const importArgs = {
-        source: {
-          environmentId: hereId,
-          threadId,
-          handoffId: handoff.handoffId,
-        },
-        projectId,
-        title: thread.title,
-        modelSelection: thread.modelSelection,
-        runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
-        interactionMode: thread.interactionMode,
-        messages: yield* conversation(threadId, subagentReports(subagents, extras)),
-        continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
-        ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
-        ...(packed === undefined || attachmentId === undefined
-          ? {}
-          : {
-              bundle: {
-                attachmentId,
-                branch: packed.branch,
-                tip: packed.tip,
-                snapshot: packed.snapshot,
-                repository: {
-                  rootCommit: packed.rootCommit,
-                  ...(repositoryKey === undefined ? {} : { canonicalKey: repositoryKey }),
+      const withReports = yield* conversation(threadId);
+      const runtimeMode = yield* modeWithinLink(handoff.environmentId, thread.runtimeMode);
+      const argsFor = (extras: ReadonlyArray<HandoffGit.HandoffExtra>) => {
+        const subagentBranches = extras.flatMap(({ branch, commit }) =>
+          commit === null ? [] : [{ branch, commit }],
+        );
+        const lfsNotice = packed?.lfs
+          ? ` Git LFS files in this checkout arrived as pointers. ${LFS_DOWNLOAD_GUIDANCE}`
+          : extras.some((extra) => extra.commit !== null && extra.lfs)
+            ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
+            : "";
+        return {
+          source: {
+            environmentId: hereId,
+            threadId,
+            handoffId: handoff.handoffId,
+          },
+          projectId,
+          title: thread.title,
+          modelSelection: thread.modelSelection,
+          runtimeMode,
+          interactionMode: thread.interactionMode,
+          messages: withReports(subagentReports(subagents, extras)),
+          continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
+          ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
+          ...(packed === undefined || attachmentId === undefined
+            ? {}
+            : {
+                bundle: {
+                  attachmentId,
+                  branch: packed.branch,
+                  tip: packed.tip,
+                  snapshot: packed.snapshot,
+                  repository: {
+                    rootCommit: packed.rootCommit,
+                    ...(repositoryKey === undefined ? {} : { canonicalKey: repositoryKey }),
+                  },
                 },
-              },
-            }),
+              }),
+        };
       };
+      const extras = packed?.extras ?? [];
+      const importArgs = argsFor(extras);
       const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
       const group = thread.group;
-      const importThere = group
-        ? importWith({ ...importArgs, group }).pipe(
-            Effect.catchIf(
-              (error) =>
-                refusesArgument(error, "group") && !refusesArgument(error, "subagentBranches"),
-              () => importWith(importArgs),
-            ),
-          )
-        : importWith(importArgs);
+      // An older peer refuses arguments it does not know. Resend without the ones it named.
+      const importThere = importWith(group ? { ...importArgs, group } : importArgs).pipe(
+        Effect.catchIf(
+          (error) =>
+            (group !== undefined && refusesArgument(error, "group")) ||
+            (importArgs.subagentBranches !== undefined &&
+              refusesArgument(error, "subagentBranches")),
+          (error) => {
+            const args = refusesArgument(error, "subagentBranches")
+              ? argsFor(extras.map(staysBehind))
+              : importArgs;
+            return importWith(
+              group !== undefined && !refusesArgument(error, "group") ? { ...args, group } : args,
+            );
+          },
+        ),
+      );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* move({ ...handoff, confirmingImport: true }, "confirming-import").pipe(
