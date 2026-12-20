@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ResourceMonitorProcess } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -8,6 +8,16 @@ import {
   formatSamplingStatus,
   visibleResourceMonitorProcesses,
 } from "./ResourceMonitorDiagnostics.logic";
+
+const runtime = vi.hoisted(() => ({ formattingLocale: "en" as string | undefined }));
+vi.mock("../../i18n/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../i18n/runtime")>()),
+  getFormattingLocale: () => runtime.formattingLocale,
+}));
+
+afterEach(() => {
+  runtime.formattingLocale = "en";
+});
 
 const process = (pid: number, ppid: number, depth: number): ResourceMonitorProcess => ({
   identity: { pid, startTimeMs: pid * 1_000 },
@@ -73,6 +83,11 @@ describe("formatCpuTime", () => {
 });
 
 describe("formatSamplingStatus", () => {
+  it("writes the interval in the app language", () => {
+    runtime.formattingLocale = "de";
+    expect(formatSamplingStatus(1_500)).toBe("Sampling every 1,5 seconds");
+  });
+
   it("reads an idle interval as on demand rather than every 0 ms", () => {
     expect([0, 500, 2_000].map((intervalMs) => formatSamplingStatus(intervalMs))).toEqual([
       "Sampling on demand",

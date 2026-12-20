@@ -2,6 +2,7 @@ import type { ResourceMonitorProcess, ResourceMonitorSourceStatus } from "@t3too
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
+import { getFormattingLocale } from "../../i18n/runtime";
 
 export function processIdentityKey(process: Pick<ResourceMonitorProcess, "identity">): string {
   return `${process.identity.pid}:${process.identity.startTimeMs}`;
@@ -95,7 +96,7 @@ export function formatSamplingStatus(intervalMs: number, resolve: MessageResolve
       "{count, plural, one {Sampling every {seconds} second} other {Sampling every {seconds} seconds}}",
       {
         count: seconds,
-        seconds: seconds.toLocaleString(undefined, { maximumFractionDigits: 1 }),
+        seconds: seconds.toLocaleString(getFormattingLocale(), { maximumFractionDigits: 1 }),
       },
     ),
   );
