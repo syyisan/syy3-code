@@ -15,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -545,7 +546,15 @@ layer("OrchestrationEventStore", (it) => {
         const after = yield* insertRow(1_002, knownType, knownPayload);
         const highWater = yield* insertRow(1_003, "future.trailing", "{}");
         yield* insertRow(1_004, knownType, knownPayload);
-        assert.deepEqual(yield* read(baseline, highWater, true), [before, after]);
+        let logged = 0;
+        const layerCounter = Logger.layer([Logger.make(() => void (logged += 1))]);
+        const skipping = read(baseline, highWater, true).pipe(Effect.provide(layerCounter));
+        assert.deepEqual(yield* skipping, [before, after]);
+        // Every reconnect replays these rows; the log names each of them once.
+        const skipped = aggregateKind === "thread" ? 1_003 : 1_002;
+        assert.equal(logged, skipped);
+        assert.deepEqual(yield* skipping, [before, after]);
+        assert.equal(logged, skipped);
         assert.isTrue(isPersistenceDecodeError(yield* read(baseline, highWater).pipe(Effect.flip)));
         if (reader === "agent") {
           assert.deepEqual(yield* read(baseline, highWater, true, 2), [before]);
