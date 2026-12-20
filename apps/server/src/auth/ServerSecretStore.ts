@@ -216,6 +216,8 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("ServerSecretStore.set"),
     );
 
+  // Interruption cannot recall a submitted rename or link, so each write runs to its end. The
+  // caller's own cleanup then starts only after the secret is in place.
   const setAt = (name: string, secretPath: string, value: Uint8Array) =>
     crypto.uuidV4().pipe(
       Effect.mapError(
@@ -234,6 +236,7 @@ export const make = Effect.gen(function* () {
           yield* fileSystem.chmod(secretPath, 0o600);
         }).pipe(
           Effect.ensuring(fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+          Effect.uninterruptible,
           Effect.mapError(
             (cause) =>
               new SecretStorePersistError({
@@ -273,6 +276,7 @@ export const make = Effect.gen(function* () {
           yield* fileSystem.link(tempPath, secretPath);
         }).pipe(
           Effect.ensuring(fileSystem.remove(tempPath).pipe(Effect.ignore)),
+          Effect.uninterruptible,
           Effect.mapError(
             (cause) =>
               new SecretStorePersistError({
