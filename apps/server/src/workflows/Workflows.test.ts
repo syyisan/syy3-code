@@ -1138,6 +1138,46 @@ it.effect("a wait past its timeout wakes with nothing, and a workflow may stop o
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("the sweep does not pause a run that was resumed after the sweep read it", () =>
+  Effect.gen(function* () {
+    const raced = yield* Deferred.make<string | undefined>();
+    let real: WorkflowStore.WorkflowStore["Service"] | undefined;
+    let racing = false;
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (made) => {
+        real = made;
+        return WorkflowStore.WorkflowStore.of({
+          ...made,
+          runPaused: (runId, ...rest) =>
+            Effect.gen(function* () {
+              if (!racing) return yield* made.runPaused(runId, ...rest);
+              racing = false;
+              yield* made.runPaused(runId, "a newer pause");
+              yield* made.runUnpaused(runId);
+              const paused = yield* made.runPaused(runId, ...rest);
+              yield* Deferred.succeed(raced, (yield* made.run(runId))?.status);
+              return paused;
+            }),
+        });
+      }),
+    );
+    const { boot, failures } = yield* harness(store);
+    yield* Ref.set(failures, 1);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("flaky", { id: "r" }, { idempotencyKey: "r" });
+        yield* workflows.waitFor(runId, status("paused"));
+        racing = true;
+        // The engine still holds the run as failed, so the sweep means to pause it again.
+        yield* real!.runUnpaused(runId);
+        assert.equal(yield* Deferred.await(raced), "running");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a cancelled run ends, and two steps with one name pause their run", () =>
   Effect.gen(function* () {
     // The start of `v3` is cut off once its row is written, before the engine has it.

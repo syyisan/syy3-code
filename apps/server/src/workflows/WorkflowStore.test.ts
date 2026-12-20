@@ -113,6 +113,20 @@ it.effect("a run still waits while one of the things it started side by side is 
         yield* store.runUnpaused("r1", { pauses: 1, updatedAt: paused?.updated_at ?? "" }),
       );
       assert.equal((yield* store.run("r1"))?.status, "paused");
+
+      // The sweep's pause is for the state it read, not for a run resumed since.
+      assert.isTrue(yield* store.runUnpaused("r1"));
+      const seen = yield* store.run("r1");
+      const current = {
+        pauses: Number(seen?.pauses),
+        updatedAt: seen?.updated_at ?? "",
+        held: Number(seen?.held),
+        status: seen?.status ?? "running",
+      };
+      yield* TestClock.adjust("1 second");
+      yield* store.runUnheld("r1");
+      assert.isFalse(yield* store.runPaused("r1", "stale", undefined, current));
+      assert.deepStrictEqual(yield* now, ["running", null]);
     }),
   ),
 );
