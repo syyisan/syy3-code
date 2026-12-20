@@ -1312,7 +1312,6 @@ describe("AcpAdapterV2", () => {
         flavor: {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
-          reportsPerTurnPromptUsage: true,
           enablePostSettleContinuation: true,
           makeRuntime: makeMockRuntime({
             childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
@@ -1777,7 +1776,10 @@ describe("AcpAdapterV2", () => {
               frame: {
                 kind: "response",
                 method: "session/prompt",
-                result: { stopReason: "cancelled" },
+                result: {
+                  stopReason: "cancelled",
+                  usage: { inputTokens: 400, outputTokens: 25, totalTokens: 425 },
+                },
               },
             },
             update({
@@ -1894,6 +1896,21 @@ describe("AcpAdapterV2", () => {
         ),
         "the continued turn's output lands before the steer response settles it",
       );
+      const completed = terminalEvents.find(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.deepEqual(
+        completed?.type === "provider_turn.updated" ? completed.providerTurn.turnTokenUsage : null,
+        {
+          usageScope: "main_agent",
+          usageStatus: "partial",
+          hasSubagents: false,
+          inputTokens: 400,
+          outputTokens: 25,
+        },
+        "only one of the turn's prompts reported usage",
+      );
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
@@ -1916,7 +1933,6 @@ describe("AcpAdapterV2", () => {
         flavor: {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
-          reportsPerTurnPromptUsage: true,
           preserveRuntimeOnSettledInterrupt: true,
           makeRuntime: makeMockRuntime({
             childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
@@ -2005,7 +2021,6 @@ describe("AcpAdapterV2", () => {
         flavor: {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
-          reportsPerTurnPromptUsage: true,
           terminateRuntimeProcessGroupOnInterrupt: true,
           makeRuntime: makeMockRuntime({
             childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
@@ -2113,10 +2128,11 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.live("keeps usage unavailable for undeclared agents even when they report usage", () =>
+  it.live("records the usage any agent reports and leaves a turn without it unavailable", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-usage-undeclared");
       const threadId = ThreadId.make("thread-acp-usage-undeclared");
+      let prompts = 0;
       const adapter = yield* makeAcpAdapterV2({
         instanceId,
         selfInvocation: yield* resolveSelfInvocation(),
@@ -2129,10 +2145,12 @@ describe("AcpAdapterV2", () => {
             wrapRuntime: (runtime) => ({
               ...runtime,
               prompt: () =>
-                Effect.succeed({
+                Effect.sync(() => ({
                   stopReason: "end_turn" as const,
-                  usage: { inputTokens: 60, outputTokens: 15, totalTokens: 75 },
-                }),
+                  ...(++prompts === 1
+                    ? { usage: { inputTokens: 60, outputTokens: 15, totalTokens: 75 } }
+                    : {}),
+                })),
             }),
           }),
         },
@@ -2169,13 +2187,19 @@ describe("AcpAdapterV2", () => {
           (event) =>
             event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
         );
-        // Usage semantics are unverified for an undeclared agent, so its
-        // counters are never trusted, on any turn.
         assert.deepEqual(
           completed?.type === "provider_turn.updated"
             ? completed.providerTurn.turnTokenUsage
             : null,
-          { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
+          ordinal === 1
+            ? {
+                usageScope: "main_agent",
+                usageStatus: "complete",
+                hasSubagents: false,
+                inputTokens: 60,
+                outputTokens: 15,
+              }
+            : { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
         );
       }
     }).pipe(Effect.provide(layerTest)),
