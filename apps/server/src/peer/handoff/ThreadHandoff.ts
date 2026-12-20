@@ -3,7 +3,7 @@ import {
   type EnvironmentId,
   isMovedThreadId,
   linkOriginIsFenced,
-  OrchestratorMcpFailure,
+  type OrchestratorMcpFailure,
   ThreadHandoffError,
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadHandoff,
@@ -17,7 +17,6 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -37,7 +36,6 @@ import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -48,6 +46,7 @@ import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import * as HandoffGit from "./HandoffGit.ts";
+import { reasonRefusedForGood } from "./HandoffImport.ts";
 
 /** What the thread there starts with, unless the move names its own. */
 const DEFAULT_CONTINUATION =
@@ -131,11 +130,13 @@ const refusesGroup = (failure: { readonly code: string; readonly message: string
 
 // Older peers returned invalid_request for conflicts that prove the thread already landed.
 const ALREADY_IMPORTED_REFUSAL = /^This handoff was already imported /;
-const NOT_PENDING_REFUSAL =
-  /^The (?:bundle|file) must be a pending upload from t3_attachment_prepare_upload\.$/;
 
 const fromRemote = (cause: OrchestratorMcpFailure) =>
-  new ThreadHandoffError({ reason: "failed", message: cause.message, cause });
+  new ThreadHandoffError({
+    reason: "failed",
+    message: reasonRefusedForGood(cause) ?? cause.message,
+    cause,
+  });
 
 const make = Effect.gen(function* () {
   const handoffs = yield* Scope.Scope;
@@ -143,7 +144,6 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-  const crypto = yield* Digest.Digest;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const git = yield* HandoffGit.HandoffGit;
@@ -531,50 +531,11 @@ const make = Effect.gen(function* () {
       const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
       const group = thread.group;
-      const sendImport = group
+      const importThere = group
         ? importWith({ ...importArgs, group }).pipe(
             Effect.catchIf(refusesGroup, () => importWith(importArgs)),
           )
         : importWith(importArgs);
-      // An older peer answers invalid_request both before and after it looks for the thread an
-      // earlier attempt made. An upload id it cannot prepare a checkout from still confirms that
-      // thread, so only a refusal of the id, and then no such thread to read, proves none landed.
-      const importThere = sendImport.pipe(
-        Effect.catchIf(
-          (failure) =>
-            handoff.confirmingImport === true &&
-            failure.code === "invalid_request" &&
-            !ALREADY_IMPORTED_REFUSAL.test(failure.message),
-          (failure) =>
-            Effect.gen(function* () {
-              if (importArgs.bundle === undefined) return yield* failure;
-              const probe = yield* Effect.result(
-                importWith({
-                  ...importArgs,
-                  bundle: { ...importArgs.bundle, attachmentId: "confirm-only" },
-                }),
-              );
-              if (probe._tag === "Success") return probe.success;
-              if (!NOT_PENDING_REFUSAL.test(probe.failure.message)) return yield* failure;
-              const id = yield* importedThreadId(crypto, importArgs.source);
-              const read = yield* Effect.result(
-                forwarding.readThread(scope, handoff.environmentId, {
-                  threadId: id,
-                  limit: 1,
-                  runLimit: 1,
-                }),
-              );
-              const missing =
-                read._tag === "Failure" &&
-                read.failure.code === "thread_not_found" &&
-                read.failure.message === `Thread ${id} is no longer available.`;
-              return yield* new OrchestratorMcpFailure({
-                code: missing ? "thread_not_found" : "orchestration_error",
-                message: failure.message,
-              });
-            }),
-        ),
-      );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* move({ ...handoff, confirmingImport: true }, "confirming-import").pipe(
@@ -583,19 +544,23 @@ const make = Effect.gen(function* () {
         );
       }
       yield* requireActive;
-      const reply = yield* Effect.result(importThere);
+      let reply = yield* Effect.result(importThere);
       if (reply._tag === "Success") return reply.success;
-      if (reply.failure.code !== "orchestration_error") {
-        // On a retry, a lost link or a refusal before the peer's lookup says nothing about the
-        // import sent earlier.
-        uncertain =
-          ALREADY_IMPORTED_REFUSAL.test(reply.failure.message) ||
-          (handoff.confirmingImport === true && reply.failure.code !== "thread_not_found");
-        return yield* fromRemote(reply.failure);
+      if (reply.failure.code === "orchestration_error") {
+        uncertain = true;
+        yield* requireActive;
+        const again = yield* Effect.result(importThere);
+        if (again._tag === "Success") return again.success;
+        if (reasonRefusedForGood(again.failure) === null) return yield* fromRemote(reply.failure);
+        reply = again;
       }
-      uncertain = true;
-      yield* requireActive;
-      return yield* importThere.pipe(Effect.mapError(() => fromRemote(reply.failure)));
+      // An import sent before this one may still be on its way, so an answer that only tells how
+      // things are now (no such thread, a lost link) does not release this thread. Older peers
+      // give no other, and the user can still keep the thread here.
+      uncertain =
+        reasonRefusedForGood(reply.failure) === null &&
+        (handoff.confirmingImport === true || ALREADY_IMPORTED_REFUSAL.test(reply.failure.message));
+      return yield* fromRemote(reply.failure);
     }).pipe(Effect.scoped, Effect.result);
     if (result._tag === "Failure") {
       if (uncertain || stale) return yield* result.failure;

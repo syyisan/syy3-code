@@ -695,13 +695,15 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             Effect.mapError(
               (error) =>
                 new OrchestratorMcpFailure({
-                  // Both are refused only after the locked lookup found no imported thread.
                   code:
-                    error._tag === "OrchestratorMcpFailure" ||
-                    error._tag === "ThreadImportProviderMissingError"
+                    error._tag === "ThreadImportRefusedError" ||
+                    error._tag === "ThreadImportUploadError"
                       ? "thread_not_found"
                       : "orchestration_error",
-                  message: error.message,
+                  message:
+                    error._tag === "ThreadImportRefusedError"
+                      ? HandoffImport.refusedForGood(error.reason)
+                      : error.message,
                 }),
             ),
           );

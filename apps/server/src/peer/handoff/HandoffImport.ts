@@ -18,11 +18,20 @@ import {
   resolveAttachmentPathById,
 } from "../../attachmentStore.ts";
 import * as ServerConfig from "../../config.ts";
-import type * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
+import * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as HandoffGit from "./HandoffGit.ts";
+
+/** Tells a sender that no request of this move, however late, can create the thread here. */
+const REFUSED_FOR_GOOD = " Nothing of this move can arrive later.";
+export const refusedForGood = (reason: string) => `${reason}${REFUSED_FOR_GOOD}`;
+/** The reason in a refusal this environment's peer made for good, or null for any other failure. */
+export const reasonRefusedForGood = (failure: OrchestratorMcpFailure) =>
+  failure.message.endsWith(REFUSED_FOR_GOOD)
+    ? failure.message.slice(0, -REFUSED_FOR_GOOD.length)
+    : null;
 
 /**
  * The checkout a handed-off thread works in here: its bundle, uploaded as a
@@ -40,7 +49,10 @@ export class HandoffImport extends Context.Service<
       readonly fenced: boolean;
       readonly uploadOwner: string;
       readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]>;
-    }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
+    }) => Effect.Effect<
+      ThreadImportService.ImportedWorkspace,
+      OrchestratorMcpFailure | ThreadImportService.ThreadImportUploadError
+    >;
   }
 >()("t3/peer/handoff/HandoffImport") {}
 
@@ -81,15 +93,13 @@ const make = Effect.gen(function* () {
     "HandoffImport.applyBundle",
   )(function* (input) {
     if (parseThreadSegmentFromAttachmentId(input.bundle.attachmentId) !== "pending") {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: "The bundle must be a pending upload from t3_attachment_prepare_upload.",
+      return yield* new ThreadImportService.ThreadImportUploadError({
+        reason: "The bundle must be a pending upload from t3_attachment_prepare_upload.",
       });
     }
     if (!uploadOwners.owns(input.bundle.attachmentId, input.uploadOwner)) {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: "Only the caller that prepared a pending upload can import it.",
+      return yield* new ThreadImportService.ThreadImportUploadError({
+        reason: "Only the caller that prepared a pending upload can import it.",
       });
     }
     const bundlePath = resolveAttachmentPathById({
@@ -97,9 +107,8 @@ const make = Effect.gen(function* () {
       attachmentId: input.bundle.attachmentId,
     });
     if (bundlePath === null) {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: "The bundle upload was not found. Upload it again.",
+      return yield* new ThreadImportService.ThreadImportUploadError({
+        reason: "The bundle upload was not found. Upload it again.",
       });
     }
     const cleanupPendingUpload = deletePendingAttachment(input.bundle.attachmentId).pipe(

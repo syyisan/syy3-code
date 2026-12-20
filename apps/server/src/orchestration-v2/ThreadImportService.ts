@@ -5,11 +5,11 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2LinkOrigin,
+  type OrchestratorMcpFailure,
   type OrchestratorMcpThreadImportInput,
   type OrchestratorMcpThreadImportResult,
   type ProviderInteractionMode,
   ProjectId,
-  ProviderInstanceId,
   type RunId,
   type RuntimeMode,
   ThreadId,
@@ -21,9 +21,11 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -61,18 +63,32 @@ export class ThreadImportOtherLinkError extends Schema.TaggedError<ThreadImportO
   }
 }
 
-/** The thread's provider instance has no adapter here, so it could never run. */
-export class ThreadImportProviderMissingError extends Schema.TaggedError<ThreadImportProviderMissingError>()(
-  "ThreadImportProviderMissingError",
-  { instanceId: ProviderInstanceId, cause: Schema.Defect() },
+/**
+ * This environment will never import this handoff: the refusal is recorded, so an earlier request
+ * for it that arrives later is refused too. Only then may the source take turns again.
+ */
+export class ThreadImportRefusedError extends Schema.TaggedError<ThreadImportRefusedError>()(
+  "ThreadImportRefusedError",
+  { threadId: ThreadId, reason: Schema.String },
 ) {
   override get message(): string {
-    return `This environment has no provider "${this.instanceId}", which the thread uses. Set it up here, then move the thread again.`;
+    return this.reason;
+  }
+}
+
+/** The import's own upload cannot be used. It decides nothing: another upload may still do. */
+export class ThreadImportUploadError extends Schema.TaggedError<ThreadImportUploadError>()(
+  "ThreadImportUploadError",
+  { reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
   }
 }
 
 export type ThreadImportError =
-  | ThreadImportProviderMissingError
+  | ThreadImportRefusedError
+  | ThreadImportUploadError
   | ThreadImportWriteError
   | ThreadImportOtherLinkError
   | ThreadImportProjectMismatchError;
@@ -94,39 +110,65 @@ export interface ImportedWorkspace {
 export class ThreadImportService extends Context.Service<
   ThreadImportService,
   {
-    readonly importThread: <E = never>(
+    readonly importThread: (
       input: OrchestratorMcpThreadImportInput & {
         readonly runtimeMode: RuntimeMode;
         readonly interactionMode: ProviderInteractionMode;
         readonly linkOrigin: OrchestrationV2LinkOrigin | undefined;
-        /** Prepares the thread's checkout, only when this import creates the thread. */
-        readonly workspace?: Effect.Effect<ImportedWorkspace, E>;
+        /**
+         * Prepares the thread's checkout, only when this import creates the thread. A failure
+         * refuses the handoff for good, except one about the upload.
+         */
+        readonly workspace?: Effect.Effect<
+          ImportedWorkspace,
+          OrchestratorMcpFailure | ThreadImportUploadError
+        >;
       },
-    ) => Effect.Effect<OrchestratorMcpThreadImportResult, ThreadImportError | E>;
+    ) => Effect.Effect<OrchestratorMcpThreadImportResult, ThreadImportError>;
   }
 >()("t3/orchestration-v2/ThreadImportService") {}
-
-/** The thread an import of `source` creates here, the same on every retry. */
-export const importedThreadId = (
-  crypto: Digest.Digest["Service"],
-  source: OrchestratorMcpThreadImportInput["source"],
-) =>
-  crypto
-    .digest(
-      Digest.sha256,
-      new TextEncoder().encode(`${source.environmentId}\n${source.threadId}\n${source.handoffId}`),
-    )
-    .pipe(
-      Effect.map((digest) => ThreadId.make(`thread:import:${Hex.encode(digest).slice(0, 32)}`)),
-      Effect.orDie,
-    );
 
 const make = Effect.gen(function* () {
   const sink = yield* EventSink.EventSinkV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const providers = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const crypto = yield* Digest.Digest;
+  const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const imports = yield* KeyedLock.make<ThreadId>();
+
+  /** The thread an import of `source` creates here, the same on every retry. */
+  const importedThreadId = (source: OrchestratorMcpThreadImportInput["source"]) =>
+    crypto
+      .digest(
+        Digest.sha256,
+        new TextEncoder().encode(
+          `${source.environmentId}\n${source.threadId}\n${source.handoffId}`,
+        ),
+      )
+      .pipe(
+        Effect.map((digest) => ThreadId.make(`thread:import:${Hex.encode(digest).slice(0, 32)}`)),
+        Effect.orDie,
+      );
+
+  const refusalId = (threadId: ThreadId) =>
+    CommandId.make(`command:thread-import:${threadId}:refused`);
+
+  /** Records the refusal before anyone hears of it; unrecorded, it decides nothing. */
+  const refuse = Effect.fn("ThreadImportService.refuse")(function* (
+    threadId: ThreadId,
+    reason: string,
+  ) {
+    yield* sink
+      .commitRejectedCommand({
+        commandId: refusalId(threadId),
+        threadId,
+        commandType: "thread.import",
+        rejectedAt: yield* DateTime.now,
+        error: reason,
+      })
+      .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
+    return yield* new ThreadImportRefusedError({ threadId, reason });
+  });
 
   const historyEvents = (
     threadId: ThreadId,
@@ -144,7 +186,7 @@ const make = Effect.gen(function* () {
   const importThread: ThreadImportService["Service"]["importThread"] = Effect.fn(
     "ThreadImportService.importThread",
   )(function* (input) {
-    const threadId = yield* importedThreadId(crypto, input.source);
+    const threadId = yield* importedThreadId(input.source);
     const created = yield* imports.withLock(
       threadId,
       Effect.gen(function* () {
@@ -154,17 +196,36 @@ const make = Effect.gen(function* () {
         let landed = existing;
         let workspace: ImportedWorkspace | undefined;
         if (existing === null) {
+          const refused = yield* receipts
+            .getByCommandId(refusalId(threadId))
+            .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
+          if (Option.isSome(refused)) {
+            return yield* new ThreadImportRefusedError({
+              threadId,
+              reason: refused.value.error ?? "This move was refused.",
+            });
+          }
           // Refused before anything is written: the source would be left read-only for a thread
           // that cannot run. A retry of an import that landed still confirms it.
           const { instanceId } = input.modelSelection;
           yield* providers
             .get(instanceId)
             .pipe(
-              Effect.mapError(
-                (cause) => new ThreadImportProviderMissingError({ instanceId, cause }),
+              Effect.catch(() =>
+                refuse(
+                  threadId,
+                  `This environment has no provider "${instanceId}", which the thread uses. Set it up here, then move the thread again.`,
+                ),
               ),
             );
-          workspace = input.workspace === undefined ? undefined : yield* input.workspace;
+          workspace =
+            input.workspace === undefined
+              ? undefined
+              : yield* input.workspace.pipe(
+                  Effect.catchTags({
+                    OrchestratorMcpFailure: (error) => refuse(threadId, error.message),
+                  }),
+                );
           const now = yield* DateTime.now;
           const thread: OrchestrationV2AppThread = {
             createdBy: "agent",

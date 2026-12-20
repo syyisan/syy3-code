@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import {
   type CommandId,
   EnvironmentId,
+  OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -14,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import { OrchestratorDispatchError, OrchestratorProjectionError } from "./Orchestrator.ts";
@@ -118,6 +120,7 @@ const layerFor = (
       ),
     ),
     Layer.provide(EventSink.layer),
+    Layer.provide(CommandReceiptStore.layer),
     Layer.provideMerge(stores),
     Layer.provide(NodeCrypto.layer),
   );
@@ -191,7 +194,7 @@ it.effect("a continuation failure still confirms the imported thread", () =>
   }),
 );
 
-it.effect("an import for a provider this environment lacks writes nothing", () =>
+it.effect("a handoff refused for a missing provider stays refused; a new one lands", () =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
     const installed = yield* Ref.make<ReadonlyArray<ProviderInstanceId>>([]);
@@ -204,20 +207,67 @@ it.effect("an import for a provider this environment lacks writes nothing", () =
       const projections = yield* ProjectionStore.ProjectionStoreV2;
 
       const refused = yield* imports.importThread({ ...request, workspace }).pipe(Effect.flip);
-      assert.equal(refused._tag, "ThreadImportProviderMissingError");
+      assert.equal(refused._tag, "ThreadImportRefusedError");
       assert.equal(yield* Ref.get(prepared), 0);
       assert.equal((yield* Ref.get(dispatched)).length, 0);
       assert.deepEqual((yield* projections.getShellSnapshot()).threads, []);
 
       yield* Ref.set(installed, [modelSelection.instanceId]);
-      const first = yield* imports.importThread({ ...request, workspace });
+      // The source took its thread back on that refusal, so the same handoff can never land.
+      const late = yield* imports.importThread({ ...request, workspace }).pipe(Effect.flip);
+      assert.deepEqual(late, refused);
+      assert.equal(yield* Ref.get(prepared), 0);
+      assert.deepEqual((yield* projections.getShellSnapshot()).threads, []);
+
+      const movedAgain = {
+        ...request,
+        workspace,
+        source: { ...source, handoffId: "handoff-2" },
+      };
+      const first = yield* imports.importThread(movedAgain);
       assert.isTrue(first.created);
 
       // A retry of an import that landed still confirms it, or the source could never settle.
       yield* Ref.set(installed, []);
-      const retried = yield* imports.importThread({ ...request, workspace });
+      const retried = yield* imports.importThread(movedAgain);
       assert.deepEqual(retried, { ...first, created: false });
     }).pipe(Effect.provide(layerFor(dispatched, false, Ref.get(installed))));
+  }),
+);
+
+it.effect("an unusable upload refuses only its own request, a failed checkout the handoff", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const lost = yield* imports
+        .importThread({
+          ...request,
+          workspace: Effect.fail(
+            new ThreadImportService.ThreadImportUploadError({ reason: "Upload it again." }),
+          ),
+        })
+        .pipe(Effect.flip);
+      assert.equal(lost._tag, "ThreadImportUploadError");
+      assert.isTrue((yield* imports.importThread({ ...request, workspace })).created);
+
+      const other = { ...request, source: { ...source, handoffId: "handoff-2" } };
+      const diverged = yield* imports
+        .importThread({
+          ...other,
+          workspace: Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "The branch diverged.",
+            }),
+          ),
+        })
+        .pipe(Effect.flip);
+      assert.equal(diverged._tag, "ThreadImportRefusedError");
+      const late = yield* imports.importThread({ ...other, workspace }).pipe(Effect.flip);
+      assert.equal(late.message, "The branch diverged.");
+    }).pipe(Effect.provide(layerFor(dispatched)));
   }),
 );
 
