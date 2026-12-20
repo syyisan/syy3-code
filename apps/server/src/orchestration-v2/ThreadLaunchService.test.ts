@@ -162,6 +162,10 @@ interface HarnessOptions {
     command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
     dispatch: ThreadManagement.ThreadManagementService["Service"]["dispatch"],
   ) => ReturnType<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>;
+  readonly getThreadShell?: (
+    threadId: ThreadId,
+    getThreadShell: ThreadManagement.ThreadManagementService["Service"]["getThreadShell"],
+  ) => ReturnType<ThreadManagement.ThreadManagementService["Service"]["getThreadShell"]>;
   readonly isGitRepository?: CheckpointStore.CheckpointStore["Service"]["isGitRepository"];
 }
 
@@ -274,8 +278,9 @@ function makeHarness(options: HarnessOptions = {}) {
       }),
   );
   const interceptDispatch = options.dispatch;
+  const interceptThreadShell = options.getThreadShell;
   const layerLaunchThreads =
-    interceptDispatch === undefined
+    interceptDispatch === undefined && interceptThreadShell === undefined
       ? layerThreadManagement
       : Layer.effect(
           ThreadManagement.ThreadManagementService,
@@ -283,7 +288,11 @@ function makeHarness(options: HarnessOptions = {}) {
             const threads = yield* ThreadManagement.ThreadManagementService;
             return ThreadManagement.ThreadManagementService.of({
               ...threads,
-              dispatch: (command) => interceptDispatch(command, threads.dispatch),
+              dispatch: (command) =>
+                interceptDispatch?.(command, threads.dispatch) ?? threads.dispatch(command),
+              getThreadShell: (threadId) =>
+                interceptThreadShell?.(threadId, threads.getThreadShell) ??
+                threads.getThreadShell(threadId),
             });
           }),
         ).pipe(Layer.provide(layerThreadManagement));
@@ -3110,6 +3119,66 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
       assert.isNotNull(path);
       assert.deepEqual(yield* fs.readFile(path), new Uint8Array([1, 2, 3, 4]));
     }
+  }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
+});
+
+it.effect("keeps the stored message's attachment when reading the new thread fails", () => {
+  let accepted = false;
+  const harness = makeHarness({
+    dispatch: (command, dispatch) =>
+      dispatch(command).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            accepted ||= command.type === "thread.create";
+          }),
+        ),
+      ),
+    getThreadShell: (threadId, getThreadShell) =>
+      Effect.suspend(() =>
+        accepted
+          ? Effect.fail(
+              new Orchestrator.OrchestratorProjectionError({ threadId, cause: "database is busy" }),
+            )
+          : getThreadShell(threadId),
+      ),
+  });
+  const layerFiles = ServerConfig.layerTest(process.cwd(), { prefix: "t3-message-intake-" }).pipe(
+    Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+  );
+  return Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const attachment: ChatAttachment = {
+      type: "image",
+      id: ChatAttachmentId.make(createPendingAttachmentId()),
+      name: "image.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+    };
+    const pathOf = (target: ChatAttachment) => {
+      const path = resolveAttachmentPath({
+        attachmentsDir: config.attachmentsDir,
+        attachment: target,
+      });
+      assert.isNotNull(path);
+      return path;
+    };
+    yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+    yield* fs.writeFile(pathOf(attachment), new Uint8Array([1, 2, 3, 4]));
+    const input = launchInput({ command: "intake-unread", thread: "intake-unread", message: "Go" });
+
+    const failed = yield* ThreadMessageIntake.launchThread({
+      ...input,
+      initialMessage: { ...input.initialMessage!, attachments: [attachment] },
+    }).pipe(Effect.flip);
+
+    assert.equal(failed._tag, "ThreadLaunchError");
+    const { messages } = yield* threads.getThreadProjection(input.threadId);
+    const stored = messages[0]?.attachments[0];
+    assert.isDefined(stored);
+    assert.notEqual(stored.id, attachment.id);
+    assert.deepEqual(yield* fs.readFile(pathOf(stored)), new Uint8Array([1, 2, 3, 4]));
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
 
