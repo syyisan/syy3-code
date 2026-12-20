@@ -16,6 +16,7 @@ import { PrimaryConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { threadKey } from "./entities.ts";
+import { presentThreadShell } from "./models.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import {
@@ -441,6 +442,29 @@ describe("v2 thread shell lists", () => {
     disposeInputs();
     disposeParent();
     registry.dispose();
+  });
+
+  it("shows a provider-native subagent working while its runless work is active", () => {
+    const child = (activityRunStatus: "running" | null) =>
+      presentThreadShell(environmentId, {
+        ...v2ThreadShell,
+        lineage: {
+          parentThreadId: ThreadId.make("thread:native-parent"),
+          relationshipToParent: "subagent",
+          rootThreadId: ThreadId.make("thread:native-parent"),
+        },
+        creationSource: "provider",
+        latestRunId: null,
+        activeRunId: null,
+        status: "idle",
+        activityRunStatus,
+      });
+    const working = child("running");
+    expect(working.runtime?.status).toBe("running");
+    expect(isThreadWorking(working)).toBe(true);
+    const done = child(null);
+    expect(done.runtime).toBeNull();
+    expect(isThreadWorking(done)).toBe(false);
   });
 
   it("brings a parent back from Working while a nested subagent waits for approval", () => {

@@ -30,6 +30,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
@@ -3641,4 +3642,69 @@ it.effect("refuses a live question answer keyed by an unknown question id", () =
     assert.equal((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
     assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "a running turn on a thread with no projection, such as a nested subagent's, logs nothing",
+  () => {
+    const warnings: Array<unknown> = [];
+    const nestedThreadId = ThreadId.make("thread:subagent:nested");
+    const secondRead = Deferred.makeUnsafe<void>();
+    let reads = 0;
+    const layer = ProviderReplayHarness.layerWithRegistry(
+      { name: "control-reads-no-projection" },
+      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      {
+        runEffectWorker: false,
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getThreadRecords: (threadId, fields, filter) =>
+            Effect.suspend(() => {
+              if (threadId === nestedThreadId && filter?.runStatuses?.includes("queued")) {
+                reads += 1;
+                if (reads === 2) Deferred.doneUnsafe(secondRead, Effect.void);
+              }
+              return store.getThreadRecords(threadId, fields, filter);
+            }),
+        }),
+      },
+    ).pipe(
+      Layer.provideMerge(
+        Logger.layer(
+          [
+            Logger.make(({ logLevel, message }) => {
+              if (logLevel === "Warn") warnings.push(message);
+            }),
+          ],
+          { mergeWithExisting: false },
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const runningTurn = (name: string, ordinal: number): OrchestrationV2DomainEvent => ({
+        id: EventId.make(`event:no-projection:${name}`),
+        type: "provider-turn.updated",
+        threadId: nestedThreadId,
+        occurredAt: now,
+        payload: {
+          id: ProviderTurnId.make(`provider-turn:no-projection:${name}`),
+          providerThreadId: ProviderThreadId.make("provider-thread:no-projection"),
+          nodeId: NodeId.make(`node:no-projection:${name}`),
+          runAttemptId: RunAttemptId.make(`attempt:no-projection:${name}`),
+          nativeTurnRef: { driver: adapter.driver, nativeId: `native:${name}`, strength: "strong" },
+          ordinal,
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+      // Reactions on one thread run in order, so the second read means the first one finished.
+      yield* eventSink.write({ events: [runningTurn("first", 1)] });
+      yield* eventSink.write({ events: [runningTurn("second", 2)] });
+      yield* Deferred.await(secondRead);
+      assert.deepEqual(warnings, []);
+    }).pipe(Effect.provide(layer));
+  },
 );
