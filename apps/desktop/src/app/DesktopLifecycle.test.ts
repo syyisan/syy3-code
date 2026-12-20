@@ -144,7 +144,7 @@ describe("DesktopLifecycle", () => {
       return Effect.scoped(
         Effect.gen(function* () {
           const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
-          yield* lifecycle.register;
+          yield* lifecycle.register(Effect.succeed(true));
 
           appListeners.get("before-quit-for-update")?.();
           yield* Effect.yieldNow;
@@ -199,8 +199,9 @@ describe("DesktopLifecycle", () => {
       });
 
       const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
-        platform: "darwin",
+        platform: "linux",
         isDevelopment: false,
+        appImagePath: Option.none(),
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
 
       const layer = DesktopLifecycle.layer.pipe(
@@ -216,18 +217,23 @@ describe("DesktopLifecycle", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
-          yield* lifecycle.register;
+          const installing = yield* Ref.make(true);
+          yield* lifecycle.register(Ref.get(installing));
 
-          const event = { preventDefault: () => undefined } as Electron.Event;
+          const event = { preventDefault: () => events.push("prevent") };
+          appListeners.get("before-quit")?.(event);
+          assert.deepEqual(events, ["prevent"]);
+
+          yield* Ref.set(installing, false);
           appListeners.get("before-quit")?.(event);
 
           yield* Deferred.await(shutdownRequested);
-          const eventsBeforeCleanup = [...events];
+          const beforeCleanup = [...events];
           yield* Deferred.succeed(allowShutdown, undefined);
           yield* Deferred.await(quitRequested);
 
-          assert.deepEqual(eventsBeforeCleanup, ["flush", "destroy", "request"]);
-          assert.deepEqual(events, ["flush", "destroy", "request", "quit"]);
+          assert.deepEqual(beforeCleanup, ["prevent", "prevent", "flush", "destroy", "request"]);
+          assert.deepEqual(events, [...beforeCleanup, "quit"]);
         }),
       ).pipe(Effect.provide(layer));
     }),
@@ -303,7 +309,7 @@ describe("DesktopLifecycle", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
-          yield* lifecycle.register;
+          yield* lifecycle.register(Effect.succeed(true));
 
           let prevented = 0;
           const event = {
@@ -371,7 +377,7 @@ describe("DesktopLifecycle", () => {
           Effect.gen(function* () {
             const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
             const runnerListeners = new Set(process.listeners("SIGTERM"));
-            yield* lifecycle.register;
+            yield* lifecycle.register(Effect.succeed(false));
             const onSigterm = process
               .listeners("SIGTERM")
               .find((listener) => !runnerListeners.has(listener));
@@ -419,7 +425,7 @@ describe("DesktopLifecycle", () => {
         Effect.gen(function* () {
           const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
           const state = yield* DesktopState.DesktopState;
-          yield* lifecycle.register;
+          yield* lifecycle.register(Effect.succeed(false));
           yield* Ref.set(state.quitting, true);
 
           appListeners.get("activate")?.();
