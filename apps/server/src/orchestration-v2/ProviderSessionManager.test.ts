@@ -7278,3 +7278,76 @@ it.effect(
       }).pipe(Effect.provide(layerTest({ state })), Effect.scoped);
     }),
 );
+
+it.effect(
+  "ProviderSessionManagerV2 keeps a reopened session busy when the released runtime's start fails late",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const starts = yield* Ref.make(0);
+      const firstStarted = yield* Deferred.make<void>();
+      const failFirst = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-stale-idle");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const turn = makeTurnInput({
+          idAllocator,
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          providerThread: makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: "native-stale-idle",
+          }),
+        });
+        const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        const stale = yield* (yield* open).startTurn(turn).pipe(Effect.exit, Effect.forkChild);
+        yield* Deferred.await(firstStarted);
+        yield* manager.release({ providerSessionId, reason: "runtime_error" });
+        yield* (yield* open).startTurn(turn);
+
+        yield* Deferred.succeed(failFirst, undefined);
+        assert.isTrue(Exit.isFailure(yield* Fiber.join(stale)));
+        yield* TestClock.adjust("1 minute");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1000,
+            startTurn: Ref.getAndUpdate(starts, (count) => count + 1).pipe(
+              Effect.flatMap((count) =>
+                count === 0
+                  ? Deferred.succeed(firstStarted, undefined).pipe(
+                      Effect.andThen(Deferred.await(failFirst)),
+                      Effect.andThen(
+                        Effect.fail(
+                          new ProviderAdapter.ProviderAdapterProtocolError({
+                            driver: CODEX_DRIVER,
+                            detail: "The released process exited.",
+                          }),
+                        ),
+                      ),
+                    )
+                  : Effect.void,
+              ),
+            ),
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
