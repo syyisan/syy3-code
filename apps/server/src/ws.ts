@@ -1992,6 +1992,13 @@ export const layerWsRpc = (
         };
       });
 
+      const captureBeforeCheckout = (operation: string, cwd: string) =>
+        Effect.context<Effect.Services<ReturnType<typeof assertCheckoutIdle>>>().pipe(
+          Effect.map((services) => ({
+            beforeCheckout: assertCheckoutIdle(operation, cwd).pipe(Effect.provide(services)),
+          })),
+        );
+
       const refreshGitStatus = (cwd: string) =>
         vcsStatusBroadcaster
           .refreshStatus(cwd)
@@ -3381,11 +3388,8 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.gitResolvePullRequest]: (input) => gitWorkflow.resolvePullRequest(input),
         [WS_METHODS.gitPreparePullRequestThread]: (input) =>
-          (input.mode === "local"
-            ? assertCheckoutIdle("GitWorkflowService.preparePullRequestThread", input.cwd)
-            : Effect.void
-          ).pipe(
-            Effect.andThen(gitWorkflow.preparePullRequestThread(input)),
+          captureBeforeCheckout("GitWorkflowService.preparePullRequestThread", input.cwd).pipe(
+            Effect.flatMap((options) => gitWorkflow.preparePullRequestThread(input, options)),
             Effect.tap(() => refreshGitStatus(input.cwd)),
           ),
         [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
@@ -3436,11 +3440,8 @@ export const layerWsRpc = (
               ),
             ),
         [WS_METHODS.vcsCreateRef]: (input) =>
-          (input.switchRef
-            ? assertCheckoutIdle("GitWorkflowService.createRef", input.cwd)
-            : Effect.void
-          ).pipe(
-            Effect.andThen(gitWorkflow.createRef(input)),
+          captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(
+            Effect.flatMap((options) => gitWorkflow.createRef(input, options)),
             Effect.tap(() =>
               input.switchRef
                 ? vcsStatusBroadcaster.refreshAfterCheckout(input.cwd)
@@ -3448,8 +3449,8 @@ export const layerWsRpc = (
             ),
           ),
         [WS_METHODS.vcsSwitchRef]: (input) =>
-          assertCheckoutIdle("GitWorkflowService.switchRef", input.cwd).pipe(
-            Effect.andThen(gitWorkflow.switchRef(input)),
+          captureBeforeCheckout("GitWorkflowService.switchRef", input.cwd).pipe(
+            Effect.flatMap((options) => gitWorkflow.switchRef(input, options)),
             Effect.tap(() => vcsStatusBroadcaster.refreshAfterCheckout(input.cwd)),
           ),
         [WS_METHODS.vcsInit]: (input) =>
