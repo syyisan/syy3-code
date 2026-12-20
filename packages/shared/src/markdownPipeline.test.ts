@@ -938,6 +938,19 @@ it("links complete absolute paths in prose and skips shortened ones", () => {
   expect(links("Served at /index.html; GET /api/users.json; see /tmp/x.md:3.")).toEqual([
     "/tmp/x.md:3",
   ]);
+  expect(
+    links(
+      "See /Users/me/app/foo.ts#L10-L20. and /Users/me/app/Makefile#L10 or /tmp/a.ts#L4C2 /tmp/b.ts#L4C2-L6C1",
+    ),
+  ).toEqual([
+    "/Users/me/app/foo.ts#L10-L20",
+    "/Users/me/app/Makefile#L10",
+    "/tmp/a.ts#L4C2",
+    "/tmp/b.ts#L4C2-L6C1",
+  ]);
+  expect(
+    links("/Users/me/a.ts#intro /Users/me/#L10 /tmp/a#b.ts#L1 /tmp/a?b.ts#L1 /tmp/a.ts#L0"),
+  ).toEqual([]);
   expect(links("已保存到 /tmp/report.md。然后打开 /Users/me/app.ts:42，再刷新")).toEqual([
     "/tmp/report.md",
     "/Users/me/app.ts:42",

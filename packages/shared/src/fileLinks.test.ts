@@ -161,6 +161,7 @@ describe("splitFilePathPosition", () => {
     ["src/main.ts:3", "#L18C2", { path: "src/main.ts", line: 3 }],
     ["src/main.ts:0", "", { path: "src/main.ts" }],
     ["src/main.ts:42-64", "", { path: "src/main.ts", line: 42, endLine: 64 }],
+    ["src/main.ts", "#L12C5-L14C2", { path: "src/main.ts", line: 12, column: 5, endLine: 14 }],
     ["src/main.ts", "#L42-L64", { path: "src/main.ts", line: 42, endLine: 64 }],
     ["src/main.ts:42-42", "", { path: "src/main.ts", line: 42 }],
   ])("splits %s%s", (path, hash, expected) => {

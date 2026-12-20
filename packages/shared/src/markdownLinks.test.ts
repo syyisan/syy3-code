@@ -34,6 +34,12 @@ describe("inlineCodeFilePathCandidate", () => {
     ["allocator.cc:217", "allocator.cc:217"],
     ["src/http.ts:42-64", "src/http.ts:42-64"],
     ["http.ts:42-64", "http.ts:42-64"],
+    ["src/a.ts#section", null],
+    ["C#/a.cs#L10", null],
+    ["src/a.ts#L10-L20-extra", null],
+    ["src/a.ts#L12C5-L14C2", "src/a.ts#L12C5-L14C2"],
+    [String.raw`C:\My Files\a.ts#L10`, String.raw`C:\My Files\a.ts#L10`],
+    [String.raw`C:\My Files\a.ts#section`, null],
     ["origin/main", null],
     ["z-ai/glm-5.3", null],
     ["share/man/ls.1", "share/man/ls.1"],
@@ -136,7 +142,6 @@ describe("parseMarkdownFileLink", () => {
 
   it.each([
     "https://example.com/docs",
-    "/chat/settings#L3",
     "TODO:12",
     "patches",
     "me@example.com",
@@ -385,6 +390,16 @@ describe("absoluteFilePathMatches", () => {
     ]) {
       expect(absoluteFilePathMatches(text!).map((match) => match.path)).toEqual([path]);
     }
+  });
+
+  it.each([
+    ["see /repo/src/http.ts#L42 now", ["/repo/src/http.ts#L42"]],
+    ["see /repo/src/http.ts#L42C7-L64 now", ["/repo/src/http.ts#L42C7-L64"]],
+    ["see /repo/src/http.ts now", []],
+    ["See /repo/scripts/deploy:42 now", ["/repo/scripts/deploy:42"]],
+    ["See /repo/scripts/deploy#L42 now", ["/repo/scripts/deploy#L42"]],
+  ])("takes a line anchor as a file position outside known roots in %s", (text, paths) => {
+    expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual(paths);
   });
 
   it("skips drive paths on a host that cannot open them", () => {
