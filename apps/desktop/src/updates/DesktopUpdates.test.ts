@@ -1000,6 +1000,89 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect("keeps a downloaded update when its last progress event arrives late", () => {
+    const harness = makeHarness();
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* nextPublishedState(() => harness.emit("update-downloaded", { version: "1.2.4" }));
+        harness.emit("download-progress", { percent: 100 });
+        yield* flushCallbacks;
+
+        const state = yield* updates.getState;
+        assert.equal(state.status, "downloaded");
+        assert.isTrue((yield* updates.installPrepared("1.2.4")).accepted);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("keeps a replacement that finishes while the old download's file is looked up", () => {
+    const harness = makeHarness();
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* nextPublishedState(() =>
+          harness.emit("update-downloaded", { version: "1.2.4", downloadedFile: "/cache/old" }),
+        );
+        harness.deletedFiles.has = () => {
+          harness.emit("update-downloaded", { version: "1.2.5", downloadedFile: "/cache/new" });
+          return true;
+        };
+
+        const result = yield* updates.installPrepared("1.2.4");
+
+        assert.isFalse(result.accepted);
+        assert.equal(result.state.status, "downloaded");
+        assert.equal(result.state.downloadedVersion, "1.2.5");
+        assert.equal(harness.downloadCount(), 0);
+        assert.equal(harness.quitAndInstalls(), 0);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("waits out a background check before downloading a missing file again", () =>
+    Effect.gen(function* () {
+      const checkStarted = yield* Deferred.make<void>();
+      const releaseCheck = yield* Deferred.make<void>();
+      const harness: ReturnType<typeof makeHarness> = makeHarness({
+        checkForUpdates: Deferred.succeed(checkStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseCheck)),
+          Effect.andThen(Effect.sync(() => harness.emit("update-available", { version: "1.2.4" }))),
+        ),
+        downloadUpdate: Effect.sync(() => {
+          harness.deletedFiles.clear();
+          harness.emit("update-downloaded", { version: "1.2.4", downloadedFile: "/cache/update" });
+        }),
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* nextPublishedState(() =>
+            harness.emit("update-downloaded", {
+              version: "1.2.4",
+              downloadedFile: "/cache/update",
+            }),
+          );
+          const check = yield* updates.check("poll").pipe(Effect.forkScoped);
+          yield* Deferred.await(checkStarted);
+          harness.deletedFiles.add("/cache/update");
+          const install = yield* updates
+            .installPrepared("1.2.4")
+            .pipe(Effect.forkScoped({ startImmediately: true }));
+          yield* Deferred.succeed(releaseCheck, undefined);
+          yield* Fiber.join(check);
+
+          assert.isTrue((yield* Fiber.join(install)).accepted);
+          assert.equal(harness.downloadCount(), 1);
+          assert.equal(harness.quitAndInstalls(), 1);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    }),
+  );
+
   it.effect("requires fresh confirmation when cache recovery downloads another release", () => {
     const harness = makeHarness({
       checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: "1.2.5" })),
