@@ -320,6 +320,7 @@ const serveBox = (
     return {
       ...served,
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
+      threads: Context.get(core, ThreadManagement.ThreadManagementService),
       settings: Context.get(core, ServerSettings.ServerSettingsService),
     };
   });
@@ -828,6 +829,25 @@ it.live("a thread whose subagents were stopped moves with their task and their w
       expect(first?.text).toContain("NEWEST_RESULT");
       expect(first?.text).toContain("LAPTOP_QUESTION");
       expect(first?.text).toContain("LAPTOP_ANSWER");
+      // The history as a later move reads it.
+      const byTime = (yield* b.threads.getThreadRecords(moved.threadId, ["messages"], {
+        messageRoles: ["user", "assistant"],
+        recentMessageLimit: 2_000,
+      })).messages;
+      expect(byTime.map((message) => message.id)).toEqual(
+        there.messages
+          .filter((message) => message.role === "user" || message.role === "assistant")
+          .map((message) => message.id),
+      );
+      const ordered = byTime.map((message) => message.text).join("\n");
+      const at = (text: string) => ordered.indexOf(text);
+      // Oldest subagent first, as they ran, and the newest just before the last exchange.
+      expect(at("Check log 0 for")).toBeGreaterThan(-1);
+      expect(at("Check log 0 for")).toBeLessThan(at("Check log 1 for"));
+      expect(at("Check log 1 for")).toBeLessThan(at("Check log 10 for"));
+      expect(at("Check log 9 for")).toBeLessThan(at("Task: SUBAGENT_TASK"));
+      expect(at("Task: SUBAGENT_TASK")).toBeLessThan(at("LAPTOP_QUESTION"));
+      expect(at("LAPTOP_QUESTION")).toBeLessThan(at("LAPTOP_ANSWER"));
       const summary = there.contextHandoffs[0]?.summaryText;
       expect(summary).toContain("LAPTOP_QUESTION");
       expect(summary).toContain("LAPTOP_ANSWER");

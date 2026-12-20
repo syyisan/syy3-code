@@ -174,20 +174,30 @@ const checkoutReport = (moved: HandoffGit.HandoffExtra | undefined) => {
 
 // History selection keeps or drops whole messages. Keep the branch inventory newest
 // and split on report boundaries so long reports cannot crowd out every other one.
-const reportMessages = (summary: string, sections: ReadonlyArray<string>) => {
-  const reports = [summary];
+// `sections` come newest first; each message lists its reports in the order they ran.
+const reportMessages = (
+  summary: string,
+  sections: ReadonlyArray<string>,
+  notes: ReadonlyArray<string>,
+) => {
+  const chunks = [{ reports: [] as Array<string>, notes: [summary] }];
   let bytes = Buffer.byteLength(JSON.stringify(summary));
-  for (const section of sections) {
-    const size = Buffer.byteLength(JSON.stringify(section)) + 4;
+  for (const [index, part] of [...sections, ...notes].entries()) {
+    const size = Buffer.byteLength(JSON.stringify(part)) + 4;
     if (bytes + size > 12_000) {
-      reports.push(section);
-      bytes = size;
-    } else {
-      reports[reports.length - 1] += `\n\n${section}`;
-      bytes += size;
+      chunks.push({ reports: [], notes: [] });
+      bytes = 0;
     }
+    const chunk = chunks.at(-1)!;
+    (index < sections.length ? chunk.reports : chunk.notes).push(part);
+    bytes += size;
   }
-  return reports;
+  return chunks.map((chunk, index) =>
+    (index === 0
+      ? [chunk.notes[0]!, ...chunk.reports.toReversed(), ...chunk.notes.slice(1)]
+      : [...chunk.reports.toReversed(), ...chunk.notes]
+    ).join("\n\n"),
+  );
 };
 
 const make = Effect.gen(function* () {
@@ -440,7 +450,7 @@ const make = Effect.gen(function* () {
       ...(unlisted + unfit > 0 ? [`${unlisted + unfit} earlier subagents are not listed.`] : []),
     ].join("\n\n");
     const inventory = names.length > 4_000 ? branches.map((branch) => `- ${branch}`) : [];
-    return reportMessages(summary, [...sections, ...missing, ...inventory]);
+    return reportMessages(summary, sections, [...missing, ...inventory]);
   };
 
   const conversation = (threadId: ThreadId, reports: ReadonlyArray<string>) =>
