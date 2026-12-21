@@ -1018,6 +1018,23 @@ it.layer(
       }),
     );
 
+    it.effect("does not adopt a version from a non-Codex binary's --version output", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const { binaryPath } = yield* writeFakeCodexCli(
+          [
+            `if [ "$1" = "--version" ]; then printf 'noop tool 4.0.0\\n1.2.3\\n'; exit 0; fi`,
+            `echo "noop: a wrapper, not Codex"; exit 1`,
+          ].join("\n"),
+        );
+
+        const status = yield* checkCodexProviderStatus(decodeCodexSettings({ binaryPath }));
+
+        assert.strictEqual(status.status, "error");
+        assert.strictEqual(status.version, null);
+      }),
+    );
+
     it.effect("does not run --version when the Codex executable cannot start", () =>
       Effect.gen(function* () {
         if ((yield* HostProcess.Platform) === "win32") return;
