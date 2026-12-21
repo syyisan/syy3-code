@@ -124,6 +124,7 @@ import {
   PROVIDER_RETRY_BUDGET_MS,
 } from "@t3tools/provider-core/server/failure";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import { claudeHistoryEndsOnFailedRequest, claudeResumeSessionAt } from "./claudeResumePoint.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
@@ -350,7 +351,7 @@ describe("ClaudeAdapterV2 native resume history", () => {
       head: undefined,
     },
   ])("selects the native history head for $name", ({ messages, head }) => {
-    assert.equal(ClaudeAdapterV2.claudeResumeSessionAt(messages), head);
+    assert.equal(claudeResumeSessionAt(messages), head);
   });
 
   it("does not resume at a steer Claude absorbed mid-turn", () => {
@@ -360,7 +361,7 @@ describe("ClaudeAdapterV2 native resume history", () => {
       isQueuedCommand: true,
     };
     assert.equal(
-      ClaudeAdapterV2.claudeResumeSessionAt([
+      claudeResumeSessionAt([
         prompt,
         call,
         completed,
@@ -377,19 +378,14 @@ describe("ClaudeAdapterV2 native resume history", () => {
       type: "assistant",
       message: { content: "API Error: Request rejected (429)", model: "<synthetic>" },
     };
-    assert.isTrue(ClaudeAdapterV2.claudeHistoryEndsOnFailedRequest([prompt, failed]));
+    assert.isTrue(claudeHistoryEndsOnFailedRequest([prompt, failed]));
     assert.isFalse(
-      ClaudeAdapterV2.claudeHistoryEndsOnFailedRequest([
+      claudeHistoryEndsOnFailedRequest([
         prompt,
         entry("stop", "user", "[Request interrupted by user]"),
       ]),
     );
-    assert.isFalse(
-      ClaudeAdapterV2.claudeHistoryEndsOnFailedRequest([
-        prompt,
-        entry("reply", "assistant", "Done"),
-      ]),
-    );
+    assert.isFalse(claudeHistoryEndsOnFailedRequest([prompt, entry("reply", "assistant", "Done")]));
   });
 });
 

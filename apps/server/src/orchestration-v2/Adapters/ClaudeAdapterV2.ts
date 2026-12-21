@@ -19,6 +19,11 @@ import {
   type WorkflowAgentTranscriptCursor,
 } from "../workflowAgentTranscript.ts";
 import {
+  type ClaudeHistoryMessage,
+  claudeMessagesBeforeTrailingAborts,
+  ClaudeResumePoint,
+} from "./claudeResumePoint.ts";
+import {
   CLAUDE_WORKFLOW_TASK_TYPE,
   hasClaudeWorkflowSnapshot,
   mergeClaudeWorkflowProgress,
@@ -1482,17 +1487,8 @@ const decodeClaudeHistoryFork = Schema.decodeUnknownEffect(
   ),
 );
 
-const decodeClaudeHistoryMessages = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Array(
-      Schema.Struct({
-        type: Schema.String,
-        uuid: Schema.String,
-        isQueuedCommand: Schema.optional(Schema.Unknown),
-        message: Schema.Struct({ content: Schema.Unknown, model: Schema.optional(Schema.Unknown) }),
-      }),
-    ),
-  ),
+const decodeClaudeResumePoint = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ClaudeResumePoint),
 );
 
 const decodeClaudeSubagentMessages = Schema.decodeUnknownEffect(
@@ -1506,74 +1502,6 @@ const decodeClaudeSubagentMessages = Schema.decodeUnknownEffect(
     ),
   ),
 );
-
-interface ClaudeHistoryMessage {
-  readonly type: string;
-  readonly uuid: string;
-  readonly isQueuedCommand?: unknown;
-  readonly message: { readonly content: unknown; readonly model?: unknown };
-}
-
-// The placeholder reply the CLI records for a failed request.
-export function claudeHistoryEndsOnFailedRequest(
-  messages: ReadonlyArray<ClaudeHistoryMessage>,
-): boolean {
-  const last = messages.at(-1);
-  return last?.type === "assistant" && last.message.model === "<synthetic>";
-}
-
-// Claude's interactive reply-on-resume removes native abort rows before querying the saved history.
-function claudeMessagesBeforeTrailingAborts(messages: ReadonlyArray<ClaudeHistoryMessage>): number {
-  let end = messages.length;
-  let toolInterrupted = false;
-  while (end > 0) {
-    const message = messages[end - 1]!;
-    const content = message.message.content;
-    const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
-    if (message.type !== "user" || !Array.isArray(blocks) || blocks.length === 0) break;
-    const stop = blocks.every(
-      (block: unknown) =>
-        Predicate.isObject(block) &&
-        block.type === "text" &&
-        (block.text === "[Request interrupted by user]" ||
-          block.text === "[Request interrupted by user for tool use]"),
-    );
-    if (stop) {
-      toolInterrupted ||= blocks.some(
-        (block: unknown) =>
-          Predicate.isObject(block) && block.text === "[Request interrupted by user for tool use]",
-      );
-      end--;
-      continue;
-    }
-    if (
-      toolInterrupted &&
-      blocks.every(
-        (block: unknown) =>
-          Predicate.isObject(block) &&
-          block.type === "tool_result" &&
-          block.is_error === true &&
-          typeof block.content === "string" &&
-          block.content.startsWith("The user doesn't want to proceed with this tool use."),
-      )
-    ) {
-      end--;
-      continue;
-    }
-    break;
-  }
-  return end;
-}
-
-export function claudeResumeSessionAt(
-  messages: ReadonlyArray<ClaudeHistoryMessage>,
-): string | undefined {
-  let end = claudeMessagesBeforeTrailingAborts(messages);
-  if (end === messages.length) return undefined;
-  // A steer taken mid-turn is stored only as a queued_command attachment, so the CLI cannot resume at it.
-  while (end > 0 && messages[end - 1]!.isQueuedCommand === true) end--;
-  return messages[end - 1]?.uuid;
-}
 
 // Transcript lines can exceed 100 KB; the tail only has to reach this process's last message.
 const CLAUDE_TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
@@ -1636,10 +1564,11 @@ const sharesServerClaudeHome = Effect.fnUntraced(function* (
 });
 
 const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
-  readonly method: "forkSession" | "getSessionMessages" | "getSubagentMessages";
+  readonly method: "forkSession" | "getResumePoint" | "getSubagentMessages";
   readonly sessionId: string;
   readonly options?:
     | ForkSessionOptions
+    | { readonly dir?: string; readonly resumeSessionAt?: string }
     | (GetSubagentMessagesOptions & { readonly agentId: string });
   readonly environment: NodeJS.ProcessEnv;
 }) {
@@ -1670,8 +1599,10 @@ const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
         },
       },
     ),
-    // Complete session histories have no status-probe size limit; stderr stays bounded.
-    input.method === "forkSession" ? undefined : { maxStdoutBytes: Number.POSITIVE_INFINITY },
+    // Subagent transcripts have no status-probe size limit; stderr stays bounded.
+    input.method === "getSubagentMessages"
+      ? { maxStdoutBytes: Number.POSITIVE_INFINITY }
+      : undefined,
   ).pipe(Effect.timeout("30 seconds"));
   if (result.code !== 0) {
     return yield* new ClaudeAgentSdkQueryRunnerError({
@@ -1848,24 +1779,21 @@ export const layerQueryRunner: Layer.Layer<
       let resumeSessionAt = sdkOptions.resumeSessionAt;
       let endsOnFailedRequest = false;
       if (input.resume && sdkOptions.resume !== undefined) {
-        const messages = yield* runClaudeWorker({
-          method: "getSessionMessages",
+        const resumePoint = yield* runClaudeWorker({
+          method: "getResumePoint",
           sessionId: sdkOptions.resume,
-          options: sdkOptions.cwd === undefined ? {} : { dir: sdkOptions.cwd },
+          options: {
+            ...(sdkOptions.cwd === undefined ? {} : { dir: sdkOptions.cwd }),
+            ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
+          },
           environment: sdkOptions.env ?? hostEnvironment,
         }).pipe(
-          Effect.flatMap(decodeClaudeHistoryMessages),
-          Effect.mapError((cause) => queryRunnerError(cause, "getSessionMessages")),
+          Effect.flatMap(decodeClaudeResumePoint),
+          Effect.mapError((cause) => queryRunnerError(cause, "getResumePoint")),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(Path.Path, path),
         );
-        const boundary =
-          resumeSessionAt === undefined
-            ? messages.length
-            : messages.findIndex((message) => message.uuid === resumeSessionAt) + 1;
-        const history = messages.slice(0, boundary);
-        endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(history);
-        resumeSessionAt = claudeResumeSessionAt(history) ?? resumeSessionAt;
+        ({ resumeSessionAt, endsOnFailedRequest } = resumePoint);
       }
       const queryOptions = {
         ...sdkOptions,

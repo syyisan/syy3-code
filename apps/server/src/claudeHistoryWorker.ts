@@ -5,6 +5,8 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import * as Schema from "effect/Schema";
 
+import { claudeResumePoint } from "./orchestration-v2/Adapters/claudeResumePoint.ts";
+
 // Bundled import.meta.main is always true; imports must have no side effects.
 const decodeHistoryOptions = Schema.decodeSync(
   Schema.fromJsonString(
@@ -14,6 +16,7 @@ const decodeHistoryOptions = Schema.decodeSync(
       upToMessageId: Schema.optionalKey(Schema.String),
       agentId: Schema.optionalKey(Schema.String),
       limit: Schema.optionalKey(Schema.Number),
+      resumeSessionAt: Schema.optionalKey(Schema.String),
     }),
   ),
 );
@@ -23,11 +26,11 @@ export async function runClaudeHistoryWorker(
   sessionId: string | undefined,
   rawOptions: string | undefined,
 ): Promise<void> {
-  const { agentId, ...options } = decodeHistoryOptions(rawOptions ?? "{}");
+  const { agentId, resumeSessionAt, ...options } = decodeHistoryOptions(rawOptions ?? "{}");
   if (!sessionId) throw new Error("Claude history session id is required.");
   const result =
-    method === "getSessionMessages"
-      ? await getSessionMessages(sessionId, options)
+    method === "getResumePoint"
+      ? claudeResumePoint(await getSessionMessages(sessionId, options), resumeSessionAt)
       : method === "forkSession"
         ? await forkSession(sessionId, options).then(async (forked) => {
             const headMessageId = await getSessionMessages(forked.sessionId, options)

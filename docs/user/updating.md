@@ -144,6 +144,11 @@ update can roll back to the previous version. If the update still fails:
 2. Check that you updated the server's machine, not only the device you are using.
 3. For a command-line server, stop it and relaunch the exact version shown in the notice.
 
+While a background service updates, commands that change its saved data, such as
+`syy3code project add` or `syy3code auth pairing create`, stop with a message
+instead, because a rollback would undo the change. Wait for the update to finish,
+then run them again. Commands that only list data keep working.
+
 Only one server can use a syy3code home directory at a time. If startup reports that
 another server owns it, stop that server before retrying, or use a separate home
 directory and pair with the running server.
