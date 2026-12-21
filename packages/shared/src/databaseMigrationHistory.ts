@@ -137,6 +137,8 @@ export const migrationManifest = [
   [157, "ActiveShellIndexDelegatedFrom"],
   [158, "LiveWindowReadIndexes"],
   [159, "RebuildAdoptedMessageSearch"],
+  [160, "ScheduledTaskGateScript"],
+  [161, "ProviderThreadNativeIdIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -148,6 +150,7 @@ export const LAST_SHARED_MIGRATION_ID = 80;
 // This fork has no corresponding migrations. Their columns, tables, indexes and triggers stay in an
 // adopted database, so port any of them under a new id only idempotently (`IF NOT EXISTS`,
 // `pragma_table_info` before `ADD COLUMN`), or startup fails on a duplicate there.
+// An entry without a note only adds indexes.
 const upstreamOnlyMigrations = new Map<number, string>([
   [120, "PeerLinkReachabilityErrors"],
   [121, "AgentFeedbackErrorCode"],
@@ -161,6 +164,49 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [131, "WorkflowRunResultPreviews"],
   // Only drops idx_orch_command_receipts_sequence, which no query here uses.
   [132, "DropCommandReceiptSequenceIndex"],
+  // Stored search_text with more of a link label's escapes undone; search here reads what is stored.
+  [134, "RefreshLinkLabelSearchText"],
+  // 136, 137 and 158 drop or redefine indexes that no query here names with INDEXED BY.
+  [136, "DropUnusedNodeAndTurnItemIndexes"],
+  [137, "EffectClaimIndex"],
+  [139, "TurnItemFoldPlanningIndexes"],
+  [140, "LimitRecoveryWakeIndex"],
+  [141, "PendingHandoffIndex"],
+  [142, "ThreadWorktreeLookupIndex"],
+  [143, "IssueThreadIndex"],
+  // scheduled_tasks.send_mode and last_run_queued, both with defaults: tasks send as they do here.
+  [144, "ScheduledTaskSendMode"],
+  [145, "SubagentResultTransferIndex"],
+  [146, "EffectOutboxPruneIndex"],
+  [147, "WorkflowStepThreadIndex"],
+  // A home_widgets table nothing here reads, and a flag on the turn items that filled it.
+  [148, "HomeWidgets"],
+  [149, "HomeWidgetInlineWorkOutput"],
+  [151, "WebhookTaskDueIndex"],
+  [152, "GuestShareLookupIndex"],
+  [153, "RunUpdatedEventIndex"],
+  [154, "WorkflowRunsByWorkflowIndex"],
+  [155, "WorkflowExpiryIndexes"],
+  [156, "WorkflowRunningStepIndex"],
+  [157, "FreshContextRunIndex"],
+  [158, "WorkflowRunsParentWaitIndex"],
+  [159, "LiveRunForkIndex"],
+  [160, "ProjectSettledThreadsIndex"],
+  // A bucket-count table that three turn-item triggers keep, which nothing here reads.
+  [161, "TimelineHistoryReadIndexes"],
+  [162, "LegacyCommandReceiptsIndex"],
+  [165, "ProviderTurnUsageIndex"],
+  [166, "PendingMergeBackTransferIndex"],
+  [167, "RemoteDelegatedTaskIndex"],
+  // runs.model_anchor, kept by five triggers that name
+  // orchestration_v2_projection_turn_items_message_ordinal_idx: dropping that index here would
+  // fail every run and turn item write in an adopted database.
+  [168, "TurnPlanningIndexes"],
+  // task_folders.base_branch, which nothing here reads.
+  [170, "TaskFolderBaseBranch"],
+  [171, "DeletedThreadWorktreeIndex"],
+  [172, "PullRequestWatchCandidateIndex"],
+  [173, "RemoteResultIndex"],
 ]);
 
 /** Recorded migrations this build has no name for, other than the upstream-only ones it tolerates. */

@@ -13,6 +13,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { migrationManifest } from "@t3tools/shared/databaseMigrationHistory";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -29,6 +30,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
+import { listDueTasks } from "../scheduledTasks/ScheduledTaskService.ts";
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -47,8 +49,19 @@ const HANDOFF = encodeJson({
   threadId: "thread:moved",
 });
 
+// The letters upstream pairs up for its CJK index: this fork's without 々, 〆 and 〇.
+const UPSTREAM_CJK_PAIRS =
+  /(?=([\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]{2}))/g;
+const upstreamCjkPairs = (text: string) =>
+  Array.from(new Set(Array.from(text.matchAll(UPSTREAM_CJK_PAIRS), (found) => found[1]))).join(
+    " ",
+  ) || null;
+
 /** Rows as upstream's own writers store them, added before this build opens the file. */
 const seed = (db: NodeSqlite.DatabaseSync) => {
+  const has = (table: string, column: string) =>
+    db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column) !==
+    undefined;
   const insert = (table: string, row: Record<string, string | number | null>) => {
     const names = Object.keys(row);
     db.prepare(
@@ -111,6 +124,9 @@ const seed = (db: NodeSqlite.DatabaseSync) => {
       streaming: 0,
       created_at: at,
       updated_at: at,
+      ...(has("orchestration_v2_projection_messages", "cjk_bigrams")
+        ? { cjk_bigrams: upstreamCjkPairs(text) }
+        : {}),
       payload_json: encodeJson({
         createdBy: role === "user" ? "user" : "agent",
         creationSource: "web",
@@ -157,6 +173,7 @@ const seed = (db: NodeSqlite.DatabaseSync) => {
   });
   message(threadId, "prompt", "user", "Where is the lighthouse?");
   message(threadId, "reply", "assistant", "人々は港の灯台に集まる");
+  message(threadId, "deadline", "assistant", "〆切は明日");
   // Upstream's triggers skip a prompt that only stands for attachments, whatever whitespace leads it.
   message(threadId, "attachment", "user", `Ultrathink:\t${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`);
   const item = (name: string, ordinal: number, type: string, fields: object) =>
@@ -211,28 +228,39 @@ const seed = (db: NodeSqlite.DatabaseSync) => {
   });
   message("thread:delegated", "prompt", "user", "A delegated lighthouse");
 
-  insert("scheduled_tasks", {
-    task_id: "task:1",
-    title: "Nightly",
-    prompt: "Check the harbor",
-    enabled: 1,
-    schedule_json: encodeJson({ type: "interval", everyMinutes: 60 }),
-    project_id: "project:1",
-    workspace_strategy_json: encodeJson({ type: "root" }),
-    model_selection_json: encodeJson(modelSelection),
-    runtime_mode: "full-access",
-    interaction_mode: "default",
-    created_by: "user",
-    creation_source: "web",
-    created_at: at,
-    updated_at: at,
-    last_run_status: "never",
-    run_count: 3,
-  });
+  const task = (id: string, fields: Record<string, string> = {}) =>
+    insert("scheduled_tasks", {
+      task_id: id,
+      title: id,
+      prompt: "Check the harbor",
+      enabled: 1,
+      schedule_json: encodeJson({ type: "interval", everyMs: 3_600_000 }),
+      project_id: "project:1",
+      workspace_strategy_json: encodeJson({ type: "root" }),
+      model_selection_json: encodeJson(modelSelection),
+      runtime_mode: "full-access",
+      interaction_mode: "default",
+      created_by: "user",
+      creation_source: "web",
+      created_at: at,
+      updated_at: at,
+      next_run_at: at,
+      last_run_status: "never",
+      run_count: 3,
+      ...fields,
+    });
+  task("task:plain");
+  // Upstream 135's gate: the scheduled run starts only when this command exits 0.
+  if (has("scheduled_tasks", "gate_script")) {
+    task("task:gated", { gate_script: "test -f /tmp/harbor-open" });
+  }
 };
 
 /** A database file upstream `version` made and used, closed again. */
-const upstreamDatabase = Effect.fn("upstreamDatabase")(function* (version: string) {
+const upstreamDatabase = Effect.fn("upstreamDatabase")(function* (
+  version: string,
+  alter: (db: NodeSqlite.DatabaseSync) => void = () => {},
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-upstream-database-" });
@@ -244,6 +272,7 @@ const upstreamDatabase = Effect.fn("upstreamDatabase")(function* (version: strin
   try {
     db.exec(schema);
     seed(db);
+    alter(db);
     return { file, ledger: readLedger(db) };
   } finally {
     db.close();
@@ -290,6 +319,8 @@ const columns = Effect.gen(function* () {
   return rows.map((row) => row.column);
 });
 
+// The nightly stands for upstream's main branch when this was last checked, past the newest release.
+const newest = "v0.1.18-nightly.20261221.6587";
 const adopted = [
   "v0.1.8",
   "v0.1.9",
@@ -299,7 +330,42 @@ const adopted = [
   "v0.1.13",
   "v0.1.14",
   "v0.1.15",
+  "v0.1.16",
+  "v0.1.17",
+  newest,
 ];
+const gated = new Set(["v0.1.16", "v0.1.17", newest]);
+
+// Indexes an adopted database lacks or defines differently, by the upstream migration that did
+// it. A query that names one of these with INDEXED BY fails in a database upstream wrote.
+const INDEXES_UPSTREAM_CHANGED = [
+  // DeferredSlashCommandIndex, whose condition upstream reworded after 0.1.13 shipped it.
+  "orchestration_v2_projection_messages_deferred_command_idx",
+  // 132_DropCommandReceiptSequenceIndex
+  "idx_orch_command_receipts_sequence",
+  // 136_DropUnusedNodeAndTurnItemIndexes
+  "orchestration_v2_projection_nodes_parent_idx",
+  "orchestration_v2_projection_nodes_provider_turn_idx",
+  "orchestration_v2_projection_turn_items_provider_turn_idx",
+  // 137_EffectClaimIndex
+  "orchestration_v2_effect_outbox_claim_idx",
+  // 158_WorkflowRunsParentWaitIndex
+  "workflow_runs_parent",
+];
+
+const indexes = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly name: string; readonly sql: string }>`
+    SELECT name, sql FROM sqlite_master
+    WHERE type = 'index' AND sql IS NOT NULL
+      AND name NOT IN ${sql.in(INDEXES_UPSTREAM_CHANGED)}
+    ORDER BY name
+  `;
+  // Upstream wrote some of these with IF NOT EXISTS and other line breaks; SQLite stores the text.
+  return rows.map(
+    (row) => `${row.name}: ${row.sql.replace("IF NOT EXISTS ", "").replace(/\s+/g, " ")}`,
+  );
+});
 
 const searchTriggers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -334,16 +400,34 @@ describe("databases upstream releases created", () => {
         assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
         assert.deepEqual(yield* sql`PRAGMA foreign_key_check`, []);
         const expected = yield* runMigrations().pipe(
-          Effect.andThen(Effect.all({ columns, searchTriggers })),
+          Effect.andThen(Effect.all({ columns, searchTriggers, indexes })),
           Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
         );
         assert.includeMembers(yield* columns, expected.columns);
+        assert.includeMembers(yield* indexes, expected.indexes);
+        // Upstream 168's triggers name this index, so every run and turn item write in a database
+        // adopted from it fails once this fork drops or renames the index.
+        assert.isTrue(
+          expected.indexes.some((index) =>
+            index.startsWith("orchestration_v2_projection_turn_items_message_ordinal_idx: "),
+          ),
+        );
         // Upstream 130 added thread triggers that empty the indexes of threads search lists here.
         assert.deepEqual(yield* searchTriggers, expected.searchTriggers);
 
-        assert.deepEqual(yield* sql`SELECT enabled, run_count FROM scheduled_tasks`, [
-          { enabled: 1, run_count: 3 },
-        ]);
+        assert.deepEqual(
+          yield* sql`SELECT task_id, enabled, run_count FROM scheduled_tasks ORDER BY task_id`,
+          [
+            ...(gated.has(version) ? [{ task_id: "task:gated", enabled: 1, run_count: 3 }] : []),
+            { task_id: "task:plain", enabled: 1, run_count: 3 },
+          ],
+        );
+        // Both are due. This build cannot check a gate script, so that task's schedule waits.
+        const due = yield* listDueTasks(DateTime.makeUnsafe("2026-06-01T00:00:00.000Z"));
+        assert.deepEqual(
+          due.map((task) => task.id),
+          ["task:plain"],
+        );
 
         // SQLite uses a partial index only when its condition is the query's to the last character.
         const plan = yield* sql.unsafe<{ readonly detail: string }>(`
@@ -374,7 +458,9 @@ describe("databases upstream releases created", () => {
         assert.lengthOf(window.projection.visibleTurnItems, 3);
 
         assert.deepEqual(yield* found("灯台"), [threadId]);
+        // Upstream's pairs leave out 々 and 〆, so its CJK index finds neither word.
         assert.deepEqual(yield* found("人々"), [threadId]);
+        assert.deepEqual(yield* found("〆切"), [threadId]);
         // Upstream 130 indexed neither a delegated nor an archived thread.
         assert.deepEqual(yield* found("lighthouse"), ["thread:delegated", threadId]);
         const archivedId = ThreadId.make("thread:archived");
@@ -446,34 +532,36 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect.each([
-    { version: "v0.1.16", unknown: ["134_RefreshLinkLabelSearchText"] },
-    {
-      version: "v0.1.17",
-      unknown: ["134_RefreshLinkLabelSearchText", "164_ProviderThreadNativeIdIndex"],
-    },
-  ])("$version is refused and left as it was", ({ version, unknown }) =>
-    Effect.gen(function* () {
-      const { file, ledger } = yield* upstreamDatabase(version);
-      const exit = yield* Effect.exit(
-        Effect.scoped(Layer.build(SqlitePersistence.layerFromPath(file))),
-      );
-      assert.isTrue(Exit.isFailure(exit));
-      const message = String(exit);
-      assert.include(message, "records migrations this build does not know");
-      for (const name of unknown) assert.include(message, name);
-      const db = new NodeSqlite.DatabaseSync(file, { readOnly: true });
-      try {
-        assert.deepEqual(readLedger(db), ledger);
-        assert.equal(
+  it.effect(
+    "a database with a migration this build has not checked is refused and left as it was",
+    () =>
+      Effect.gen(function* () {
+        const later = [174, "LaterUpstreamMigration"] as const;
+        const { file, ledger } = yield* upstreamDatabase(newest, (db) =>
           db
-            .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'inference_requests'")
-            .get()!.n,
-          0,
+            .prepare("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)")
+            .run(...later),
         );
-      } finally {
-        db.close();
-      }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+        const exit = yield* Effect.exit(
+          Effect.scoped(Layer.build(SqlitePersistence.layerFromPath(file))),
+        );
+        assert.isTrue(Exit.isFailure(exit));
+        const message = String(exit);
+        assert.include(message, "records migrations this build does not know");
+        assert.include(message, later.join("_"));
+        const db = new NodeSqlite.DatabaseSync(file, { readOnly: true });
+        try {
+          assert.deepEqual(readLedger(db), ledger);
+          assert.deepInclude(ledger, later);
+          assert.equal(
+            db
+              .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'inference_requests'")
+              .get()!.n,
+            0,
+          );
+        } finally {
+          db.close();
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

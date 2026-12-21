@@ -160,6 +160,8 @@ import Migration156 from "./Migrations/156_ThreadMessageCjkSearch.ts";
 import Migration157 from "./Migrations/157_ActiveShellIndexDelegatedFrom.ts";
 import Migration158 from "./Migrations/158_LiveWindowReadIndexes.ts";
 import Migration159 from "./Migrations/159_RebuildAdoptedMessageSearch.ts";
+import Migration160 from "./Migrations/160_ScheduledTaskGateScript.ts";
+import Migration161 from "./Migrations/161_ProviderThreadNativeIdIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -304,6 +306,8 @@ const migrationEntries = [
   [157, "ActiveShellIndexDelegatedFrom", Migration157],
   [158, "LiveWindowReadIndexes", Migration158],
   [159, "RebuildAdoptedMessageSearch", Migration159],
+  [160, "ScheduledTaskGateScript", Migration160],
+  [161, "ProviderThreadNativeIdIndex", Migration161],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
