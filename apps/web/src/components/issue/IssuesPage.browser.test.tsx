@@ -12,7 +12,11 @@ const selectedIssue = {
   scope: "owner/repo",
   key: "7",
 } as const;
-const state = vi.hoisted(() => ({ navigate: vi.fn(), answers: [] as Array<unknown> }));
+const state = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  answers: [] as Array<unknown>,
+  connection: { phase: "connected", error: null as string | null },
+}));
 
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
@@ -33,6 +37,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
       {
         environmentId: "env-1",
         label: "Local",
+        connection: state.connection,
         serverConfig: { environment: { capabilities: { issues: true } } },
       },
     ],
@@ -65,6 +70,7 @@ import { IssuesPage } from "./IssuesPage";
 function setup() {
   state.navigate.mockReset();
   state.answers = [];
+  state.connection = { phase: "connected", error: null };
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
 }
 
@@ -143,5 +149,30 @@ describe("IssuesPage shortcuts", () => {
     });
 
     expect(writeText).toHaveBeenCalledWith(url);
+  });
+
+  it("waits for a machine that connects, unless it failed to before its first answer", async () => {
+    setup();
+    const live = { viewers: {}, trackers: [], errors: [], entries: [], nextCursors: {} };
+    const saved = { ...live, saved: true };
+    const cases = [
+      ["connected", null, live, true],
+      ["connecting", null, saved, false],
+      ["reconnecting", null, saved, false],
+      ["reconnecting", "Down", saved, true],
+      ["reconnecting", null, live, false],
+      ["reconnecting", "Down", live, false],
+      ["error", "Refused", live, true],
+      ["offline", null, saved, true],
+    ] as const;
+    for (const [phase, error, answer, settled] of cases) {
+      state.connection = { phase, error };
+      state.answers = [["env-1", answer]];
+      await using screen = await render(<IssuesPage />);
+      const button = screen.getByRole("button", { name: "Refresh issues" }).element();
+      expect(!button.hasAttribute("disabled"), `${phase}, ${error}, ${"saved" in answer}`).toBe(
+        settled,
+      );
+    }
   });
 });
