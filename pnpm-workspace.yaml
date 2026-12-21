@@ -94,6 +94,8 @@ catalog:
 overrides:
   # Stay within the SDK's supported range while fixing GHSA-rmxm-3fg6-px4f.
   "@modelcontextprotocol/sdk>@hono/node-server": 2.1.6
+  # got > cacheable-request resolves 4.2.0, which mishandles `Vary: *` (GHSA-f27v-pv5m-c5g6).
+  http-cache-semantics: 4.3.0
   # Pin every patched package, including transitive dependencies, so lockfile-free
   # release installs cannot drift past the patch. Update these with patchedDependencies.
   mdast-util-math: 3.0.0
