@@ -1321,12 +1321,18 @@ describe("viewer permission decoding", () => {
         decodeViewerPermissionsJson(
           viewerJson({
             viewerPermission: "READ",
-            pullRequest: { viewerCanUpdate: false, viewerDidAuthor: false, headRepository: null },
+            pullRequest: {
+              headRefOid: "abc123",
+              viewerCanUpdate: false,
+              viewerDidAuthor: false,
+              headRepository: null,
+            },
           }),
         ),
       ),
     ).toEqual({
       mergeCapabilities: { merge: true, squash: false, rebase: true },
+      headSha: "abc123",
       autoMergeAllowed: true,
       canWrite: false,
       canTriage: false,
