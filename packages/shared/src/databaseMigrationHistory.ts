@@ -295,7 +295,9 @@ export function startupMigrationHistoryProblem(
   const history =
     throughId === undefined ? adoptedUpstreamHistory(reconciled, migrationManifest) : reconciled;
   const skipped = skippedV2Migrations(history, throughId);
-  return skipped.length === 0
-    ? undefined
-    : ({ _tag: "SkippedMigrations", history, skipped } as const);
+  if (skipped.length > 0) return { _tag: "SkippedMigrations", history, skipped } as const;
+  // A newer build's schema is unsafe to write, even when nothing this build knows is skipped.
+  const head = Math.max(...migrationManifest.map(([id]) => id));
+  const newer = throughId === undefined ? history.filter(({ id }) => id > head) : [];
+  return newer.length === 0 ? undefined : ({ _tag: "NewerMigrations", head, newer } as const);
 }
