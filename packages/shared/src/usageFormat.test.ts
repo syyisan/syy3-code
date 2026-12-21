@@ -211,6 +211,12 @@ describe("percent formatting", () => {
 });
 
 describe("token formatting", () => {
+  it("rounds halfway values up in every unit", () => {
+    expect(
+      [2_665, 2_675, 10_350, 100_500, 10_350_000, 999_500, -10_350].map((n) => formatTokens(n)),
+    ).toEqual(["2.67K", "2.68K", "10.4K", "101K", "10.4M", "1M", "-10.4K"]);
+  });
+
   it("moves to the next unit when rounding reaches it", () => {
     expect(formatTokens(999_999)).toBe("1M");
     expect(formatTokens(999_999_999)).toBe("1B");
