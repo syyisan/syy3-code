@@ -408,6 +408,40 @@ describe("t3 pair", () => {
     ).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect.each([{ flags: [] }, { flags: ["--tailscale"] }])(
+    "refuses to pair $flags while a service update is pending, before turning on Serve",
+    ({ flags }) =>
+      withDescriptorServer((origin) =>
+        Effect.gen(function* () {
+          const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pair-update-"));
+          yield* persistServerRuntimeState({
+            path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+            state: yield* makePersistedServerRuntimeState({
+              config: { host: "127.0.0.1", devUrl: undefined },
+              port: Number(new URL(origin).port),
+            }),
+          });
+          NodeFS.mkdirSync(NodePath.join(baseDir, "runtime"));
+          NodeFS.writeFileSync(
+            NodePath.join(baseDir, "runtime", "service-state.json"),
+            JSON.stringify({ update: { id: "trial", status: "pending" } }),
+          );
+
+          const error = yield* provideCliTestLayers(
+            runCli(["pair", "--base-dir", baseDir, ...flags]).pipe(
+              Effect.provideService(
+                ChildProcessSpawner.ChildProcessSpawner,
+                ChildProcessSpawner.make(() => Effect.die("tailscale must not run")),
+              ),
+              Effect.flip,
+            ),
+          );
+
+          assert.propertyVal(error, "_tag", "ServiceUpdateInProgressError");
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("ignores runtime state whose recorded pid is no longer alive", () =>
     withDescriptorServer((origin) =>
       Effect.gen(function* () {
