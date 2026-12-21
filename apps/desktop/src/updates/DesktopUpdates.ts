@@ -1618,10 +1618,12 @@ export const make = Effect.gen(function* () {
           url: `http://localhost:${config.mockUpdateServerPort}`,
         } as ElectronUpdater.ElectronUpdaterFeedUrl);
       } else if (policy.feedUrl !== undefined) {
-        // The administrator's mirror replaces the GitHub feed baked into app-update.yml.
+        // The administrator's mirror replaces the GitHub feed baked into app-update.yml. Single
+        // range requests, as for GitHub: only those stop when a download is cancelled.
         yield* electronUpdater.setFeedURL({
           provider: "generic",
           url: policy.feedUrl,
+          useMultipleRangeRequest: false,
         } as ElectronUpdater.ElectronUpdaterFeedUrl);
       } else if (APP_UPDATE_FEED_URL !== undefined && Option.isSome(appUpdateYmlConfig)) {
         // Left to app-update.yml, electron-updater would accept an unsigned manifest.

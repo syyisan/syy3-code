@@ -5,7 +5,10 @@ import { assert, describe, it } from "@effect/vitest";
 import { DESKTOP_UPDATE_RESTART_MARKER_FILE, DesktopUpdateStateSchema } from "@t3tools/contracts";
 import { APP_UPDATE_FEED_URL, APP_UPDATE_PUBLIC_KEYS } from "@t3tools/shared/appIdentity";
 import type { DeprecatedRelease } from "@t3tools/shared/deprecationList";
+import type { AppUpdater } from "electron-updater";
+import { createClient } from "electron-updater/out/providerFactory.js";
 import { computeReleaseNotes } from "electron-updater/out/providers/GitHubProvider.js";
+import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -1905,8 +1908,19 @@ describe("DesktopUpdates under a managed policy", () => {
         yield* updates.configure;
         assert.equal((yield* updates.getState).status, "idle");
         assert.deepEqual(harness.feedUrls(), [
-          { provider: "generic", url: "https://updates.example.com/t3code" },
+          {
+            provider: "generic",
+            url: "https://updates.example.com/t3code",
+            useMultipleRangeRequest: false,
+          },
         ]);
+        // Built by electron-updater, as `autoUpdater.setFeedURL` does: a cancel stops only single ranges.
+        const provider = createClient(
+          harness.feedUrls()[0] as Parameters<typeof createClient>[0],
+          {} as AppUpdater,
+          { isUseMultipleRangeRequest: true } as ProviderRuntimeOptions,
+        );
+        assert.isFalse(provider.isUseMultipleRangeRequest);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
