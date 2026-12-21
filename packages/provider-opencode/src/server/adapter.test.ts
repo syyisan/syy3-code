@@ -1263,14 +1263,12 @@ describe("OpenCodeAdapterV2", () => {
       const register = Effect.fn("register")(function* (suffix: string, owned: boolean) {
         const added: string[] = [];
         yield* setUserTools(ThreadId.make(`thread-opencode-${suffix}`), {
-          servers: [
-            {
-              name: "reports",
-              transport: { type: "stdio", command: "reports-mcp", args: [], env: [] },
-            },
-          ],
+          servers: ["hangs", "reports"].map((name) => ({
+            name,
+            transport: { type: "stdio" as const, command: `${name}-mcp`, args: [], env: [] },
+          })),
         });
-        yield* makeOpenCodeRuntimeHarness(
+        const opened = yield* makeOpenCodeRuntimeHarness(
           suffix,
           "root",
           {
@@ -1281,16 +1279,19 @@ describe("OpenCodeAdapterV2", () => {
             mcp: {
               add: async ({ name }: { name: string }) => {
                 added.push(name);
+                if (name === "hangs") await new Promise<never>(() => {});
                 return { data: { [name]: { status: "connected" } } };
               },
             },
           },
           {},
           owned ? { exitCode: Effect.never } : {},
-        );
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* TestClock.adjust("10 seconds");
+        yield* Fiber.join(opened);
         return added;
       });
-      assert.deepEqual(yield* register("user-mcp-owned", true), ["t3-code", "reports"]);
+      assert.deepEqual(yield* register("user-mcp-owned", true), ["t3-code", "hangs", "reports"]);
       // Another thread in the same directory would reach a server added to a shared one.
       assert.deepEqual(yield* register("user-mcp-external", false), []);
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
