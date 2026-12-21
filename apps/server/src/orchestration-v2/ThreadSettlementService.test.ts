@@ -220,6 +220,52 @@ describe("isAutoSettlementCandidate", () => {
 });
 
 describe("resolveAutoSettlementAt", () => {
+  it("counts an agent-linked pull request only when it shares a stack with an owned one", () => {
+    const merged = (number: number, source: "manual" | "agent", mergedAt: DateTime.Utc) => {
+      const link = persistedLink("merged", at(-60 * 60_000));
+      return {
+        ...link,
+        number,
+        source,
+        snapshot: { ...link.snapshot!, mergedAt: DateTime.formatIso(mergedAt) },
+      };
+    };
+    const owned = merged(42, "manual", at(-30 * 60_000));
+    const upper = merged(43, "agent", at(-5 * 60_000));
+    const stack = {
+      kind: "native" as const,
+      id: "stack-1",
+      number: 1,
+      url: "https://example.test/owner/repository/stacks/1",
+      base: "main",
+      layers: [42, 43].map((number) => ({
+        number,
+        state: "merged" as const,
+        headRefName: `feature-${number}`,
+      })),
+    };
+    // The user resumed the thread between the two merges.
+    const settle = (pullRequests: NonNullable<SettlementShell["pullRequests"]>) =>
+      ThreadSettlementService.resolveAutoSettlementAt({
+        thread: shell({
+          latestUserMessageAt: at(-10 * 60_000),
+          latestRunCompletedAt: at(-100),
+          pullRequests,
+        }),
+        pullRequest: null,
+        nowMs: NOW_MS,
+        autoSettleAfterDays: null,
+        autoSettleOnMerge: true,
+      });
+    expect(settle([owned, upper])).toBeNull();
+    expect(
+      settle([
+        { ...owned, stack },
+        { ...upper, stack },
+      ]),
+    ).toEqual(at(-100));
+  });
+
   it("keeps a planning thread active when the agent merges a PR from another checkout", () => {
     const link = { ...persistedLink("merged", at(-5 * 60_000)), source: "agent" as const };
     const thread = shell({
@@ -1001,6 +1047,36 @@ describe("ThreadSettlementServiceV2 worker", () => {
         settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
       });
 
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+          thread.id,
+        ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("looks up the branch of a thread whose links are all another thread's work", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const link = persistedLink("open", DateTime.makeUnsafe("2026-08-20T00:00:00.000Z"));
+      const thread = makeThread("agent-link", {
+        branch: "feature",
+        pullRequests: [
+          {
+            ...link,
+            source: "agent",
+            snapshot: { ...link.snapshot!, state: "merged", mergedAt: NOW },
+          },
+        ],
+      });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([thread]),
+        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+        branchPullRequest: () =>
+          Effect.succeed({ ...makeBranchPullRequest("merged"), number: 43, mergedAt: NOW }),
+      });
       yield* Effect.gen(function* () {
         const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
         yield* startHarness(service, fixture.activation, fixture.snapshotReads);
