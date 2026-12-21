@@ -1733,6 +1733,27 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         );
         const ignoreCase =
           ignoreCaseValue !== undefined && CheckpointCaptureIndex.gitBool(ignoreCaseValue);
+        const stagedDiffArgs = (filter: string) => [
+          "-c",
+          "core.quotePath=true",
+          // Not --no-relative, which Git before 2.28 rejects.
+          "-c",
+          "diff.relative=false",
+          "diff",
+          "--cached",
+          "--raw",
+          "--no-abbrev",
+          "--no-renames",
+          "--ignore-submodules=none",
+          "--no-color",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--ita-visible-in-index",
+          `--diff-filter=${filter}`,
+          "--",
+          ".",
+          ...excludedPathspecs(input.excludePaths),
+        ];
         // Rebuilding or claiming can omit staged-only additions (e.g. git add -f on an ignored
         // file) that git add -A would skip and git restore --staged would then delete.
         const needsStagedAdditions = workspaceIgnored
@@ -1743,7 +1764,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 // Only a .git directory surely holds the index; a .git file's target may be a path
                 // this process cannot parse, so Git is asked instead.
                 const gitDirectory = path.join(input.cwd, ".git");
-                if ((yield* fileSystem.stat(gitDirectory)).type !== "Directory") return true;
+                if ((yield* fileSystem.stat(gitDirectory)).type !== "Directory") return null;
                 userIndexPath = path.join(gitDirectory, "index");
               }
               const userSize = yield* fileSystem.stat(userIndexPath).pipe(
@@ -1754,20 +1775,35 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 ),
               );
               if (userSize === null) return false;
-              if (userSize > IN_PROCESS_INDEX_DIFF_MAX_BYTES) return true;
+              if (userSize > IN_PROCESS_INDEX_DIFF_MAX_BYTES) return null;
               const userBytes = yield* fileSystem.readFile(userIndexPath);
               // Not an index, so Git can read no staged path from it either.
               if (Buffer.from(userBytes.subarray(0, 4)).toString("latin1") !== "DIRC") return false;
               if (!headExists && previousTree === undefined) {
-                return indexHasAdditionalEntries(userBytes, null, { prefix, ignoreCase }) ?? true;
+                return indexHasAdditionalEntries(userBytes, null, { prefix, ignoreCase });
               }
               const baseSize = (yield* fileSystem.stat(tempIndexPath)).size;
-              if (baseSize > IN_PROCESS_INDEX_DIFF_MAX_BYTES) return true;
+              if (baseSize > IN_PROCESS_INDEX_DIFF_MAX_BYTES) return null;
               const baseBytes = yield* fileSystem.readFile(tempIndexPath);
-              return (
-                indexHasAdditionalEntries(userBytes, baseBytes, { prefix, ignoreCase }) ?? true
-              );
-            }).pipe(Effect.orElseSucceed(() => true));
+              return indexHasAdditionalEntries(userBytes, baseBytes, { prefix, ignoreCase });
+            }).pipe(
+              Effect.orElseSucceed(() => null),
+              // Git answers for an index this process cannot compare. Usually nothing is staged that
+              // HEAD lacks, and listing a large repository's ignored paths costs ten times as much.
+              Effect.filterOrElse(
+                (needed) => needed !== null,
+                () =>
+                  execute({
+                    operation,
+                    cwd: input.cwd,
+                    args: stagedDiffArgs("A"),
+                    env: { GIT_OPTIONAL_LOCKS: "0" },
+                    maxOutputBytes: 1,
+                    outputMode: "truncate",
+                  }).pipe(Effect.map((staged) => staged.stdout.length > 0)),
+              ),
+              Effect.orElseSucceed(() => true),
+            );
 
         if (needsStagedAdditions) {
           // HEAD omits staged-only paths. Seed just this workspace's additions—only ignored ones
@@ -1884,27 +1920,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 return;
               deletions.push({ oid, quoted, decoded });
             };
-            const diffArgs = [
-              "-c",
-              "core.quotePath=true",
-              // Not --no-relative, which Git before 2.28 rejects.
-              "-c",
-              "diff.relative=false",
-              "diff",
-              "--cached",
-              "--raw",
-              "--no-abbrev",
-              "--no-renames",
-              "--ignore-submodules=none",
-              "--no-color",
-              "--no-ext-diff",
-              "--no-textconv",
-              "--ita-visible-in-index",
-              `--diff-filter=${ignoreCase ? "AD" : "A"}`,
-              "--",
-              ".",
-              ...excludedPathspecs(input.excludePaths),
-            ];
+            const diffArgs = stagedDiffArgs(ignoreCase ? "AD" : "A");
             if (ignoredPaths === undefined) {
               yield* execute({
                 operation,
