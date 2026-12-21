@@ -16,6 +16,8 @@
 - push の前に `git log origin/main..HEAD --format='%ae|%ce'` を実行し、全部 noreply か確かめる。
 - 作業の区切りごとにコミットして push する。利用枠が切れて途中で止まっても、続きから再開できる。
 - 上流の取得は `git fetch --no-tags` を使う。上流のタグを持ち込まない。
+- `git fetch --depth` は使わない。作業ツリーは同じリポジトリを共有しているので、浅い履歴がほかの作業ツリーにも及ぶ。
+- 上流の remote（`upstream` や `t3up` など）があると、gh が PR や issue の先を上流と取りちがえることがある。gh のコマンドには必ず `--repo syyisan/syy3-code` を付ける。上流の remote は `git remote set-url --push <name> DISABLED` で push できないようにする。
 
 ## 上流の取り込み
 
