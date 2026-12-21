@@ -930,10 +930,17 @@ it.effect("a task with a gate script this build cannot check waits instead of ru
     expect(held.filter((listed) => listed.blockedByPolicy !== undefined)).toHaveLength(1);
     expect(yield* Ref.get(launches)).toBe(2);
 
+    // Upstream checks the gate for scheduled runs only, so a run the user asks for still starts.
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* service.runNow({ id: task!.id });
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+    expect(yield* Ref.get(launches)).toBe(3);
+
     // Without the script, the same task runs on its schedule again.
     yield* sql`UPDATE scheduled_tasks SET gate_script = NULL`;
     const released = yield* afterTenMinutes;
-    expect(runs(released, "Gated")).toBeGreaterThan(0);
+    expect(runs(released, "Gated")).toBeGreaterThan(1);
     expect(released.some((listed) => listed.blockedByPolicy !== undefined)).toBe(false);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

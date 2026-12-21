@@ -405,7 +405,7 @@ describe("databases upstream releases created", () => {
         );
         assert.includeMembers(yield* columns, expected.columns);
         assert.includeMembers(yield* indexes, expected.indexes);
-        // Upstream 168's triggers name this index, so every run and prompt write in a database
+        // Upstream 168's triggers name this index, so every run and turn item write in a database
         // adopted from it fails once this fork drops or renames the index.
         assert.isTrue(
           expected.indexes.some((index) =>

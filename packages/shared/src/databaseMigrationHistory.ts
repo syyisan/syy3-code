@@ -200,7 +200,7 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [167, "RemoteDelegatedTaskIndex"],
   // runs.model_anchor, kept by five triggers that name
   // orchestration_v2_projection_turn_items_message_ordinal_idx: dropping that index here would
-  // fail every run and prompt write in an adopted database.
+  // fail every run and turn item write in an adopted database.
   [168, "TurnPlanningIndexes"],
   // task_folders.base_branch, which nothing here reads.
   [170, "TaskFolderBaseBranch"],
