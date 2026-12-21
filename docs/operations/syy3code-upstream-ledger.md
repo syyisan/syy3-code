@@ -23,6 +23,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#278 スレッド一覧の読み取りを索引で軽くする](upstream-ledger/278.md)
 - [#283 最初のワークツリー送信の基準ブランチと、マシンを切り替えた下書きの作業場所](upstream-ledger/283.md)
 - [#284 WSLg でドラッグ操作が効かない不具合](upstream-ledger/284.md)
+- [#285 スレッドごとの MCP サーバーとスキル](upstream-ledger/285.md)
 - [#292 利用上限のリセット直後に拒否された自動再開の再試行](upstream-ledger/292.md)
 - [#302 ワークツリーの準備・引き継ぎとブランチの切り替えの競合](upstream-ledger/302.md)
 - [#303 大きな DB の更新と Windows サービスの修復](upstream-ledger/303.md)

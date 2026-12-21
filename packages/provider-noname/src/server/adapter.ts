@@ -81,6 +81,7 @@ function makeNoNameAcpAdapterFlavor(options: NoNameAdapterV2Options): AcpAdapter
     driver: NONAME_PROVIDER,
     runtimeHarness: "NoName",
     capabilities: NoNameProviderCapabilitiesV2,
+    ignoresMcpServers: true,
     makeRuntime: (input: AcpAdapterV2RuntimeInput) => {
       const { runtimePolicy: _runtimePolicy, processEnvironment, ...runtimeInput } = input;
       return Effect.gen(function* () {
