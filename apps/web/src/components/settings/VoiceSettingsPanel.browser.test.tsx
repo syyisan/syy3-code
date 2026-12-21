@@ -1082,6 +1082,9 @@ it("keeps device-only voice preferences read-only while a project is selected", 
     screen.getByRole("textbox", { name: "Add a word or phrase to the dictionary" }),
   ])
     await vi.waitFor(() => expect(locator.element().closest("[inert]")).not.toBeNull());
+  // Reading the connected devices changes nothing the project would override.
+  const refresh = screen.getByRole("button", { name: "Refresh microphones" });
+  expect(refresh.element().closest("[inert]")).toBeNull();
 });
 
 it.each(["voice-microphone", "remove-filler-words"])(
