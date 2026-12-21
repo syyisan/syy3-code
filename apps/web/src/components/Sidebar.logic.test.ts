@@ -54,7 +54,14 @@ import {
 } from "@t3tools/client-runtime/state/thread-sort";
 import { resolveProjectExpanded } from "../uiStateStore";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts";
 
 import {
   DEFAULT_INTERACTION_MODE,
@@ -256,6 +263,51 @@ describe("resolveSidebarThreadStatus", () => {
         runtime,
       }),
     ).toBe("approval");
+  });
+
+  it("says a thread needs you when it waits on your action, and Input when it also asks", () => {
+    const login = {
+      ...idle,
+      hasActionableProposedPlan: false,
+      interactionMode: "default" as const,
+      latestRun: null,
+      hasPendingUserInput: true,
+      pendingBackgroundTasks: [
+        {
+          taskId: "login",
+          kind: "command" as const,
+          awaited: true as const,
+          needsUserAction: true as const,
+        },
+      ],
+    };
+    expect(resolveSidebarThreadStatus(login)).toBe("action");
+    expect(resolveThreadStatusPill({ thread: login })?.label).toBe("Needs you");
+    expect(resolveSidebarFolderDot([login])).toBe("attention");
+    expect(
+      shouldRecedeSidebarThread({
+        status: "action",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+        isSelected: false,
+      }),
+    ).toBe(false);
+
+    const childAsks = { ...login, pendingSubagentRequest: "user_input" as const };
+    expect(resolveSidebarThreadStatus(childAsks)).toBe("input");
+    expect(resolveThreadStatusPill({ thread: childAsks })?.label).toBe("Awaiting Input");
+    const asks = {
+      ...login,
+      source: {
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("question"),
+          kind: "user_input" as const,
+          createdAt: DateTime.makeUnsafe("2026-12-07T10:00:00.000Z"),
+        },
+      },
+    };
+    expect(resolveSidebarThreadStatus(asks)).toBe("input");
   });
 
   it("shows a waiting guest message as a Request, below the agent's own requests", () => {
