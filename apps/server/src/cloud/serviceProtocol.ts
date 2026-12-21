@@ -303,11 +303,20 @@ export function parseLegacyServiceState(value: string) {
 }
 
 export function serviceStateHasPendingUpdate(value: string): boolean {
+  return serviceStateUpdateOf(value)?.pending === true;
+}
+
+/** The recorded update, read without the full decode so a state from another version still counts. */
+export function serviceStateUpdateOf(
+  value: string,
+): { readonly id: unknown; readonly pending: boolean } | undefined {
   try {
     const parsed: unknown = JSON.parse(value);
-    return isRecord(parsed) && isRecord(parsed.update) && parsed.update.status === "pending";
+    return isRecord(parsed) && isRecord(parsed.update)
+      ? { id: parsed.update.id, pending: parsed.update.status === "pending" }
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

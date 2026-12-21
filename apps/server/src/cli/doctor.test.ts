@@ -36,7 +36,9 @@ it.effect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-" });
+      const stateDir = path.join(baseDir, "userdata");
+      yield* fs.makeDirectory(stateDir);
       const serverRuntimeStatePath = path.join(stateDir, "server-runtime.json");
       const dbPath = path.join(stateDir, "statev2.sqlite");
       yield* fs.writeFileString(dbPath, "");
@@ -95,6 +97,18 @@ it.effect(
         );
       yield* doctor(true);
       assert.deepEqual(calls, []);
+
+      const serviceState = path.join(baseDir, "runtime", "service-state.json");
+      yield* fs.makeDirectory(path.dirname(serviceState));
+      yield* fs.writeFileString(
+        serviceState,
+        JSON.stringify({ update: { id: "trial", status: "pending" } }),
+      );
+      const updating = yield* doctor(false).pipe(Effect.flip);
+      assert.equal(updating._tag, "ServiceUpdateInProgressError");
+      assert.deepEqual(calls, []);
+      yield* fs.remove(serviceState);
+
       yield* doctor(false);
       yield* startServer;
       assert.deepEqual(calls, [

@@ -29,6 +29,7 @@ import { Command, Flag, GlobalFlag } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { outsideServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -484,6 +485,7 @@ const mintPairingLink = Effect.fn("pair.mintPairingLink")(function* (input: {
         Layer.provide(Layer.succeed(References.MinimumLogLevel, input.config.logLevel)),
       ),
     ),
+    outsideServiceUpdate(input.config.serverRuntimeStatePath),
   );
 });
 

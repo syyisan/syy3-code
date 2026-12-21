@@ -43,7 +43,11 @@ restarts never depend on npm cache eviction or a moving tag.
    before 6.10, which block every read for the whole clone. The launcher copies the WAL after
    shutdown and checks that SQLite sees the same page count and latest event as the stopped
    database; a failed check falls back to an offline copy.
-   Never overwrite a published snapshot on retry. Files outside SQLite (such as attachments) are
+   Never overwrite a published snapshot on retry. A CLI command writes from its own process, so a
+   rollback would discard what it wrote after the snapshot. Wrap every CLI database change that
+   must last in [`outsideServiceUpdate`](../../apps/server/src/cloud/serviceUpdateGuard.ts). It
+   reads the update record before and after the change instead of taking a lock, because an
+   installed launcher can be older than the CLI and would not know the lock. Files outside SQLite (such as attachments) are
    outside rollback.
 3. Start the new runtime as a trial. It must finish migrations, acquire fallible dependencies, bind
    HTTP, and hold long-running roots at the activation gate before reporting `prepared`.

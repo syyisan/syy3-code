@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 
 import * as BootService from "../cloud/bootService.ts";
+import { outsideServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
 import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
@@ -167,21 +168,23 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
         ),
       );
     // Report the repair before restarting, which can fail independently.
-    yield* service.withStopped(
-      lockServerHome(paths).pipe(
-        Effect.andThen(maintenance.compact(databasePath, status, reportStep)),
-        Effect.tap((result) =>
-          Clock.monotonicTimeNanos.pipe(
-            Effect.flatMap((now) =>
-              Console.log(
-                `Done in ${formatElapsed(now - startedAt)}: ${formatBytes(result.beforeBytes)} -> ${formatBytes(result.afterBytes)}, ${result.deletedEventCount} superseded events removed.`,
+    yield* service
+      .withStopped(
+        lockServerHome(paths).pipe(
+          Effect.andThen(maintenance.compact(databasePath, status, reportStep)),
+          Effect.tap((result) =>
+            Clock.monotonicTimeNanos.pipe(
+              Effect.flatMap((now) =>
+                Console.log(
+                  `Done in ${formatElapsed(now - startedAt)}: ${formatBytes(result.beforeBytes)} -> ${formatBytes(result.afterBytes)}, ${result.deletedEventCount} superseded events removed.`,
+                ),
               ),
             ),
           ),
+          Effect.scoped,
         ),
-        Effect.scoped,
-      ),
-    );
+      )
+      .pipe(outsideServiceUpdate(paths.serverRuntimeStatePath));
   }
   if (selected.includes("legacy")) {
     // Only pre-0.1.0 servers use this file; removal refuses while they hold it open.
