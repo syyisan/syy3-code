@@ -45,6 +45,10 @@ function runRemoteUpdatesTest(
     readonly commits: Queue.Queue<DesktopHostCommitDesktopUpdate>;
     readonly cancellations: Queue.Queue<DesktopHostCancelDesktopUpdate>;
   }) => Effect.Effect<void, never, DesktopUpdates.DesktopUpdates | DesktopState.DesktopState>,
+  /** Runs while a request reads why updates are off, its last read before it starts stepping. */
+  onDisabledReasonRead?: (
+    cancellations: Queue.Queue<DesktopHostCancelDesktopUpdate>,
+  ) => Effect.Effect<void>,
 ) {
   return Effect.scoped(
     Effect.gen(function* () {
@@ -77,6 +81,12 @@ function runRemoteUpdatesTest(
       yield* updates.configure;
       yield* DesktopRemoteUpdates.listen.pipe(
         Effect.provideService(DesktopHostMonitor.DesktopHostMonitor, publisher),
+        Effect.provideService(DesktopUpdates.DesktopUpdates, {
+          ...updates,
+          disabledReason: (onDisabledReasonRead?.(cancellations) ?? Effect.void).pipe(
+            Effect.andThen(updates.disabledReason),
+          ),
+        }),
       );
       yield* settle;
       yield* body({
@@ -930,6 +940,53 @@ describe("DesktopRemoteUpdates", () => {
 
         assert.equal(harness.checkCount(), 2);
       }),
+    );
+  });
+
+  it.effect("prepares nothing for a request cancelled just before it would prepare", () => {
+    const harness = makeHarness();
+    const cancellationHandled = Deferred.makeUnsafe<void>();
+    let cancelled = false;
+
+    return runRemoteUpdatesTest(
+      harness,
+      ({ reports, requests, commits }) =>
+        Effect.gen(function* () {
+          harness.emit("update-downloaded", { version: "1.2.4" });
+          yield* settle;
+          yield* Queue.offer(requests, request("req-cancelled"));
+          yield* Deferred.await(cancellationHandled);
+          yield* settle;
+          assert.deepEqual(terminalReports(reports), []);
+
+          yield* Queue.offer(commits, {
+            version: 1,
+            type: "commitDesktopUpdate",
+            requestId: "req-cancelled",
+          });
+          yield* settle;
+          assert.equal(harness.quitAndInstalls(), 0);
+
+          yield* Queue.offer(requests, request("req-next"));
+          yield* settle;
+          const last = terminalReports(reports).at(-1);
+          assert.equal(last?.requestId, "req-next");
+          assert.equal(last?.outcome, "ready-to-install");
+          assert.isUndefined(last?.preparedRequestId);
+        }),
+      (cancellations) =>
+        Effect.suspend(() => {
+          if (cancelled) return Effect.void;
+          cancelled = true;
+          return Queue.offer(cancellations, {
+            version: 1,
+            type: "cancelDesktopUpdate",
+            requestId: "req-cancelled",
+          }).pipe(
+            Effect.andThen(settle),
+            Effect.andThen(Deferred.succeed(cancellationHandled, undefined)),
+          );
+        }),
     );
   });
 

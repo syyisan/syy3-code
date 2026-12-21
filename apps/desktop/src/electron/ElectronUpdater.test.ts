@@ -3,10 +3,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { autoUpdater } from "electron-updater";
+import { autoUpdater, type CancellationToken } from "electron-updater";
 import type * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
 import { vi } from "vite-plus/test";
@@ -45,6 +47,55 @@ const childProcess = NodeModule.createRequire(import.meta.url)("node:child_proce
     options: NodeChildProcess.SpawnOptions,
   ) => NodeChildProcess.ChildProcess;
 };
+
+describe("ElectronUpdater download", () => {
+  it.live("cancels the transfer and waits for its cleanup when the download is interrupted", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<CancellationToken>();
+      const cancelled = yield* Deferred.make<void>();
+      let finishCleanup = () => {};
+      const spy = vi.spyOn(autoUpdater, "downloadUpdate").mockImplementation((token) => {
+        assert.isDefined(token);
+        return new Promise((_, reject) => {
+          token.once("cancel", () => {
+            finishCleanup = () => reject(new Error("cancelled"));
+            Deferred.doneUnsafe(cancelled, Effect.void);
+          });
+          Deferred.doneUnsafe(started, Effect.succeed(token));
+        });
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+
+      const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
+      const download = yield* electronUpdater.downloadUpdate.pipe(Effect.forkChild);
+      const token = yield* Deferred.await(started);
+      const interruption = yield* Fiber.interrupt(download).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.await(cancelled).pipe(Effect.timeout("1 second"));
+      assert.isTrue(token.cancelled);
+      // A new download before the cleanup ends would join the cancelled one.
+      assert.isUndefined(interruption.pollUnsafe());
+
+      finishCleanup();
+      yield* Fiber.join(interruption);
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(download)));
+    }).pipe(Effect.provide(ElectronUpdater.layer)),
+  );
+
+  it.live("reports a download that fails before it starts", () =>
+    Effect.gen(function* () {
+      const cause = new Error("no update info");
+      const spy = vi.spyOn(autoUpdater, "downloadUpdate").mockImplementation(() => {
+        throw cause;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+      const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
+      const error = yield* electronUpdater.downloadUpdate.pipe(Effect.flip);
+      assert.strictEqual(error.cause, cause);
+    }).pipe(Effect.provide(ElectronUpdater.layer)),
+  );
+});
 
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
   "ElectronUpdater AppImage install",
