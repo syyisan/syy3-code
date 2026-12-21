@@ -2984,6 +2984,54 @@ it.effect.each(["ignored", "ordinary", "ignored beside a large import"])(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect.each([
+  "staged during the turn",
+  "added with intent during the turn",
+  "committed during the turn",
+  "unignored and staged during the turn",
+  "staged before a checkpoint that omitted it",
+])("restoring keeps an ignored file from before the turn that was %s", (kind) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    yield* fs.writeFileString(path.join(cwd, ".gitignore"), "secrets/\n");
+    yield* git(["add", ".gitignore"]);
+    yield* git(["commit", "-m", "ignore secrets"]);
+    yield* fs.makeDirectory(path.join(cwd, "secrets"));
+    const file = path.join(cwd, "secrets", "鍵.env");
+    yield* fs.writeFileString(file, "SECRET=1\n");
+    if (kind === "staged before a checkpoint that omitted it") {
+      // Checkpoints once left out what only the user's index held.
+      yield* git(["add", "-f", "secrets"]);
+      yield* git(["update-ref", checkpointRef, "HEAD"]);
+    } else {
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      assert.notInclude((yield* git(["ls-tree", "-r", checkpointRef])).stdout, "secrets/");
+      if (kind === "unignored and staged during the turn") {
+        yield* fs.remove(path.join(cwd, ".gitignore"));
+        yield* git(["add", "-A"]);
+      } else if (kind === "added with intent during the turn") {
+        yield* git(["add", "-f", "-N", "secrets"]);
+      } else {
+        yield* git(["add", "-f", "secrets"]);
+        if (kind === "committed during the turn") yield* git(["commit", "-m", "turn"]);
+      }
+    }
+    yield* fs.writeFileString(path.join(cwd, "added.txt"), "turn\n");
+    yield* git(["add", "added.txt"]);
+
+    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+
+    assert.equal(yield* fs.readFileString(file), "SECRET=1\n");
+    assert.isTrue(yield* fs.exists(path.join(cwd, ".gitignore")));
+    assert.isFalse(yield* fs.exists(path.join(cwd, "added.txt")));
+    assert.equal((yield* git(["diff", "--cached", "--name-only"])).stdout, "");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("keeps a force-added ignored file in later captures only while it stays staged", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
