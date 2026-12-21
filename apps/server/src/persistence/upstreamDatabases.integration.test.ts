@@ -10,6 +10,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { migrationManifest } from "@t3tools/shared/databaseMigrationHistory";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqlite from "node:sqlite";
 
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { DEFERRED_COMMAND_MESSAGE_CONDITION } from "../orchestration-v2/deferredCommandMessage.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -38,6 +40,13 @@ const providerInstanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId: providerInstanceId, model: "gpt-5.4" };
 const threadId = ThreadId.make("thread:main");
 const runId = RunId.make("run:main:1");
+const HANDOFF = encodeJson({
+  state: "departed",
+  handoffId: "handoff:1",
+  environmentId: "environment:other",
+  label: "Other",
+  threadId: "thread:moved",
+});
 
 /** Rows as upstream's own writers store them, added before this build opens the file. */
 const seed = (db: NodeSqlite.DatabaseSync) => {
@@ -149,6 +158,8 @@ const seed = (db: NodeSqlite.DatabaseSync) => {
   });
   message(threadId, "prompt", "user", "Where is the lighthouse?");
   message(threadId, "reply", "assistant", "人々は港の灯台に集まる");
+  // Upstream's triggers skip a prompt that only stands for attachments, whatever whitespace leads it.
+  message(threadId, "attachment", "user", `Ultrathink:\t${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`);
   const item = (name: string, ordinal: number, type: string, fields: object) =>
     insert("orchestration_v2_projection_turn_items", {
       turn_item_id: `item:${name}`,
@@ -327,6 +338,22 @@ describe("databases upstream releases created", () => {
           { enabled: 1, run_count: 3 },
         ]);
 
+        // SQLite uses a partial index only when its condition is the query's to the last character.
+        const plan = yield* sql.unsafe<{ readonly detail: string }>(`
+          EXPLAIN QUERY PLAN SELECT message_id FROM orchestration_v2_projection_messages
+          WHERE thread_id = 'thread:main' AND ${DEFERRED_COMMAND_MESSAGE_CONDITION}
+          ORDER BY created_at, message_id
+        `);
+        assert.include(
+          plan.map((row) => row.detail).join(),
+          "orchestration_v2_projection_messages_deferred_command_idx",
+        );
+        assert.deepEqual(
+          yield* sql`SELECT rowid FROM orchestration_v2_message_search
+            WHERE orchestration_v2_message_search MATCH '"without additional text"'`,
+          [],
+        );
+
         const { threads } = yield* store.getShellSnapshot();
         assert.includeMembers(
           threads.map((thread) => thread.id),
@@ -346,13 +373,28 @@ describe("databases upstream releases created", () => {
           yield* found("lighthouse"),
           indexedByUpstream130.has(version) ? [threadId] : everyLighthouse.slice(1),
         );
-        // The triggers upstream 130 left behind still index a thread that leaves the archive.
-        yield* orchestrator.dispatch({
-          type: "thread.unarchive",
-          commandId: CommandId.make("unarchive"),
-          threadId: ThreadId.make("thread:archived"),
-        });
-        assert.deepEqual(yield* found("archived"), [ThreadId.make("thread:archived")]);
+        // The triggers upstream 130 left behind follow a thread out of the archive and back.
+        const archivedId = ThreadId.make("thread:archived");
+        for (const [step, type] of (
+          ["thread.unarchive", "thread.archive", "thread.unarchive"] as const
+        ).entries()) {
+          yield* orchestrator.dispatch({
+            type,
+            commandId: CommandId.make(`archive:${step}`),
+            threadId: archivedId,
+          });
+          assert.deepEqual(yield* found("archived"), type === "thread.archive" ? [] : [archivedId]);
+        }
+        // They also drop a thread that moves to another environment, which this fork's search lists.
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.handoff', json(${HANDOFF}))
+          WHERE thread_id = ${archivedId}
+        `;
+        assert.deepEqual(
+          yield* found("archived"),
+          indexedByUpstream130.has(version) ? [] : [archivedId],
+        );
         yield* rebuildMessageSearch(sql);
         assert.deepEqual(yield* found("lighthouse"), everyLighthouse);
 
@@ -386,6 +428,23 @@ describe("databases upstream releases created", () => {
         );
         assert.deepEqual(yield* found("breakwater"), [threadId]);
       }).pipe(Effect.provide(openedBy(file)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("deleting a workflow run takes the preview upstream 131 kept for it", () =>
+    Effect.gen(function* () {
+      const { file } = yield* upstreamDatabase("v0.1.15");
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO workflow_runs
+            (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at)
+          VALUES ('run', 'demo', 1, 'demo:1', 'key', 'Demo', 'completed', ${at}, ${at})
+        `;
+        yield* sql`INSERT INTO workflow_run_result_previews VALUES ('run', '{}')`;
+        yield* sql`DELETE FROM workflow_runs`;
+        assert.deepEqual(yield* sql`SELECT run_id FROM workflow_run_result_previews`, []);
+      }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

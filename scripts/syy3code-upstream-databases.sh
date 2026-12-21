@@ -47,19 +47,28 @@ const lines = [
 ];
 const rank = { table: 0, view: 1, index: 2, trigger: 3 };
 for (const row of own.toSorted((a, b) => rank[a.type] - rank[b.type])) {
-  lines.push(`${row.sql.replace(/[ \t]+$/gm, "")};`);
+  // Byte for byte: some conditions hold a string literal with a space or tab at a line end.
+  lines.push(`${row.sql};`);
   if (row.type !== "table" || virtual.includes(row.name)) continue;
   const table = quote(row.name);
-  const columns = db.prepare("SELECT name FROM pragma_table_info(?)").all(row.name).map((column) => `quote(${quote(column.name)})`);
-  for (const { row: values } of db.prepare(`SELECT concat_ws(\x27, \x27, ${columns.join(", ")}) AS row FROM ${table}`).all()) {
+  const columns = db.prepare("SELECT name FROM pragma_table_info(?)").all(row.name).map((column) => quote(column.name));
+  const values = columns.map((column) => `quote(${column})`).join(", ");
+  for (const { row: stored } of db.prepare(`SELECT concat_ws(\x27, \x27, ${values}) AS row FROM ${table} ORDER BY ${columns.join(", ")}`).all()) {
     // Every time in an empty database is when it was made; a fixed one keeps reruns identical.
-    const fixed = values
+    const fixed = stored
       .replace(/\x27\d{4}-\d\d-\d\dT[\d:.]+Z\x27/g, "\x272026-01-01T00:00:00.000Z\x27")
       .replace(/\x27\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\x27/g, "\x272026-01-01 00:00:00\x27");
     lines.push(`INSERT INTO ${table} VALUES (${fixed});`);
   }
 }
-process.stdout.write(`${lines.join("\n")}\n`);
+const text = `${lines.join("\n")}\n`;
+const copy = new DatabaseSync(":memory:");
+copy.exec(text);
+const written = new Map(copy.prepare("SELECT name, sql FROM sqlite_master").all().map((row) => [row.name, row.sql]));
+for (const row of own) {
+  if (written.get(row.name) !== row.sql) throw new Error(`${row.name} does not read back as ${TAG} stores it`);
+}
+process.stdout.write(text);
 '
 
 mkdir -p "$out"
