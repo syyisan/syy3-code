@@ -11,7 +11,7 @@ import * as Scope from "effect/Scope";
 type LeaseCheck = Effect.Effect<void, ProviderSetupError>;
 /**
  * A lost lease stops a plain effect. A function handles the loss itself: it checks the lease before
- * each write, so it may take the lease again and still succeed.
+ * each write and may take the lease again. It succeeds only if it holds the lease when it ends.
  */
 export type SessionLockTask<A, E, R> =
   | Effect.Effect<A, E, R>
@@ -75,9 +75,12 @@ export const withChatGptSessionLock = <A, E, R>(
         Scope.provide(yield* Effect.scope),
         Effect.asVoid,
       );
-      return yield* typeof task === "function"
-        ? task(assertHeld, reacquire)
-        : Effect.raceFirst(task, Deferred.await(compromised));
+      if (typeof task !== "function")
+        return yield* Effect.raceFirst(task, Deferred.await(compromised));
+      const result = yield* task(assertHeld, reacquire);
+      // Only a task that took the lease back may succeed; anything it read since may be stale.
+      yield* assertHeld;
+      return result;
     }),
   );
 };

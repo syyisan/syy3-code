@@ -175,3 +175,19 @@ it.live("a lease that another server took stays lost", () =>
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.live("a task that loses the lease and does not take it back fails", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const error = yield* withChatGptSessionLock(directory, "session", instanceId, () =>
+        Effect.sync(() => {
+          lease.compromise!();
+          return "read before the loss";
+        }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(error.operation, "credential-lock");
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);

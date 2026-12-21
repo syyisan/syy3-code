@@ -866,6 +866,26 @@ it.effect("a renewal that loses its lease saves the new token and returns it", (
   ),
 );
 
+it.effect("a renewal that loses its lease and then fails briefly returns no token", () =>
+  provision(
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      yield* h.signIn;
+      yield* h.phase("succeeded");
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const auth = yield* h.shareStore(directory);
+      // Inside the renewal margin, a transient failure would otherwise serve the unexpired bearer.
+      yield* TestClock.adjust("58 minutes");
+      h.setTransient(true);
+      h.duringTokenRequest(() => lease.lose!());
+
+      const error = yield* Effect.flip(auth.access);
+      assert.strictEqual(error.operation, "credential-lock");
+      assert.strictEqual(h.refreshes(), 1);
+    }),
+  ),
+);
+
 it.effect(
   "preserves credentials through temporary renewal failure and retries the latest refresh",
   () =>
