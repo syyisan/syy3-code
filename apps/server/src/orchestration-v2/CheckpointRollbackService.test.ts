@@ -799,6 +799,10 @@ const seedRollbackHistory = Effect.gen(function* () {
   const deletedRefs: CheckpointId[] = [];
   const discardedRepositoryOrdinals: number[] = [];
   const committed: OrchestrationV2DomainEvent[] = [];
+  const provider = {
+    duringRollback: Effect.void as Effect.Effect<void, ProjectionStore.ProjectionStoreV2Error>,
+    replacementThreadId: undefined as ProviderThreadId | undefined,
+  };
   const serviceLayer = layerCheckpointRollbackService.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -842,7 +846,13 @@ const seedRollbackHistory = Effect.gen(function* () {
               rollbackThread: (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) =>
                 Effect.gen(function* () {
                   rollbackCounts.push(yield* resolveCodexRollbackTurnCount(input));
-                  return { providerThread: input.providerThread };
+                  yield* provider.duringRollback.pipe(Effect.orDie);
+                  return {
+                    providerThread: {
+                      ...input.providerThread,
+                      id: provider.replacementThreadId ?? input.providerThread.id,
+                    },
+                  };
                 }),
             } as never),
         }),
@@ -865,7 +875,11 @@ const seedRollbackHistory = Effect.gen(function* () {
   return {
     store,
     now,
+    apply,
+    provider,
     threadId,
+    providerThreadId,
+    scopeId,
     runId,
     nodeId,
     checkpointId,
@@ -1084,6 +1098,118 @@ it.layer(layerProjections)("rollback history reads", (it) => {
       assert.deepEqual(history.rollbackCounts, []);
       assert.deepEqual(history.restored, []);
       assert.deepEqual(history.committed, []);
+    }),
+  );
+
+  it.effect("discards a checkpoint captured while the provider was rewinding", () =>
+    Effect.gen(function* () {
+      const history = yield* seedRollbackHistory;
+      const sql = yield* SqlClient.SqlClient;
+      const lateId = history.checkpointId(6);
+      yield* sql`DELETE FROM orchestration_v2_projection_checkpoints WHERE checkpoint_id = ${lateId}`;
+      history.provider.duringRollback = history.apply({
+        type: "checkpoint.captured",
+        payload: {
+          id: lateId,
+          threadId: history.threadId,
+          scopeId: history.scopeId,
+          runId: history.runId(6),
+          nodeId: history.nodeId(6),
+          parentCheckpointId: null,
+          ordinalWithinScope: 6,
+          appRunOrdinal: 6,
+          ref: CheckpointRef.make("refs/t3/rollback-history/late"),
+          status: "ready",
+          files: [],
+          capturedAt: history.now,
+        },
+      });
+
+      yield* history.rollback(2, false);
+
+      const { checkpoints } = yield* history.store.getThreadRecords(history.threadId, [
+        "checkpoints",
+      ]);
+      assert.equal(checkpoints.find((checkpoint) => checkpoint.id === lateId)?.status, "stale");
+      assert.include(history.deletedRefs, lateId);
+    }),
+  );
+
+  it.effect("keeps a message sent and stopped while the provider was rewinding", () =>
+    Effect.gen(function* () {
+      const history = yield* seedRollbackHistory;
+      const { runs } = yield* history.store.getThreadRecords(history.threadId, ["runs"]);
+      const interrupted = runs.find((run) => run.status === "interrupted")!;
+      history.provider.duringRollback = history.apply({
+        type: "run.created",
+        payload: {
+          ...interrupted,
+          id: history.runId(8),
+          ordinal: 8,
+          userMessageId: MessageId.make("rollback-history-message-8"),
+          rootNodeId: history.nodeId(8),
+          activeAttemptId: RunAttemptId.make("rollback-history-attempt-8"),
+          checkpointId: null,
+        },
+      });
+
+      yield* history.rollback(2, false);
+
+      const after = yield* history.store.getThreadRecords(history.threadId, ["runs"]);
+      assert.deepEqual(
+        after.runs.filter((run) => run.status !== "rolled_back").map((run) => run.ordinal),
+        [1, 2, 8],
+      );
+      assert.deepEqual(history.discardedRepositoryOrdinals, [3, 4, 5, 6]);
+    }),
+  );
+
+  it.effect.each(["deletes the thread", "changes its provider"])(
+    "keeps the history and its snapshots when the user %s during the rewind",
+    (change) =>
+      Effect.gen(function* () {
+        const history = yield* seedRollbackHistory;
+        const thread = yield* history.store.getThread(history.threadId);
+        history.provider.duringRollback = history.apply(
+          change === "deletes the thread"
+            ? { type: "thread.deleted", payload: { ...thread, deletedAt: history.now } }
+            : {
+                type: "thread.metadata-updated",
+                payload: {
+                  ...thread,
+                  activeProviderThreadId: ProviderThreadId.make("rollback-history-next-provider"),
+                },
+              },
+        );
+
+        const error = yield* history.rollback(2, false).pipe(Effect.flip, Effect.option);
+
+        assert.equal(
+          Option.match(error, {
+            onNone: () => undefined,
+            onSome: (failure) => ("reason" in failure ? failure.reason : failure._tag),
+          }),
+          change === "deletes the thread" ? undefined : "active-provider-changed",
+        );
+        assert.deepEqual(history.committed, []);
+        assert.deepEqual(history.deletedRefs, []);
+        assert.deepEqual(history.discardedRepositoryOrdinals, []);
+      }),
+  );
+
+  it.effect("keeps the provider thread's id when the rewind replaces its native session", () =>
+    Effect.gen(function* () {
+      const history = yield* seedRollbackHistory;
+      history.provider.replacementThreadId = ProviderThreadId.make("rollback-history-replacement");
+
+      yield* history.rollback(2, false);
+
+      assert.deepEqual(
+        history.committed
+          .filter((event) => event.type === "provider-thread.updated")
+          .map((event) => event.payload.id),
+        [history.providerThreadId],
+      );
     }),
   );
 });

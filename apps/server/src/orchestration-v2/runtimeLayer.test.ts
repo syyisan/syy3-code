@@ -1505,6 +1505,123 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
+  it.effect("refuses to change providers until a requested rewind finishes", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const name = "runtime-rollback-provider-change";
+      const { threadId, rollback } = yield* seedFailingRollbackThread(name);
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make(`${name}-stop`),
+        threadId,
+        runId: runs[0]!.id,
+      });
+      yield* rollback(CommandId.make(`${name}-rollback`));
+
+      const alternateSelection = { instanceId: alternateInstanceId, model: "gpt-5.5" };
+      const select = (key: string) =>
+        orchestrator.dispatch({
+          type: "thread.model-selection.set",
+          commandId: CommandId.make(`${name}-select-${key}`),
+          threadId,
+          modelSelection: alternateSelection,
+        });
+      const send = (key: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${name}-send-${key}`),
+          threadId,
+          messageId: MessageId.make(`${name}-send-${key}`),
+          text: "Continue on the other provider.",
+          attachments: [],
+          modelSelection: alternateSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+      const sequence = yield* orchestrator.getThreadEventSequence(threadId);
+      for (const change of [select("early"), send("early")]) {
+        const error = yield* change.pipe(Effect.flip);
+        assert.match(String(error.cause), /finish rewinding/);
+      }
+      assert.equal(yield* orchestrator.getThreadEventSequence(threadId), sequence);
+
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-thread.rollback"],
+        reason: "the rewind ended",
+      });
+      yield* select("late");
+      yield* send("late");
+      const { thread } = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(thread.modelSelection.instanceId, alternateInstanceId);
+    }),
+  );
+
+  it.effect("starts a queued message for another provider once the rewind finishes", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const name = "runtime-rollback-queued-provider";
+      const { threadId, rollback } = yield* seedFailingRollbackThread(name);
+      const queuedMessageId = MessageId.make(`${name}-queued`);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${name}-queued`),
+        threadId,
+        messageId: queuedMessageId,
+        text: "Continue on the other provider.",
+        attachments: [],
+        modelSelection: { instanceId: alternateInstanceId, model: "gpt-5.5" },
+        dispatchMode: { type: "queue_after_active" },
+      });
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      const queued = runs.find((run) => run.userMessageId === queuedMessageId)!;
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make(`${name}-stop`),
+        threadId,
+        runId: runs.find((run) => run.id !== queued.id)!.id,
+        holdQueue: true,
+      });
+      yield* rollback(CommandId.make(`${name}-rollback`));
+      const afterSequence = yield* orchestrator.getThreadEventSequence(threadId);
+      const started = yield* eventSink.stream({ threadId, afterSequence }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === queued.id &&
+            event.payload.status === "starting",
+        ),
+        Stream.runHead,
+        Effect.forkChild({ startImmediately: true }),
+      );
+
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${name}-resume`),
+        threadId,
+      });
+      const during = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(during.runs.find((run) => run.id === queued.id)?.status, "queued");
+      assert.equal(during.thread.modelSelection.instanceId, modelSelection.instanceId);
+
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-thread.rollback"],
+        reason: "the rewind ended",
+      });
+      assert.isTrue(Option.isSome(yield* Fiber.join(started)));
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.thread.modelSelection.instanceId, alternateInstanceId);
+    }),
+  );
+
   it.effect("captures and repeatedly rewinds non-Git conversations without losing run links", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

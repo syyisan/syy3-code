@@ -3244,6 +3244,7 @@ describe("orchestration v2 provider switching", () => {
           ]);
           yield* Effect.gen(function* () {
             const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const outbox = yield* EffectOutbox.EffectOutboxV2;
             const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
             const runToCompletion = Effect.fn("runToCompletion")(function* (
               ordinal: number,
@@ -3351,9 +3352,10 @@ describe("orchestration v2 provider switching", () => {
             if (keptCheckpoint === undefined) {
               return yield* Effect.die("Expected a checkpoint after the first turn.");
             }
+            const rollbackCommandId = CommandId.make(`${name}:rollback`);
             yield* orchestrator.dispatch({
               type: "checkpoint.rollback",
-              commandId: CommandId.make(`${name}:rollback`),
+              commandId: rollbackCommandId,
               threadId,
               scopeId: keptCheckpoint.scopeId,
               checkpointId: keptCheckpoint.id,
@@ -3371,6 +3373,10 @@ describe("orchestration v2 provider switching", () => {
               Stream.runHead,
             );
             yield* worker.drain();
+            // The rewind's events land before its cleanup; a fresh context waits for the whole effect.
+            for (const { id } of yield* outbox.listByCommandId(rollbackCommandId)) {
+              yield* outbox.awaitSettled(id);
+            }
             assert.deepEqual(
               (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
               scenario.history === "forked_to_baseline"

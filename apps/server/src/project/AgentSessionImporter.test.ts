@@ -545,6 +545,35 @@ it.effect("counts only new threads when re-importing cached and recovered transc
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
+// Storage cleanup drops a deleted thread's checkpoints and provider log without taking its lock.
+// An import that restores the thread must come with that lock.
+it.effect("re-importing a deleted thread's session leaves the thread deleted", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const source = candidate(CODEX_MODEL_SELECTION, "deleted-import");
+    const importer = yield* makeImporter([source]);
+    expect(yield* importer.run).toEqual({ importedCount: 1, skippedCount: 0 });
+
+    const threadId = importId(source);
+    const thread = yield* projections.getThread(threadId);
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:deleted`),
+          type: "thread.deleted",
+          threadId,
+          occurredAt: now,
+          payload: { ...thread, deletedAt: now },
+        },
+      ],
+    });
+
+    expect((yield* importer.run).importedCount).toBe(0);
+    expect((yield* projections.getThread(threadId)).deletedAt).toEqual(now);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
 it.effect("does not certify new native history after a partial import retry", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

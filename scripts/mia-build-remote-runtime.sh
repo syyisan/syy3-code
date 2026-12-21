@@ -7,7 +7,7 @@ set -euo pipefail
 
 ARM_HOST="${1:-spark5}"
 ARM_CHECKOUT="src/t3code-mia"
-ARM_NODE_DIR=".local/opt/node-v26.12.1-linux-arm64/bin"
+ARM_NODE_DIR=".local/opt/node-v26.15.1-linux-arm64/bin"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
