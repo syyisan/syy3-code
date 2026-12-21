@@ -204,6 +204,16 @@ const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
   return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
 });
 
+/**
+ * Older senders let go of a moved thread on any code but this one. Only a refusal kept for the
+ * handoff may use another: what is refused now (a missing project, a lowered mode ceiling) may
+ * not be when an earlier request of the move arrives, or the thread may have landed already.
+ */
+const unsettledImport = (error: OrchestratorMcpFailure) =>
+  HandoffImport.reasonRefusedForGood(error) === null
+    ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message })
+    : error;
+
 const access = Effect.gen(function* () {
   yield* readCaller();
   return yield* Project.ProjectService;
@@ -707,19 +717,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   }),
               ),
             );
-        }).pipe(
-          // Older senders let go of the thread on any code but this one. Only a refusal kept for
-          // this handoff may use another: what is missing now (the project, say) may be back
-          // before an earlier request of this move arrives.
-          Effect.mapError((error) =>
-            HandoffImport.reasonRefusedForGood(error) === null
-              ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message })
-              : error,
-          ),
-        );
+        }).pipe(Effect.mapError(unsettledImport));
       }),
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
+    unsettledImport,
   ),
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
