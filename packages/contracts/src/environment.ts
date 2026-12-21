@@ -189,6 +189,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       in them. Absent on servers from before linking, which clients must not
       offer linking for. */
   peerLinks: Schema.optionalKey(Schema.Boolean),
+  /** Server adds the user's MCP servers and skill switches to sessions, and answers `tools.list`. */
+  agentTools: Schema.optionalKey(Schema.Boolean),
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so

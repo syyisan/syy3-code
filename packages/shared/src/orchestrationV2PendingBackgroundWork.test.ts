@@ -387,6 +387,45 @@ describe("derivePendingBackgroundWork kinds", () => {
     ]);
   });
 
+  it("counts an agent once when only a later report of its task names the child thread", () => {
+    const childThreadId = "thread:child" as never;
+    const settled = { id: "run-1" as never, ordinal: 1, status: "completed" } as const;
+    const followup = {
+      id: "item-followup" as never,
+      type: "subagent",
+      status: "waiting",
+      title: "Review src/math.ts",
+      childThreadId,
+    } as const;
+    const expected = [{ taskId: "sub", kind: "subagent", childThreadId }];
+
+    expect(
+      derivePendingBackgroundWork({
+        latestRun: settled,
+        providerThreads: [
+          { id: "pt-1" as never, pendingBackgroundTasks: [{ taskId: "sub", kind: "subagent" }] },
+          {
+            id: "pt-2" as never,
+            pendingBackgroundTasks: [{ taskId: "sub", kind: "subagent", childThreadId }],
+          },
+        ],
+        turnItems: [followup],
+      }),
+    ).toEqual(expected);
+    expect(
+      derivePendingBackgroundWork({
+        latestRun: settled,
+        providerThreads: [
+          { id: "pt-1" as never, pendingBackgroundTasks: [{ taskId: "sub", kind: "subagent" }] },
+        ],
+        turnItems: [
+          { ...followup, id: "item-sub" as never, nativeItemRef: { nativeId: "sub" } },
+          followup,
+        ],
+      }),
+    ).toEqual(expected);
+  });
+
   describe("pull request watches", () => {
     const watch = {
       startedAt: "2026-10-05T00:00:00.000Z",

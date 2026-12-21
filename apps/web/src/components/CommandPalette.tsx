@@ -92,6 +92,7 @@ import {
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
+  WrenchIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { openRemoteOpenSetup } from "./chat/RemoteOpenSetup";
@@ -287,6 +288,7 @@ import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { openAddProjectDialog } from "./AddProjectDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
+import { openThreadToolsDialog } from "./chat/threadToolsDialogState";
 import { openUseInAnotherApp } from "./mcp/UseInAnotherAppDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -562,6 +564,10 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadRemoteOpen = useRemoteOpenState(activeThread?.environmentId ?? null);
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
+  );
+  const canOperateActiveThread = useEnvironmentScope(
+    activeThread?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
   );
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
@@ -1695,6 +1701,24 @@ function OpenCommandPaletteDialog(props: {
       icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         openGuestShareDialog(threadRef);
+      },
+    });
+  }
+
+  if (
+    activeThread !== null &&
+    canOperateActiveThread &&
+    activeThreadServerConfig?.environment.capabilities.agentTools === true
+  ) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:thread-tools",
+      searchTerms: ["tools", "mcp", "servers", "skills", "turn off", "disable", "enable"],
+      title: gt("Thread tools"),
+      icon: <WrenchIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openThreadToolsDialog(threadRef);
       },
     });
   }

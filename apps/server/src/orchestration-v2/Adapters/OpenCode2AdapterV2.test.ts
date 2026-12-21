@@ -3076,6 +3076,47 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("keeps a confirmed Stop when an earlier Stop request then fails", () =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["end"]);
+      const firstAnswered = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          out("session.interrupt", { sessionID: SESSION }),
+          reply("session.interrupt", {
+            status: 500,
+            body: { _tag: "UnknownError", message: "interrupt failed" },
+          }),
+          out("session.interrupt", { sessionID: SESSION }),
+          reply("session.interrupt", { interrupted: true }),
+          event("session.execution.succeeded", { sessionID: SESSION }, "end"),
+        ],
+        {
+          replayGate: gate,
+          beforeResponse: (path) =>
+            path.endsWith("/interrupt")
+              ? Deferred.succeed(firstAnswered, undefined).pipe(
+                  Effect.flatMap((first) => (first ? Deferred.await(releaseFirst) : Effect.void)),
+                )
+              : Effect.void,
+        },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      const stop = { providerThread: thread, providerTurnId: yield* providerTurnId };
+      const first = yield* runtime.interruptTurn(stop).pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(firstAnswered);
+      yield* runtime.interruptTurn(stop);
+      yield* Deferred.succeed(releaseFirst, undefined);
+      assert.equal((yield* Fiber.join(first))._tag, "ProviderAdapterInterruptError");
+      gate.release("end");
+      assert.equal((yield* Fiber.join(terminal))?.status, "interrupted");
+    }),
+  );
+
   it.effect("gives a resumed session T3's rules when it was made with others", () =>
     Effect.gen(function* () {
       const runtime = yield* openCode2ReplayRuntimeWithInstructions([

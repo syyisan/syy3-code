@@ -78,7 +78,10 @@ const forkRunnerLayer = layerQueryRunner.pipe(
   Layer.provide(Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined })),
 );
 
-it.effect("forks a session stored under the instance's own CLAUDE_CONFIG_DIR", () =>
+it.effect.each([
+  { home: "the instance's own", sharesServerHome: false },
+  { home: "the server's", sharesServerHome: true },
+])("forks a session stored under $home CLAUDE_CONFIG_DIR in a worker", ({ sharesServerHome }) =>
   Effect.scoped(
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -92,13 +95,17 @@ it.effect("forks a session stored under the instance's own CLAUDE_CONFIG_DIR", (
       yield* Effect.addFinalizer(() => Effect.sync(() => inProcessFork.mockRestore()));
 
       const runner = yield* ClaudeAgentSdkQueryRunner;
-      const forked = yield* runner.forkSession({
+      const environment = { ...process.env, CLAUDE_CONFIG_DIR: configDir };
+      const fork = runner.forkSession({
         sessionId: FORK_SESSION_ID,
         options: { dir: "/repo" },
-        environment: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+        environment,
         threadId: ThreadId.make("thread-fork-config-dir"),
         providerSessionId: ProviderSessionId.make("session-fork-config-dir"),
       });
+      const forked = yield* sharesServerHome
+        ? fork.pipe(Effect.provideService(HostProcess.Environment, environment))
+        : fork;
 
       assert.notEqual(forked.sessionId, FORK_SESSION_ID);
       const transcript = yield* fileSystem.readFileString(

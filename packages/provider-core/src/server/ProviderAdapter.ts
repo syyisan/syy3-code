@@ -904,6 +904,11 @@ export class ProviderAdapterV2 extends Context.Service<
      * skips its own check, which only knows the version from the last status probe.
      */
     readonly checksVersionAtHandshake?: boolean;
+    /** Which of a session's `McpProviderSessionTools` this adapter applies. Absent means neither. */
+    readonly threadTools?: Effect.Effect<{
+      readonly mcpServers: boolean;
+      readonly skills: boolean;
+    }>;
     readonly getCapabilities: () => Effect.Effect<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterV2Error

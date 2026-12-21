@@ -125,6 +125,7 @@ import {
   SettingsSection,
   useSettingsSearchTargetId,
 } from "./settingsLayout";
+import { McpServerSettings } from "./McpServerSettings";
 import {
   buildProviderEnvironmentOptions,
   buildProviderInstanceOverridePatch,
@@ -328,6 +329,7 @@ interface ProviderSettingsTarget {
   readonly scoped?: boolean;
   readonly environmentIds?: readonly EnvironmentId[];
   readonly projectIds?: readonly ProjectId[];
+  readonly showMcpSettings?: boolean;
 }
 
 export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
@@ -337,6 +339,9 @@ export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
         key={`${target.environmentId ?? ""}:${target.instanceId ?? ""}`}
         {...target}
       />
+      {target.showMcpSettings && target.environmentId !== undefined ? (
+        <McpServerSettings key={target.environmentId} environmentId={target.environmentId} />
+      ) : null}
     </SettingsPageContainer>
   );
 }

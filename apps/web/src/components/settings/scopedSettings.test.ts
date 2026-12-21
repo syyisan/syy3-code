@@ -262,6 +262,50 @@ describe("scoped settings writes", () => {
     expect(persistClient).not.toHaveBeenCalled();
   });
 
+  it("reports an MCP server an older environment dropped, but not a replaced secret", async () => {
+    const tracker = (value: string, valueRedacted: boolean) => ({
+      enabled: true,
+      transport: {
+        type: "stdio" as const,
+        command: "tracker-mcp",
+        args: [],
+        env: [
+          { name: "TOKEN", value, sensitive: true, ...(valueRedacted ? { valueRedacted } : {}) },
+        ],
+      },
+    });
+    const save = (previous: ServerSettings["mcpServers"], saved: ServerSettings["mcpServers"]) =>
+      persistScopedSettingsPatch(
+        {
+          clientPatch: {},
+          hasClientWrite: false,
+          serverWrites: [
+            {
+              environmentId: server.environmentId,
+              label: server.label,
+              previous: { ...DEFAULT_SERVER_SETTINGS, mcpServers: previous },
+              patch: { mcpServers: { tracker: tracker("typed", false) } },
+            },
+          ],
+          unavailableReason: null,
+        },
+        async () => ({
+          _tag: "Success" as const,
+          value: { ...DEFAULT_SERVER_SETTINGS, mcpServers: saved },
+        }),
+        vi.fn(),
+      );
+
+    const redacted = { tracker: tracker("", true) };
+    expect((await save(redacted, redacted)).failedEnvironments).toEqual([]);
+    expect((await save({}, redacted)).failedEnvironments).toEqual([]);
+    expect((await save({}, {})).failedEnvironments).toEqual([
+      expect.objectContaining({
+        message: `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
+      }),
+    ]);
+  });
+
   describe("an environment that saves but drops keys it does not know", () => {
     const upgradedLaptop = (saved: Partial<ServerSettings>) =>
       vi.fn(async ({ environmentId }: { environmentId: EnvironmentId }) => ({
