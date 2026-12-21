@@ -255,6 +255,11 @@ describe("parseOriginUrlFromGitConfig", () => {
     );
   });
 
+  it("decodes the escapes Git writes into config values", () => {
+    const config = '[remote "origin"]\n\turl = "/srv/a\\tb\\nc\\bd\\\\e\\"f.git"';
+    expect(parseOriginUrlFromGitConfig(config)).toBe('/srv/a\tb\nc\bd\\e"f.git');
+  });
+
   it("accepts legacy dotted headers, header comments, and line continuations", () => {
     expect(parseOriginUrlFromGitConfig("[remote.origin]\n\turl = git@github.com:a/b.git\n")).toBe(
       "git@github.com:a/b.git",
