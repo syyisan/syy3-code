@@ -9,7 +9,12 @@ import type { Nodes } from "hast";
 import { orderByTime } from "@t3tools/client-runtime/time-order";
 
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
-import { isMarkdownHardBreak, markdownHtmlComments, markdownTree } from "~/markdown/wordsHast";
+import {
+  isEscapedAlertQuote,
+  isMarkdownHardBreak,
+  markdownHtmlComments,
+  markdownTree,
+} from "~/markdown/wordsHast";
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { scriptNumber } from "@t3tools/shared/scriptNumber";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
@@ -795,6 +800,7 @@ function markdownExcerpt(body: string, githubEmoji: boolean): string | null {
         const marker = GITHUB_ALERT_MARKER.exec(first.value);
         if (
           marker &&
+          !isEscapedAlertQuote(node) &&
           (/[\r\n]$/.test(marker[0]) ||
             paragraph?.children.length === 1 ||
             isMarkdownHardBreak(paragraph?.children[1]))
