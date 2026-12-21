@@ -1753,6 +1753,78 @@ it.effect("a cancelled run's cleanup cut off by restarts runs again each time an
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a cancelled run's cleanup cut off by killed processes keeps its tries", () =>
+  Effect.gen(function* () {
+    const started = Array.from({ length: 6 }, () => Deferred.makeUnsafe<void>());
+    let tries = 0;
+    const slow = workflow(
+      "killedCleanup",
+      {
+        version: 1,
+        payload: Schema.Struct({}),
+        onEnd: () =>
+          Effect.suspend(() => {
+            const at = started[tries++];
+            return at === undefined
+              ? Effect.void
+              : Effect.andThen(Deferred.succeed(at, undefined), Effect.never);
+          }),
+      },
+      () => Effect.asVoid(wait("hold", { returns: Schema.Null })),
+    );
+    // A killed process writes nothing on its way out.
+    let killed = false;
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) =>
+        WorkflowStore.WorkflowStore.of({
+          ...real,
+          stepCutOff: (runId, name) => (killed ? Effect.void : real.stepCutOff(runId, name)),
+        }),
+      ),
+    );
+    const { boot } = yield* harness(store);
+    const killedAfter = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.tap(effect, () => Effect.sync(() => (killed = true)));
+    const cleanupOf = (runId: string) =>
+      Stream.unwrap(
+        Effect.map(Workflows.Workflows, (workflows) =>
+          workflows.watch.pipe(
+            Stream.mapEffect(() => workflows.get(runId)),
+            Stream.map((run) => run.steps.find((step) => step.name === "onEnd")),
+          ),
+        ),
+      );
+    const runId = yield* boot(
+      killedAfter(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start("killedCleanup", {}, { idempotencyKey: "k" });
+          yield* workflows.waitFor(runId, status("waiting"));
+          yield* workflows.cancel(runId, "not needed");
+          yield* Deferred.await(started[0]!);
+          return runId;
+        }),
+      ),
+      [slow],
+    );
+    for (const at of started.slice(1)) {
+      killed = false;
+      const step = yield* boot(
+        killedAfter(Effect.andThen(Deferred.await(at), Stream.runHead(cleanupOf(runId)))),
+        [slow],
+      );
+      assert.equal(Option.getOrThrow(step)?.attempts, 1);
+    }
+    killed = false;
+    const cleaned = yield* boot(
+      Stream.runHead(Stream.filter(cleanupOf(runId), (step) => step?.status === "completed")),
+      [slow],
+    );
+    assert.equal(Option.getOrThrow(cleaned)?.attempts, 1);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("an invoked run reports how it ended, and cancelling the parent cancels it", () =>
   Effect.gen(function* () {
     const { boot } = yield* harness();

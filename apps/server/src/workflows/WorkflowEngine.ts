@@ -757,7 +757,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     yield* link.inFlight.settled(row.run_id);
     // The body may have run its own `onEnd` just as the run was cancelled: once is enough.
     const steps = yield* store.steps(row.run_id);
-    if (steps.some((step) => step.name === END_STEP && step.status === "completed")) {
+    const previous = steps.find((step) => step.name === END_STEP);
+    if (previous?.status === "completed") {
       ending.delete(row.run_id);
       return;
     }
@@ -782,14 +783,18 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           store.stepEnded(row.run_id, END_STEP, "failed", text(Cause.squash(cause))),
       }),
     );
-    // A shutdown cuts the cleanup off without a failure. That start is given back, or a few
-    // restarts mid-cleanup would use up its tries and leave it running.
-    yield* Effect.uninterruptibleMask((restore) =>
-      Effect.andThen(
-        store.stepStarted(row.run_id, END_STEP, "step"),
-        restore(cleanup).pipe(Effect.onInterrupt(() => store.stepCutOff(row.run_id, END_STEP))),
-      ),
-    ).pipe(Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))));
+    // Still running here, it was cut off by a shutdown or a killed process, neither a failure.
+    // That start is given back now, since a kill runs no handler, or a few restarts mid-cleanup
+    // would use up its tries and leave it running.
+    yield* Effect.gen(function* () {
+      yield* Effect.uninterruptible(
+        Effect.andThen(
+          previous?.status === "running" ? store.stepCutOff(row.run_id, END_STEP) : Effect.void,
+          store.stepStarted(row.run_id, END_STEP, "step"),
+        ),
+      );
+      yield* cleanup;
+    }).pipe(Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))));
   });
 
   const prune = Effect.fn("WorkflowEngine.prune")(function* (at: DateTime.Utc) {
