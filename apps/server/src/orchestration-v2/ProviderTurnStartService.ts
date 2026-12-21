@@ -291,6 +291,7 @@ export const isProviderTurnStartRunStateMissingError = Schema.is(
 );
 
 const RESUME_PROMPT = "Continue where you left off.";
+const HOLD_STARTING_RUN_TRIES = 3;
 
 const START_GAVE_UP_MESSAGE = `${APP_NAME} could not start this turn. Send the message again; if it keeps failing, check the server logs.`;
 
@@ -311,6 +312,8 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly threadId: ThreadId;
     readonly runId: RunId;
     readonly willRetry?: boolean;
+    /** Asked once the workspace and session are ready; false holds the run instead of sending it. */
+    readonly mayStillSend?: Effect.Effect<boolean, Error>;
   }) => Effect.Effect<void, ProviderTurnStartError>;
   readonly failStartingRun: (input: {
     readonly threadId: ThreadId;
@@ -631,12 +634,92 @@ export const layer: Layer.Layer<
       },
     );
 
-    const start = Effect.fn("orchestrationV2.providerTurnStart.start")(function* (
-      input: {
-        readonly threadId: ThreadId;
-        readonly runId: RunId;
-        readonly willRetry?: boolean;
+    const holdStartingRun: ProviderTurnStartServiceV2Shape["holdStartingRun"] = Effect.fn(
+      "ProviderTurnStartService.holdStartingRun",
+    )(
+      function* ({ threadId, runId }) {
+        // Runs queued behind it are rewritten from this read, so a change to any of them retries.
+        for (let tries = 0; tries < HOLD_STARTING_RUN_TRIES; tries++) {
+          const projection = yield* projectionStore.getTurnStartContext(threadId, runId);
+          const run = projection.runs.find((candidate) => candidate.id === runId);
+          if (run === undefined || run.status !== "starting" || run.activeAttemptId === null)
+            return;
+          const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
+          const attempt = projection.attempts.find(
+            (candidate) => candidate.id === run.activeAttemptId,
+          );
+          if (rootNode === undefined || attempt === undefined) {
+            return yield* new ProviderTurnStartRunStateMissingError({ runId });
+          }
+          const queuedRuns = projection.runs.filter((candidate) => candidate.status === "queued");
+          const now = yield* DateTime.now;
+          const eventPayloads = [
+            ...projection.turnItems
+              .filter((item) => item.runId === runId && item.type === "user_message")
+              .map((item) => ({
+                type: "turn-item.updated" as const,
+                payload: {
+                  ...item,
+                  inputIntent: "queued_turn" as const,
+                  status: "pending" as const,
+                  startedAt: null,
+                  completedAt: null,
+                  updatedAt: now,
+                },
+              })),
+            {
+              type: "run-attempt.updated" as const,
+              payload: { ...attempt, status: "pending" as const, startedAt: null },
+            },
+            {
+              type: "node.updated" as const,
+              payload: { ...rootNode, status: "pending" as const, startedAt: null },
+            },
+            ...[run, ...queuedRuns].map((candidate) => ({
+              type: "run.updated" as const,
+              payload: { ...candidate, status: "queued" as const, queueHeld: true },
+            })),
+          ];
+          const events = yield* Effect.forEach(eventPayloads, (event) =>
+            Effect.gen(function* () {
+              return {
+                ...event,
+                id: yield* idAllocator.allocate.event({ threadId }),
+                threadId,
+                runId: event.type === "run.updated" ? event.payload.id : runId,
+                ...(event.type === "run.updated" ? {} : { nodeId: rootNode.id }),
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+              } as OrchestrationV2DomainEvent;
+            }),
+          );
+          const write = yield* eventSink.writeIfRunCurrent({
+            threadId,
+            runId,
+            activeAttemptId: attempt.id,
+            expectedStatus: "starting",
+            unchangedRuns: queuedRuns,
+            events,
+          });
+          if (write.committed) return;
+        }
+        return yield* new ProviderTurnStartError({
+          runId,
+          cause: "The queue kept changing while the run was being held.",
+        });
       },
+      (effect, { runId }) =>
+        effect.pipe(
+          Effect.mapError((cause) =>
+            isProviderTurnStartRunStateMissingError(cause) || isProviderTurnStartError(cause)
+              ? cause
+              : new ProviderTurnStartError({ runId, cause }),
+          ),
+        ),
+    );
+
+    const start = Effect.fn("orchestrationV2.providerTurnStart.start")(function* (
+      input: Parameters<ProviderTurnStartServiceV2Shape["start"]>[0],
       captureStartingRun: (run: OrchestrationV2Run) => void,
     ) {
       const { runId, threadId } = input;
@@ -2501,6 +2584,10 @@ export const layer: Layer.Layer<
           }
         }
       }
+      if (input.mayStillSend !== undefined && !(yield* input.mayStillSend)) {
+        yield* holdStartingRun({ threadId, runId });
+        return;
+      }
       const runningWrite = yield* eventSink.writeIfRunCurrent({
         threadId: projection.thread.id,
         runId: run.id,
@@ -2988,79 +3075,7 @@ export const layer: Layer.Layer<
             ),
           ),
       ),
-      holdStartingRun: Effect.fn("ProviderTurnStartService.holdStartingRun")(
-        function* ({ threadId, runId }) {
-          const projection = yield* projectionStore.getTurnStartContext(threadId, runId);
-          const run = projection.runs.find((candidate) => candidate.id === runId);
-          if (run === undefined || run.status !== "starting" || run.activeAttemptId === null)
-            return;
-          const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
-          const attempt = projection.attempts.find(
-            (candidate) => candidate.id === run.activeAttemptId,
-          );
-          if (rootNode === undefined || attempt === undefined) {
-            return yield* new ProviderTurnStartRunStateMissingError({ runId });
-          }
-          const now = yield* DateTime.now;
-          const eventPayloads = [
-            ...projection.turnItems
-              .filter((item) => item.runId === runId && item.type === "user_message")
-              .map((item) => ({
-                type: "turn-item.updated" as const,
-                payload: {
-                  ...item,
-                  inputIntent: "queued_turn" as const,
-                  status: "pending" as const,
-                  startedAt: null,
-                  completedAt: null,
-                  updatedAt: now,
-                },
-              })),
-            {
-              type: "run-attempt.updated" as const,
-              payload: { ...attempt, status: "pending" as const, startedAt: null },
-            },
-            {
-              type: "node.updated" as const,
-              payload: { ...rootNode, status: "pending" as const, startedAt: null },
-            },
-            ...projection.runs
-              .filter((candidate) => candidate.id === runId || candidate.status === "queued")
-              .map((candidate) => ({
-                type: "run.updated" as const,
-                payload: { ...candidate, status: "queued" as const, queueHeld: true },
-              })),
-          ];
-          const events = yield* Effect.forEach(eventPayloads, (event) =>
-            Effect.gen(function* () {
-              return {
-                ...event,
-                id: yield* idAllocator.allocate.event({ threadId }),
-                threadId,
-                runId: event.type === "run.updated" ? event.payload.id : runId,
-                ...(event.type === "run.updated" ? {} : { nodeId: rootNode.id }),
-                providerInstanceId: run.providerInstanceId,
-                occurredAt: now,
-              } as OrchestrationV2DomainEvent;
-            }),
-          );
-          yield* eventSink.writeIfRunCurrent({
-            threadId,
-            runId,
-            activeAttemptId: attempt.id,
-            expectedStatus: "starting",
-            events,
-          });
-        },
-        (effect, { runId }) =>
-          effect.pipe(
-            Effect.mapError((cause) =>
-              isProviderTurnStartRunStateMissingError(cause)
-                ? cause
-                : new ProviderTurnStartError({ runId, cause }),
-            ),
-          ),
-      ),
+      holdStartingRun,
     });
   }),
 );

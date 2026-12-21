@@ -26,7 +26,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
-import { USER_RESEND_EFFECT_PREFIX, userResendAllowed } from "./RestartResend.ts";
+import { userResendAllowed } from "./RestartResend.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -121,60 +121,72 @@ export const layerExecutor: Layer.Layer<
     // Each send of a user's resent first message is checked: worker retries also count.
     const userResendAllowedNow = Effect.fn("OrchestrationEffectExecutorV2.userResendAllowed")(
       function* (effect: EffectOutbox.OrchestrationEffectV2) {
-        if (!effect.id.startsWith(USER_RESEND_EFFECT_PREFIX)) return true;
         const resends = yield* outbox.listByCommandId(effect.commandId);
         return userResendAllowed(resends, DateTime.toEpochMillis(yield* DateTime.now), {
           sending: true,
         });
       },
     );
+    const isUserResend = (effect: EffectOutbox.OrchestrationEffectV2) =>
+      effect.request.type === "provider-turn.start" && effect.request.userResend === true;
+    // Checked before preparing and again before sending, since preparing can outlast the deadline.
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
       willRetry: boolean,
     ) =>
-      Effect.flatMap(userResendAllowedNow(effect), (allowed) =>
-        allowed
-          ? sendRun(effect, runId, willRetry)
-          : providerTurnStart.holdStartingRun({ threadId: effect.threadId, runId }),
-      );
+      !isUserResend(effect)
+        ? sendRun(effect, runId, willRetry)
+        : Effect.flatMap(userResendAllowedNow(effect), (allowed) =>
+            allowed
+              ? sendRun(effect, runId, willRetry, userResendAllowedNow(effect))
+              : providerTurnStart.holdStartingRun({ threadId: effect.threadId, runId }),
+          );
     const sendRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
       willRetry: boolean,
+      mayStillSend?: Effect.Effect<boolean, EffectOutbox.EffectOutboxError>,
     ) =>
-      providerTurnStart.start({ threadId: effect.threadId, runId, willRetry }).pipe(
-        Effect.catchCauseIf(
-          (cause) => !willRetry && !Cause.hasInterruptsOnly(cause),
-          (cause) =>
-            Effect.logWarning(
-              "Last run start attempt failed",
-              { effectId: effect.id, effectType: effect.request.type, runId },
-              cause,
-            ).pipe(
-              Effect.andThen(
-                Effect.suspend(() => {
-                  const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
-                  // A failed read cannot identify the attempt. Keep retry ownership
-                  // rather than settling whichever attempt happens to be current.
-                  if (
-                    !ProviderTurnStartService.isProviderTurnStartError(failure) ||
-                    failure.attemptId === undefined ||
-                    failure.rootNodeId === undefined
-                  ) {
-                    return Effect.failCause(cause);
-                  }
-                  return providerTurnStart.failStartingRun({
-                    threadId: effect.threadId,
-                    runId,
-                    attemptId: failure.attemptId,
-                    rootNodeId: failure.rootNodeId,
-                  });
-                }),
+      providerTurnStart
+        .start({
+          threadId: effect.threadId,
+          runId,
+          willRetry,
+          ...(mayStillSend === undefined ? {} : { mayStillSend }),
+        })
+        .pipe(
+          Effect.catchCauseIf(
+            (cause) => !willRetry && !Cause.hasInterruptsOnly(cause),
+            (cause) =>
+              Effect.logWarning(
+                "Last run start attempt failed",
+                { effectId: effect.id, effectType: effect.request.type, runId },
+                cause,
+              ).pipe(
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
+                    // A failed read cannot identify the attempt. Keep retry ownership
+                    // rather than settling whichever attempt happens to be current.
+                    if (
+                      !ProviderTurnStartService.isProviderTurnStartError(failure) ||
+                      failure.attemptId === undefined ||
+                      failure.rootNodeId === undefined
+                    ) {
+                      return Effect.failCause(cause);
+                    }
+                    return providerTurnStart.failStartingRun({
+                      threadId: effect.threadId,
+                      runId,
+                      attemptId: failure.attemptId,
+                      rootNodeId: failure.rootNodeId,
+                    });
+                  }),
+                ),
               ),
-            ),
-        ),
-      );
+          ),
+        );
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;

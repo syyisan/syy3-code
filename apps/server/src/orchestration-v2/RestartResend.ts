@@ -4,8 +4,6 @@ import type * as EffectOutbox from "./EffectOutbox.ts";
 export const MAX_RESENDS = 3;
 // Counted from the first resend, so later restarts cannot extend it. An update restart finishes within a minute.
 const MAX_USER_RESEND_AGE_MS = 5 * 60 * 1_000;
-/** A user's first message, resent after a planned restart; others are resent without review. */
-export const USER_RESEND_EFFECT_PREFIX = "effect:restart-resend-user:";
 
 /**
  * Whether a user's resent first message may still be sent. Every send counts, including the

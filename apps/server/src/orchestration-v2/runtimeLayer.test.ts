@@ -12745,7 +12745,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* restart;
         assert.deepEqual(yield* thread.runFor("first"), first);
         const start = Option.getOrThrow(yield* claim);
-        assert.deepEqual(start.request, { type: "provider-turn.start", runId: first.id });
+        assert.deepEqual(start.request, {
+          type: "provider-turn.start",
+          runId: first.id,
+          userResend: true,
+        });
         // Another shutdown cuts the worker before it reaches the provider.
       }
       yield* restart;
@@ -12799,6 +12803,49 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         );
         assert.isFalse(yield* worker.runOnce());
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("a run write guarded on the queue refuses after a queued message is cancelled", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("restart-resend-hold-cancelled");
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("first", "user", true);
+      yield* thread.send("second", "user", false);
+      const first = yield* thread.runFor("first");
+      const staleSecond = yield* thread.runFor("second");
+      assert.equal(first.status, "starting");
+      assert.equal(staleSecond.status, "queued");
+      // The user cancels the queued message after the hold read the queue.
+      yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make(`${threadId}:cancel-second`),
+        threadId,
+        runId: staleSecond.id,
+      });
+      const now = yield* DateTime.now;
+      const staleWrite = yield* eventSink.writeIfRunCurrent({
+        threadId,
+        runId: first.id,
+        activeAttemptId: first.activeAttemptId!,
+        expectedStatus: "starting",
+        unchangedRuns: [staleSecond],
+        events: [
+          {
+            id: EventId.make(`${threadId}:stale-hold`),
+            type: "run.updated",
+            threadId,
+            runId: staleSecond.id,
+            occurredAt: now,
+            payload: { ...staleSecond, queueHeld: true },
+          },
+        ],
+      });
+      assert.isFalse(staleWrite.committed);
+      assert.equal((yield* thread.runFor("second")).status, "cancelled");
+      assert.equal((yield* thread.runFor("first")).status, "starting");
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect.each([

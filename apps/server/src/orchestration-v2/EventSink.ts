@@ -1,6 +1,6 @@
 import {
   CommandId,
-  type OrchestrationV2Run,
+  OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Subagent,
@@ -83,6 +83,8 @@ const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefi
   { defaultValue: () => undefined },
 );
 // Projecting `provider-thread.updated` also rewrites its app thread's row.
+const isSameRun = Schema.toEquivalence(OrchestrationV2Run);
+
 const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
   events.flatMap((event) =>
     event.type === "provider-thread.updated" && event.payload.appThreadId !== null
@@ -150,6 +152,8 @@ export interface EventSinkV2Shape {
       readonly requestId: OrchestrationV2TurnItem["id"];
       readonly resultId: OrchestrationV2TurnItem["id"];
     };
+    /** Also refuse unless these runs of the thread are still exactly as read. */
+    readonly unchangedRuns?: ReadonlyArray<OrchestrationV2Run>;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects?: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
   }) => Effect.Effect<
@@ -590,6 +594,22 @@ const layerBase: Layer.Layer<
                 ) AS pending
               `;
               if (pending[0]?.pending === 1) {
+                return {
+                  committed: false as const,
+                  storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+                };
+              }
+            }
+            const unchangedRuns = input.unchangedRuns ?? [];
+            if (unchangedRuns.length > 0) {
+              const { runs } = yield* projectionStore.getThreadRecords(input.threadId, ["runs"], {
+                runIds: unchangedRuns.map((run) => run.id),
+              });
+              const changed = unchangedRuns.some((expected) => {
+                const current = runs.find((run) => run.id === expected.id);
+                return current === undefined || !isSameRun(current, expected);
+              });
+              if (changed) {
                 return {
                   committed: false as const,
                   storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,

@@ -20,7 +20,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as EffectOutbox from "./EffectOutbox.ts";
-import { MAX_RESENDS, USER_RESEND_EFFECT_PREFIX, userResendAllowed } from "./RestartResend.ts";
+import { MAX_RESENDS, userResendAllowed } from "./RestartResend.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -518,11 +518,15 @@ export const make = Effect.gen(function* () {
         }
         resentRuns.push(run);
         resends.push({
-          // The worker checks a user's resend again when it sends.
-          id: `${fromUser ? USER_RESEND_EFFECT_PREFIX : "effect:restart-resend:"}${run.id}:${commandId}`,
+          id: `effect:restart-resend:${run.id}:${commandId}`,
           commandId: resendCommandId,
           threadId: projection.thread.id,
-          request: { type: "provider-turn.start", runId: run.id },
+          // The worker checks a user's resend again when it sends.
+          request: {
+            type: "provider-turn.start",
+            runId: run.id,
+            ...(fromUser ? { userResend: true as const } : {}),
+          },
         });
       }
       for (const run of resentRuns) {
