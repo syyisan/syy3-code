@@ -122,6 +122,17 @@ export function ctrlShiftPunctuationKey(event: ShortcutEventLike) {
   return event.key === "<" ? "," : event.key === ">" ? "." : undefined;
 }
 
+// Symbols that Latin layouts (Dvorak, AZERTY) type on a letter key while the letter itself sits
+// elsewhere, so Dvorak's "," on KeyW is Cmd+, not Cmd+W. Non-Latin layouts (Hebrew "'" on KeyW)
+// have no other way to reach the letter and keep the physical fallback.
+const LATIN_LAYOUT_LETTER_KEY_SYMBOLS: ReadonlyMap<string, string> = new Map([
+  ["KeyQ", "'"],
+  ["KeyW", ","],
+  ["KeyE", "."],
+  ["KeyZ", ";"],
+  ["KeyM", ","],
+]);
+
 export function resolveEventKeys(
   event: ShortcutEventLike,
   keyboardLayoutMap?: ShortcutKeyboardLayoutMap,
@@ -135,7 +146,8 @@ export function resolveEventKeys(
   const keys = new Set([layoutKey]);
   const bracketKey = shiftedBracketKey(event);
   if (bracketKey) keys.add(bracketKey);
-  const letterCode = event.code?.match(/^Key([A-Z])$/)?.[1];
+  const typesLayoutSymbol = LATIN_LAYOUT_LETTER_KEY_SYMBOLS.get(event.code ?? "") === layoutKey;
+  const letterCode = typesLayoutSymbol ? undefined : event.code?.match(/^Key([A-Z])$/)?.[1];
   const shortcutKey = shortcutKeyFromEvent(event, keyboardLayoutMap);
   if (letterCode && !/^[a-z]$/.test(shortcutKey)) {
     keys.add(letterCode.toLowerCase());
