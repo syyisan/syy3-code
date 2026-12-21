@@ -1075,11 +1075,11 @@ export const layer = Layer.effect(
           )
       `;
 
-    // Recover a first binding before releasing an unedited launch. The queued snapshot
-    // predates the mode chosen at dispatch, and a later edit may have unbound the thread.
+    // Recover a first binding before releasing a launch, under bindThread's conditions: the
+    // queued snapshot predates the mode chosen at dispatch, so read the current mode and project.
     const recoveredWebhookThread = sql`
       CASE WHEN last_run_status = 'running' AND thread_id IS NULL AND thread_mode != 'new_thread'
-        AND enabled = 1 AND updated_at = last_run_at AND last_run_webhook_delivery_id IS NOT NULL
+        AND last_run_webhook_delivery_id IS NOT NULL
       THEN (
         SELECT t.thread_id FROM orchestration_command_receipts r
         JOIN orchestration_v2_projection_threads t ON t.thread_id = r.aggregate_id
@@ -3551,7 +3551,11 @@ export const layer = Layer.effect(
                         UPDATE scheduled_tasks SET last_run_status = 'succeeded', last_run_error = NULL,
                           thread_id = ${recoveredWebhookThread}, pending_outcome_thread_id = ${threadId},
                           pending_outcome_message_id = ${messageId},
-                          pending_outcome_schedule_stamp = 'valid',
+                          -- The delivery ran under a webhook trigger; after a trigger change its
+                          -- usage limit must not replace the new schedule's next run.
+                          pending_outcome_schedule_stamp = CASE
+                            WHEN json_extract(schedule_json, '$.type') = 'webhook' THEN 'valid' ELSE NULL
+                          END,
                           usage_limit_thread_id = NULL, usage_limit_run_id = NULL
                         WHERE task_id = ${taskId} AND last_run_webhook_delivery_id = ${entry.delivery_id}
                         RETURNING last_run_at

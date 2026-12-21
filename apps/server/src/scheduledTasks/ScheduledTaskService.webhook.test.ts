@@ -1929,10 +1929,67 @@ it.effect.each([{ paused: false }, { paused: true }])(
             assert.equal(task.enabled, !paused);
             const { deliveries } = yield* service.listWebhookDeliveries({ id: task.id });
             assert.equal(deliveries[0]?.outcome, "accepted");
-            // An edit after the launch may have unbound the thread on purpose.
+            // Pausing does not unbind, so the launch still binds as a completed run would.
             assert.deepEqual(yield* sql`SELECT thread_id FROM scheduled_tasks`, [
-              { thread_id: paused ? null : "thread-1" },
+              { thread_id: "thread-1" },
             ]);
+          }),
+        { sql, workers: restartedWorkers },
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([{ edit: "title" }, { edit: "interval" }] as const)(
+  "a restart after a $edit edit keeps the launch's thread and the current schedule",
+  ({ edit }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const schedule = {
+        type: "webhook",
+        dedupe: { replayKey: "{{body}}", coalesceKey: "{{body}}", coalesceWindowSeconds: 10 },
+      };
+      const workers = new Map<string, Effect.Effect<void>>();
+      const gate = yield* Deferred.make<void>();
+      yield* withService(
+        ({ service, launches }) =>
+          Effect.gen(function* () {
+            const { task } = yield* service.upsert(
+              yield* webhookTaskInput({ schedule, threadMode: "continue" }),
+            );
+            yield* service.triggerWebhook(requestFor(task));
+            yield* TestClock.adjust("10 seconds");
+            yield* workers.get("webhook-coalescing")!;
+            yield* recordAcceptedLaunch(sql, yield* Queue.take(launches));
+            // The edit lands after the run started, as it would outside a test clock.
+            yield* TestClock.adjust("1 second");
+            yield* service.upsert(
+              yield* webhookTaskInput(
+                edit === "title"
+                  ? { schedule, threadMode: "continue", title: "Renamed" }
+                  : {
+                      schedule: { type: "interval", everyMs: 3_600_000 },
+                      threadMode: "continue",
+                    },
+              ),
+            );
+          }),
+        { sql, workers, gate },
+      );
+      const restartedWorkers = new Map<string, Effect.Effect<void>>();
+      yield* withService(
+        () =>
+          Effect.gen(function* () {
+            yield* drainPendingDispatch(restartedWorkers);
+            const [row] = yield* sql<{
+              thread_id: string | null;
+              pending_outcome_schedule_stamp: string | null;
+            }>`SELECT thread_id, pending_outcome_schedule_stamp FROM scheduled_tasks`;
+            // Any edit leaves the first binding; only the trigger change lets a usage limit of
+            // the old delivery replace the new schedule's next run.
+            assert.deepEqual(row, {
+              thread_id: "thread-1",
+              pending_outcome_schedule_stamp: edit === "title" ? "valid" : null,
+            });
           }),
         { sql, workers: restartedWorkers },
       );
