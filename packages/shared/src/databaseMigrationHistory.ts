@@ -138,6 +138,7 @@ export const migrationManifest = [
   [158, "LiveWindowReadIndexes"],
   [160, "LegacyCommandReceiptsIndex"],
   [161, "LiveRunForkIndex"],
+  [162, "PendingMergeBackTransferIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };

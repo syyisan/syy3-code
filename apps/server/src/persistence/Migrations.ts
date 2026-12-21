@@ -161,6 +161,7 @@ import Migration157 from "./Migrations/157_ActiveShellIndexDelegatedFrom.ts";
 import Migration158 from "./Migrations/158_LiveWindowReadIndexes.ts";
 import Migration160 from "./Migrations/160_LegacyCommandReceiptsIndex.ts";
 import Migration161 from "./Migrations/161_LiveRunForkIndex.ts";
+import Migration162 from "./Migrations/162_PendingMergeBackTransferIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -306,6 +307,7 @@ const migrationEntries = [
   [158, "LiveWindowReadIndexes", Migration158],
   [160, "LegacyCommandReceiptsIndex", Migration160],
   [161, "LiveRunForkIndex", Migration161],
+  [162, "PendingMergeBackTransferIndex", Migration162],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
