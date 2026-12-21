@@ -462,6 +462,57 @@ describe("HtmlRender", () => {
     }).pipe(Effect.provideService(HostProcess.Platform, "win32"), Effect.provide(layerTest)),
   );
 
+  it.effect("never touches an image path that leads to another machine's share", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-images-" });
+      const linked = path.join(directory, "linked");
+
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const lstat = vi
+        .mocked(NodeFSP.lstat)
+        .mockImplementation((async (candidate: string) =>
+          candidate === linked
+            ? { isSymbolicLink: () => true }
+            : native.lstat(candidate)) as typeof NodeFSP.lstat);
+      const readlink = vi.mocked(NodeFSP.readlink).mockResolvedValue("\\\\outside.test\\share");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          lstat.mockReset();
+          readlink.mockReset();
+        }),
+      );
+      using stat = vi.spyOn(fileSystem, "stat");
+      using stream = vi.spyOn(fileSystem, "stream");
+
+      const refused = [
+        path.join(linked, "shot.png"),
+        "/??/UNC/server/share/a.png",
+        "/??/unc/server/share/b.PNG",
+        "/%3F%3F/Unc/server/share/c.png",
+        "file:///??/UNC/server/share/d.png",
+      ];
+      // These are not local references at all, so the page keeps them as written.
+      const kept = [
+        "\\\\server\\share\\a.png",
+        "//server/share/a.png",
+        "file://server/share/a.png",
+        "FILE://Server/Share/a.png",
+        "file:////server/share/a.png",
+      ];
+      const html = [...refused, ...kept].map((src) => `<img src="${src}">`).join("");
+      const error = yield* htmlRender.prepare(html, true).pipe(Effect.flip);
+
+      expect(error._tag === "HtmlRenderImagesNotFoundError" && error.paths).toEqual(refused);
+      expect(stat).not.toHaveBeenCalled();
+      expect(stream).not.toHaveBeenCalled();
+    }).pipe(Effect.provideService(HostProcess.Platform, "win32"), Effect.provide(layerTest)),
+  );
+
   it.effect("removes the page when publishing is interrupted", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("thread-html-cancel");
