@@ -60,7 +60,8 @@ export interface RunRow extends RunSummaryRow {
 }
 export interface StepRow {
   readonly name: string;
-  readonly kind: WorkflowStep["kind"];
+  /** A `WorkflowStep` kind, or one only another build knows, such as T3 Code's `queue`. */
+  readonly kind: string;
   readonly status: WorkflowStep["status"];
   readonly attempts: number | bigint;
   readonly detail: string | null;

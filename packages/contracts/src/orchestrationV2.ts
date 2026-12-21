@@ -22,6 +22,7 @@ import {
   MessageId,
   EnvironmentId,
   NodeId,
+  ForwardCompatibleArray,
   ForwardCompatibleUnion,
   ForwardCompatibleUnionArray,
   hasUnknownUnionTag,
@@ -2338,6 +2339,14 @@ export type OrchestrationV2TurnItem = typeof OrchestrationV2TurnItem.Type;
 
 const isUnknownTurnItem = hasUnknownUnionTag(OrchestrationV2TurnItem.members, "type");
 
+export const ORCHESTRATION_V2_TURN_ITEM_TYPES: ReadonlyArray<string> =
+  OrchestrationV2TurnItem.members.map((member) => member.fields.type.literal);
+const knownTurnItemTypes: ReadonlySet<string> = new Set(ORCHESTRATION_V2_TURN_ITEM_TYPES);
+
+export function isKnownOrchestrationV2TurnItemType(type: string): boolean {
+  return knownTurnItemTypes.has(type);
+}
+
 const turnItemArray = <Members extends ReadonlyArray<Schema.Top & { readonly fields: object }>>(
   union: Schema.Union<Members>,
 ) => ForwardCompatibleUnionArray(union.members, "type");
@@ -2654,6 +2663,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Excludes wakes and agent messages that advance latestUserMessageAt through the user role. */
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   hasActionableProposedPlan: Schema.Boolean,
+  /**
+   * Some subagent of this thread finished, maybe outside the loaded history; `getThreadFamily`
+   * says which still count. Sent only when true, and never by older servers.
+   */
+  hasSettledSubagents: Schema.optional(Schema.Boolean),
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -4537,6 +4551,27 @@ export const OrchestrationV2GetThreadFamilyInput = Schema.Struct({
 export type OrchestrationV2GetThreadFamilyInput = typeof OrchestrationV2GetThreadFamilyInput.Type;
 
 /**
+ * A finished task of one thread that has no child thread here, without its prompt or result:
+ * clients list it when the history that holds its full record is not loaded.
+ */
+export const OrchestrationV2SettledDelegation = Schema.Struct({
+  id: NodeId,
+  runId: Schema.NullOr(RunId),
+  parentNodeId: NodeId,
+  origin: OrchestrationV2Subagent.fields.origin,
+  driver: ProviderDriverKind,
+  providerInstanceId: ProviderInstanceId,
+  title: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
+  startedAt: Schema.NullOr(Schema.DateTimeUtc),
+  completedAt: Schema.NullOr(Schema.DateTimeUtc),
+  updatedAt: Schema.DateTimeUtc,
+  remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
+});
+export type OrchestrationV2SettledDelegation = typeof OrchestrationV2SettledDelegation.Type;
+
+/**
  * The active threads that share the requested thread's `lineage.rootThreadId`: the root, its
  * forks, and their whole subagent trees, in any run state. An unknown thread has an empty family;
  * a deleted one still names its root.
@@ -4544,6 +4579,8 @@ export type OrchestrationV2GetThreadFamilyInput = typeof OrchestrationV2GetThrea
 export const OrchestrationV2ThreadFamily = Schema.Struct({
   snapshotSequence: NonNegativeInt,
   threads: Schema.Array(OrchestrationV2ThreadShell),
+  /** The requested thread's own, newest first and capped. Absent from older servers. */
+  settledDelegations: Schema.optional(ForwardCompatibleArray(OrchestrationV2SettledDelegation)),
 });
 export type OrchestrationV2ThreadFamily = typeof OrchestrationV2ThreadFamily.Type;
 

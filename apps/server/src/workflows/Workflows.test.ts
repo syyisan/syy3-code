@@ -878,6 +878,19 @@ it.effect(
               ["flaky", "completed", 3],
             ],
           );
+
+          // Another build can have stored a kind this one does not know. Clients reject the
+          // whole run over a kind that is not in the contract.
+          yield* Effect.flatMap(
+            SqlClient.SqlClient,
+            (sql) => sql`
+              UPDATE workflow_steps SET kind = 'queue' WHERE run_id = ${runId} AND name = 'before'
+            `,
+          ).pipe(Effect.provide(database));
+          assert.deepStrictEqual(
+            (yield* workflows.get(runId)).steps.map((step) => step.kind),
+            ["step", "step"],
+          );
         }),
       );
       assert.deepStrictEqual(yield* Ref.get(counts), { before: 1, flaky: 1 });

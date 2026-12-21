@@ -26,7 +26,7 @@ import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { DurableDeferred, WorkflowEngine } from "effect/workflow";
-import { DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT } from "@t3tools/contracts";
+import { DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT, WorkflowStep } from "@t3tools/contracts";
 
 import { checkOutput, rejectionText } from "../orchestration-v2/runOutput.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -101,6 +101,7 @@ const HOOK_RUNS_PER_MINUTE = 60;
 const CANCEL_WAITS = Duration.seconds(30);
 const decodeTurnWatch = Schema.decodeUnknownEffect(Schema.toCodecJson(TurnWatch));
 const encodeTurnEnd = Schema.encodeEffect(Schema.toCodecJson(TurnEnd));
+const isWorkflowStepKind = Schema.is(WorkflowStep.fields.kind);
 // Times of day are the server's own, as they are for scheduled tasks.
 const localNow = DateTime.withCurrentZoneLocal(DateTime.nowInCurrentZone);
 
@@ -1126,7 +1127,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         references: yield* store.references(runId),
         steps: steps.map((step) => ({
           name: step.name,
-          kind: step.kind,
+          // Clients decode the run as a whole, so a kind they do not know would hide all of it.
+          kind: isWorkflowStepKind(step.kind) ? step.kind : "step",
           status: step.status,
           attempts: Number(step.attempts),
           detail: step.detail,

@@ -235,6 +235,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     listActiveShellIndex: () => Effect.succeed([]),
     listOlderSettledThreads: unused,
     readShellSnapshot: unused,
+    listSettledDelegations: unused,
     getThreadTitles: unused,
     getThreadLinkMetadata: unused,
     ensureLegacyTranscript: unused,
