@@ -986,3 +986,15 @@ it("links each of two absolute paths joined by punctuation without a space", () 
   ]);
   expect(links("/tmp/notes,a:/x.md")).toEqual(["/tmp/notes,a:/x.md"]);
 });
+
+it("links a prose path with a literal %20 to the file of that name", () => {
+  const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
+  const urls: string[] = [];
+  const visit = (node: Root | RootContent) => {
+    if (node.type === "link") urls.push(node.url);
+    if ("children" in node) node.children.forEach(visit);
+  };
+  const markdown = "Open C:\\work\\a%20b.md or /tmp/a%20b.md";
+  visit(processor.runSync(processor.parse(markdown), markdown) as Root);
+  expect(urls).toEqual(["file:///C:/work/a%2520b.md", "/tmp/a%2520b.md"]);
+});
