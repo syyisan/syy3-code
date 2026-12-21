@@ -341,7 +341,7 @@ const makeLaptop = (
     /** Sends the imports after the delayed ones with an upload the box cannot use. */
     readonly unusableUpload?: boolean;
     /** Damages the first move's bundle before it is uploaded. */
-    readonly damageFirstBundle?: "junk" | "cut off";
+    readonly damageFirstBundle?: "junk" | "cut off" | "with another base";
   },
 ) =>
   Effect.gen(function* () {
@@ -442,15 +442,29 @@ const makeLaptop = (
               const git = yield* HandoffGit.HandoffGit;
               const fileSystem = yield* FileSystem.FileSystem;
               const first = yield* Ref.make(true);
+              // Names other commits as the base: the bundle still reads, but its base is nowhere.
+              const withOtherBase = (whole: Uint8Array) => {
+                const header = new TextDecoder("latin1").decode(whole.subarray(0, 4096));
+                const head = header.slice(0, header.indexOf("\n\n"));
+                if (!/^-[0-9a-f]{40}/m.test(head)) throw new Error("The bundle names no base.");
+                const other = head.replace(
+                  /^-([0-9a-f]{40})/gm,
+                  (_, oid: string) =>
+                    `-${[...oid].map((digit) => (15 - parseInt(digit, 16)).toString(16)).join("")}`,
+                );
+                const bytes = whole.slice();
+                bytes.set(new TextEncoder().encode(other));
+                return bytes;
+              };
               const damaged = (packed: HandoffGit.HandoffPackage) =>
                 Effect.gen(function* () {
+                  const whole = yield* fileSystem.readFile(packed.bundlePath);
                   const bytes =
                     damage === "junk"
                       ? new TextEncoder().encode("not a bundle\n")
-                      : (yield* fileSystem.readFile(packed.bundlePath)).subarray(
-                          0,
-                          packed.bundleBytes / 2,
-                        );
+                      : damage === "with another base"
+                        ? withOtherBase(whole)
+                        : whole.subarray(0, packed.bundleBytes / 2);
                   yield* fileSystem.writeFile(packed.bundlePath, bytes);
                   return { ...packed, bundleBytes: bytes.byteLength };
                 }).pipe(Effect.orDie);
@@ -1515,7 +1529,7 @@ it.live("an older laptop keeps a thread whose retried upload the box could not u
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live.each(["junk", "cut off"] as const)(
+it.live.each(["junk", "cut off", "with another base"] as const)(
   "a move whose bundle arrived %s is sent again, not refused",
   (damage) =>
     Effect.scoped(
