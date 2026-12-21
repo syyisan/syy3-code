@@ -118,6 +118,7 @@ describe("V2 preview upgrade", () => {
         [157, "ActiveShellIndexDelegatedFrom"],
         [158, "LiveWindowReadIndexes"],
         [159, "RebuildAdoptedMessageSearch"],
+        [160, "ScheduledTaskGateScript"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -279,6 +280,7 @@ describe("V2 preview upgrade", () => {
         [157, "ActiveShellIndexDelegatedFrom"],
         [158, "LiveWindowReadIndexes"],
         [159, "RebuildAdoptedMessageSearch"],
+        [160, "ScheduledTaskGateScript"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

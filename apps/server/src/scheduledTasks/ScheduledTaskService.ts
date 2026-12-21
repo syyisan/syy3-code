@@ -287,7 +287,13 @@ interface ScheduledTaskRow {
   readonly webhook_secret: string | null;
   readonly usage_limit_message: string | null;
   readonly usage_limit_attempts: number;
+  readonly gate_script: string | null;
 }
+
+// Upstream T3 Code runs a task's gate script before each scheduled run and starts it only on exit 0.
+// This build cannot check one, so the schedule of a task that has one waits rather than run unchecked.
+const UNCHECKED_GATE_MESSAGE =
+  "Scheduled runs are on hold: this task has a gate script from T3 Code, which syy3code cannot check yet.";
 
 interface WebhookDeliveryRow {
   readonly delivery_id: string;
@@ -533,6 +539,10 @@ const decodeRow = Effect.fnUntraced(
       lastRunError: row.last_run_error,
       runCount: row.run_count,
       ...(webhook === undefined ? {} : { webhook }),
+      // Upstream checks the gate for scheduled runs only. A row read without the column has none.
+      ...(typeof row.gate_script === "string" && schedule.type !== "webhook"
+        ? { blockedByPolicy: UNCHECKED_GATE_MESSAGE }
+        : {}),
       // next_run_at is the retry time while the message marks a postponed run.
       ...(row.usage_limit_message === null || row.next_run_at === null
         ? {}
@@ -563,7 +573,7 @@ export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(funct
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<ScheduledTaskRow>`
     SELECT * FROM scheduled_tasks
-    WHERE enabled = 1 AND next_run_at IS NOT NULL
+    WHERE enabled = 1 AND next_run_at IS NOT NULL AND gate_script IS NULL
       AND next_run_at <= ${iso(now)} AND last_run_status <> 'running'
     ORDER BY next_run_at ASC, task_id ASC
   `.pipe(NodeSqliteClient.readOnly);
@@ -671,7 +681,8 @@ export const layer = Layer.effect(
         webhook_token,
         webhook_secret,
         usage_limit_message,
-        usage_limit_attempts
+        usage_limit_attempts,
+        gate_script
       FROM scheduled_tasks
       -- Not updated_at: toggles, runs and edits rewrite it, and clients render
       -- this order as-is, so rows would move under the pointer.
@@ -715,7 +726,8 @@ export const layer = Layer.effect(
         webhook_token,
         webhook_secret,
         usage_limit_message,
-        usage_limit_attempts
+        usage_limit_attempts,
+        gate_script
       FROM scheduled_tasks
       WHERE task_id = ${id}
     `.pipe(NodeSqliteClient.readOnly);
@@ -1957,7 +1969,8 @@ export const layer = Layer.effect(
       const readVersion = yield* dueTasks.version;
       const [next] = yield* sql<{ next_run_at: string | null }>`
         SELECT MIN(next_run_at) AS next_run_at FROM scheduled_tasks
-        WHERE enabled = 1 AND next_run_at IS NOT NULL AND last_run_status <> 'running'
+        WHERE enabled = 1 AND next_run_at IS NOT NULL AND gate_script IS NULL
+          AND last_run_status <> 'running'
       `.pipe(
         NodeSqliteClient.readOnly,
         Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
