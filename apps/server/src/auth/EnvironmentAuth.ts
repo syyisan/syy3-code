@@ -679,7 +679,7 @@ export class EnvironmentAuth extends Context.Service<
        * refused when "revoke all others" has run since.
        */
       readonly approvedAtRevocationCount?: number;
-      /** The session that approved the sign-in. The session is refused once it is revoked. */
+      /** The session that approved the sign-in. The session is refused once it is no longer active. */
       readonly approverSessionId?: AuthSessionId;
     }) => Effect.Effect<
       {
