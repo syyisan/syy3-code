@@ -4536,6 +4536,98 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const askingJoiner = (yield* orchestrator.getThreadProjection(askerId)).thread;
       assert.deepEqual(askingJoiner.group, sleepers);
       assert.isNull(askingJoiner.snoozedUntil ?? null);
+      // Nor while its background work waits on the user. A sleeper marked after its snooze is
+      // awake too, so the group no longer puts a new thread to sleep.
+      const markForUser = (id: ThreadId) =>
+        Effect.gen(function* () {
+          const markedAt = DateTime.add(yield* DateTime.now, { minutes: 1 });
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                id: EventId.make(`${id}-run`),
+                type: "run.created",
+                threadId: id,
+                runId: RunId.make(`${id}-run`),
+                occurredAt: markedAt,
+                payload: {
+                  id: RunId.make(`${id}-run`),
+                  threadId: id,
+                  ordinal: 1,
+                  providerInstanceId: modelSelection.instanceId,
+                  modelSelection,
+                  providerThreadId: null,
+                  userMessageId: MessageId.make(`${id}-message`),
+                  rootNodeId: null,
+                  activeAttemptId: null,
+                  status: "completed",
+                  requestedAt: markedAt,
+                  startedAt: markedAt,
+                  completedAt: markedAt,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                },
+              },
+              {
+                id: EventId.make(`${id}-marked`),
+                type: "provider-thread.updated",
+                threadId: id,
+                occurredAt: markedAt,
+                payload: {
+                  id: ProviderThreadId.make(`${id}-provider-thread`),
+                  driver: ProviderDriverKind.make("codex"),
+                  providerInstanceId: modelSelection.instanceId,
+                  providerSessionId: null,
+                  appThreadId: id,
+                  ownerNodeId: null,
+                  nativeThreadRef: null,
+                  nativeConversationHeadRef: null,
+                  status: "idle",
+                  firstRunOrdinal: null,
+                  lastRunOrdinal: null,
+                  handoffIds: [],
+                  forkedFrom: null,
+                  pendingBackgroundTasks: [
+                    { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
+                  ],
+                  createdAt: markedAt,
+                  updatedAt: markedAt,
+                },
+              },
+            ],
+          });
+        });
+      const joinSleepers = (id: ThreadId, marked: boolean) =>
+        Effect.gen(function* () {
+          yield* orchestrator.dispatch({
+            ...create,
+            commandId: CommandId.make(`${id}-c`),
+            threadId: id,
+          });
+          if (marked) yield* markForUser(id);
+          yield* orchestrator.dispatch({
+            type: "thread.group.set",
+            commandId: CommandId.make(`${id}-g`),
+            threadId: id,
+            group: sleepers,
+          });
+          return (yield* orchestrator.getThreadProjection(id)).thread.snoozedUntil ?? null;
+        });
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("lifecycle-asking-joiner-out"),
+        threadId: askerId,
+        group: null,
+      });
+      assert.isNull(yield* joinSleepers(ThreadId.make("lifecycle-marked-joiner"), true));
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("lifecycle-marked-joiner-out"),
+        threadId: ThreadId.make("lifecycle-marked-joiner"),
+        group: null,
+      });
+      assert.isNotNull(yield* joinSleepers(ThreadId.make("lifecycle-plain-joiner"), false));
+      yield* markForUser(ThreadId.make("lifecycle-sleeper-20"));
+      assert.isNull(yield* joinSleepers(ThreadId.make("lifecycle-late-joiner"), false));
       yield* settings.updateSettings({ threadGroupsEnabled: false });
       assert.isNull(yield* createdGroup("lifecycle-ungrouped-create"));
 
