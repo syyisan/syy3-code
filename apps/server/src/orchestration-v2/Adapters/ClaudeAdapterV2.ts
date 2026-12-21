@@ -5891,6 +5891,8 @@ interface ActiveClaudeTurnContext {
     string,
     { readonly assistantMessageId: string; readonly isSubagent: boolean }
   >;
+  // The top-level assistant message still streaming; more of its tool calls may follow.
+  streamingAssistantMessageId?: string;
   // A completed result whose turn stays open while Claude still holds a steer; it settles the
   // turn if Claude drops that steer instead of starting it.
   heldResult: SDKResultMessage | undefined;
@@ -12469,6 +12471,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const event = message.event;
             const reasoning = context.reasoning;
             if (event.type === "message_start") {
+              context.streamingAssistantMessageId = event.message.id;
               reasoning.messageId = event.message.id;
               reasoning.streamBlocks.clear();
               context.assistant.streamBlocks.clear();
@@ -12476,6 +12479,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context.streamUsage = { messageId: event.message.id, usage };
               yield* emitContextUsage(context, usage, true);
             } else if (event.type === "message_stop") {
+              context.streamingAssistantMessageId = undefined;
               if (reasoning.messageId !== null) {
                 context.assistant.abandonedMessageIds.add(reasoning.messageId);
               }
@@ -16034,6 +16038,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const isAwaitedInBatch = (context: ActiveClaudeTurnContext, toolUseId: string) => {
           const batch = context.unresolvedToolUses.get(toolUseId)?.assistantMessageId;
           if (batch === undefined) return false;
+          if (batch === context.streamingAssistantMessageId) return true;
           let after = false;
           for (const [id, other] of context.unresolvedToolUses) {
             if (after && other.assistantMessageId === batch && !other.isSubagent) return true;

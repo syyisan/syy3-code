@@ -4805,112 +4805,135 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       settled: false,
       moved: ["batch-agent"],
     },
-  ])("steering and a running subagent in a batch: $name", ({ laterTool, settled, moved }) =>
-    Effect.gen(function* () {
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const moves: Array<string> = [];
-      const harness = yield* makeWakeHarnessWithOptions({
-        backgroundTasks: (toolUseId) => Effect.sync(() => (moves.push(toolUseId), true)),
-      });
-      const input = makeClaudeTestTurnInput({
-        threadId: harness.threadId,
-        providerThread: harness.providerThread,
-        now: yield* DateTime.now,
-        attemptId: RunAttemptId.make("steer-batch"),
-        text: "Audit the code, then commit the report.",
-        attachments: [],
-      });
-      yield* harness.runtime.startTurn(input);
-      // Claude Code sends each call of a batch in its own frame, under one message id.
-      for (const call of [
-        {
-          id: "batch-agent",
-          name: "Agent",
-          input: { description: "Audit", prompt: "Audit.", subagent_type: "general-purpose" },
-        },
-        {
-          id: "batch-later",
-          name: laterTool,
-          input:
-            laterTool === "Agent"
-              ? { description: "Docs", prompt: "Docs.", subagent_type: "general-purpose" }
-              : { command: "git commit -am report" },
-        },
-      ]) {
-        yield* harness.offerAndWait(
-          claudeSdkFrame({
-            type: "assistant",
-            uuid: `assistant-${call.id}`,
-            session_id: WAKE_NATIVE_SESSION,
-            parent_tool_use_id: null,
-            message: {
-              id: "batch-message",
-              type: "message",
-              role: "assistant",
-              model: "claude-sonnet-4-6",
-              content: [{ type: "tool_use", ...call }],
-            },
-          }),
-        );
-      }
-      yield* harness.offerAndWait(
-        claudeSdkFrame({
-          type: "system",
-          subtype: "task_started",
-          task_id: "batch-task",
-          tool_use_id: "batch-agent",
-          description: "Audit",
-          subagent_type: "general-purpose",
-          is_backgrounded: false,
-          task_type: "local_agent",
-          prompt: "Audit.",
-          uuid: "00000000-0000-4000-8000-000000060333",
-          session_id: WAKE_NATIVE_SESSION,
-        }),
-      );
-      if (settled) {
-        yield* harness.offerAndWait(
-          claudeSdkFrame({
-            type: "user",
-            uuid: "batch-later-result",
-            session_id: WAKE_NATIVE_SESSION,
-            parent_tool_use_id: null,
-            message: {
-              role: "user",
-              content: [{ type: "tool_result", tool_use_id: "batch-later", content: "ok" }],
-            },
-          }),
-        );
-      }
-      yield* harness.runtime.steerTurn({
-        threadId: harness.threadId,
-        runId: input.runId,
-        providerThread: harness.providerThread,
-        providerTurnId: idAllocator.derive.providerTurn({
-          driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
-          nativeTurnId: `turn:${input.attemptId}`,
-        }),
-        message: {
-          createdBy: "user",
-          creationSource: "web",
-          messageId: MessageId.make("steer-batch-message"),
-          text: "How is it going?",
+    // regression: the steer can come before the frames of the batch's later calls.
+    {
+      name: "its message is still streaming",
+      laterTool: "Bash",
+      settled: false,
+      moved: [],
+      steerMidStream: true,
+    },
+  ])(
+    "steering and a running subagent in a batch: $name",
+    ({ laterTool, settled, moved, steerMidStream = false }) =>
+      Effect.gen(function* () {
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const moves: Array<string> = [];
+        const harness = yield* makeWakeHarnessWithOptions({
+          backgroundTasks: (toolUseId) => Effect.sync(() => (moves.push(toolUseId), true)),
+        });
+        const input = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("steer-batch"),
+          text: "Audit the code, then commit the report.",
           attachments: [],
-        },
-      });
-      assert.lengthOf(harness.offeredMessages, 2);
-      assert.deepEqual(moves, moved);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
+        });
+        yield* harness.runtime.startTurn(input);
+        const streamFrame = (type: "message_start" | "message_stop", uuid: string) =>
+          claudeSdkFrame({
+            type: "stream_event",
+            event: type === "message_start" ? { type, message: { id: "batch-message" } } : { type },
+            parent_tool_use_id: null,
+            session_id: WAKE_NATIVE_SESSION,
+            uuid,
+          });
+        yield* harness.offerAndWait(streamFrame("message_start", "batch-message-start"));
+        // Claude Code sends each call of a batch in its own frame, under one message id.
+        const calls = [
+          {
+            id: "batch-agent",
+            name: "Agent",
+            input: { description: "Audit", prompt: "Audit.", subagent_type: "general-purpose" },
+          },
+          {
+            id: "batch-later",
+            name: laterTool,
+            input:
+              laterTool === "Agent"
+                ? { description: "Docs", prompt: "Docs.", subagent_type: "general-purpose" }
+                : { command: "git commit -am report" },
+          },
+        ];
+        for (const call of steerMidStream ? calls.slice(0, 1) : calls) {
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "assistant",
+              uuid: `assistant-${call.id}`,
+              session_id: WAKE_NATIVE_SESSION,
+              parent_tool_use_id: null,
+              message: {
+                id: "batch-message",
+                type: "message",
+                role: "assistant",
+                model: "claude-sonnet-4-6",
+                content: [{ type: "tool_use", ...call }],
+              },
+            }),
+          );
+        }
+        if (!steerMidStream) {
+          yield* harness.offerAndWait(streamFrame("message_stop", "batch-message-stop"));
+        }
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_started",
+            task_id: "batch-task",
+            tool_use_id: "batch-agent",
+            description: "Audit",
+            subagent_type: "general-purpose",
+            is_backgrounded: false,
+            task_type: "local_agent",
+            prompt: "Audit.",
+            uuid: "00000000-0000-4000-8000-000000060333",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        if (settled) {
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "user",
+              uuid: "batch-later-result",
+              session_id: WAKE_NATIVE_SESSION,
+              parent_tool_use_id: null,
+              message: {
+                role: "user",
+                content: [{ type: "tool_result", tool_use_id: "batch-later", content: "ok" }],
+              },
+            }),
+          );
+        }
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: input.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: `turn:${input.attemptId}`,
+          }),
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("steer-batch-message"),
+            text: "How is it going?",
+            attachments: [],
+          },
+        });
+        assert.lengthOf(harness.offeredMessages, 2);
+        assert.deepEqual(moves, moved);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
         ),
       ),
-    ),
   );
 
   it.effect.each(["release-after", "cancel-after", "release-before", "resume-pending"] as const)(
