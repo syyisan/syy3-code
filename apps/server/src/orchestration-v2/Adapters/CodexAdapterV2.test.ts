@@ -20127,6 +20127,41 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
     );
 
+    it.effect("shows a file change while it runs, and ends one its turn leaves open", () =>
+      Effect.gen(function* () {
+        const { harness } = yield* startApprovalTurn("file-change-running", [
+          fileChange("started", nativeTurnId, "patch-a", [addA]),
+          fileChange("completed", nativeTurnId, "patch-a", [addA]),
+          fileChange("started", nativeTurnId, "patch-b", [updateB]),
+          turnCompleted(nativeTurnId),
+        ]);
+        yield* harness.firstTerminal;
+
+        const shown = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+            ? [[event.turnItem.fileName, event.turnItem.status]]
+            : [],
+        );
+        assert.deepEqual(shown.slice(0, 3), [
+          [addA.path, "running"],
+          [addA.path, "completed"],
+          [updateB.path, "running"],
+        ]);
+        assert.lengthOf(shown, 4);
+        assert.equal(shown[3]?.[0], updateB.path);
+        assert.notEqual(shown[3]?.[1], "running");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
     it.effect("keeps every path of completed multi-file patches and single-file renames", () =>
       Effect.gen(function* () {
         const renameWithEdits: FileUpdateChange = {
@@ -20143,7 +20178,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.firstTerminal;
 
         const fileChanges = harness.events.flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "file_change" &&
+          event.turnItem.status === "completed"
             ? [event.turnItem]
             : [],
         );
@@ -20223,7 +20260,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.firstTerminal;
 
         const diffStrs = harness.events.flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "file_change" &&
+          event.turnItem.status === "completed"
             ? [event.turnItem.diffStr]
             : [],
         );
@@ -20271,7 +20310,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.firstTerminal;
 
         const diffStrs = harness.events.flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "file_change" &&
+          event.turnItem.status === "completed"
             ? [event.turnItem.diffStr]
             : [],
         );
@@ -20317,7 +20358,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.firstTerminal;
 
         const diffStrs = harness.events.flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "file_change" &&
+          event.turnItem.status === "completed"
             ? [event.turnItem.diffStr]
             : [],
         );

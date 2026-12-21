@@ -3663,6 +3663,67 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("shows a tool call while it is written, and ends one that never ran", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const stream = (assistantMessageEvent: Record<string, unknown>) =>
+        fake.emit({ type: "message_update", assistantMessageEvent });
+      const takeTool = takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.nativeItemRef !== null,
+      ).pipe(
+        Effect.map((event) => {
+          if (event.type !== "turn_item.updated") return null;
+          const item = event.turnItem;
+          return [
+            item.nativeItemRef?.nativeId,
+            item.status,
+            item.type === "command_execution"
+              ? item.input
+              : item.type === "file_change"
+                ? item.fileName
+                : item.type,
+          ];
+        }),
+      );
+
+      yield* stream({
+        type: "toolcall_start",
+        contentIndex: 0,
+        id: "streamed-bash",
+        toolName: "bash",
+      });
+      assert.deepEqual(yield* takeTool, ["streamed-bash", "running", ""]);
+      yield* stream({ type: "toolcall_delta", contentIndex: 0, delta: '{"command": "l' });
+      yield* stream({ type: "toolcall_delta", contentIndex: 0, delta: 's"' });
+      assert.deepEqual(yield* takeTool, ["streamed-bash", "running", "ls"]);
+      yield* stream({ type: "toolcall_delta", contentIndex: 0, delta: ', "timeout": "5"}' });
+
+      yield* stream({
+        type: "toolcall_start",
+        contentIndex: 1,
+        id: "streamed-write",
+        toolName: "write",
+      });
+      assert.deepEqual(yield* takeTool, ["streamed-write", "running", "file"]);
+
+      yield* fake.emit({
+        type: "message_end",
+        message: { role: "assistant", content: [], stopReason: "aborted" },
+      });
+      assert.deepEqual(yield* takeTool, ["streamed-bash", "interrupted", "ls"]);
+      assert.deepEqual(yield* takeTool, ["streamed-write", "interrupted", "file"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("nests tools called through another tool under their caller", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
