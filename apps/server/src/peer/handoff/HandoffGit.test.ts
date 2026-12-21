@@ -1222,6 +1222,11 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         yield* fileSystem.writeFileString(path.join(laptop, "note.md"), "draft\n");
         const onPushed = yield* handoff.pack({ cwd: laptop, handoffId: "lfs-on-pushed", outDir });
         assert.isTrue(onPushed.lfs);
+        // `git grep` colors even piped output when told to, and the blobs it names are compared.
+        yield* sh(laptop, ["config", "color.ui", "always"]);
+        const colored = yield* handoff.pack({ cwd: laptop, handoffId: "lfs-colored", outDir });
+        assert.isTrue(colored.lfs);
+        yield* sh(laptop, ["config", "--unset", "color.ui"]);
         yield* fileSystem.remove(path.join(laptop, "note.md"));
         yield* workOnLaptop(laptop);
 

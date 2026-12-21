@@ -907,6 +907,8 @@ const make = Effect.gen(function* () {
         repoRoot,
         [
           "grep",
+          // `color.ui=always` colors piped output too, and the names are blob ids we compare.
+          "--no-color",
           "--name-only",
           "-z",
           "--all-match",
