@@ -1854,9 +1854,8 @@ function layerStartEffectWorker(
     ),
   );
   return EffectWorker.layerWithOptions({ maxAttempts: 2 }).pipe(
-    Layer.provideMerge(
-      Layer.merge(executor, EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
-    ),
+    Layer.provideMerge(executor),
+    Layer.provideMerge(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
   );
 }
 

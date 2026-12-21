@@ -12754,6 +12754,53 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
+  it.effect.each(["a fourth send", "the deadline"] as const)(
+    "the worker holds a resent first message instead of passing %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make(`restart-resend-limit-${scenario}`);
+        const thread = yield* queueTestThread(threadId);
+        yield* thread.send("first", "user", true);
+        yield* recovery.prepareForShutdown;
+        yield* recovery.reconcile("shutdown", { plannedRestart: true });
+        yield* TestClock.adjust("1 second");
+        yield* recovery.recover;
+        assert.equal((yield* thread.runFor("first")).status, "starting");
+        if (scenario === "a fourth send") {
+          // Three sends reach the provider and fail before it accepts the message.
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const { id: effectId } = Option.getOrThrow(
+              yield* outbox.claimNext({ workerId: "worker" }),
+            );
+            yield* outbox.retry({ effectId, workerId: "worker", error: "busy", delayMs: 0 });
+          }
+        } else {
+          yield* TestClock.adjust("6 minutes");
+        }
+
+        assert.isTrue(yield* worker.runOnce());
+        assert.include(yield* thread.runFor("first"), { status: "queued", queueHeld: true });
+        const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(
+          threadId,
+        );
+        const first = yield* thread.runFor("first");
+        assert.include(
+          projection.attempts.find((attempt) => attempt.id === first.activeAttemptId),
+          { status: "pending", startedAt: null },
+        );
+        assert.deepEqual(
+          projection.turnItems
+            .filter((item) => item.runId === first.id && item.type === "user_message")
+            .map((item) => item.type === "user_message" && [item.inputIntent, item.status]),
+          [["queued_turn", "pending"]],
+        );
+        assert.isFalse(yield* worker.runOnce());
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect.each([
     "crash",
     "crash-after-restart",

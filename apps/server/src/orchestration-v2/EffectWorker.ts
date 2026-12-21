@@ -26,6 +26,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+import { USER_RESEND_EFFECT_PREFIX, userResendAllowed } from "./RestartResend.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -99,6 +100,7 @@ export const layerExecutor: Layer.Layer<
   | ProjectionStore.ProjectionStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | ServerSettings.ServerSettingsService
+  | EffectOutbox.EffectOutboxV2
 > = Layer.effect(
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
@@ -115,7 +117,28 @@ export const layerExecutor: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    // Each send of a user's resent first message is checked: worker retries also count.
+    const userResendAllowedNow = Effect.fn("OrchestrationEffectExecutorV2.userResendAllowed")(
+      function* (effect: EffectOutbox.OrchestrationEffectV2) {
+        if (!effect.id.startsWith(USER_RESEND_EFFECT_PREFIX)) return true;
+        const resends = yield* outbox.listByCommandId(effect.commandId);
+        return userResendAllowed(resends, DateTime.toEpochMillis(yield* DateTime.now), {
+          sending: true,
+        });
+      },
+    );
     const startRun = (
+      effect: EffectOutbox.OrchestrationEffectV2,
+      runId: RunId,
+      willRetry: boolean,
+    ) =>
+      Effect.flatMap(userResendAllowedNow(effect), (allowed) =>
+        allowed
+          ? sendRun(effect, runId, willRetry)
+          : providerTurnStart.holdStartingRun({ threadId: effect.threadId, runId }),
+      );
+    const sendRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
       willRetry: boolean,

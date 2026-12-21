@@ -20,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as EffectOutbox from "./EffectOutbox.ts";
+import { MAX_RESENDS, USER_RESEND_EFFECT_PREFIX, userResendAllowed } from "./RestartResend.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -58,10 +59,6 @@ export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRun
 }
 
 const isProviderRuntimeRecoveryError = Schema.is(ProviderRuntimeRecoveryError);
-
-const MAX_RESENDS = 3;
-// Counted from the first resend, so later restarts cannot extend it. An update restart finishes within a minute.
-const MAX_USER_RESEND_AGE_MS = 5 * 60 * 1_000;
 
 export interface ProviderRuntimeRecoverySummary {
   readonly terminalizedRuns: number;
@@ -505,22 +502,14 @@ export const make = Effect.gen(function* () {
               : earlierResends.some(
                   (effect) => effect.status === "pending" && effect.attemptCount === 0,
                 );
-          const elapsed =
-            earlierResends.length === 0
-              ? 0
-              : DateTime.toEpochMillis(now) -
-                Math.min(...earlierResends.map((effect) => Date.parse(effect.createdAt)));
-          // Negative once the clock moved back, when the real age is unknown.
-          if (!planned || elapsed < 0 || elapsed > MAX_USER_RESEND_AGE_MS) continue;
-        }
-        // A prompt whose start keeps crashing the server would otherwise be sent forever.
-        // The worker can also send a user prompt more than once within one resend.
-        const sends = earlierResends.reduce(
-          (total, effect) =>
-            total + (fromUser ? effect.attemptCount : Math.min(1, effect.attemptCount)),
-          0,
-        );
-        if (sends >= MAX_RESENDS) {
+          if (
+            !planned ||
+            !userResendAllowed(earlierResends, DateTime.toEpochMillis(now), { sending: false })
+          )
+            continue;
+        } else if (
+          earlierResends.filter((effect) => effect.attemptCount > 0).length >= MAX_RESENDS
+        ) {
           yield* Effect.logWarning("Not resending a prompt that restarts cut too many times", {
             threadId: projection.thread.id,
             runId: run.id,
@@ -529,7 +518,8 @@ export const make = Effect.gen(function* () {
         }
         resentRuns.push(run);
         resends.push({
-          id: `effect:restart-resend:${run.id}:${commandId}`,
+          // The worker checks a user's resend again when it sends.
+          id: `${fromUser ? USER_RESEND_EFFECT_PREFIX : "effect:restart-resend:"}${run.id}:${commandId}`,
           commandId: resendCommandId,
           threadId: projection.thread.id,
           request: { type: "provider-turn.start", runId: run.id },
