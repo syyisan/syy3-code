@@ -13,8 +13,10 @@ import {
 import { expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
@@ -581,6 +583,118 @@ it.live("issues no session for a sign-in approved before all other sessions were
       ]);
     }),
   ),
+);
+
+const approveWithSession = (handler: Handler, params: Record<string, string>, credential: string) =>
+  Effect.gen(function* () {
+    const { csrfToken } = yield* handler(postJson("/oauth/mcp/approval", params, credential)).pipe(
+      Effect.flatMap(json<{ csrfToken?: string }>),
+    );
+    const approved = yield* decide(
+      handler,
+      params,
+      { _tag: "browser-session", access: "approval-required", csrfToken: csrfToken! },
+      credential,
+    );
+    return new URL(approved.redirectTo!).searchParams.get("code")!;
+  });
+
+const exchangeForToken = (
+  handler: Handler,
+  params: Record<string, string>,
+  clientId: string,
+  code: string,
+) =>
+  handler(
+    at(
+      "/oauth/mcp/token",
+      form({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: params.redirect_uri!,
+        client_id: clientId,
+        code_verifier: verifier,
+      }),
+    ),
+  );
+
+it.live(
+  "issues no session for a sign-in whose approving session was revoked before the exchange",
+  () =>
+    withRoutes((handler, auth) =>
+      Effect.gen(function* () {
+        const clientId = yield* registeredClientId(handler);
+        const params = authorizeParams(clientId);
+        const approver = yield* auth.issueSession({ scopes: [...AuthStandardClientScopes] });
+        const credential = `Bearer ${approver.token}`;
+
+        const kept = yield* approveWithSession(handler, params, credential);
+        expect((yield* exchangeForToken(handler, params, clientId, kept)).status).toBe(200);
+
+        const code = yield* approveWithSession(handler, params, credential);
+        yield* auth.revokeSession(approver.sessionId);
+        const response = yield* exchangeForToken(handler, params, clientId, code);
+        expect(response.status).toBe(400);
+        expect(yield* json<unknown>(response)).toEqual({
+          error: "invalid_grant",
+          error_description: "The authorization code is invalid or expired.",
+        });
+        expect(yield* auth.listSessions()).toHaveLength(1);
+      }),
+    ),
+);
+
+it.live(
+  "issues no session when the approving session is revoked while the code is exchanged",
+  () => {
+    let duringSettingsRead: Effect.Effect<void> = Effect.void;
+    const layerSettings = Layer.mock(ServerSettings.ServerSettingsService)({
+      getSettings: Effect.suspend(() => duringSettingsRead).pipe(
+        Effect.as({ ...DEFAULT_SERVER_SETTINGS, linkedEnvironmentsEnabled: true }),
+      ),
+    });
+    return withRoutes(
+      (handler, auth) =>
+        Effect.gen(function* () {
+          // A linked environment's exchange reads the settings after spending the code and before
+          // issuing the session, which leaves room to revoke the approver in between.
+          const peer = yield* handler(
+            at("/oauth/mcp/register", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: encodeJson({
+                client_name: "Studio",
+                software_id: MCP_PEER_LINK_SOFTWARE_ID,
+                redirect_uris: [REDIRECT],
+              }),
+            }),
+          ).pipe(Effect.flatMap(json<{ client_id: string }>));
+          const params = authorizeParams(peer.client_id, REDIRECT);
+          const approver = yield* auth.issueSession({ scopes: [...AuthStandardClientScopes] });
+          const code = yield* approveWithSession(handler, params, `Bearer ${approver.token}`);
+
+          const reached = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          duringSettingsRead = Deferred.succeed(reached, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+          );
+          const exchanging = yield* exchangeForToken(handler, params, peer.client_id, code).pipe(
+            Effect.forkChild,
+          );
+          yield* Deferred.await(reached);
+          duringSettingsRead = Effect.void;
+          yield* auth.revokeSession(approver.sessionId);
+          yield* Deferred.succeed(release, undefined);
+
+          const response = yield* Fiber.join(exchanging);
+          expect(response.status).toBe(400);
+          expect(yield* json<unknown>(response)).toMatchObject({ error: "invalid_grant" });
+          expect(yield* auth.listSessions()).toEqual([]);
+        }),
+      notLinked,
+      layerSettings,
+    );
+  },
 );
 
 it.live("rejects a wrong PKCE verifier and spends the code", () =>
