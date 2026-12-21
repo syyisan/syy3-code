@@ -79,6 +79,13 @@ backend.
 - On startup, retire effects tied to the lost process before admitting new work.
 - Persist restart-continuation intent in the durable outbox and wait for activation before running
   it so slow providers never delay readiness or the launcher's commit boundary.
+- Resend a user's unaccepted first message only after a planned restart. A server cannot tell a
+  plain quit from a restart by its signal, so the updater's restart marker and the launcher's
+  pending update decide. A restart without either leaves the message held for review. A WSL
+  backend stopped by a Windows desktop update holds its message too: the desktop writes the
+  marker under its Windows `baseDir`, and the backend reads only its own Linux `baseDir`.
+  The worker checks the limits again on each send, because its own retries also reach the provider,
+  and once more after preparing the workspace and session, which can outlast the deadline.
 - Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.
 - Never auto-continue a turn that is archived, settled, snoozed, user-stopped, or waiting on a
   blocking user action (approval, question, or secret).
