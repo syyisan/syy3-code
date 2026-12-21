@@ -2346,30 +2346,39 @@ const make = Effect.gen(function* () {
               ),
             );
           }
-          // The removal below is forced, so it must never meet a checkout that was already there.
+          // A path already in use is refused here, before Git's own less clear error.
           if (yield* fileSystem.exists(input.worktreePath).pipe(Effect.orElseSucceed(() => true))) {
             return yield* new HandoffGitStepError({
               step: "worktree",
               detail: "A checkout already sits where this one would go.",
             });
           }
-          // Registered first: a failing checkout leaves the worktree behind.
-          undo.push(
-            git(repoRoot, [...NO_HOOKS_ARGS, "worktree", "remove", "--force", input.worktreePath], {
-              env: noHooksEnv,
-            }).pipe(Effect.ignore),
-          );
           // Create without checking out first so worktree-scoped includeIf hooks are read before
-          // any checkout runs inside the new worktree.
-          yield* git(
-            repoRoot,
-            [
-              ...NO_HOOKS_ARGS,
-              ...(targetBranch === null
-                ? ["worktree", "add", "--no-checkout", "--detach", input.worktreePath, input.tip]
-                : ["worktree", "add", "--no-checkout", input.worktreePath, targetBranch]),
-            ],
-            { env: noHooksEnv },
+          // any checkout runs inside the new worktree. Undo is registered only once Git made it:
+          // another operation can take the path after the check above, and its worktree is not ours.
+          yield* Effect.uninterruptible(
+            git(
+              repoRoot,
+              [
+                ...NO_HOOKS_ARGS,
+                ...(targetBranch === null
+                  ? ["worktree", "add", "--no-checkout", "--detach", input.worktreePath, input.tip]
+                  : ["worktree", "add", "--no-checkout", input.worktreePath, targetBranch]),
+              ],
+              { env: noHooksEnv },
+            ).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  undo.push(
+                    git(
+                      repoRoot,
+                      [...NO_HOOKS_ARGS, "worktree", "remove", "--force", input.worktreePath],
+                      { env: noHooksEnv },
+                    ).pipe(Effect.ignore),
+                  );
+                }),
+              ),
+            ),
           );
           // The branch may have moved between the check above and the checkout.
           if ((yield* out(input.worktreePath, ["rev-parse", "HEAD"])) !== input.tip) {

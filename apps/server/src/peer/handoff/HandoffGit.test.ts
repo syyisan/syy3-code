@@ -1786,6 +1786,56 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("leaves a worktree another operation made at its path while it was starting", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const processes = yield* VcsProcess.VcsProcess;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "raced", outDir });
+        const worktree = path.join(root, "box-worktree");
+        const edited = path.join(worktree, "app.ts");
+        // The other operation wins the path after the handoff found it free.
+        const layerRaced = Layer.succeed(
+          VcsProcess.VcsProcess,
+          VcsProcess.VcsProcess.of({
+            run: (input) =>
+              input.args.includes("worktree") && input.args.includes("add")
+                ? sh(box, ["worktree", "add", "--quiet", "--detach", worktree, "main"]).pipe(
+                    Effect.andThen(fileSystem.writeFileString(edited, "theirs\n")),
+                    Effect.orDie,
+                    Effect.provideService(VcsProcess.VcsProcess, processes),
+                    Effect.andThen(processes.run(input)),
+                  )
+                : processes.run(input),
+          }),
+        );
+        const failed = yield* HandoffGit.HandoffGit.pipe(
+          Effect.flatMap((raced) =>
+            raced.apply({
+              repoRoot: box,
+              worktreePath: worktree,
+              handoffId: "raced",
+              bundlePath: packed.bundlePath,
+              branch: packed.branch,
+              tip: packed.tip,
+              snapshot: packed.snapshot,
+            }),
+          ),
+          Effect.provide(Layer.fresh(HandoffGit.layer).pipe(Layer.provide(layerRaced))),
+          Effect.flip,
+        );
+        assert.equal(failed._tag, "HandoffGitStepError");
+        assert.equal(yield* fileSystem.readFileString(edited), "theirs\n");
+        assert.include(yield* sh(box, ["worktree", "list", "--porcelain"]), worktree);
+        assert.equal(yield* sh(box, ["branch", "--list", "fix/login"]), "");
+      }),
+    ),
+  );
+
   it.effect("carries the whole working tree when the thread sits in a subdirectory", () =>
     Effect.scoped(
       Effect.gen(function* () {
