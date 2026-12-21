@@ -37,11 +37,14 @@ ${t3CodeOrchestrationSections().join("\n\n")}
 `;
 
 /** The lean tool profile has no HTML render or preview tools, so it skips the visuals section. */
+export const t3CodeLeanOrchestrationSections = (nativeSubagents = true): ReadonlyArray<string> =>
+  t3CodeOrchestrationSections(nativeSubagents).filter(
+    (section) => !section.startsWith("### Visuals"),
+  );
+
 export const T3_CODE_LEAN_ORCHESTRATION_INSTRUCTIONS = `
 
-${t3CodeOrchestrationSections()
-  .filter((section) => !section.startsWith("### Visuals"))
-  .join("\n\n")}
+${t3CodeLeanOrchestrationSections().join("\n\n")}
 `;
 
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
