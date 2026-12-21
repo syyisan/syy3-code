@@ -1,6 +1,6 @@
 import {
   CommandId,
-  type OrchestrationV2Run,
+  OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Subagent,
@@ -83,6 +83,8 @@ const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefi
   { defaultValue: () => undefined },
 );
 // Projecting `provider-thread.updated` also rewrites its app thread's row.
+const isSameRun = Schema.toEquivalence(OrchestrationV2Run);
+
 const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
   events.flatMap((event) =>
     event.type === "provider-thread.updated" && event.payload.appThreadId !== null
@@ -150,6 +152,8 @@ export interface EventSinkV2Shape {
       readonly requestId: OrchestrationV2TurnItem["id"];
       readonly resultId: OrchestrationV2TurnItem["id"];
     };
+    /** Also refuse unless the thread's queued runs are still exactly these, with none added. */
+    readonly unchangedQueuedRuns?: ReadonlyArray<OrchestrationV2Run>;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects?: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
   }) => Effect.Effect<
@@ -260,6 +264,8 @@ export interface EventSinkV2Shape {
     readonly threadId?: ThreadId;
     readonly afterSequence?: number;
     readonly eventType?: OrchestrationV2DomainEvent["type"];
+    /** Ends at this sequence instead of following live events. */
+    readonly throughSequence?: number;
     /** Bound RPC subscribers; internal workers must not drop their subscription under load. */
     readonly bounded?: boolean;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
@@ -588,6 +594,24 @@ const layerBase: Layer.Layer<
                 ) AS pending
               `;
               if (pending[0]?.pending === 1) {
+                return {
+                  committed: false as const,
+                  storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+                };
+              }
+            }
+            const expectedQueue = input.unchangedQueuedRuns;
+            if (expectedQueue !== undefined) {
+              const { runs } = yield* projectionStore.getThreadRecords(input.threadId, ["runs"], {
+                runStatuses: ["queued"],
+              });
+              const changed =
+                runs.length !== expectedQueue.length ||
+                expectedQueue.some((expected) => {
+                  const current = runs.find((run) => run.id === expected.id);
+                  return current === undefined || !isSameRun(current, expected);
+                });
+              if (changed) {
                 return {
                   committed: false as const,
                   storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -1076,6 +1100,12 @@ const layerBase: Layer.Layer<
           ...(input?.threadId === undefined ? {} : { threadId: input.threadId }),
           ...(input?.eventType === undefined ? {} : { eventType: input.eventType }),
         }).pipe(Stream.filter(matches));
+      if (input?.throughSequence !== undefined) {
+        const replayed = replay(input.throughSequence);
+        return input.bounded === true
+          ? replayed.pipe(Stream.map(projectStoredEventForWire))
+          : replayed;
+      }
       return Stream.unwrap(
         Effect.gen(function* () {
           let pubsub = liveEvents;

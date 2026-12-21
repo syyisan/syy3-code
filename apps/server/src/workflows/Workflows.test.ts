@@ -2565,6 +2565,17 @@ it.effect("a step or sleep with an option it cannot read says which and what it 
   }),
 );
 
+it("a daily schedule keeps its weekdays when the caller's array changes", () => {
+  const weekdays = [3, 1];
+  const trigger = daily("09:00", { weekdays });
+  weekdays.splice(0, weekdays.length, 0);
+  assert.deepStrictEqual(trigger, {
+    kind: "schedule",
+    id: "daily:09:00:1,3",
+    schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [3, 1] },
+  });
+});
+
 it("hooks of different workflows never share an id", () => {
   assert.notEqual(Workflows.hookId("a.b", "c"), Workflows.hookId("a", "b.c"));
   assert.equal(Workflows.hookId("inbound", "push"), "wf-inbound.push");

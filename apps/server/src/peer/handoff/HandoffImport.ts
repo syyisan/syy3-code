@@ -49,6 +49,7 @@ export class HandoffImport extends Context.Service<
       readonly fenced: boolean;
       readonly uploadOwner: string;
       readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]>;
+      readonly subagentBranches?: OrchestratorMcpThreadImportInput["subagentBranches"];
     }) => Effect.Effect<
       ThreadImportService.ImportedWorkspace,
       OrchestratorMcpFailure | ThreadImportService.ThreadImportUploadError
@@ -167,6 +168,7 @@ const make = Effect.gen(function* () {
             snapshot: input.bundle.snapshot,
             submodules,
             fenced: input.fenced,
+            extras: input.subagentBranches,
           }),
         ),
         Effect.mapError((error) =>
