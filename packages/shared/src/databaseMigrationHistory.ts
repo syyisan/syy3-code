@@ -140,6 +140,7 @@ export const migrationManifest = [
   [160, "ScheduledTaskGateScript"],
   [161, "ProviderThreadNativeIdIndex"],
   [162, "RemoteDelegatedTaskIndex"],
+  [163, "RemoteResultIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -198,7 +199,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [162, "LegacyCommandReceiptsIndex"],
   [165, "ProviderTurnUsageIndex"],
   [166, "PendingMergeBackTransferIndex"],
-  [167, "RemoteDelegatedTaskIndex"],
   // runs.model_anchor, kept by five triggers that name
   // orchestration_v2_projection_turn_items_message_ordinal_idx: dropping that index here would
   // fail every run and turn item write in an adopted database.
@@ -207,7 +207,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [170, "TaskFolderBaseBranch"],
   [171, "DeletedThreadWorktreeIndex"],
   [172, "PullRequestWatchCandidateIndex"],
-  [173, "RemoteResultIndex"],
 ]);
 
 /** Recorded migrations this build has no name for, other than the upstream-only ones it tolerates. */
