@@ -1676,6 +1676,8 @@ const make = Effect.gen(function* () {
       ),
       ...deletedThreads.filter((_thread, index) => !groups.has(deletedKeys[index]!)),
     ];
+    // Deleted threads can share a checkout. Reuse only reasons to keep it, never permission to remove it.
+    const dirtyWorktrees = new Map<string, string>();
     for (const thread of candidates) {
       const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
       if (!worktreeCleanupEnabled(settings) || isWslSharePath(thread.worktreePath!)) continue;
@@ -2042,6 +2044,9 @@ const make = Effect.gen(function* () {
         if (taskFolder !== null && eligible) return yield* removeTaskFolder(taskFolder, null);
         // The merge and unchanged rules read the thread's branch in the project checkout.
         if (taskFolder !== null && !taskFolder.projectIsWorktree) return keep(notDueReason);
+        const checkoutKey = `${thread.projectId}\0${thread.branch}\0${worktreeKey}`;
+        const dirtyReason = dirtyWorktrees.get(checkoutKey);
+        if (dirtyReason !== undefined) return keep(dirtyReason);
         const pathReason = yield* worktreePathReason(worktreePath);
         if (pathReason !== null) return keep(pathReason);
         if (yield* containsProjectRoot(worktreePaths, [project, ...snapshot.projects]))
@@ -2305,7 +2310,10 @@ const make = Effect.gen(function* () {
           return yield* removeTaskFolder(taskFolder, head.commitSha, mergedHead, trackedHeads);
         // A full status walks the whole checkout, so only a removable worktree pays for it.
         const changes = yield* localChangesReason(worktreePath, settings);
-        if (changes !== null) return keep(changes);
+        if (changes !== null) {
+          dirtyWorktrees.set(checkoutKey, changes);
+          return keep(changes);
+        }
         const blocked = yield* blockedSinceCheck();
         if (blocked !== null) return keep(blocked);
         // Inspect before the lease; provider startup must not wait for directory traversal.
