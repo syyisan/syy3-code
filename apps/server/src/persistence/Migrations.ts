@@ -159,6 +159,7 @@ import Migration155 from "./Migrations/155_ActiveThreadGroupIndex.ts";
 import Migration156 from "./Migrations/156_ThreadMessageCjkSearch.ts";
 import Migration157 from "./Migrations/157_ActiveShellIndexDelegatedFrom.ts";
 import Migration158 from "./Migrations/158_LiveWindowReadIndexes.ts";
+import Migration160 from "./Migrations/160_LegacyCommandReceiptsIndex.ts";
 import Migration161 from "./Migrations/161_LiveRunForkIndex.ts";
 
 const migrationEntries = [
@@ -303,6 +304,7 @@ const migrationEntries = [
   [156, "ThreadMessageCjkSearch", Migration156],
   [157, "ActiveShellIndexDelegatedFrom", Migration157],
   [158, "LiveWindowReadIndexes", Migration158],
+  [160, "LegacyCommandReceiptsIndex", Migration160],
   [161, "LiveRunForkIndex", Migration161],
 ] as const;
 

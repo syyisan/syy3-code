@@ -136,6 +136,7 @@ export const migrationManifest = [
   [156, "ThreadMessageCjkSearch"],
   [157, "ActiveShellIndexDelegatedFrom"],
   [158, "LiveWindowReadIndexes"],
+  [160, "LegacyCommandReceiptsIndex"],
   [161, "LiveRunForkIndex"],
 ] as const;
 

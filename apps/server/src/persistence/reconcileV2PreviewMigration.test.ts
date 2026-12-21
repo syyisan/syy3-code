@@ -117,6 +117,7 @@ describe("V2 preview upgrade", () => {
         [156, "ThreadMessageCjkSearch"],
         [157, "ActiveShellIndexDelegatedFrom"],
         [158, "LiveWindowReadIndexes"],
+        [160, "LegacyCommandReceiptsIndex"],
         [161, "LiveRunForkIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
@@ -278,6 +279,7 @@ describe("V2 preview upgrade", () => {
         [156, "ThreadMessageCjkSearch"],
         [157, "ActiveShellIndexDelegatedFrom"],
         [158, "LiveWindowReadIndexes"],
+        [160, "LegacyCommandReceiptsIndex"],
         [161, "LiveRunForkIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
