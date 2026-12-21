@@ -19,8 +19,10 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
@@ -28,6 +30,9 @@ import * as TestClock from "effect/testing/TestClock";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 
 const layerNoTrackedFolders = Layer.merge(
@@ -865,6 +870,7 @@ it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not p
               preRewindRefs.set(input.cwd, input.checkpointRef);
               return null;
             }),
+          snapshotIndex: () => Effect.succeed(Effect.void),
           // The second folder's rewind fails, and then so does putting the first one back.
           restoreCheckpoint: (input) =>
             input.checkpointRef === targets[1]!.checkpoint.ref ||
@@ -898,3 +904,68 @@ it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not p
     assert.deepEqual(captured, ["/repo/first", "/repo/second", "/repo/second"]);
   }).pipe(Effect.provide(layerTest));
 });
+
+const layerRealGit = CheckpointService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      IdAllocator.layer,
+      layerNoTrackedFolders,
+      CheckpointStore.layer.pipe(Layer.provide(VcsDriverRegistry.layer)),
+    ),
+  ),
+  Layer.provideMerge(VcsProcess.layer),
+  Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+);
+
+it.effect("puts back what was staged when a file rewind fails partway", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-rewind-" }));
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const git = (args: ReadonlyArray<string>, stdin?: string) =>
+      driver
+        .execute({ operation: "test", cwd, args, ...(stdin === undefined ? {} : { stdin }) })
+        .pipe(Effect.map((result) => result.stdout));
+    yield* git(["init"]);
+    yield* git(["config", "user.email", "test@test.com"]);
+    yield* git(["config", "user.name", "Test"]);
+    yield* git(["config", "core.autocrlf", "false"]);
+    const file = path.join(cwd, "file.txt");
+    yield* fs.writeFileString(file, "committed\n");
+    yield* git(["add", "."]);
+    yield* git(["commit", "-m", "initial"]);
+    // A checkpoint whose file lost its contents, so the restore starts and then fails.
+    const tree = (yield* git(
+      ["mktree", "--missing"],
+      `100644 blob ${"1".repeat(40)}\tfile.txt\n`,
+    )).trim();
+    const ref = CheckpointRef.make("refs/t3/checkpoints/broken/1");
+    yield* git([
+      "update-ref",
+      ref,
+      (yield* git(["commit-tree", tree, "-p", "HEAD", "-m", "broken"])).trim(),
+    ]);
+    yield* fs.writeFileString(file, "staged\n");
+    yield* fs.writeFileString(path.join(cwd, "added.txt"), "added\n");
+    yield* git(["add", "."]);
+    yield* fs.writeFileString(file, "edited after staging\n");
+    const before = yield* git(["status", "--porcelain"]);
+
+    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+    const scope = { id: CheckpointScopeId.make("checkpoint-scope:rewind:staged"), cwd };
+    const result = yield* Effect.result(
+      checkpoints.restore({
+        targets: [{ scope, checkpoint: { ordinalWithinScope: 1, ref, status: "ready" } }],
+        scopes: [scope],
+      }),
+    );
+
+    assert.strictEqual(result._tag, "Failure");
+    assert.strictEqual(yield* fs.readFileString(file), "edited after staging\n");
+    assert.strictEqual(yield* git(["show", ":file.txt"]), "staged\n");
+    assert.strictEqual(yield* git(["status", "--porcelain"]), before);
+    const leftovers = yield* fs.readDirectory(path.join(cwd, ".git"));
+    assert.isFalse(leftovers.some((entry) => entry.startsWith("t3code-rewind-index-")));
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);

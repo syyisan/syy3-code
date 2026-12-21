@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import { ChildProcessSpawner } from "effect/process";
 
@@ -2870,6 +2871,62 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
       return true;
     }, Effect.scoped),
+
+    snapshotIndex: Effect.fn("GitVcsDriver.checkpoints.snapshotIndex")(function* (cwd) {
+      const operation = "GitVcsDriver.checkpoints.snapshotIndex";
+      const failed = (detail: string) => (cause: PlatformError.PlatformError) =>
+        new VcsProcessExitError({
+          operation,
+          command: "git",
+          cwd,
+          exitCode: 0,
+          detail: `${detail}: ${cause.message}`,
+        });
+      const snapshot = Effect.fnUntraced(function* (folder: string) {
+        const located = yield* execute({
+          operation,
+          cwd: folder,
+          args: ["rev-parse", "--git-path", "index"],
+        });
+        const saved = yield* Effect.gen(function* () {
+          const indexPath = path.resolve(
+            yield* fileSystem.realPath(folder),
+            located.stdout.replace(/\r?\n$/, ""),
+          );
+          if (!(yield* fileSystem.exists(indexPath))) return null;
+          // Beside the index, so putting it back is one rename.
+          const directory = yield* fileSystem.makeTempDirectoryScoped({
+            directory: path.dirname(indexPath),
+            prefix: "t3code-rewind-index-",
+          });
+          const backup = path.join(directory, "index");
+          const { mtime } = yield* fileSystem.stat(indexPath);
+          yield* fileSystem.copyFile(indexPath, backup);
+          // Git's racy-clean check distrusts entries as new as the index, so keep its time.
+          const seconds = Option.isSome(mtime) ? Math.floor(mtime.value.getTime() / 1000) : 0;
+          yield* fileSystem.utimes(backup, seconds, seconds);
+          return { indexPath, backup };
+        }).pipe(Effect.mapError(failed("Could not save the Git index")));
+        if (saved === null) return Effect.void;
+        const { indexPath, backup } = saved;
+        // A split index only points at its sharedindex base, which a restore may expire.
+        yield* execute({
+          operation,
+          cwd: folder,
+          args: ["-c", "core.splitIndex=false", "update-index", "--no-split-index"],
+          env: { GIT_INDEX_FILE: backup },
+        });
+        const lockPath = `${indexPath}.lock`;
+        return Effect.acquireUseRelease(
+          fileSystem.writeFile(lockPath, new Uint8Array(), { flag: "wx" }),
+          () => fileSystem.rename(backup, indexPath),
+          () => fileSystem.remove(lockPath, { force: true }).pipe(Effect.ignore),
+        ).pipe(Effect.mapError(failed("Could not put the Git index back")));
+      });
+      const submodules = yield* listSubmodules(cwd).pipe(Effect.orElseSucceed(() => []));
+      const restores = yield* Effect.forEach([cwd, ...submodules], snapshot);
+      return Effect.all(restores, { discard: true });
+    }),
 
     diffCheckpoints: Effect.fn("GitVcsDriver.checkpoints.diffCheckpoints")(function* (input) {
       const operation = "GitVcsDriver.checkpoints.diffCheckpoints";
