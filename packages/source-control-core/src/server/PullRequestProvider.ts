@@ -435,6 +435,11 @@ export interface PullRequestProviderApi {
     readonly brief?: boolean | undefined;
   }) => Effect.Effect<ProviderBatchedChangeRequestPage, PullRequestProviderError>;
 
+  /**
+   * For a provider that keeps what belongs to a row of a listing until the row moves. Called when
+   * somebody refreshes, because a renamed label moves no row. A finished turn does not call it.
+   */
+  readonly forgetListedChangeRequests?: Effect.Effect<void>;
   readonly listChangeRequestStats?: (input: {
     readonly cwd: string;
     readonly host: string;
