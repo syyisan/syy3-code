@@ -6089,6 +6089,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const visible = (link: ThreadPullRequestLink) =>
             link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key);
           const dismissed = linked.find((link) => threadPullRequestKeysEqual(link, key));
+          const current = linked.find(visible);
+          if (
+            command.type === "thread.pull-request.watch" &&
+            command.watching &&
+            command.expectedEndedWatch !== undefined &&
+            current !== undefined &&
+            current.watch === undefined &&
+            (current.endedWatch?.startedAt ?? null) !== command.expectedEndedWatch
+          ) {
+            return thread;
+          }
           const links =
             command.type === "thread.pull-request.watch" &&
             command.watching &&
@@ -6284,6 +6295,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
+    if (command.type === "thread.pull-request.watch" && updatedThread === thread) return;
     const eventType = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -18443,6 +18455,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.visit" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
+          // Stopping an unlinked or already-stopped watch, or repeating an active watch, changes nothing.
+          command.type === "thread.pull-request.watch" ||
           command.type === "thread.interrupt.unresponsive" ||
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||

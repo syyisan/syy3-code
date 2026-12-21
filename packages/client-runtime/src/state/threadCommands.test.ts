@@ -227,9 +227,13 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     SubscriptionRef.set(session, liveSession).pipe(
       Effect.andThen(Effect.sync(() => registry.set(statusAtom(ENVIRONMENT_ID), status))),
     );
+  const disconnect = SubscriptionRef.set(session, Option.none<RpcSession>()).pipe(
+    Effect.andThen(Effect.sync(() => registry.set(statusAtom(ENVIRONMENT_ID), "cached"))),
+  );
   return {
     registry,
     commands,
+    disconnect,
     snapshotAtom,
     statusAtom,
     visibleAtom,
@@ -978,6 +982,39 @@ describe("settle and snooze while the environment is offline", () => {
       expect(h.registry.get(h.visibleAtom)).toBe(SNAPSHOT);
       yield* h.reconnect();
       yield* expectNothingSent(h);
+    }),
+  );
+
+  it.effect.each([{ settledAgain: false }, { settledAgain: true }])(
+    "un-settling a settle that may have reached the server is not a cancel ($settledAgain)",
+    ({ settledAgain }) =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ connected: false });
+        yield* Effect.exit(h.commands.settle.run(h.registry, target));
+        yield* h.reconnect();
+        const request = yield* Queue.take(h.requests);
+        expect((yield* queued(h))[0]?.attempted).toBe(true);
+        // The connection drops with the settle sent and its answer unknown.
+        yield* h.disconnect;
+        yield* Deferred.fail(
+          request.reply,
+          new RpcClientError.RpcClientError({
+            reason: new Socket.SocketCloseError({ code: 1006 }),
+          }),
+        );
+        if (settledAgain) yield* Effect.exit(h.commands.settle.run(h.registry, target));
+        const undone = yield* Effect.exit(h.commands.unsettle.run(h.registry, undo));
+        expect(Exit.isFailure(undone)).toBe(true);
+      }),
+  );
+
+  it.effect("un-settling a settle stored before sends were recorded is not a cancel", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected: false });
+      yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      yield* h.store.update((stored) => stored.map(({ attempted: _, ...entry }) => entry));
+      const undone = yield* Effect.exit(h.commands.unsettle.run(h.registry, undo));
+      expect(Exit.isFailure(undone)).toBe(true);
     }),
   );
 

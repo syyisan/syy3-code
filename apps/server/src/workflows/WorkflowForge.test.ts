@@ -106,6 +106,37 @@ it.effect("a step can name its project by a Windows folder", () =>
   }).pipe(Effect.provide(forge)),
 );
 
+it.effect("an issue listing missing a tracker scope says it is incomplete", () => {
+  const listed = {
+    entries: [{ key: "3" }],
+    errors: [{ message: "Linear unavailable" }],
+  };
+  return Effect.gen(function* () {
+    const { issues } = yield* WorkflowForge.WorkflowForge;
+    const partial = yield* issues.listPage({ project: "/home/me/app" });
+    assert.isTrue(partial.incomplete);
+    assert.lengthOf(partial.entries, 1);
+    assert.lengthOf(yield* issues.list({ project: "/home/me/app" }), 1);
+
+    listed.errors = [];
+    assert.isFalse((yield* issues.listPage({ project: "/home/me/app" })).incomplete);
+  }).pipe(
+    Effect.provide(
+      WorkflowForge.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(IssueService.IssueService)({ list: () => Effect.succeed(listed as never) }),
+            Layer.mock(PullRequestService.PullRequestService)({}),
+            Layer.mock(ProjectService.ProjectService)({
+              getByWorkspaceRoot: () => Effect.succeedSome({ id: projectId } as never),
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+});
+
 it("a step's pull requests are the ones its thread was linked to while it ran", () => {
   const link = (number: number, linkedAt: string, source = "agent") => ({
     host: "github.com",

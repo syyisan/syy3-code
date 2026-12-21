@@ -28,6 +28,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#303 大きな DB の更新と Windows サービスの修復](upstream-ledger/303.md)
 - [#304 更新の途中の終了・取り消し・再起動](upstream-ledger/304.md)
 - [#305 失効・サインアウトと同時に動く処理](upstream-ledger/305.md)
+- [#308 予約タスクとワークフローの実行の抜けとずれ](upstream-ledger/308.md)
 - [#410 Node.js の 2026 年 12 月の脆弱性](upstream-ledger/syy3-410.md)
 
 ## 台帳の書き方
