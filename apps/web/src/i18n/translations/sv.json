@@ -13268,11 +13268,13 @@
       "v": "v"
     }
   ],
-  "218d7bca77da345b": "{target} mappar den här modellen. Ta bort den från ”Tillämpa på” eller rensa dess mappning först.",
   "60ccdf9bdb7c3149": "Mappa till en annan modell.",
   "3155a2bd93dd97d9": "{field} krävs på {target}.",
+  "b593badc69eec512": "Modellmappningar får inte bilda en cykel.",
   "757c752842c88658": "Använd icke-negativa tal för priser.",
+  "fa7e310b41b066d1": "{field} krävs.",
   "a308e844f2e82778": "Modellmappningar får inte bilda en cykel på {target}.",
+  "916626c26e96e80c": "{count, plural, =1 {{target} mappar den här modellen. Ta bort den från ”Tillämpa på” eller rensa dess mappning först.} other {{target} mappar den här modellen. Ta bort dem från ”Tillämpa på” eller rensa deras mappningar först.}}",
   "b6be43c36bab124c": "Uppdatera servern för att mappa modeller",
   "1eee306da7eb0382": "Kunde inte spara. Försök igen.",
   "435dd01dc4455e95": "Bearbetade token per timme per leverantör",

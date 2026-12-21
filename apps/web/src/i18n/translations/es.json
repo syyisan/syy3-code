@@ -13255,11 +13255,13 @@
       "v": "v"
     }
   ],
-  "218d7bca77da345b": "{target} asigna este modelo. Quítalo de \"Aplicar a\" o borra antes su asignación.",
   "60ccdf9bdb7c3149": "Asígnalo a un modelo distinto.",
   "3155a2bd93dd97d9": "{field} es obligatorio en {target}.",
+  "b593badc69eec512": "Las asignaciones de modelos no pueden formar un ciclo.",
   "757c752842c88658": "Usa números no negativos para los precios.",
+  "fa7e310b41b066d1": "{field} es obligatoria.",
   "a308e844f2e82778": "Las asignaciones de modelos no pueden formar un ciclo en {target}.",
+  "916626c26e96e80c": "{count, plural, =1 {{target} asigna este modelo. Quítalo de \"Aplicar a\" o borra antes su asignación.} other {{target} asignan este modelo. Quítalos de \"Aplicar a\" o borra antes sus asignaciones.}}",
   "b6be43c36bab124c": "Actualiza el servidor para asignar modelos",
   "1eee306da7eb0382": "No se pudo guardar. Inténtalo de nuevo.",
   "435dd01dc4455e95": "Tokens procesados por hora y proveedor",

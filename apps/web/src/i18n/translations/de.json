@@ -13260,11 +13260,13 @@
       "v": "v"
     }
   ],
-  "218d7bca77da345b": "{target} ordnet dieses Modell zu. Entferne es aus „Anwenden auf“ oder lösche zuerst seine Zuordnung.",
   "60ccdf9bdb7c3149": "Einem anderen Modell zuordnen.",
   "3155a2bd93dd97d9": "{field} ist auf {target} erforderlich.",
+  "b593badc69eec512": "Modellzuordnungen dürfen keinen Zyklus bilden.",
   "757c752842c88658": "Verwende nicht negative Zahlen für Preise.",
+  "fa7e310b41b066d1": "{field} ist erforderlich.",
   "a308e844f2e82778": "Modellzuordnungen dürfen auf {target} keinen Zyklus bilden.",
+  "916626c26e96e80c": "{count, plural, =1 {{target} ordnet dieses Modell zu. Entferne es aus „Anwenden auf“ oder lösche zuerst seine Zuordnung.} other {{target} ordnen dieses Modell zu. Entferne sie aus „Anwenden auf“ oder lösche zuerst ihre Zuordnungen.}}",
   "b6be43c36bab124c": "Server aktualisieren, um Modelle zuzuordnen",
   "1eee306da7eb0382": "Speichern fehlgeschlagen. Versuch es erneut.",
   "435dd01dc4455e95": "Verarbeitete Tokens pro Stunde nach Anbieter",

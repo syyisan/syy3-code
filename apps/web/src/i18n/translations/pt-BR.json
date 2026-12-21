@@ -13259,11 +13259,13 @@
       "v": "v"
     }
   ],
-  "218d7bca77da345b": "{target} mapeia este modelo. Remova-o de \"Aplicar a\" ou limpe o mapeamento dele primeiro.",
   "60ccdf9bdb7c3149": "Mapeie para outro modelo.",
   "3155a2bd93dd97d9": "{field} é obrigatório em {target}.",
+  "b593badc69eec512": "Os mapeamentos de modelos não podem formar um ciclo.",
   "757c752842c88658": "Use números não negativos para os preços.",
+  "fa7e310b41b066d1": "{field} é obrigatória.",
   "a308e844f2e82778": "Os mapeamentos de modelos não podem formar um ciclo em {target}.",
+  "916626c26e96e80c": "{count, plural, =1 {{target} mapeia este modelo. Remova-o de \"Aplicar a\" ou limpe o mapeamento dele primeiro.} other {{target} mapeiam este modelo. Remova-os de \"Aplicar a\" ou limpe os mapeamentos deles primeiro.}}",
   "b6be43c36bab124c": "Atualize o servidor para mapear modelos",
   "1eee306da7eb0382": "Não foi possível salvar. Tente novamente.",
   "435dd01dc4455e95": "Tokens processados por hora, por provedor",

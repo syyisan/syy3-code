@@ -13270,11 +13270,13 @@
       "v": "v"
     }
   ],
-  "218d7bca77da345b": "{target} maps this model. Remove it from \"Apply to\" or clear its mapping first.",
   "60ccdf9bdb7c3149": "Map to a different model.",
   "3155a2bd93dd97d9": "{field} is required on {target}.",
+  "b593badc69eec512": "Model mappings cannot form a cycle.",
   "757c752842c88658": "Use non-negative numbers for prices.",
+  "fa7e310b41b066d1": "{field} is required.",
   "a308e844f2e82778": "Model mappings cannot form a cycle on {target}.",
+  "916626c26e96e80c": "{count, plural, =1 {{target} maps this model. Remove it from \"Apply to\" or clear its mapping first.} other {{target} map this model. Remove them from \"Apply to\" or clear their mappings first.}}",
   "b6be43c36bab124c": "Update server to map models",
   "1eee306da7eb0382": "Could not save. Try again.",
   "435dd01dc4455e95": "Hourly processed tokens by provider",

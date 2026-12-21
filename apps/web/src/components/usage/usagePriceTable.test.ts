@@ -111,9 +111,40 @@ describe("price table edits", () => {
       draft({ cacheReadCostPerMillionTokens: "1" }),
     ]);
     expect(mapped.changes).toEqual([]);
-    expect(mapped.errors.get("model:example")).toBe(
-      'b maps this model. Remove it from "Apply to" or clear its mapping first.',
+    expect(mapped.errors.get("model:example")).toEqual({ kind: "mapped" });
+  });
+
+  it("names environments in a row's error only when the issue is not on all of them", () => {
+    const newRow: UsagePriceDraft = {
+      id: "new:1",
+      model: "new-model",
+      isNew: true,
+      values: { inputCostPerMillionTokens: "0.09" },
+    };
+    const notANumber: UsagePriceDraft = {
+      ...newRow,
+      id: "new:2",
+      model: "other-model",
+      values: { inputCostPerMillionTokens: " ." },
+    };
+    expect(
+      usagePriceTableErrors([target("a", {}), target("b", {})], [newRow, notANumber], "en"),
+    ).toEqual(
+      new Map([
+        ["new:1", { message: "Output is required.", incomplete: true }],
+        ["new:2", { message: "Use non-negative numbers for prices.", incomplete: false }],
+      ]),
     );
+    const errors = usagePriceTableErrors(
+      [target("a", {}), target("b", {}, { example: "other-model" }), target("c", {})],
+      [draft({ cacheReadCostPerMillionTokens: "1" })],
+      "en",
+    );
+    expect(errors.get("model:example")).toEqual({
+      message:
+        'Input is required on a and c. b maps this model. Remove it from "Apply to" or clear its mapping first.',
+      incomplete: false,
+    });
   });
 
   it("requires complete prices before turning automatic pricing into an override", () => {
@@ -141,20 +172,20 @@ describe("price table edits", () => {
       usagePriceTableChanges(mapped, [{ ...draft({}), alias: "example" }]).errors.get(
         "model:example",
       ),
-    ).toBe("Map to a different model.");
+    ).toEqual({ kind: "sameModel" });
   });
 
   it("requires clearing a mapping before a price edit can apply to every environment", () => {
     const mapped = target("mapped", {}, { example: "example-model" });
     const priced = target("priced", { example: price });
     const edit = draft({ inputCostPerMillionTokens: "3", outputCostPerMillionTokens: "8" });
-    expect(usagePriceTableErrors([mapped, priced], [edit]).get(edit.id)).toBe(
+    expect(usagePriceTableErrors([mapped, priced], [edit], "en").get(edit.id)?.message).toBe(
       'mapped maps this model. Remove it from "Apply to" or clear its mapping first.',
     );
     expect(usagePriceTableChanges(mapped, [edit]).changes).toEqual([]);
 
     const cleared = { ...edit, alias: "" };
-    expect(usagePriceTableErrors([mapped, priced], [cleared]).size).toBe(0);
+    expect(usagePriceTableErrors([mapped, priced], [cleared], "en").size).toBe(0);
     expect(usagePriceTableChanges(mapped, [cleared]).changes).toEqual([
       { model: "example", alias: null },
       { model: "example", price: { inputCostPerMillionTokens: 3, outputCostPerMillionTokens: 8 } },
@@ -185,7 +216,7 @@ describe("model mapping validation", () => {
     const acyclic = target("one", {}, { a: "b" });
     const cyclic = target("two", {}, { a: "b", b: "c" });
     expect(usagePriceTableChanges(acyclic, edits).errors.size).toBe(0);
-    expect(usagePriceTableErrors([acyclic, cyclic], edits).get("model:c")).toBe(
+    expect(usagePriceTableErrors([acyclic, cyclic], edits, "en").get("model:c")?.message).toBe(
       "Model mappings cannot form a cycle on two.",
     );
   });
