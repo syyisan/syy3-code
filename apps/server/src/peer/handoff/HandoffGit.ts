@@ -86,6 +86,16 @@ export class HandoffMissingBaseError extends Schema.TaggedError<HandoffMissingBa
   }
 }
 
+/** The uploaded bundle is damaged or missing; another upload of the same move may be whole. */
+export class HandoffBundleUnreadableError extends Schema.TaggedError<HandoffBundleUnreadableError>()(
+  "HandoffBundleUnreadableError",
+  {},
+) {
+  override get message(): string {
+    return "The handoff bundle could not be read. Send it again.";
+  }
+}
+
 /** The branch is checked out in another worktree here, at another commit. */
 export class HandoffBranchCheckedOutError extends Schema.TaggedError<HandoffBranchCheckedOutError>()(
   "HandoffBranchCheckedOutError",
@@ -127,6 +137,7 @@ export type HandoffGitError =
   | HandoffNotARepositoryError
   | HandoffTooLargeError
   | HandoffMissingBaseError
+  | HandoffBundleUnreadableError
   | HandoffBranchCheckedOutError
   | HandoffBranchDivergedError
   | HandoffGitStepError;
@@ -1667,6 +1678,10 @@ const make = Effect.gen(function* () {
         ],
         hostPlatform,
       );
+      // Unread, a damaged bundle would fail verify below like one whose base is missing.
+      if (!(yield* ok(repoRoot, ["bundle", "list-heads", input.bundlePath]))) {
+        return yield* new HandoffBundleUnreadableError();
+      }
       // The bundle builds on commits the sender's base remote has; fetch them if missing.
       // This checkout may not track the branch yet, so try its other remotes after that one.
       if (!(yield* ok(repoRoot, ["bundle", "verify", input.bundlePath]))) {
@@ -1704,6 +1719,7 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.ignore),
         ),
       );
+      // A cut-off pack still verifies; only reading it finds the end missing.
       yield* git(
         repoRoot,
         [
@@ -1719,7 +1735,7 @@ const make = Effect.gen(function* () {
           ...(hasStaged ? [`+${fetchedStaged}:${fetchedStaged}`] : []),
         ],
         { env: noHooksEnv },
-      );
+      ).pipe(Effect.mapError(() => new HandoffBundleUnreadableError()));
       if ((yield* out(repoRoot, ["rev-parse", fetched])) !== input.snapshot) {
         return yield* new HandoffGitStepError({
           step: "fetch",

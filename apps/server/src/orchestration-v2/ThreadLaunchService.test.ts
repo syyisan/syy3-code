@@ -32,6 +32,7 @@ import {
   TextGenerationError,
   ServerSettingsError,
   VcsProcessExitError,
+  type TaskFolder,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -77,6 +78,7 @@ import {
   type TaskFoldersTestState,
   inSh,
 } from "../workspace/TaskFolders.testkit.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -162,6 +164,10 @@ interface HarnessOptions {
     command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
     dispatch: ThreadManagement.ThreadManagementService["Service"]["dispatch"],
   ) => ReturnType<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>;
+  readonly getThreadShell?: (
+    threadId: ThreadId,
+    getThreadShell: ThreadManagement.ThreadManagementService["Service"]["getThreadShell"],
+  ) => ReturnType<ThreadManagement.ThreadManagementService["Service"]["getThreadShell"]>;
   readonly isGitRepository?: CheckpointStore.CheckpointStore["Service"]["isGitRepository"];
 }
 
@@ -274,8 +280,9 @@ function makeHarness(options: HarnessOptions = {}) {
       }),
   );
   const interceptDispatch = options.dispatch;
+  const interceptThreadShell = options.getThreadShell;
   const layerLaunchThreads =
-    interceptDispatch === undefined
+    interceptDispatch === undefined && interceptThreadShell === undefined
       ? layerThreadManagement
       : Layer.effect(
           ThreadManagement.ThreadManagementService,
@@ -283,7 +290,11 @@ function makeHarness(options: HarnessOptions = {}) {
             const threads = yield* ThreadManagement.ThreadManagementService;
             return ThreadManagement.ThreadManagementService.of({
               ...threads,
-              dispatch: (command) => interceptDispatch(command, threads.dispatch),
+              dispatch: (command) =>
+                interceptDispatch?.(command, threads.dispatch) ?? threads.dispatch(command),
+              getThreadShell: (threadId) =>
+                interceptThreadShell?.(threadId, threads.getThreadShell) ??
+                threads.getThreadShell(threadId),
             });
           }),
         ).pipe(Layer.provide(layerThreadManagement));
@@ -3113,6 +3124,66 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
 
+it.effect("keeps the stored message's attachment when reading the new thread fails", () => {
+  let accepted = false;
+  const harness = makeHarness({
+    dispatch: (command, dispatch) =>
+      dispatch(command).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            accepted ||= command.type === "thread.create";
+          }),
+        ),
+      ),
+    getThreadShell: (threadId, getThreadShell) =>
+      Effect.suspend(() =>
+        accepted
+          ? Effect.fail(
+              new Orchestrator.OrchestratorProjectionError({ threadId, cause: "database is busy" }),
+            )
+          : getThreadShell(threadId),
+      ),
+  });
+  const layerFiles = ServerConfig.layerTest(process.cwd(), { prefix: "t3-message-intake-" }).pipe(
+    Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+  );
+  return Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const attachment: ChatAttachment = {
+      type: "image",
+      id: ChatAttachmentId.make(createPendingAttachmentId()),
+      name: "image.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+    };
+    const pathOf = (target: ChatAttachment) => {
+      const path = resolveAttachmentPath({
+        attachmentsDir: config.attachmentsDir,
+        attachment: target,
+      });
+      assert.isNotNull(path);
+      return path;
+    };
+    yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+    yield* fs.writeFile(pathOf(attachment), new Uint8Array([1, 2, 3, 4]));
+    const input = launchInput({ command: "intake-unread", thread: "intake-unread", message: "Go" });
+
+    const failed = yield* ThreadMessageIntake.launchThread({
+      ...input,
+      initialMessage: { ...input.initialMessage!, attachments: [attachment] },
+    }).pipe(Effect.flip);
+
+    assert.equal(failed._tag, "ThreadLaunchError");
+    const { messages } = yield* threads.getThreadProjection(input.threadId);
+    const stored = messages[0]?.attachments[0];
+    assert.isDefined(stored);
+    assert.notEqual(stored.id, attachment.id);
+    assert.deepEqual(yield* fs.readFile(pathOf(stored)), new Uint8Array([1, 2, 3, 4]));
+  }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
+});
+
 it.effect("cancels tracked setup before provider work is released", () =>
   Effect.gen(function* () {
     const entered = yield* Deferred.make<void>();
@@ -3766,6 +3837,150 @@ it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (con
   }).pipe(Effect.provide(layerGit), Effect.scoped);
 });
 
+it.live.each([
+  "is added to the thread",
+  "is still being added to the thread",
+  "is checked out by the project's layout command",
+] as const)("a cancelled setup keeps the branch of a repository that %s", (joins) => {
+  const laidOut = joins === "is checked out by the project's layout command";
+  const state: TaskFoldersTestState = {
+    workspaceRoot: "/unset",
+    trackedFolders: [],
+    thread: null,
+  };
+  const layerGit = GitVcsDriver.layer.pipe(
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-launch-added-" })),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  return Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+      git
+        .execute({ operation: "launch-test", cwd, args })
+        .pipe(Effect.map((result) => result.stdout.trim()));
+    const shop = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-added-" }),
+    );
+    const api = path.join(shop, "api");
+    const web = path.join(shop, "web");
+    for (const folder of [api, web]) {
+      yield* fileSystem.makeDirectory(folder);
+      yield* run(folder, "init", "-b", "main");
+      yield* run(folder, "config", "user.email", "launch@example.test");
+      yield* run(folder, "config", "user.name", "Launch");
+      yield* run(folder, "commit", "--allow-empty", "-m", "initial");
+    }
+    const branch = "feature/launch";
+    yield* run(web, "branch", branch);
+    state.workspaceRoot = shop;
+    state.trackedFolders = [api, web].map((folder) => ({
+      path: folder,
+      name: path.basename(folder),
+    }));
+    if (laidOut) {
+      yield* fileSystem.writeFileString(
+        path.join(shop, "t3.json"),
+        JSON.stringify({
+          worktreeLayout: {
+            create: inSh(
+              'mkdir -p "$T3_WORKTREE_PROJECT_PATH" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api" && git -C "$T3_PROJECT_ROOT/web" worktree add -q "$T3_WORKTREE_PROJECT_PATH/web" "$T3_WORKTREE_BRANCH"',
+            ),
+          },
+        }),
+      );
+      yield* approveLayoutCommands;
+    }
+    const entered = yield* Deferred.make<void>();
+    const cleanups: Array<string> = [];
+    let heldDuringCleanup: boolean | undefined;
+    const harness = makeHarness({
+      // The service that holds the approval, not a second one with its own records.
+      taskFolders: Layer.succeed(TaskFolders.TaskFolders, yield* TaskFolders.TaskFolders),
+      runSetup: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+      dispatch: (command, dispatch) =>
+        Effect.gen(function* () {
+          if (command.commandId.endsWith(":cancel-workspace")) {
+            cleanups.push("removed");
+            let joined = false;
+            yield* withWorkspaceLease(
+              state.thread!.worktreePath!,
+              Effect.sync(() => {
+                joined = true;
+              }),
+            ).pipe(Effect.forkDetach({ startImmediately: true }));
+            heldDuringCleanup = !joined;
+          }
+          return yield* dispatch(command);
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "launch:added-repository",
+          thread: "thread:added-repository",
+          workspace: {
+            type: "worktree",
+            baseRef: "main",
+            branch,
+            repositories: [{ path: api }],
+          },
+        }),
+      );
+      yield* Deferred.await(entered);
+      const { thread } = yield* threads.getThreadProjection(launched.threadId);
+      state.thread = { worktreePath: thread.worktreePath, branch: thread.branch };
+      const addWeb = taskFolders.addRepository({
+        threadId: launched.threadId,
+        repositoryPath: web,
+      });
+      let taskFolder: TaskFolder;
+      if (joins === "is still being added to the thread") {
+        const adding = yield* Deferred.make<void>();
+        const finishAdding = yield* Deferred.make<void>();
+        state.onCreateWorktree = () =>
+          Deferred.succeed(adding, undefined).pipe(Effect.andThen(Deferred.await(finishAdding)));
+        const added = yield* Effect.forkChild(addWeb);
+        yield* Deferred.await(adding);
+        const cancelled = yield* Effect.forkChild(tracker.cancel(launched.threadId));
+        yield* tracker.stream(launched.threadId).pipe(
+          Stream.filter((snapshot) => snapshot?.phase === "cancelled"),
+          Stream.runHead,
+        );
+        // Everything a cleanup that does not wait would do before Git is in these turns.
+        yield* Effect.yieldNow.pipe(Effect.repeat({ times: 1_000 }));
+        assert.isTrue(yield* fileSystem.exists(thread.worktreePath!));
+        assert.deepEqual(cleanups, []);
+        yield* Deferred.succeed(finishAdding, undefined);
+        taskFolder = yield* Fiber.join(added);
+        assert.isTrue(yield* Fiber.join(cancelled));
+      } else {
+        taskFolder = laidOut ? (yield* taskFolders.find(thread.worktreePath!))! : yield* addWeb;
+        assert.isTrue(yield* tracker.cancel(launched.threadId));
+      }
+      assert.equal(taskFolder.repositories.length, 2);
+      assert.deepEqual(cleanups, ["removed"]);
+
+      assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+      assert.equal(yield* run(api, "branch", "--list", branch), "");
+      assert.equal(
+        yield* run(web, "branch", "--list", "--format=%(refname:short)", branch),
+        branch,
+      );
+      // A repository add that is still running finishes before the cleanup reads the folder.
+      assert.isTrue(heldDuringCleanup);
+    }).pipe(Effect.provide(harness.layer));
+  }).pipe(
+    Effect.provide(layerTaskFoldersWithGit(state).pipe(Layer.provideMerge(layerGit))),
+    Effect.scoped,
+  );
+});
+
 it.effect(
   "deletes a claimed worktree's branch when setup is cancelled before checkout returns",
   () =>
@@ -3848,6 +4063,59 @@ it.effect("stops an in-flight branch rename when tracked setup is cancelled", ()
         harness.deleteLocalBranch.mock.calls[0]?.[0].refName,
         harness.createWorktree.mock.calls[0]?.[0].newRefName,
       );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("leaves the branch alone once a new worktree's setup has failed", () =>
+  Effect.gen(function* () {
+    const branchNameStarted = yield* Deferred.make<void>();
+    const allowBranchName = yield* Deferred.make<void>();
+    const branchNameInterrupted = yield* Deferred.make<void>();
+    const renameAttempted = yield* Deferred.make<void>();
+    const harness = makeHarness({
+      renameBranch: (input) =>
+        Deferred.succeed(renameAttempted, undefined).pipe(Effect.as({ branch: input.newBranch })),
+      runSetup: () =>
+        Deferred.await(branchNameStarted).pipe(
+          Effect.andThen(
+            Effect.succeed({
+              status: "started" as const,
+              scriptId: "setup",
+              scriptName: "Setup",
+              scriptCommand: "./setup.sh",
+              terminalId: "setup-setup",
+              cwd: "/repo-worktrees/feature",
+              async: false,
+              completion: Effect.succeed({ exitCode: 1, durationMs: 1 }),
+            }),
+          ),
+        ),
+      generateBranchName: () =>
+        Deferred.succeed(branchNameStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(allowBranchName)),
+          Effect.as({ branch: "generated-branch" }),
+          Effect.onInterrupt(() => Deferred.succeed(branchNameInterrupted, undefined)),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "launch:failed-setup-naming",
+          thread: "thread:failed-setup-naming",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main" },
+        }),
+      );
+      const settled = yield* preparationSettled(launched.threadId);
+      assert.equal(settled.runs[0]?.status, "failed");
+      yield* Deferred.succeed(allowBranchName, undefined);
+      yield* Effect.raceFirst(
+        Deferred.await(branchNameInterrupted),
+        Deferred.await(renameAttempted),
+      );
+      assert.equal(harness.renameBranch.mock.calls.length, 0);
     }).pipe(Effect.provide(harness.layer));
   }),
 );
@@ -4368,6 +4636,86 @@ it.effect(
           .pipe(Effect.flip);
         assert.include(refused.detail, "9 repositories");
         assert.deepEqual(plans, [[{ path: "/repo/r1" }], undefined]);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect.each([
+  { start: "the whole task folder", worktreePath: "/task/repo", siblingBranch: "generated-branch" },
+  { start: "one of its repositories", worktreePath: "/task/api", siblingBranch: "t3/aaaa1111" },
+])(
+  "a thread started in $start of an existing task folder renames what it works in",
+  ({ worktreePath, siblingBranch }) =>
+    Effect.gen(function* () {
+      const branch = "t3/aaaa1111";
+      const folderRenames: Array<unknown> = [];
+      const harness = makeHarness({
+        generateBranchName: () => Effect.succeed({ branch: "generated-branch" }),
+        taskFolders: Layer.mock(TaskFolders.TaskFolders)({
+          find: (target) =>
+            Effect.succeed(
+              // The web checkout joins the folder after this look, before the rename has its turn.
+              target.startsWith("/task")
+                ? {
+                    root: "/task",
+                    projectId,
+                    projectRoot: project.workspaceRoot,
+                    anchor: "/",
+                    projectPath: "/task/repo",
+                    projectIsWorktree: true,
+                    repositories: [
+                      { repositoryPath: "/api", worktreePath: "/task/api", name: "api" },
+                    ],
+                  }
+                : null,
+            ),
+          renameBranch: (input) =>
+            Effect.sync(() => {
+              folderRenames.push(input);
+              return {
+                branch: input.newBranch,
+                checkouts: ["/task/repo", "/task/api", "/task/web"],
+              };
+            }),
+        }),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const siblingId = ThreadId.make("thread:folder-sibling");
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("folder-sibling:create"),
+          threadId: siblingId,
+          projectId,
+          title: "Web",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch,
+          worktreePath: "/task/web",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const launched = yield* launches.launch(
+          launchInput({
+            command: "launch:existing-folder",
+            thread: "thread:existing-folder",
+            message: "Start",
+            workspace: { type: "existing_worktree", worktreePath, branch },
+          }),
+        );
+        const settled = yield* preparationSettled(launched.threadId);
+        assert.equal(settled.thread.branch, "generated-branch");
+        assert.equal((yield* threads.getThreadProjection(siblingId)).thread.branch, siblingBranch);
+        if (worktreePath === "/task/repo") {
+          assert.deepEqual(folderRenames, [
+            { root: "/task", oldBranch: branch, newBranch: "generated-branch" },
+          ]);
+        } else {
+          assert.deepEqual(folderRenames, []);
+          assert.equal(harness.renameBranch.mock.calls[0]?.[0]?.cwd, "/task/api");
+        }
       }).pipe(Effect.provide(harness.layer));
     }),
 );

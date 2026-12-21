@@ -54,6 +54,7 @@ import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import {
+  withCheckoutReservation,
   withCheckpointRestoreReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
@@ -676,6 +677,7 @@ function makeLocalCommandHarness(input: {
   readonly worktreesDir?: string;
   readonly path?: Path.Path;
   readonly workspaceRoot?: string;
+  readonly trackedFolders?: ReadonlyArray<string>;
   readonly gitWorkflow?: GitWorkflow.GitWorkflowService["Service"];
   readonly fileSystem?: FileSystem.FileSystem;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
@@ -1749,6 +1751,7 @@ function makeLocalCommandHarness(input: {
           getById: () =>
             Effect.succeedSome({
               workspaceRoot: input.workspaceRoot ?? "/tmp/native-account-project",
+              trackedFolders: input.trackedFolders?.map((path) => ({ path })),
             } as never),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
@@ -3784,6 +3787,47 @@ effectIt.effect.each([
       yield* Fiber.join(startup);
       expect(order).toEqual(["checkpoint files restored", "provider session opened"]);
     }).pipe(Effect.provide(Path.layer)),
+);
+
+effectIt.effect.each([
+  { checkout: "/tmp/native-account-project", holds: "the project folder" },
+  { checkout: "/tmp", holds: "the repository around the project folder" },
+  { checkout: "/elsewhere/api", holds: "a folder the project tracks" },
+])("does not start a project-root thread while $holds switches branches", ({ checkout }) =>
+  Effect.gen(function* () {
+    const order: Array<string> = [];
+    const releaseSwitch = yield* Deferred.make<void>();
+    const switching = yield* Deferred.make<void>();
+    const fileSystem = FileSystem.makeNoop({
+      exists: () => Effect.succeed(true),
+      realPath: (candidate) => Effect.succeed(candidate),
+    });
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      trackedFolders: ["/elsewhere/api"],
+      fileSystem,
+      failReadsAfterRunning: true,
+    });
+    const open = harness.open.getMockImplementation()!;
+    harness.open.mockImplementation(() =>
+      Effect.sync(() => order.push("provider session opened")).pipe(Effect.andThen(open())),
+    );
+    const branchSwitch = yield* withCheckoutReservation(
+      fileSystem,
+      yield* Path.Path,
+      checkout,
+      Deferred.succeed(switching, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseSwitch)),
+        Effect.andThen(Effect.sync(() => order.push("branch switched"))),
+      ),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(switching);
+    const startup = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.succeed(releaseSwitch, undefined);
+    yield* Fiber.join(branchSwitch);
+    yield* Fiber.join(startup);
+    expect(order).toEqual(["branch switched", "provider session opened"]);
+  }).pipe(Effect.provide(Path.layer)),
 );
 
 effectIt.effect("reads current startup state after waiting for the workspace lease", () =>
