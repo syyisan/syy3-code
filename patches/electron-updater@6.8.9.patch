@@ -1,3 +1,97 @@
+diff --git a/out/differentialDownloader/DifferentialDownloader.js b/out/differentialDownloader/DifferentialDownloader.js
+index c6e948a79d1bb85122b21d8ddd61a5a842ca2e8d..9858d07cd5d3d59b70aeb26219066f243fff00bb 100644
+--- a/out/differentialDownloader/DifferentialDownloader.js
++++ b/out/differentialDownloader/DifferentialDownloader.js
+@@ -98,7 +98,16 @@ class DifferentialDownloader {
+         const newFileFd = await (0, fs_extra_1.open)(this.options.newFile, "w");
+         fdList.push({ descriptor: newFileFd, path: this.options.newFile });
+         const fileOut = (0, fs_1.createWriteStream)(this.options.newFile, { fd: newFileFd });
+-        await new Promise((resolve, reject) => {
++        const cancellationToken = this.options.cancellationToken;
++        let cancelDownload = null;
++        await new Promise((resolve, rejectDownload) => {
++            let cancelled = false;
++            // Destroying the streams fails the writes still queued; only the closed file ends a cancel.
++            const reject = (error) => {
++                if (!cancelled) {
++                    rejectDownload(error);
++                }
++            };
+             const streams = [];
+             // Create our download info transformer if we have one
+             let downloadInfoTransform = undefined;
+@@ -151,6 +160,28 @@ class DifferentialDownloader {
+             }
+             const firstStream = streams[0];
+             let w;
++            // A stalled range request would otherwise hold a cancelled download until its idle timeout.
++            // The stream closes newFile itself, after any write in progress, so nothing the request still
++            // delivers can reach that file or a later one that reuses its descriptor.
++            let activeRequest = null;
++            cancelDownload = () => {
++                if (fileOut.writableFinished) {
++                    return;
++                }
++                cancelled = true;
++                fdList.splice(1, 1);
++                fileOut.once("close", () => rejectDownload(new builder_util_runtime_1.CancellationError()));
++                for (const stream of streams) {
++                    stream.destroy();
++                }
++                if (activeRequest != null) {
++                    activeRequest.abort();
++                }
++            };
++            cancellationToken.onCancel(cancelDownload);
++            if (cancelled) {
++                return;
++            }
+             if (this.options.isUseMultipleRangeRequest) {
+                 w = (0, multipleRangeDownloader_1.executeTasksUsingMultipleRangeRequests)(this, tasks, firstStream, oldFileFd, reject);
+                 w(0);
+@@ -163,6 +194,9 @@ class DifferentialDownloader {
+             requestOptions.redirect = "manual";
+             w = (index) => {
+                 var _a, _b;
++                if (cancelled) {
++                    return;
++                }
+                 if (index >= tasks.length) {
+                     if (this.fileMetadataBuffer != null) {
+                         firstStream.write(this.fileMetadataBuffer);
+@@ -218,10 +252,15 @@ class DifferentialDownloader {
+                     (0, builder_util_runtime_1.configureRequestUrl)(new url_1.URL(actualUrl), requestOptions);
+                     request.followRedirect();
+                 });
++                activeRequest = request;
+                 this.httpExecutor.addErrorAndTimeoutHandlers(request, reject);
+                 request.end();
+             };
+             w(0);
++        }).finally(() => {
++            if (cancelDownload != null) {
++                cancellationToken.removeListener("cancel", cancelDownload);
++            }
+         });
+     }
+     async readRemoteBytes(start, endInclusive) {
+@@ -239,7 +278,7 @@ class DifferentialDownloader {
+         return buffer;
+     }
+     request(requestOptions, dataHandler) {
+-        return new Promise((resolve, reject) => {
++        return this.options.cancellationToken.createPromise((resolve, reject, onCancel) => {
+             const request = this.httpExecutor.createRequest(requestOptions, response => {
+                 if (!(0, multipleRangeDownloader_1.checkIsRangesSupported)(response, reject)) {
+                     return;
+@@ -251,6 +290,7 @@ class DifferentialDownloader {
+                 response.on("data", dataHandler);
+                 response.on("end", () => resolve());
+             });
++            onCancel(() => request.abort());
+             this.httpExecutor.addErrorAndTimeoutHandlers(request, reject);
+             request.end();
+         });
 diff --git a/out/electronHttpExecutor.js b/out/electronHttpExecutor.js
 index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..e6fb0b8aafda6ae0797d3127b5aa661b0d202ca5 100644
 --- a/out/electronHttpExecutor.js
