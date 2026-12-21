@@ -12438,6 +12438,15 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(pop.exitCode, 1);
         const unmerged = yield* git(cwd, ["ls-files", "--unmerged"]);
 
+        const conflicted = yield* driver
+          .commit(cwd, "Commit README", "", { stage: { filePaths: ["README.md"] } })
+          .pipe(Effect.flip);
+        assert.equal(
+          conflicted.detail,
+          "Cannot commit with unresolved merge conflicts in README.md. Resolve them, then commit.",
+        );
+        assert.equal(yield* git(cwd, ["ls-files", "--unmerged"]), unmerged);
+
         // A selected file staged and then reverted has nothing to commit despite the conflict.
         const unchangedHead = yield* git(cwd, ["rev-parse", "HEAD"]);
         yield* writeTextFile(cwd, "same.txt", "staged\n");
@@ -12483,6 +12492,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           all.detail,
           "Cannot commit with unresolved merge conflicts in README.md. Resolve them, then commit.",
         );
+
+        yield* writeTextFile(cwd, "README.md", "resolved version\n");
+        yield* driver.commit(cwd, "Resolve", "", { stage: { filePaths: ["README.md"] } });
+        assert.equal(yield* git(cwd, ["show", "HEAD:README.md"]), "resolved version");
       }),
     );
 
@@ -12764,6 +12777,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               truncate &&
               command.args.includes("--name-only") &&
               command.args.includes("-z") &&
+              !command.args.includes("--diff-filter=U") &&
               command.args.includes("--cached") === (truncate === "staged")
             ) {
               const padding = new Uint8Array(16 * 1024 * 1024 + 1).fill(0x20);
