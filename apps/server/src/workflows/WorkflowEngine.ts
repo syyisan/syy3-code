@@ -757,8 +757,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     yield* link.inFlight.settled(row.run_id);
     // The body may have run its own `onEnd` just as the run was cancelled: once is enough.
     const steps = yield* store.steps(row.run_id);
-    const previous = steps.find((step) => step.name === END_STEP);
-    if (previous?.status === "completed") {
+    if (steps.some((step) => step.name === END_STEP && step.status === "completed")) {
       ending.delete(row.run_id);
       return;
     }
@@ -784,17 +783,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }),
     );
     // Still running here, it was cut off by a shutdown or a killed process, neither a failure.
-    // That start is given back now, since a kill runs no handler, or a few restarts mid-cleanup
+    // Counted at the next start, since a kill runs no handler, or a few restarts mid-cleanup
     // would use up its tries and leave it running.
-    yield* Effect.gen(function* () {
-      yield* Effect.uninterruptible(
-        Effect.andThen(
-          previous?.status === "running" ? store.stepCutOff(row.run_id, END_STEP) : Effect.void,
-          store.stepStarted(row.run_id, END_STEP, "step"),
-        ),
-      );
-      yield* cleanup;
-    }).pipe(Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))));
+    yield* Effect.andThen(store.stepStarted(row.run_id, END_STEP, "step", true), cleanup).pipe(
+      Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))),
+    );
   });
 
   const prune = Effect.fn("WorkflowEngine.prune")(function* (at: DateTime.Utc) {

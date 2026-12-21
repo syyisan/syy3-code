@@ -829,6 +829,27 @@ const exposedStore = () => {
   };
 };
 
+/** A store that, once `killed` says so, does nothing: a killed process writes nothing on its way out. */
+const killableStore = (killed: () => boolean) =>
+  Layer.effect(
+    WorkflowStore.WorkflowStore,
+    Effect.map(WorkflowStore.make, (real) =>
+      WorkflowStore.WorkflowStore.of(
+        Object.fromEntries(
+          Object.entries(real).map(([key, value]) => [
+            key,
+            typeof value === "function"
+              ? (...args: ReadonlyArray<unknown>) =>
+                  killed()
+                    ? Effect.void
+                    : (value as (...args: ReadonlyArray<unknown>) => unknown)(...args)
+              : value,
+          ]),
+        ) as typeof real,
+      ),
+    ),
+  );
+
 /** The review workflow sleeps first, which is waiting too; this is its wait for a verdict. */
 const atVerdict = (run: WorkflowRun) => run.status === "waiting" && run.detail === "verdict";
 const status =
@@ -1772,18 +1793,8 @@ it.effect("a cancelled run's cleanup cut off by killed processes keeps its tries
       },
       () => Effect.asVoid(wait("hold", { returns: Schema.Null })),
     );
-    // A killed process writes nothing on its way out.
     let killed = false;
-    const store = Layer.effect(
-      WorkflowStore.WorkflowStore,
-      Effect.map(WorkflowStore.make, (real) =>
-        WorkflowStore.WorkflowStore.of({
-          ...real,
-          stepCutOff: (runId, name) => (killed ? Effect.void : real.stepCutOff(runId, name)),
-        }),
-      ),
-    );
-    const { boot } = yield* harness(store);
+    const { boot } = yield* harness(killableStore(() => killed));
     const killedAfter = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.tap(effect, () => Effect.sync(() => (killed = true)));
     const cleanupOf = (runId: string) =>
@@ -1823,6 +1834,81 @@ it.effect("a cancelled run's cleanup cut off by killed processes keeps its tries
     );
     assert.equal(Option.getOrThrow(cleaned)?.attempts, 1);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect.each(["stopped", "killed"] as const)(
+  "a cancelled run's last cleanup try cut off when the server is %s still finishes",
+  (how) =>
+    Effect.gen(function* () {
+      // Four tries fail, the fifth is cut off, and the one after it works.
+      const cutOff = Deferred.makeUnsafe<void>();
+      let tries = 0;
+      const lastTry = workflow(
+        "lastCleanup",
+        {
+          version: 1,
+          payload: Schema.Struct({}),
+          onEnd: () =>
+            Effect.suspend(() => {
+              tries++;
+              if (tries <= 4) return Effect.fail("the machine would not go");
+              return tries === 5
+                ? Effect.andThen(Deferred.succeed(cutOff, undefined), Effect.never)
+                : Effect.void;
+            }),
+        },
+        () => Effect.asVoid(wait("hold", { returns: Schema.Null })),
+      );
+      let killed = false;
+      const { boot } = yield* harness(killableStore(() => killed));
+      const cleanupOf = (runId: string) =>
+        Stream.unwrap(
+          Effect.map(Workflows.Workflows, (workflows) =>
+            workflows.watch.pipe(
+              Stream.mapEffect(() => workflows.get(runId)),
+              Stream.map((run) => run.steps.find((step) => step.name === "onEnd")),
+            ),
+          ),
+        );
+      const failedTry = (runId: string, attempts: number) =>
+        Stream.runHead(
+          Stream.filter(
+            cleanupOf(runId),
+            (step) => step?.status === "failed" && step.attempts === attempts,
+          ),
+        );
+      const runId = yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start("lastCleanup", {}, { idempotencyKey: "l" });
+          yield* workflows.waitFor(runId, status("waiting"));
+          yield* workflows.cancel(runId, "not needed");
+          yield* failedTry(runId, 1);
+          return runId;
+        }),
+        [lastTry],
+      );
+      // A day apart, past each try's rest.
+      for (const attempts of [2, 3, 4]) {
+        yield* TestClock.adjust("1 day");
+        yield* boot(failedTry(runId, attempts), [lastTry]);
+      }
+      yield* TestClock.adjust("1 day");
+      yield* boot(
+        Effect.tap(Deferred.await(cutOff), () =>
+          Effect.sync(() => {
+            killed = how === "killed";
+          }),
+        ),
+        [lastTry],
+      );
+      killed = false;
+      const cleaned = yield* boot(
+        Stream.runHead(Stream.filter(cleanupOf(runId), (step) => step?.status === "completed")),
+        [lastTry],
+      );
+      assert.equal(Option.getOrThrow(cleaned)?.attempts, 5);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("an invoked run reports how it ended, and cancelling the parent cancels it", () =>
