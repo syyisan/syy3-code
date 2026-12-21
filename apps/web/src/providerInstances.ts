@@ -187,7 +187,6 @@ function applyProviderInstanceBranding(
   };
 }
 
-/** Picker order: local instances first, then each driver's default instance before its custom ones. */
 export function providerInstanceEntriesFor(
   providers: ReadonlyArray<ServerProvider>,
   settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
@@ -200,7 +199,8 @@ export function providerInstanceEntriesFor(
   );
 }
 
-function sortProviderInstanceEntries(
+/** Picker order: local instances first, then each driver's default instance before its custom ones. */
+export function sortProviderInstanceEntries(
   entries: ReadonlyArray<ProviderInstanceEntry>,
 ): ReadonlyArray<ProviderInstanceEntry> {
   const local = entries.filter((entry) => entry.snapshot.inference === "local");
