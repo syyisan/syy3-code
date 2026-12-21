@@ -177,8 +177,7 @@ const make = Effect.gen(function* () {
     if (run === undefined || ThreadManagementService.isTerminalRunStatus(run.status)) {
       return yield* new SecretRequestError({ reason: "agent_stopped" });
     }
-    // Create before recording so racing answers cannot overwrite values or show saved before storage.
-    // Existing values on pending cards finish earlier saves whose recording failed.
+    // Overwrite before recording under answerLock so retries replace stale values from failed attempts.
     const values =
       input.answer.type === "decline"
         ? undefined
@@ -186,7 +185,16 @@ const make = Effect.gen(function* () {
           ? [[undefined, yield* readReference(input.answer.reference)] as const]
           : (answerValues(item, input.answer) ??
             (yield* new SecretRequestError({ reason: "fields_mismatch" })));
-    if (values !== undefined) {
+    if (values === undefined) {
+      yield* Effect.forEach(fieldNames(item), (field) =>
+        refFor(input.threadId, item.id, field).pipe(
+          Effect.flatMap((ref) => store.remove(storeName(ref))),
+          Effect.mapError(
+            (error) => new SecretRequestError({ reason: "store_failed", cause: error }),
+          ),
+        ),
+      );
+    } else {
       const savedAt = yield* Clock.currentTimeMillis;
       // Cleared when interrupted too, or a retry would keep these values beside its own.
       yield* Effect.forEach(values, ([field, value]) =>
@@ -197,12 +205,11 @@ const make = Effect.gen(function* () {
             savedAt,
           }).pipe(Effect.orDie);
           yield* store
-            .create(
+            .set(
               storeName(yield* refFor(input.threadId, item.id, field)),
               new TextEncoder().encode(encoded),
             )
             .pipe(
-              Effect.catchIf(ServerSecretStore.isSecretAlreadyExistsError, () => Effect.void),
               Effect.mapError(
                 (error) => new SecretRequestError({ reason: "store_failed", cause: error }),
               ),

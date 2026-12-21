@@ -1993,6 +1993,45 @@ it.effect("keeps two hosts of one provider kind as two accounts", () =>
   }),
 );
 
+it.effect("an account lookup begun before a refresh cannot put the old account back", () =>
+  Effect.gen(function* () {
+    let account = "old";
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getViewer: () =>
+            Effect.gen(function* () {
+              const asked = account;
+              if (asked === "old") {
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(release);
+              }
+              return asked;
+            }),
+        }),
+      ],
+    });
+
+    const late = yield* service.list({ state: "open" }).pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    account = "new";
+    yield* service.invalidate({});
+    assert.deepStrictEqual((yield* service.list({ state: "open" })).viewers, {
+      "github.com": "new",
+    });
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(late);
+
+    yield* TestClock.adjust("2 seconds");
+    assert.deepStrictEqual((yield* service.list({ state: "merged" })).viewers, {
+      "github.com": "new",
+    });
+  }),
+);
+
 it.effect("stops new reads after a rate limit while leaving manual actions available", () =>
   Effect.gen(function* () {
     let listCalls = 0;

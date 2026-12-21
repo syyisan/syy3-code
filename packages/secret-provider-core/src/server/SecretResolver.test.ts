@@ -121,6 +121,34 @@ describe("SecretResolver", () => {
     }),
   );
 
+  it.effect("a read that waited behind another uses the provider settings saved meanwhile", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const unlock = yield* Deferred.make<void>();
+      let account = "old";
+      const { driver, reads } = fakeDriver(
+        (readAccount) => `sk-${readAccount}`,
+        (references) =>
+          references.includes("fake://slow")
+            ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(unlock)))
+            : Effect.void,
+      );
+      yield* Effect.gen(function* () {
+        const resolver = yield* SecretResolver.SecretResolver;
+        const slow = yield* Effect.forkChild(resolver.read([ref("fake://slow")]));
+        yield* Deferred.await(started);
+        const waiting = yield* resolver
+          .read([ref("fake://openai")])
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        account = "new";
+        yield* Deferred.succeed(unlock, undefined);
+        yield* Fiber.join(slow);
+        assert.deepStrictEqual(yield* Fiber.join(waiting), ["sk-new"]);
+        assert.deepStrictEqual(reads.at(-1), { account: "new", references: ["fake://openai"] });
+      }).pipe(Effect.provide(resolverLayer(driver, () => ({ [personal]: fake(account) }))));
+    }),
+  );
+
   it.effect("invalidates every reference when none are named", () => {
     const { driver, reads } = fakeDriver(() => "sk-live");
     return Effect.gen(function* () {
