@@ -137,7 +137,7 @@ function find(node: XmlNode, name: string, skip?: string): XmlNode[] {
   );
 }
 function text(node: XmlNode): string {
-  if (node.name === "office:annotation") return "";
+  if (node.name === "office:annotation" || node.name === "text:script") return "";
   if (node.name === "text:s") return " ".repeat(repeat(node.attrs["text:c"], 100));
   if (node.name === "text:tab") return "\t";
   if (node.name === "text:line-break") return "\n";
@@ -350,6 +350,7 @@ async function odfHtml(
       "svg:desc",
       "text:tracked-changes",
       "office:scripts",
+      "text:script",
       "draw:object",
       "draw:object-ole",
       "text:table-of-content-source",
