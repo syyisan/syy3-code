@@ -1052,6 +1052,257 @@ it.effect("waitForThread returns the cut run once its continuation is declined",
   }),
 );
 
+it.effect.each(["run", "delegated work", "delegated work beside a send"] as const)(
+  "waitForThread answers with a continuation that starts while it checks the cut run (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:thread-management:wait-race");
+      const threadId = ThreadId.make("thread:thread-management:wait-race");
+      const runId = RunId.make("run:thread-management:wait-race");
+      const sendRunId = RunId.make(`${runId}:send`);
+      const cutRunId = RunId.make(`${runId}:cut`);
+      const continuedRunId = RunId.make(`${runId}:continued`);
+      const run = (id: RunId, ordinal: number, status: string, continues?: RunId) =>
+        ({
+          id,
+          ordinal,
+          status,
+          startedAt: DateTime.makeUnsafe(ordinal * 1_000),
+          completedAt: DateTime.makeUnsafe(ordinal * 1_000 + 500),
+          ...(continues === undefined ? {} : { restartContinuationOfRunId: continues }),
+        }) as unknown as OrchestrationV2Run;
+      const delegated = scenario !== "run";
+      const beside = scenario === "delegated work beside a send";
+      // A wake cut by the restart is the delegated work's last run; alone, the waited run is cut.
+      const cut = delegated ? cutRunId : runId;
+      let runs = [
+        run(runId, 1, delegated ? "completed" : "cancelled"),
+        ...(beside ? [run(sendRunId, 2, "completed")] : []),
+        ...(delegated ? [run(cutRunId, 3, "cancelled")] : []),
+      ];
+      const messages = [
+        { runId: sendRunId, role: "user", createdBy: "agent" },
+        { runId: cutRunId, role: "user", delegatedCompletion: { parentRunId: runId } },
+      ];
+      // The continuation starts right as its effect stops being pending.
+      const settleContinuation = Effect.sync(() => {
+        if (!runs.some((candidate) => candidate.id === continuedRunId))
+          runs = [...runs, run(continuedRunId, 4, "completed", cut)];
+        return false;
+      });
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: (candidate) =>
+              candidate.id === cut ? settleContinuation : Effect.succeed(false),
+            delegatedTaskResultPending: () => settleContinuation,
+            streamStoredEventsFrom: () => Stream.never,
+            getThreadRecords: (_threadId, _fields, filter) =>
+              Effect.sync(
+                () =>
+                  ({
+                    thread: { id: threadId, projectId, deletedAt: null },
+                    runs,
+                    messages: filter?.messageRunIds === undefined ? [] : messages,
+                    subagents: [],
+                    providerThreads: [],
+                  }) as unknown as OrchestrationV2ThreadProjection,
+              ),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+        Effect.provide(layerTest),
+      );
+      const result = yield* service.waitForThread({
+        projectId,
+        threadId,
+        runId,
+        timeoutMs: 60_000,
+        untilDelegatedWorkSettled: delegated,
+      });
+
+      expect(result).toMatchObject({
+        timedOut: false,
+        [delegated ? "resultRun" : "run"]: { id: continuedRunId, status: "completed" },
+      });
+    }),
+);
+
+it.effect("waitForThread holds for a later kept run's continuation beside an unrelated send", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:thread-management:wait-kept");
+    const threadId = ThreadId.make("thread:thread-management:wait-kept");
+    const runId = RunId.make("run:thread-management:wait-kept");
+    const sendRunId = RunId.make(`${runId}:send`);
+    const cutRunId = RunId.make(`${runId}:cut`);
+    const run = (id: RunId, ordinal: number, status: string, started: boolean) =>
+      ({
+        id,
+        ordinal,
+        status,
+        startedAt: started ? DateTime.makeUnsafe(ordinal * 1_000) : null,
+        completedAt: DateTime.makeUnsafe(ordinal * 1_000 + 500),
+      }) as unknown as OrchestrationV2Run;
+    const declined = yield* Deferred.make<void>();
+    const watched = yield* Queue.unbounded<RunId>();
+    let pending = true;
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadEventSequence: () => Effect.succeed(0),
+          restartContinuationPending: (candidate) =>
+            Effect.succeed(pending && candidate.id === cutRunId),
+          awaitRestartContinuation: (candidate) =>
+            Queue.offer(watched, candidate.id).pipe(Effect.andThen(Deferred.await(declined))),
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: (_threadId, _fields, filter) =>
+            Effect.succeed({
+              thread: { id: threadId, projectId, deletedAt: null },
+              // The wake was cut before it produced anything, so the first run still answers.
+              runs: [
+                run(runId, 1, "completed", true),
+                run(sendRunId, 2, "completed", true),
+                run(cutRunId, 3, "cancelled", false),
+              ],
+              messages:
+                filter?.messageRunIds === undefined
+                  ? []
+                  : [
+                      { runId: sendRunId, role: "user", createdBy: "agent" },
+                      {
+                        runId: cutRunId,
+                        role: "user",
+                        delegatedCompletion: { parentRunId: runId },
+                      },
+                    ],
+              subagents: [],
+              providerThreads: [],
+            } as unknown as OrchestrationV2ThreadProjection),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(layerTest),
+    );
+    const fiber = yield* service
+      .waitForThread({
+        projectId,
+        threadId,
+        runId,
+        timeoutMs: 60 * 60 * 1_000,
+        untilDelegatedWorkSettled: true,
+      })
+      .pipe(Effect.forkChild);
+    const first = yield* Effect.raceFirst(
+      Queue.take(watched),
+      Fiber.join(fiber).pipe(Effect.as("returned early")),
+    );
+    expect(first).toBe(cutRunId);
+    pending = false;
+    yield* Deferred.succeed(declined, undefined);
+    expect(yield* Fiber.join(fiber)).toMatchObject({ timedOut: false, resultRun: { id: runId } });
+  }),
+);
+
+it.effect.each(["cut while waiting", "one blocker after another"] as const)(
+  "waitForThread wakes when a continuation that became pending later is declined (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:thread-management:wait-late");
+      const threadId = ThreadId.make("thread:thread-management:wait-late");
+      const runId = RunId.make("run:thread-management:wait-late");
+      const cut = scenario === "cut while waiting";
+      const makeRun = (id: RunId, ordinal: number, status: string) =>
+        ({ id, ordinal, status }) as unknown as OrchestrationV2Run;
+      let runs = [makeRun(runId, 1, cut ? "running" : "completed")];
+      const blockers = cut
+        ? [runId]
+        : [RunId.make(`${runId}:blocker-1`), RunId.make(`${runId}:blocker-2`)];
+      const declined = new Map<RunId, Deferred.Deferred<void>>();
+      for (const id of blockers) declined.set(id, yield* Deferred.make<void>());
+      let pending: ReadonlyArray<RunId> = cut ? [] : blockers;
+      const subscribed = yield* Deferred.make<void>();
+      const watched = yield* Queue.unbounded<RunId>();
+      const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: (run) => Effect.succeed(pending.includes(run.id)),
+            delegatedTaskResultPending: (_threadId, _taskId, onPending) =>
+              Effect.sync(() => {
+                const blocker = pending[0];
+                if (blocker === undefined) return false;
+                onPending?.(makeRun(blocker, 2, "cancelled"));
+                return true;
+              }),
+            awaitRestartContinuation: (run) =>
+              Queue.offer(watched, run.id).pipe(
+                Effect.andThen(Deferred.await(declined.get(run.id)!)),
+              ),
+            streamStoredEventsFrom: (input) =>
+              input?.eventType === "run.updated"
+                ? Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
+                    Stream.drain,
+                    Stream.concat(Stream.fromQueue(events)),
+                  )
+                : Stream.never,
+            getThreadRecords: () =>
+              Effect.sync(
+                () =>
+                  ({
+                    thread: { id: threadId, projectId, deletedAt: null },
+                    runs,
+                    messages: [],
+                    subagents: [],
+                    providerThreads: [],
+                  }) as unknown as OrchestrationV2ThreadProjection,
+              ),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+        Effect.provide(layerTest),
+      );
+      const fiber = yield* service
+        .waitForThread({
+          projectId,
+          threadId,
+          ...(cut ? { runId } : {}),
+          timeoutMs: 60 * 60 * 1_000,
+          untilDelegatedWorkSettled: !cut,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(subscribed);
+      if (cut) {
+        runs = [makeRun(runId, 1, "cancelled")];
+        pending = blockers;
+        yield* Queue.offer(events, {
+          sequence: 1,
+          event: { threadId, type: "run.updated", payload: runs[0] },
+        } as unknown as OrchestrationV2StoredEvent);
+      }
+      for (const blocker of blockers) {
+        expect(yield* Queue.take(watched)).toBe(blocker);
+        pending = pending.filter((id) => id !== blocker);
+        yield* Deferred.succeed(declined.get(blocker)!, undefined);
+      }
+
+      expect(yield* Fiber.join(fiber)).toMatchObject({ timedOut: false, run: { id: runId } });
+    }),
+);
+
 it.effect.each([
   "live",
   "no-match",
@@ -1216,11 +1467,13 @@ it.effect.each([
               return sequence;
             }),
           restartContinuationPending: () => Effect.succeed(false),
-          streamStoredEventsFrom: () =>
-            Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
-              Stream.drain,
-              Stream.concat(Stream.fromQueue(events)),
-            ),
+          streamStoredEventsFrom: (input) =>
+            input?.throughSequence !== undefined
+              ? Stream.empty
+              : Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
+                  Stream.drain,
+                  Stream.concat(Stream.fromQueue(events)),
+                ),
           getThreadRecords: (_threadId, _fields, filter) =>
             Effect.sync(
               () =>
@@ -1258,27 +1511,27 @@ it.effect.each([
                   ),
                 }) as unknown as OrchestrationV2ThreadProjection,
             ),
-          dispatch: (command) =>
+          settleThreadIfUnchanged: ({ commandId }) =>
             Effect.gen(function* () {
               if (followUp !== "none" && !raced) {
                 raced = true;
-                rejectedCommandId = command.commandId;
+                rejectedCommandId = commandId;
                 return yield* new Orchestrator.OrchestratorDispatchError({
-                  commandId: command.commandId,
-                  commandType: command.type,
+                  commandId,
+                  commandType: "thread.settle",
                   cause: "Thread is still running",
                 });
               }
-              if (followUp === "replayed-notification" && command.commandId === rejectedCommandId) {
+              if (followUp === "replayed-notification" && commandId === rejectedCommandId) {
                 yield* Deferred.succeed(replayRejected, undefined);
                 return yield* new Orchestrator.OrchestratorCommandPreviouslyRejectedError({
-                  commandId: command.commandId,
-                  commandType: command.type,
+                  commandId,
+                  commandType: "thread.settle",
                   detail: "Thread is still running",
                 });
               }
-              dispatched.push(command.type);
-              return { sequence: 1, storedEvents: [] } as never;
+              dispatched.push("thread.settle");
+              return "settled" as const;
             }),
         }),
       ),
@@ -1357,10 +1610,10 @@ it.effect.each(["steer", "promoted_queued_to_steer"] as const)(
                   },
                 ],
               } as unknown as OrchestrationV2ThreadProjection),
-            dispatch: (command) =>
+            settleThreadIfUnchanged: () =>
               Effect.sync(() => {
-                dispatched.push(command.type);
-                return { sequence: 1, storedEvents: [] } as never;
+                dispatched.push("thread.settle");
+                return "settled" as const;
               }),
           }),
         ),

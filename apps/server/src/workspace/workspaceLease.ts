@@ -11,8 +11,16 @@ import * as Semaphore from "effect/Semaphore";
 
 const leases = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
 
+const readLink = (target: string): string | undefined => {
+  try {
+    return NodeFS.readlinkSync(target);
+  } catch {
+    return undefined;
+  }
+};
+
 // A worktree cleanup removed has no real path, so its nearest existing parent supplies one.
-const realPath = (target: string): string => {
+const realPath = (target: string, linksLeft = 40): string => {
   for (const resolve of [NodeFS.realpathSync.native, NodeFS.realpathSync]) {
     try {
       return resolve(target);
@@ -21,7 +29,12 @@ const realPath = (target: string): string => {
     }
   }
   const parent = NodePath.dirname(target);
-  return parent === target ? target : NodePath.join(realPath(parent), NodePath.basename(target));
+  if (parent === target) return target;
+  // A link whose target was removed still names that folder, which a restore brings back.
+  const linkedTo = linksLeft > 0 ? readLink(target) : undefined;
+  return linkedTo === undefined
+    ? NodePath.join(realPath(parent, linksLeft), NodePath.basename(target))
+    : realPath(NodePath.resolve(realPath(parent, linksLeft), linkedTo), linksLeft - 1);
 };
 
 /** Every spelling of a directory shares one lease: linked parents and Windows letter case. */
@@ -51,8 +64,15 @@ export const withWorkspaceLease = <A, E, R>(
 // restores call Git work that leases the project root.
 interface Reservation {
   readonly cwd: string;
-  readonly kind: "restore" | "turn-start";
+  readonly kind: "restore" | "turn-start" | "checkout" | "startup";
 }
+
+const EXCLUDED_KINDS: Record<Reservation["kind"], ReadonlyArray<Reservation["kind"]>> = {
+  restore: ["restore", "turn-start"],
+  "turn-start": ["restore"],
+  checkout: ["startup"],
+  startup: ["checkout"],
+};
 
 const reservations = new Set<Reservation>();
 let reservationReleased = Deferred.makeUnsafe<void>();
@@ -68,7 +88,7 @@ const contains = (path: Path.Path, parent: string, child: string) => {
 };
 
 const conflicts = (path: Path.Path, a: Reservation, b: Reservation) =>
-  (a.kind === "restore" || b.kind === "restore") &&
+  EXCLUDED_KINDS[a.kind].includes(b.kind) &&
   (contains(path, a.cwd, b.cwd) || contains(path, b.cwd, a.cwd));
 
 const reserve = (path: Path.Path, reservation: Reservation): Effect.Effect<void> =>
@@ -133,3 +153,24 @@ export const withCheckpointRestoreReservation = withReservation("restore");
 
 /** Waits out overlapping restores; turn startups never wait on each other. */
 export const withTurnStartReservation = withReservation("turn-start");
+
+/**
+ * Held while a branch switch checks for running threads and moves the checkout, so no turn starts
+ * in between. Take it inside the checkout's lease.
+ */
+export const withCheckoutReservation = withReservation("checkout");
+
+/**
+ * Waits out branch switches in any of `folders`; startups never wait on each other. Take it inside
+ * the thread's own lease: a switch holds that lease while it waits for startups.
+ */
+export const withStartupReservation = <A, E, R>(
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  folders: ReadonlyArray<string>,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  folders.reduceRight(
+    (next, folder) => withReservation("startup")(fileSystem, path, folder, next),
+    effect,
+  );

@@ -46,10 +46,14 @@ import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import * as HandoffGit from "./HandoffGit.ts";
+import { reasonRefusedForGood } from "./HandoffImport.ts";
 
 /** What the thread there starts with, unless the move names its own. */
 const DEFAULT_CONTINUATION =
   "This thread was just moved here from another machine, with its conversation and its uncommitted work. Continue where it left off.";
+
+const LFS_DOWNLOAD_GUIDANCE =
+  "Tell the user the files are still pointers. Download only from an LFS endpoint already trusted on this machine. If the endpoint is unverified, ask the user to approve it first. A moved .lfsconfig is not a trusted source.";
 
 type HandoffState = OrchestrationV2ThreadHandoff["state"];
 
@@ -114,21 +118,102 @@ export class ThreadHandoff extends Context.Service<
   }
 >()("t3/peer/handoff/ThreadHandoff") {}
 
-/** A failure the other environment reported, carried as the move's own. */
 const STILL_FENCED =
   "This thread arrived over a limited link. Its user here makes it a normal thread before it can move on.";
 
 const SUBAGENTS_STILL_WORK =
   "Background subagents are still working in this thread. Move it once they finish, or stop them.";
 
-// Older peers reject `group` during parameter validation. The thread then moves without its group.
-const GROUP_REFUSAL =
-  /^Invalid parameters for tool 't3_thread_import': Unknown arguments? (?:"[^"]+", )*"group"(?:, "[^"]+")*\. Accepted arguments: /;
-const refusesGroup = (failure: { readonly code: string; readonly message: string }) =>
-  failure.code === "invalid_request" && GROUP_REFUSAL.test(failure.message);
+const MAX_SUBAGENTS_CARRIED = 500;
+const MAX_SUBAGENT_REPORT_CHARS = 8_000;
+const MAX_SUBAGENT_REPORTS_CHARS = 150_000;
+const MAX_SUBAGENT_LISTING_CHARS = 190_000;
 
-const fromRemote = (cause: OrchestratorMcpFailure) =>
-  new ThreadHandoffError({ reason: "failed", message: cause.message, cause });
+/** A branch name there for a subagent's work, distinct per move and per subagent checkout. */
+const movedBranch = (handoffId: string, index: number, from: string | null) => {
+  const slug = (from ?? "")
+    .replace(/[^A-Za-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+  return `${HandoffGit.MOVED_BRANCH_PREFIX}${handoffId.slice(0, 8)}/${index + 1}-${slug || "subagent"}`;
+};
+
+// An older peer refuses arguments it does not know. The thread moves without the ones it named,
+// and its report says which subagent work stayed behind.
+const refusesArgument = (failure: OrchestratorMcpFailure, name: string) =>
+  failure.code === "invalid_request" &&
+  /^Invalid parameters for tool 't3_thread_import': Unknown arguments? (.+?)\. Accepted arguments: /
+    .exec(failure.message)?.[1]
+    ?.split(", ")
+    .includes(`"${name}"`) === true;
+
+// An older peer cannot take the branches: the thread moves without them, and its report says so.
+const BRANCHES_TOO_NEW =
+  "The other machine runs an older version that cannot receive subagent branches.";
+const staysBehind = (extra: HandoffGit.HandoffExtra): HandoffGit.HandoffExtra =>
+  extra.commit === null
+    ? extra
+    : { ...extra, commit: null, uncommitted: false, lfs: false, left: BRANCHES_TOO_NEW };
+
+// What an older peer answers a bundle with Git LFS pointers.
+const LFS_TOO_NEW = "Thread moves do not support repositories with Git LFS files.";
+
+// Older peers returned invalid_request for conflicts that prove the thread already landed.
+const ALREADY_IMPORTED_REFUSAL = /^This handoff was already imported /;
+
+const fromRemote = (cause: OrchestratorMcpFailure) => {
+  const reason = reasonRefusedForGood(cause) ?? cause.message;
+  return new ThreadHandoffError({
+    reason: "failed",
+    message:
+      reason === LFS_TOO_NEW
+        ? "The other machine runs an older version that cannot receive Git LFS files. Update syy3code there, then move again."
+        : reason,
+    cause,
+  });
+};
+
+const checkoutReport = (moved: HandoffGit.HandoffExtra | undefined) => {
+  if (moved === undefined) return undefined;
+  if (moved.pushedCommit) return `Its work is on the remote at commit ${moved.pushedCommit}.`;
+  if (moved.left) return `The work in its own checkout stayed on that machine. ${moved.left}`;
+  if (moved.commit === null) return undefined;
+  const where = `The work from its own checkout is here as the branch ${moved.branch}`;
+  if (moved.separateIndex) {
+    return `${where}. Its last commit holds the working tree and its parent holds the staged version.`;
+  }
+  return moved.uncommitted
+    ? `${where}, whose last commit holds what was uncommitted when the thread moved.`
+    : `${where}.`;
+};
+
+// History selection keeps or drops whole messages. Keep the branch inventory newest
+// and split on report boundaries so long reports cannot crowd out every other one.
+// `sections` come newest first; each message lists its reports in the order they ran.
+const reportMessages = (
+  summary: string,
+  sections: ReadonlyArray<string>,
+  notes: ReadonlyArray<string>,
+) => {
+  const chunks = [{ reports: [] as Array<string>, notes: [summary] }];
+  let bytes = Buffer.byteLength(JSON.stringify(summary));
+  for (const [index, part] of [...sections, ...notes].entries()) {
+    const size = Buffer.byteLength(JSON.stringify(part)) + 4;
+    if (bytes + size > 12_000) {
+      chunks.push({ reports: [], notes: [] });
+      bytes = 0;
+    }
+    const chunk = chunks.at(-1)!;
+    (index < sections.length ? chunk.reports : chunk.notes).push(part);
+    bytes += size;
+  }
+  return chunks.map((chunk, index) =>
+    (index === 0
+      ? [chunk.notes[0]!, ...chunk.reports.toReversed(), ...chunk.notes.slice(1)]
+      : [...chunk.reports.toReversed(), ...chunk.notes]
+    ).join("\n\n"),
+  );
+};
 
 const make = Effect.gen(function* () {
   const handoffs = yield* Scope.Scope;
@@ -283,7 +368,107 @@ const make = Effect.gen(function* () {
     return yield* new ThreadHandoffError({ reason: "project_required", message: match.reason });
   });
 
-  /** The conversation as the thread there will see it. */
+  /** The thread's subagents, newest last, each with the thread it ran in. */
+  const subagentsOf = Effect.fn("ThreadHandoff.subagentsOf")(function* (threadId: ThreadId) {
+    const { subagents } = yield* threads
+      .getThreadRecords(threadId, ["subagents"])
+      .pipe(Effect.orElseSucceed(() => ({ subagents: [] })));
+    const listed = yield* Effect.forEach(
+      subagents.slice(-MAX_SUBAGENTS_CARRIED),
+      (subagent) =>
+        (subagent.childThreadId === null
+          ? Effect.undefined
+          : threads
+              .getThreadRecords(
+                subagent.childThreadId,
+                subagent.result?.trim() ? [] : ["messages"],
+                {
+                  messageRoles: ["assistant"],
+                  recentMessageLimit: 1,
+                },
+              )
+              .pipe(Effect.orElseSucceed(() => undefined))
+        ).pipe(
+          Effect.map((records) => ({
+            subagent,
+            child: records?.thread,
+            last: records?.messages?.at(-1)?.text.trim().slice(0, MAX_SUBAGENT_REPORT_CHARS),
+          })),
+        ),
+      { concurrency: 8 },
+    );
+    return { listed, unlisted: subagents.length - listed.length };
+  });
+
+  /**
+   * What the thread's subagents were asked and last reported, and where the work from their
+   * own checkouts is now. They stay here, and the agent that continues there cannot ask this
+   * machine for them.
+   */
+  const subagentReports = (
+    { listed, unlisted }: Effect.Success<ReturnType<typeof subagentsOf>>,
+    extras: ReadonlyArray<HandoffGit.HandoffExtra>,
+  ) => {
+    if (listed.length === 0 && extras.length === 0) return [];
+    const work = new Map(extras.map((extra) => [extra.cwd, extra]));
+    let budget = MAX_SUBAGENT_REPORTS_CHARS;
+    let listing = 0;
+    let unfit = 0;
+    const sections: Array<string> = [];
+    // Newest first: when there are too many to carry in full, the older ones keep one line.
+    for (const { subagent, child, last } of listed.toReversed()) {
+      const moved = child?.worktreePath == null ? undefined : work.get(child.worktreePath);
+      const heading = `${(subagent.title ?? child?.title ?? "Subagent").slice(0, 200)} (${subagent.status})`;
+      const where = checkoutReport(moved);
+      const task = subagent.prompt.trim();
+      const said =
+        subagent.result?.trim() || last || subagent.progress?.trim() || "It reported nothing.";
+      const section =
+        budget > 0
+          ? [
+              `## ${heading}`,
+              `Task: ${task.slice(0, 2_000)}`,
+              ...(where === undefined ? [] : [where]),
+              said.slice(0, MAX_SUBAGENT_REPORT_CHARS),
+            ].join("\n\n")
+          : [`- ${heading}`, `Task: ${task.slice(0, 100)}`, `Report: ${said.slice(0, 160)}`, where]
+              .filter(Boolean)
+              .join(" ")
+              .replace(/\s+/g, " ");
+      if (listing + section.length > MAX_SUBAGENT_LISTING_CHARS) {
+        unfit++;
+        continue;
+      }
+      budget -= section.length;
+      listing += section.length + 2;
+      sections.push(section);
+    }
+    const branches = extras.flatMap((extra) =>
+      extra.commit === null ? [] : [extra.branch + (extra.lfs ? " (Git LFS pointers)" : "")],
+    );
+    const missing = extras.flatMap((extra) =>
+      extra.cwd === undefined && extra.left ? [`${extra.branch} stayed behind. ${extra.left}`] : [],
+    );
+    const names = branches.join(", ");
+    const summary = [
+      "Subagents this thread started before it moved stayed on the source machine. Their reports are in the imported conversation.",
+      ...(names
+        ? [
+            names.length <= 4_000
+              ? `Branches carried by this move: ${names}.`
+              : `This move carried ${branches.length} branches. List them with git branch --list 't3code/moved/*'.`,
+          ]
+        : []),
+      ...(missing.length
+        ? [`${missing.length} previously carried branches did not move this time.`]
+        : []),
+      ...(unlisted + unfit > 0 ? [`${unlisted + unfit} earlier subagents are not listed.`] : []),
+    ].join("\n\n");
+    const inventory = names.length > 4_000 ? branches.map((branch) => `- ${branch}`) : [];
+    return reportMessages(summary, sections, [...missing, ...inventory]);
+  };
+
+  /** The conversation as the thread there will see it, with these reports in it. */
   const conversation = (threadId: ThreadId) =>
     threads
       .getThreadRecords(threadId, ["messages"], {
@@ -291,28 +476,47 @@ const make = Effect.gen(function* () {
         recentMessageLimit: 2_000,
       })
       .pipe(
-        Effect.map((records) => {
-          const messages: Array<OrchestratorMcpImportedMessage> = [];
-          let bytes = 0;
-          for (const message of records.messages.toReversed()) {
-            if (
-              message.streaming ||
-              message.notification !== undefined ||
-              message.delegatedCompletion !== undefined ||
-              message.text.trim() === ""
-            )
-              continue;
-            const imported = {
-              role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-              text: message.text.slice(0, 200_000),
-              createdAt: DateTime.formatIso(message.createdAt),
-            };
-            bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
-            if (bytes > 4 * 1024 * 1024) break;
-            messages.push(imported);
-          }
-          return messages.reverse();
-        }),
+        Effect.flatMap((records) =>
+          DateTime.now.pipe(
+            Effect.map((now) => (reports: ReadonlyArray<string>) => {
+              const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
+                role: "assistant",
+                text,
+                createdAt: DateTime.formatIso(now),
+              }));
+              const messages: Array<OrchestratorMcpImportedMessage> = [];
+              let bytes = chunks.reduce(
+                (sum, message) => sum + Buffer.byteLength(JSON.stringify(message)) + 1,
+                0,
+              );
+              for (const message of records.messages.toReversed()) {
+                if (messages.length + chunks.length === 2_000) break;
+                if (
+                  message.streaming ||
+                  message.notification !== undefined ||
+                  message.delegatedCompletion !== undefined ||
+                  message.text.trim() === ""
+                )
+                  continue;
+                const imported = {
+                  role: message.role === "user" ? ("user" as const) : ("assistant" as const),
+                  text: message.text.slice(0, 200_000),
+                  createdAt: DateTime.formatIso(message.createdAt),
+                };
+                bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
+                if (bytes > 4 * 1024 * 1024) break;
+                messages.push(imported);
+              }
+              if (chunks.length > 0) {
+                // Both import budgets favor recent messages. Keep the last exchange after the reports.
+                const user = messages.findIndex((message) => message.role === "user");
+                const assistant = messages.findIndex((message) => message.role === "assistant");
+                messages.splice(Math.max(user, assistant) + 1, 0, ...chunks);
+              }
+              return messages.reverse();
+            }),
+          ),
+        ),
         Effect.mapError(
           () =>
             new ThreadHandoffError({
@@ -465,6 +669,24 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+      const subagents = yield* subagentsOf(threadId);
+      const checkouts = new Map<string, string>();
+      for (const { child } of subagents.listed.toReversed()) {
+        if (
+          child?.worktreePath != null &&
+          child.worktreePath !== cwd &&
+          !checkouts.has(child.worktreePath)
+        ) {
+          checkouts.set(
+            child.worktreePath,
+            movedBranch(handoff.handoffId, checkouts.size, child.branch),
+          );
+        }
+      }
+      const requested = [
+        ...(thread.movedSubagentBranches ?? []).map((branch) => ({ branch })),
+        ...[...checkouts].map(([cwd, branch]) => ({ cwd, branch })),
+      ];
       const packed =
         cwd === undefined
           ? undefined
@@ -474,6 +696,7 @@ const make = Effect.gen(function* () {
                 handoffId: handoff.handoffId,
                 outDir: tempDir,
                 trackedFolders,
+                extras: requested,
               })
               .pipe(
                 // A folder outside git is refused too: moving only the conversation leaves its files behind.
@@ -481,6 +704,11 @@ const make = Effect.gen(function* () {
                   (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
                 ),
               );
+      const continuation =
+        handoff.continuationPrompt ??
+        (packed === undefined
+          ? "This thread was moved here with its conversation. Continue where it left off."
+          : DEFAULT_CONTINUATION);
       const attachmentId =
         packed === undefined ? undefined : yield* upload(scope, handoff.environmentId, packed);
       const repositoryKey =
@@ -488,46 +716,71 @@ const make = Effect.gen(function* () {
           ? undefined
           : (yield* repositoryIdentities.resolve(cwd).pipe(Effect.orElseSucceed(() => null)))
               ?.canonicalKey;
-      const importArgs = {
-        source: {
-          environmentId: hereId,
-          threadId,
-          handoffId: handoff.handoffId,
-        },
-        projectId,
-        title: thread.title,
-        modelSelection: thread.modelSelection,
-        runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
-        interactionMode: thread.interactionMode,
-        messages: yield* conversation(threadId),
-        continuationPrompt:
-          handoff.continuationPrompt ??
-          (packed === undefined
-            ? "This thread was moved here with its conversation. Continue where it left off."
-            : DEFAULT_CONTINUATION),
-        ...(packed === undefined || attachmentId === undefined
-          ? {}
-          : {
-              bundle: {
-                attachmentId,
-                branch: packed.branch,
-                tip: packed.tip,
-                snapshot: packed.snapshot,
-                repository: {
-                  rootCommit: packed.rootCommit,
-                  ...(repositoryKey === undefined ? {} : { canonicalKey: repositoryKey }),
+      const withReports = yield* conversation(threadId);
+      const runtimeMode = yield* modeWithinLink(handoff.environmentId, thread.runtimeMode);
+      const argsFor = (extras: ReadonlyArray<HandoffGit.HandoffExtra>) => {
+        const subagentBranches = extras.flatMap(({ branch, commit }) =>
+          commit === null ? [] : [{ branch, commit }],
+        );
+        const lfsNotice = packed?.lfs
+          ? ` Git LFS files in this checkout arrived as pointers. ${LFS_DOWNLOAD_GUIDANCE}`
+          : extras.some((extra) => extra.commit !== null && extra.lfs)
+            ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
+            : "";
+        return {
+          source: {
+            environmentId: hereId,
+            threadId,
+            handoffId: handoff.handoffId,
+          },
+          projectId,
+          title: thread.title,
+          modelSelection: thread.modelSelection,
+          runtimeMode,
+          interactionMode: thread.interactionMode,
+          messages: withReports(subagentReports(subagents, extras)),
+          continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
+          ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
+          ...(packed === undefined || attachmentId === undefined
+            ? {}
+            : {
+                bundle: {
+                  attachmentId,
+                  branch: packed.branch,
+                  tip: packed.tip,
+                  snapshot: packed.snapshot,
+                  repository: {
+                    rootCommit: packed.rootCommit,
+                    ...(repositoryKey === undefined ? {} : { canonicalKey: repositoryKey }),
+                  },
                 },
-              },
-            }),
+              }),
+        };
       };
+      const extras = packed?.extras ?? [];
+      const importArgs = argsFor(extras);
       const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
-      const group = thread.group;
-      const importThere = group
-        ? importWith({ ...importArgs, group }).pipe(
-            Effect.catchIf(refusesGroup, () => importWith(importArgs)),
-          )
-        : importWith(importArgs);
+      const group = thread.group ?? undefined;
+      // An older peer refuses arguments it does not know. Resend without the ones it named.
+      const importThere = importWith(
+        group === undefined ? importArgs : { ...importArgs, group },
+      ).pipe(
+        Effect.catchIf(
+          (error) =>
+            (group !== undefined && refusesArgument(error, "group")) ||
+            (importArgs.subagentBranches !== undefined &&
+              refusesArgument(error, "subagentBranches")),
+          (error) => {
+            const args = refusesArgument(error, "subagentBranches")
+              ? argsFor(extras.map(staysBehind))
+              : importArgs;
+            return importWith(
+              group !== undefined && !refusesArgument(error, "group") ? { ...args, group } : args,
+            );
+          },
+        ),
+      );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* move({ ...handoff, confirmingImport: true }, "confirming-import").pipe(
@@ -536,16 +789,23 @@ const make = Effect.gen(function* () {
         );
       }
       yield* requireActive;
-      const reply = yield* Effect.result(importThere);
+      let reply = yield* Effect.result(importThere);
       if (reply._tag === "Success") return reply.success;
-      if (reply.failure.code !== "orchestration_error") {
-        // A retried import returns the thread an earlier one created, so a refusal means none landed.
-        uncertain = false;
-        return yield* fromRemote(reply.failure);
+      if (reply.failure.code === "orchestration_error") {
+        uncertain = true;
+        yield* requireActive;
+        const again = yield* Effect.result(importThere);
+        if (again._tag === "Success") return again.success;
+        if (reasonRefusedForGood(again.failure) === null) return yield* fromRemote(reply.failure);
+        reply = again;
       }
-      uncertain = true;
-      yield* requireActive;
-      return yield* importThere.pipe(Effect.mapError(() => fromRemote(reply.failure)));
+      // An import sent before this one may still be on its way, so an answer that only tells how
+      // things are now (no such thread, a lost link) does not release this thread. Older peers
+      // give no other, and the user can still keep the thread here.
+      uncertain =
+        reasonRefusedForGood(reply.failure) === null &&
+        (handoff.confirmingImport === true || ALREADY_IMPORTED_REFUSAL.test(reply.failure.message));
+      return yield* fromRemote(reply.failure);
     }).pipe(Effect.scoped, Effect.result);
     if (result._tag === "Failure") {
       if (uncertain || stale) return yield* result.failure;

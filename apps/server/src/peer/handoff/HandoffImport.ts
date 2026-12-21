@@ -18,16 +18,26 @@ import {
   resolveAttachmentPathById,
 } from "../../attachmentStore.ts";
 import * as ServerConfig from "../../config.ts";
-import type * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
+import * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 
+/** Tells a sender that no request of this move, however late, can create the thread here. */
+const REFUSED_FOR_GOOD = " Nothing of this move can arrive later.";
+export const refusedForGood = (reason: string) => `${reason}${REFUSED_FOR_GOOD}`;
+/** The reason in a refusal this environment's peer made for good, or null for any other failure. */
+export const reasonRefusedForGood = (failure: OrchestratorMcpFailure) =>
+  failure.message.endsWith(REFUSED_FOR_GOOD)
+    ? failure.message.slice(0, -REFUSED_FOR_GOOD.length)
+    : null;
+
 /**
  * The checkout a handed-off thread works in here: its bundle, uploaded as a
- * pending attachment, applied in a new worktree of the project. The upload is
- * spent either way; the worktree and branch are undone if the import fails.
+ * pending attachment, applied in a new worktree of the project. A bundle that
+ * cannot be applied is spent. One that was applied is spent only by `commit`,
+ * so an import whose thread could not be written can use it again.
  */
 export class HandoffImport extends Context.Service<
   HandoffImport,
@@ -39,7 +49,11 @@ export class HandoffImport extends Context.Service<
       readonly fenced: boolean;
       readonly uploadOwner: string;
       readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]>;
-    }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
+      readonly subagentBranches?: OrchestratorMcpThreadImportInput["subagentBranches"];
+    }) => Effect.Effect<
+      ThreadImportService.ImportedWorkspace,
+      OrchestratorMcpFailure | ThreadImportService.ThreadImportUploadError
+    >;
   }
 >()("t3/peer/handoff/HandoffImport") {}
 
@@ -80,15 +94,13 @@ const make = Effect.gen(function* () {
     "HandoffImport.applyBundle",
   )(function* (input) {
     if (parseThreadSegmentFromAttachmentId(input.bundle.attachmentId) !== "pending") {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: "The bundle must be a pending upload from t3_attachment_prepare_upload.",
+      return yield* new ThreadImportService.ThreadImportUploadError({
+        reason: "The bundle must be a pending upload from t3_attachment_prepare_upload.",
       });
     }
     if (!uploadOwners.owns(input.bundle.attachmentId, input.uploadOwner)) {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: "Only the caller that prepared a pending upload can import it.",
+      return yield* new ThreadImportService.ThreadImportUploadError({
+        reason: "Only the caller that prepared a pending upload can import it.",
       });
     }
     const bundlePath = resolveAttachmentPathById({
@@ -96,9 +108,8 @@ const make = Effect.gen(function* () {
       attachmentId: input.bundle.attachmentId,
     });
     if (bundlePath === null) {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: "The bundle upload was not found. Upload it again.",
+      return yield* new ThreadImportService.ThreadImportUploadError({
+        reason: "The bundle upload was not found. Upload it again.",
       });
     }
     const cleanupPendingUpload = deletePendingAttachment(input.bundle.attachmentId).pipe(
@@ -157,23 +168,28 @@ const make = Effect.gen(function* () {
             snapshot: input.bundle.snapshot,
             submodules,
             fenced: input.fenced,
+            extras: input.subagentBranches,
           }),
         ),
-        Effect.mapError(
-          (error) =>
-            new OrchestratorMcpFailure({
-              // Git setup failures occur before the imported thread is written.
-              code: "invalid_request",
-              message: error.message,
-            }),
+        Effect.mapError((error) =>
+          // A damaged upload refuses only this request: the next one may arrive whole. Its named
+          // base can be damaged too, which reads the same as a base missing here.
+          error._tag === "HandoffBundleUnreadableError" || error._tag === "HandoffMissingBaseError"
+            ? new ThreadImportService.ThreadImportUploadError({ reason: error.message })
+            : new OrchestratorMcpFailure({
+                // Git setup failures occur before the imported thread is written.
+                code: "invalid_request",
+                message: error.message,
+              }),
         ),
       );
       return {
         worktreePath,
         branch: applied.branch,
         undo: applied.undo,
+        commit: cleanupPendingUpload,
       } satisfies ThreadImportService.ImportedWorkspace;
-    }).pipe(Effect.ensuring(cleanupPendingUpload));
+    }).pipe(Effect.tapError(() => cleanupPendingUpload));
   });
 
   return HandoffImport.of({ applyBundle });

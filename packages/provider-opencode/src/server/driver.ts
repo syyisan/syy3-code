@@ -180,6 +180,10 @@ function selectOpenCodeRuntimeAdapter(input: {
   return {
     instanceId: input.v1.instanceId,
     driver: DRIVER_KIND,
+    threadTools: Effect.flatMap(
+      hot,
+      (adapter) => adapter.threadTools ?? Effect.succeed({ mcpServers: false, skills: false }),
+    ),
     getCapabilities: Effect.fn("OpenCodeDriver.getCapabilities")(function* () {
       const probed = Option.getOrUndefined(yield* input.probe.lastSuccess);
       const adapter = yield* pick(Effect.succeed(probed));

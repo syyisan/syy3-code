@@ -39,6 +39,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
+import { withWorkspaceLease } from "./workspaceLease.ts";
 import {
   approveLayoutCommands,
   inSh,
@@ -1215,7 +1216,10 @@ it.live("gives every repository one branch name when one of them already has it"
           oldBranch: "feature-2",
           newBranch: "fix-login",
         }),
-        { branch: "fix-login-2" },
+        {
+          branch: "fix-login-2",
+          checkouts: taskFolder.repositories.map((entry) => entry.worktreePath),
+        },
       );
       assert.equal(
         yield* run(path.join(taskFolder.root, "web"), "symbolic-ref", "--short", "HEAD"),
@@ -1516,6 +1520,132 @@ it.live("adds a repository to an existing task folder on the thread's branch", (
         })
         .pipe(Effect.flip);
       assert.include(refused.detail, "is not a worktree of");
+    }),
+  ),
+);
+
+it.live.each(["is deleted", "leaves the worktree"] as const)(
+  "adds no repository for a thread that %s while the add waits its turn",
+  (change) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+        const web = yield* repository("shop/web");
+        const api = yield* repository("shop/api");
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(web, api);
+        const { taskFolder, branch } = yield* create("feature", [{ path: web }]);
+        const thread = { worktreePath: taskFolder.projectPath, branch };
+        state.thread = thread;
+        const held = yield* Deferred.make<void>();
+        const threadRead = yield* Deferred.make<void>();
+        state.onThreadRead = Deferred.succeed(threadRead, undefined);
+        const holder = yield* withWorkspaceLease(
+          taskFolder.projectPath,
+          Effect.gen(function* () {
+            yield* Deferred.succeed(held, undefined);
+            yield* Deferred.await(threadRead);
+            state.thread =
+              change === "is deleted"
+                ? { ...thread, deletedAt: yield* DateTime.now }
+                : { worktreePath: null, branch: null };
+          }),
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(held);
+
+        const refused = yield* (yield* TaskFolders.TaskFolders)
+          .addRepository({ threadId, repositoryPath: api })
+          .pipe(Effect.flip);
+        yield* Fiber.join(holder);
+
+        assert.include(refused.detail, "does not work in a worktree");
+        assert.isFalse(yield* fileSystem.exists(path.join(taskFolder.root, "api", ".git")));
+        assert.equal(yield* worktreeCount(api), 1);
+        assert.equal(yield* run(api, "branch", "--list", branch), "");
+      }),
+    ),
+);
+
+it.live("holds the folder while it renames a branch or removes a worktree", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(web);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const { taskFolder, branch } = yield* create("feature", [{ path: web }]);
+      const single = path.join(tmp, "single");
+      yield* run(web, "worktree", "add", "-b", "single", single);
+      let heldDuring: boolean[] = [];
+      const contend = (folder: string) =>
+        Effect.gen(function* () {
+          let entered = false;
+          yield* withWorkspaceLease(
+            folder,
+            Effect.sync(() => {
+              entered = true;
+            }),
+          ).pipe(Effect.forkDetach({ startImmediately: true }));
+          heldDuring.push(!entered);
+        });
+
+      state.onBranchListing = contend(taskFolder.projectPath);
+      yield* taskFolders.renameBranch({
+        root: taskFolder.root,
+        oldBranch: branch,
+        newBranch: "renamed",
+      });
+      assert.deepEqual(heldDuring, [true]);
+
+      for (const target of [single, taskFolder.projectPath]) {
+        heldDuring = [];
+        state.onWorktreePathsRead = contend(target);
+        yield* taskFolders.removeWorktree({
+          cwd: web,
+          path: target,
+          force: true,
+          projectCommands: "permitted",
+        });
+        assert.deepEqual(heldDuring, [true], target);
+        assert.isFalse(yield* fileSystem.exists(target));
+      }
+    }),
+  ),
+);
+
+it.live("names a checkout added while the rename waited among the renamed ones", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(api, web);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const { taskFolder, branch } = yield* create("feature", [{ path: api }]);
+      state.thread = { worktreePath: taskFolder.projectPath, branch };
+      const renaming =
+        yield* Deferred.make<
+          Effect.Effect<{ branch: string; checkouts: ReadonlyArray<string> }, TaskFolderError>
+        >();
+      state.onCreateWorktree = () =>
+        taskFolders
+          .renameBranch({ root: taskFolder.root, oldBranch: branch, newBranch: "renamed" })
+          .pipe(
+            Effect.forkDetach({ startImmediately: true }),
+            Effect.flatMap((fiber) => Deferred.succeed(renaming, Fiber.join(fiber))),
+          );
+      const added = yield* taskFolders.addRepository({
+        threadId: ThreadId.make("thread:adds"),
+        repositoryPath: web,
+      });
+      const renamed = yield* Effect.flatten(Deferred.await(renaming));
+      const checkouts = added.repositories.map((entry) => entry.worktreePath);
+      assert.equal(checkouts.length, 2);
+      assert.sameMembers([...renamed.checkouts], checkouts);
+      for (const checkout of checkouts)
+        assert.equal(yield* run(checkout, "branch", "--show-current"), "renamed");
     }),
   ),
 );
@@ -1914,6 +2044,54 @@ it.live(
         assert.isFalse(yield* ran("create-1"));
       }),
     ),
+);
+
+it.live("keeps a branch that was already there when an incomplete rollback is retried", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      yield* run(web, "branch", "feature");
+      // Git refuses to remove a locked worktree, so the rollback leaves this checkout behind.
+      yield* fileSystem.writeFileString(
+        path.join(shop, "t3.json"),
+        JSON.stringify({
+          worktreeLayout: {
+            create: inSh(
+              'mkdir -p "$T3_WORKTREE_PROJECT_PATH" && git -C "$T3_PROJECT_ROOT/web" worktree add -q "$T3_WORKTREE_PROJECT_PATH/web" "$T3_WORKTREE_BRANCH" && git -C "$T3_PROJECT_ROOT/web" worktree lock "$T3_WORKTREE_PROJECT_PATH/web" && exit 1',
+            ),
+          },
+        }),
+      );
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      yield* approveLayoutCommands;
+      yield* create("feature", [{ path: api }]).pipe(Effect.flip);
+      const [left] = yield* (yield* TaskFolderStore.TaskFolderStore).list;
+      assert.deepEqual(
+        left?.repositories.map((entry) => entry.repositoryPath),
+        [web],
+      );
+      yield* run(web, "worktree", "unlock", left!.repositories[0]!.worktreePath);
+
+      const { kept } = yield* (yield* TaskFolders.TaskFolders).remove({
+        root: left!.root,
+        force: true,
+        forget: true,
+        deleteBranch: "feature",
+        projectCommands: "permitted",
+      });
+
+      assert.deepEqual(kept, []);
+      assert.isFalse(yield* fileSystem.exists(left!.root));
+      assert.equal(
+        yield* run(web, "branch", "--list", "--format=%(refname:short)", "feature"),
+        "feature",
+      );
+    }),
+  ),
 );
 
 /**

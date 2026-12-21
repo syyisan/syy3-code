@@ -3,6 +3,7 @@ import {
   CommandId,
   ContextTransferId,
   EnvironmentId,
+  GitRefName,
   MessageId,
   type ModelSelection,
   type OrchestrationV2AppThread,
@@ -157,6 +158,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       historyOrigin: "v1_import",
       linkOrigin,
       tags: ["private"],
+      toolOverrides: { mcpServers: { docs: true }, skills: { "prepare-pr": false } },
     };
     const sourceRun = makeSourceRun("completed");
     const result = yield* planFork(sourceRun, {
@@ -177,6 +179,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.equal(result.targetThread.historyOrigin, "v1_import");
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);
     assert.deepEqual(result.targetThread.tags, ["private"]);
+    assert.deepEqual(result.targetThread.toolOverrides, sourceThread.toolOverrides);
     assert.equal(result.targetThread.projectId, sourceThread.projectId);
     assert.equal(result.targetThread.providerInstanceId, sourceThread.providerInstanceId);
     assert.deepEqual(result.targetThread.modelSelection, sourceThread.modelSelection);
@@ -213,6 +216,21 @@ it.effect("starts a fork without the source thread's pending title regeneration"
 
     assert.isNull(result.targetThread.titleRegeneration);
     assert.deepEqual(sourceProjection.thread.titleRegeneration, titleRegeneration);
+  }),
+);
+
+it.effect("starts a fork without the branches a move carried for the source", () =>
+  Effect.gen(function* () {
+    const sourceRun = makeSourceRun("completed");
+    const result = yield* planFork(sourceRun, {
+      ...makeSourceProjection(sourceRun),
+      thread: {
+        ...makeSourceThread(),
+        movedSubagentBranches: [GitRefName.make("t3code/moved/abcd1234/1-sub-bisect")],
+      },
+    });
+
+    assert.isUndefined(result.targetThread.movedSubagentBranches);
   }),
 );
 

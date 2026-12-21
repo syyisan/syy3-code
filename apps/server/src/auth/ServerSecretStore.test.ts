@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -69,6 +70,45 @@ const layerRenameFailureSecretStore = () =>
   ServerSecretStore.layer.pipe(
     Layer.provide(layerServerConfig()),
     Layer.provideMerge(layerRenameFailureFileSystem),
+  );
+
+// A rename or link that is already with the operating system finishes whatever happens to the
+// fiber that asked for it. `events` records when it lands and what is deleted around it.
+const layerLateCommitSecretStore = (late: {
+  readonly submitted: Deferred.Deferred<void>;
+  readonly release: Deferred.Deferred<void>;
+  readonly landed: Deferred.Deferred<void>;
+  readonly events: Array<string>;
+}) =>
+  ServerSecretStore.layer.pipe(
+    Layer.provideMerge(layerServerConfig()),
+    Layer.provideMerge(
+      Layer.effect(
+        FileSystem.FileSystem,
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const commit = (from: string, to: string) =>
+            Effect.gen(function* () {
+              const bytes = yield* fileSystem.readFile(from);
+              yield* Deferred.succeed(late.submitted, undefined);
+              yield* Deferred.await(late.release);
+              yield* fileSystem.writeFile(to, bytes);
+              late.events.push("commit");
+              yield* Deferred.succeed(late.landed, undefined);
+            }).pipe(Effect.forkDetach, Effect.flatMap(Fiber.join));
+          return {
+            ...fileSystem,
+            rename: commit,
+            link: commit,
+            remove: (path, options) =>
+              Effect.suspend(() => {
+                late.events.push(path.endsWith(".tmp") ? "remove copy" : "remove secret");
+                return fileSystem.remove(path, options);
+              }),
+          } satisfies FileSystem.FileSystem;
+        }),
+      ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ),
   );
 
 const layerConcurrentReadMissFileSystem = Layer.effect(
@@ -271,5 +311,38 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStor
       assert.instanceOf(error.cause, PlatformError.PlatformError);
       assert.equal((error.cause as PlatformError.PlatformError).reason._tag, "PermissionDenied");
     }).pipe(Effect.provide(layerRenameFailureSecretStore())),
+  );
+
+  it.effect.each(["set", "create"] as const)(
+    "an interrupted %s lands before its caller cleans up",
+    (operation) =>
+      Effect.gen(function* () {
+        const late = {
+          submitted: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+          landed: yield* Deferred.make<void>(),
+          events: [] as Array<string>,
+        };
+        yield* Effect.gen(function* () {
+          const secretStore = yield* ServerSecretStore.ServerSecretStore;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const { secretsDir } = yield* ServerConfig.ServerConfig;
+
+          const writing = yield* secretStore[operation]("answer", Uint8Array.from([1, 2, 3])).pipe(
+            Effect.onInterrupt(() => secretStore.remove("answer").pipe(Effect.ignore)),
+            Effect.forkChild,
+          );
+          yield* Deferred.await(late.submitted);
+          const interrupting = yield* Fiber.interrupt(writing).pipe(
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* Deferred.succeed(late.release, undefined);
+          yield* Deferred.await(late.landed);
+          yield* Fiber.join(interrupting);
+
+          assert.deepEqual(late.events, ["commit", "remove copy", "remove secret"]);
+          assert.deepEqual(yield* fileSystem.readDirectory(secretsDir), []);
+        }).pipe(Effect.provide(layerLateCommitSecretStore(late)));
+      }),
   );
 });

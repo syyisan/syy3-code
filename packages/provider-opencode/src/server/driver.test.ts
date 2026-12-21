@@ -585,6 +585,21 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
     }),
   );
 
+  it.effect("says which thread tools the running OpenCode generation and server take", () =>
+    Effect.gen(function* () {
+      const threadTools = (instance: Effect.Success<ReturnType<typeof create>>) =>
+        instance.orchestrationAdapter.threadTools ?? Effect.die("Expected thread tools");
+      const managed = yield* create({}, noHttp);
+      yield* managed.snapshot.resolveMaintenance({ fresh: true });
+      assert.deepStrictEqual(yield* threadTools(managed), { mcpServers: false, skills: false });
+
+      const hang = HttpClient.make(() => Effect.never);
+      // Not probed yet, so treated as 1.x.
+      const external = yield* create({ serverUrl: "http://127.0.0.1:9" }, hang);
+      assert.deepStrictEqual(yield* threadTools(external), { mcpServers: false, skills: true });
+    }),
+  );
+
   it.effect("answers capability reads without waiting on an unreachable server", () =>
     Effect.gen(function* () {
       const hang = HttpClient.make(() => Effect.never);

@@ -322,6 +322,7 @@ const layerThreadImportProvided = ThreadImportService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerEventSink,
+      layerCommandReceiptStoreProvided,
       layerThreadManagementProvided,
       ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
     ),
@@ -391,6 +392,7 @@ const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
       layerThreadManagementProvided,
       ProjectionStore.layer,
       layerProjectionMaintenanceProvided,
+      layerStores,
     ),
   ),
 );

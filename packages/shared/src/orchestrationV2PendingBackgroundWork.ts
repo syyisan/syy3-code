@@ -293,7 +293,19 @@ export function derivePendingBackgroundWork(input: {
 
   for (const providerThread of providerThreads) {
     for (const task of providerThread.pendingBackgroundTasks ?? []) {
-      if (task.taskId.length === 0 || byTaskId.has(task.taskId)) {
+      if (task.taskId.length === 0) {
+        continue;
+      }
+      const existing = byTaskId.get(task.taskId);
+      if (existing !== undefined) {
+        if (
+          existing.kind === "subagent" &&
+          task.kind === "subagent" &&
+          existing.childThreadId === undefined &&
+          task.childThreadId != null
+        ) {
+          byTaskId.set(task.taskId, { ...existing, childThreadId: task.childThreadId });
+        }
         continue;
       }
       const { description: rawDescription, ...named } = task;
@@ -310,7 +322,16 @@ export function derivePendingBackgroundWork(input: {
 
   for (const item of pendingBackgroundTurnItems(input)) {
     const taskId = nativeTaskIdFromTurnItem(item);
-    if (byTaskId.has(taskId)) {
+    const existing = byTaskId.get(taskId);
+    if (existing !== undefined) {
+      if (
+        existing.kind === "subagent" &&
+        item.type === "subagent" &&
+        existing.childThreadId === undefined &&
+        item.childThreadId != null
+      ) {
+        byTaskId.set(taskId, { ...existing, childThreadId: item.childThreadId });
+      }
       continue;
     }
 

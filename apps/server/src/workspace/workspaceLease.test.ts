@@ -65,6 +65,28 @@ it.layer(NodeServices.layer)("withWorkspaceLease", (it) => {
       }),
   );
 
+  it.effect.skipIf(!windowsHost && !symlinksSupported)(
+    "shares one lease between a removed directory and a link that still points at it",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { root, worktree } = yield* makeWorktree;
+        const alias = path.join(root, "alias");
+        const aliasOfAlias = path.join(root, "alias-of-alias");
+        NodeFS.symlinkSync(worktree, alias, "junction");
+        NodeFS.symlinkSync(alias, aliasOfAlias, "junction");
+        yield* fileSystem.remove(worktree, { recursive: true });
+        yield* assertSameLease(worktree, alias);
+        yield* assertSameLease(aliasOfAlias, worktree);
+        yield* assertSameLease(path.join(worktree, "nested"), path.join(alias, "nested"));
+        // A link to itself names no folder; taking its lease must still finish.
+        const loop = path.join(root, "loop");
+        NodeFS.symlinkSync(loop, loop, "junction");
+        yield* withWorkspaceLease(loop, Effect.void);
+      }),
+  );
+
   it.effect.skipIf(!windowsHost)("shares one lease between spellings that differ in case", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;

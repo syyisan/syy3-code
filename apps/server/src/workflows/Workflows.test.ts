@@ -696,8 +696,23 @@ const asTheServerReads = <A>(answer: () => A) =>
 
 const fakeForge = () => {
   const open: Array<Issue> = [];
+  const unreadableIssueScopes = new Set<string>();
   const asked: Array<Parameters<WorkflowForge["Service"]["issues"]["list"]>[0]> = [];
   const comments: Array<string> = [];
+  const listIssuePage = (query: Parameters<WorkflowForge["Service"]["issues"]["list"]>[0]) =>
+    asTheServerReads(() => {
+      asked.push(query);
+      let incomplete = false;
+      const entries: Array<Issue> = [];
+      for (const issue of open) {
+        if (unreadableIssueScopes.has(issue.scope)) {
+          incomplete = true;
+          continue;
+        }
+        entries.push(issue);
+      }
+      return { entries, incomplete };
+    });
   const pullRequest = {
     state: "open",
     mergeability: "mergeable",
@@ -706,6 +721,7 @@ const fakeForge = () => {
   };
   return {
     open,
+    unreadableIssueScopes,
     asked,
     comments,
     pullRequest,
@@ -734,11 +750,8 @@ const fakeForge = () => {
       },
       issues: {
         ...unavailable.issues,
-        list: (query) =>
-          asTheServerReads(() => {
-            asked.push(query);
-            return open;
-          }),
+        list: (query) => Effect.map(listIssuePage(query), (page) => page.entries),
+        listPage: listIssuePage,
         comment: (issue, body) =>
           asTheServerReads(
             () => void comments.push(`${"key" in issue ? issue.key : issue.url}: ${body}`),
@@ -1146,6 +1159,46 @@ it.effect("a wait past its timeout wakes with nothing, and a workflow may stop o
         yield* workflows.sweep;
         const stopped = yield* workflows.waitFor(runId, status("stopped"));
         assert.equal(stopped.detail, "nobody answered");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("the sweep does not pause a run that was resumed after the sweep read it", () =>
+  Effect.gen(function* () {
+    const raced = yield* Deferred.make<string | undefined>();
+    let real: WorkflowStore.WorkflowStore["Service"] | undefined;
+    let racing = false;
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (made) => {
+        real = made;
+        return WorkflowStore.WorkflowStore.of({
+          ...made,
+          runPaused: (runId, ...rest) =>
+            Effect.gen(function* () {
+              if (!racing) return yield* made.runPaused(runId, ...rest);
+              racing = false;
+              yield* made.runPaused(runId, "a newer pause");
+              yield* made.runUnpaused(runId);
+              const paused = yield* made.runPaused(runId, ...rest);
+              yield* Deferred.succeed(raced, (yield* made.run(runId))?.status);
+              return paused;
+            }),
+        });
+      }),
+    );
+    const { boot, failures } = yield* harness(store);
+    yield* Ref.set(failures, 1);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("flaky", { id: "r" }, { idempotencyKey: "r" });
+        yield* workflows.waitFor(runId, status("paused"));
+        racing = true;
+        // The engine still holds the run as failed, so the sweep means to pause it again.
+        yield* real!.runUnpaused(runId);
+        assert.equal(yield* Deferred.await(raced), "running");
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
@@ -1642,6 +1695,63 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a cancelled run's cleanup cut off by restarts runs again each time and finishes", () =>
+  Effect.gen(function* () {
+    // More restarts than a cleanup has tries, each while it is still at work.
+    const started = Array.from({ length: 5 }, () => Deferred.makeUnsafe<void>());
+    let tries = 0;
+    const slow = workflow(
+      "slowCleanup",
+      {
+        version: 1,
+        payload: Schema.Struct({}),
+        onEnd: () =>
+          Effect.suspend(() => {
+            const at = started[tries++];
+            return at === undefined
+              ? Effect.void
+              : Effect.andThen(Deferred.succeed(at, undefined), Effect.never);
+          }),
+      },
+      () => Effect.asVoid(wait("hold", { returns: Schema.Null })),
+    );
+    const { boot } = yield* harness();
+    const cleanupOf = (runId: string) =>
+      Stream.unwrap(
+        Effect.map(Workflows.Workflows, (workflows) =>
+          workflows.watch.pipe(
+            Stream.mapEffect(() => workflows.get(runId)),
+            Stream.map((run) => run.steps.find((step) => step.name === "onEnd")),
+          ),
+        ),
+      );
+    const runId = yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("slowCleanup", {}, { idempotencyKey: "slow" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        yield* workflows.cancel(runId, "not needed");
+        yield* Deferred.await(started[0]!);
+        return runId;
+      }),
+      [slow],
+    );
+    for (const at of started.slice(1)) {
+      const step = yield* boot(
+        Effect.andThen(Deferred.await(at), Stream.runHead(cleanupOf(runId))),
+        [slow],
+      );
+      // Started again at once, and the try the restart cut off is not counted.
+      assert.equal(Option.getOrThrow(step)?.attempts, 1);
+    }
+    const cleaned = yield* boot(
+      Stream.runHead(Stream.filter(cleanupOf(runId), (step) => step?.status === "completed")),
+      [slow],
+    );
+    assert.equal(Option.getOrThrow(cleaned)?.attempts, 1);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("an invoked run reports how it ended, and cancelling the parent cancels it", () =>
   Effect.gen(function* () {
     const { boot } = yield* harness();
@@ -1921,7 +2031,11 @@ it.effect(
   "a schedule starts one run when it is due, and one for all the times a restart missed",
   () =>
     Effect.gen(function* () {
-      const { boot } = yield* harness();
+      const exposed = exposedStore();
+      const { boot } = yield* harness(exposed.layer);
+      const nextDue = Effect.flatMap(exposed.store, (store) =>
+        store.triggerNext("nightly/every:3600000"),
+      ).pipe(Effect.map((due) => Date.parse(due!)));
       const nightly = (workflows: Workflows.Workflows["Service"]) =>
         Effect.map(workflows.list(), (runs) => runs.filter((run) => run.workflow === "nightly"));
       yield* boot(
@@ -1929,6 +2043,7 @@ it.effect(
           const workflows = yield* Workflows.Workflows;
           // The first look only notes when it is next due.
           yield* workflows.sweep;
+          const firstDue = yield* nextDue;
           assert.deepStrictEqual(yield* nightly(workflows), []);
           // A start that fails is tried again, not passed over for the next time it is due.
           ticks.refused = true;
@@ -1940,6 +2055,8 @@ it.effect(
           yield* workflows.sweep;
           const [run] = yield* nightly(workflows);
           assert.equal((yield* nightly(workflows)).length, 1);
+          // The sweep that started it was late, which does not push back the times after it.
+          assert.equal((yield* nextDue) - firstDue, 3_600_000);
           const done = yield* workflows.waitFor(run!.runId, status("completed"));
           assert.match(String(done.result), /^1970-01-01T01:/);
         }),
@@ -2035,6 +2152,60 @@ it.effect("an issue opened after the workflow loaded starts one run, which can c
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("an issue in a temporarily unreadable tracker scope still starts a run", () =>
+  Effect.gen(function* () {
+    const { boot, forge } = yield* harness();
+    const triage = workflow(
+      "triage",
+      {
+        version: 1,
+        payload: Issue,
+        returns: Schema.String,
+        triggers: [issues.opened({ project: PROJECT })],
+      },
+      (issue) => Effect.succeed(issue.key),
+    );
+    const older = decodeIssue({
+      ...issueAt("1000", "1970-01-01T00:01:00.000Z"),
+      tracker: "linear",
+      host: "linear.app",
+      scope: "ENG",
+      url: "https://linear.app/me/issue/ENG-1000",
+    });
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        forge.unreadableIssueScopes.add(older.scope);
+        forge.open.push(older, issueAt("2000", "1970-01-01T00:01:45.000Z"));
+        yield* TestClock.adjust("2 minutes");
+        yield* workflows.sweep;
+        const runs = yield* workflows.list();
+        assert.lengthOf(runs, 1);
+        assert.equal(
+          (yield* workflows.waitFor(runs[0]!.runId, status("completed"))).result,
+          "2000",
+        );
+      }),
+      [triage],
+    );
+
+    forge.unreadableIssueScopes.delete(older.scope);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        const runs = yield* workflows.list();
+        const results = yield* Effect.forEach(runs, (run) =>
+          Effect.map(workflows.waitFor(run.runId, status("completed")), (done) => done.result),
+        );
+        assert.deepStrictEqual(results.toSorted(), ["1000", "2000"]);
+      }),
+      [triage],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a wait on a pull request ends when its checks have, and says how", () =>
   Effect.gen(function* () {
     const { boot, forge } = yield* harness();
@@ -2069,6 +2240,18 @@ it.effect("a wait on a pull request ends when its checks have, and says how", ()
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it("an issue trigger keeps its labels when the caller's array changes", () => {
+  const labels = ["bug", "urgent"];
+  const trigger = issues.opened({ project: PROJECT, labels });
+  labels.splice(0, labels.length, "docs");
+  assert.deepStrictEqual(trigger, {
+    kind: "issues",
+    id: JSON.stringify(["issues", PROJECT, ["bug", "urgent"], ""]),
+    project: PROJECT,
+    labels: ["bug", "urgent"],
+  });
+});
 
 it.effect("a step or sleep with an option it cannot read says which and what it takes", () =>
   Effect.gen(function* () {

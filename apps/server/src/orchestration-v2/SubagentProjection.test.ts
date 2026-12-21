@@ -91,6 +91,7 @@ function makeParentThread(): OrchestrationV2AppThread {
 it("keeps the parent's thread-specific state off a subagent child", () => {
   const parentThread: OrchestrationV2AppThread = {
     ...makeParentThread(),
+    toolOverrides: { mcpServers: { github: true } },
     titleRegeneration: { requestId: CommandId.make("command:parent-title"), startedAt: snoozedAt },
     delegatedFrom: {
       environmentId: EnvironmentId.make("linked-environment"),
@@ -150,6 +151,7 @@ it("keeps the parent's thread-specific state off a subagent child", () => {
   assert.equal(childThread.interactionMode, parentThread.interactionMode);
   assert.equal(childThread.branch, parentThread.branch);
   assert.equal(childThread.worktreePath, parentThread.worktreePath);
+  assert.deepEqual(childThread.toolOverrides, parentThread.toolOverrides);
   assert.equal(childThread.providerInstanceId, childProviderInstanceId);
   assert.deepEqual(childThread.modelSelection, childModelSelection);
   assert.equal(childThread.activeProviderThreadId, childProviderThreadId);

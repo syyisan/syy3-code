@@ -981,6 +981,20 @@ export function parseGitCheckoutProgressLine(
 
 const OUTPUT_LINE_SEPARATOR = /\r\n|\r|\n/;
 
+// With --output-indicator-new=~ only added lines start with "~". Records end at LF alone: a bare
+// CR is content, and Git takes one after the marker run as the whitespace that ends it.
+const ADDED_CONFLICT_BOUNDARY = /(?:^|\n)~(<+|>+)(?=[ \t\r\n])/g;
+
+// Git reads conflict-marker-size with atoi (a long clamped, then cut to an int) and uses 7
+// unless the result is positive.
+const conflictMarkerSize = (attribute: string | undefined) => {
+  const digits = /^[+-]?\d+/.exec(attribute ?? "")?.[0];
+  if (digits === undefined) return 7;
+  const long = BigInt.asIntN(64, BigInt(digits)) === BigInt(digits) ? BigInt(digits) : -1n;
+  const size = Number(BigInt.asIntN(32, long));
+  return size > 0 ? size : 7;
+};
+
 const collectOutput = Effect.fnUntraced(function* (
   input: Pick<GitVcsDriver.ExecuteGitInput, "operation" | "cwd" | "args">,
   stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>,
@@ -4496,7 +4510,58 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (filePaths && filePaths.length > 0) {
       const fromStdin = yield* supportsPathspecFromFile(cwd);
       const selection = commitPathspecs(filePaths, fromStdin);
+      // read-tree and reset drop force-added ignored files, and add -A then refuses them.
+      const readStagedIgnored = Effect.fnUntraced(function* () {
+        // ls-files takes no pathspecs on stdin; stay well below Windows' command-line limit.
+        const chunks: Array<Array<string>> = [];
+        let chunkLength = 0;
+        for (const repoPath of filePaths) {
+          const pathspec = `:(top,literal)${repoPath}`;
+          const chunk = chunks.at(-1);
+          if (chunk === undefined || chunkLength + pathspec.length > 8_000) {
+            chunks.push([pathspec]);
+            chunkLength = pathspec.length;
+          } else {
+            chunk.push(pathspec);
+            chunkLength += pathspec.length + 1;
+          }
+        }
+        const outputs = yield* Effect.forEach(
+          chunks,
+          (chunk) =>
+            runGitStdoutWithOptions(
+              "GitVcsDriver.commit.stagedIgnored",
+              cwd,
+              [
+                "ls-files",
+                "--cached",
+                "--ignored",
+                "--exclude-standard",
+                "--stage",
+                "--full-name",
+                "-z",
+                "--",
+                ...chunk,
+              ],
+              { ...(env ? { env } : {}), maxOutputBytes: Number.POSITIVE_INFINITY },
+            ),
+          { concurrency: 4 },
+        );
+        const entries = new Map<string, string>();
+        for (const stdout of outputs) {
+          for (const [filePath, record] of indexEntriesByPath(stdout)) {
+            // Skip unmerged paths: they carry stages 1-3, not one force-added stage-0 entry.
+            const single = record.indexOf("\0") === record.length - 1;
+            if (single && record.slice(0, record.indexOf("\t")).endsWith(" 0")) {
+              entries.set(filePath, record);
+            }
+          }
+        }
+        return entries;
+      });
+      let stagedIgnored: Map<string, string>;
       if (draft) {
+        stagedIgnored = yield* readStagedIgnored();
         const head = yield* executeGit(
           "GitVcsDriver.prepareCommitContext.head",
           cwd,
@@ -4571,6 +4636,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             detail: `Cannot commit selected files during a ${operation}. Commit all files to finish the ${operation}.`,
           });
         }
+        stagedIgnored = yield* readStagedIgnored();
         // A deletion already staged no longer matches git add unless we restore its index entry.
         yield* runGit(
           "GitVcsDriver.commit.reset",
@@ -4579,12 +4645,38 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { env, stdin: selection.stdin },
         );
       }
-      yield* runGit(
-        "GitVcsDriver.commit.addSelected",
-        cwd,
-        [...config, "add", "-A", ...selection.args],
-        { env, stdin: selection.stdin },
-      );
+      if (stagedIgnored.size > 0) {
+        // add -u refreshes the restored entries without tripping over ignored parent directories.
+        yield* runGit(
+          "GitVcsDriver.commit.restoreStagedIgnored",
+          cwd,
+          [...config, "update-index", "-z", "--index-info"],
+          { ...(env ? { env } : {}), stdin: [...stagedIgnored.values()].join("") },
+        );
+        const ignoredSelection = commitPathspecs([...stagedIgnored.keys()], fromStdin);
+        yield* runGit(
+          "GitVcsDriver.commit.addSelectedIgnored",
+          cwd,
+          [...config, "add", "-u", ...ignoredSelection.args],
+          { env, stdin: ignoredSelection.stdin },
+        );
+      }
+      const remainingFilePaths =
+        stagedIgnored.size > 0
+          ? filePaths.filter((filePath) => !stagedIgnored.has(filePath))
+          : filePaths;
+      if (remainingFilePaths.length > 0) {
+        const addSelection =
+          remainingFilePaths.length === filePaths.length
+            ? selection
+            : commitPathspecs(remainingFilePaths, fromStdin);
+        yield* runGit(
+          "GitVcsDriver.commit.addSelected",
+          cwd,
+          [...config, "add", "-A", ...addSelection.args],
+          { env, stdin: addSelection.stdin },
+        );
+      }
       return { ...selection, filePaths, fromStdin };
     } else {
       // add -A marks unmerged paths resolved, so refuse while one still has conflict markers.
@@ -4597,53 +4689,42 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         .split("\0")
         .filter((file) => file.length > 0);
       if (unmergedPaths.length > 0) {
-        const check = yield* executeGit(
-          "GitVcsDriver.commit.conflictMarkers",
-          cwd,
-          [
-            "-c",
-            "diff.relative=false",
-            "diff",
-            "--check",
-            "--no-color",
-            "--",
-            ...unmergedPaths.map((file) => `:(top,literal)${file}`),
-          ],
+        const operation = "GitVcsDriver.commit.conflictMarkers";
+        // check-attr reads paths from its own directory; unmerged paths start at the root.
+        const root = (yield* runGitStdout(operation, cwd, [
+          "rev-parse",
+          "--show-toplevel",
+        ])).replace(/\n$/, "");
+        const attributes = (yield* runGitStdoutWithOptions(
+          operation,
+          root,
+          ["check-attr", "-z", "--stdin", "conflict-marker-size"],
           {
             ...(env ? { env } : {}),
-            allowNonZeroExit: true,
-            maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
-            appendTruncationMarker: true,
+            stdin: `${unmergedPaths.join("\0")}\0`,
+            maxOutputBytes: Number.POSITIVE_INFINITY,
           },
-        );
-        const reports = check.stdout.split("\n");
+        )).split("\0");
         const conflicted: string[] = [];
-        let emptyTree: string | undefined;
-        for (const file of unmergedPaths) {
-          const markerLines = new Set(
-            reports.flatMap((line) => {
-              const match = line.startsWith(`${file}:`)
-                ? /^(\d+): leftover conflict marker$/.exec(line.slice(file.length + 1))
-                : null;
-              return match ? [Number(match[1]) - 1] : [];
-            }),
-          );
-          if (markerLines.size === 0) continue;
-          emptyTree ??= yield* readEmptyTreeHash(cwd);
-          // --check numbers lines after working-tree-encoding and clean filters; a diff from the
-          // empty tree prints that view. Read it in full so large resolved files can still commit.
-          const fileDiff = yield* runGitStdoutWithOptions(
-            "GitVcsDriver.commit.conflictMarkers",
+        for (const [index, file] of unmergedPaths.entries()) {
+          // Git merges text under -diff, yet diff --check skips whatever it calls binary. Read the
+          // lines added to "ours" as text, after working-tree-encoding and clean filters. Marker
+          // lines "ours" already holds are content.
+          const added = yield* runGitStdoutWithOptions(
+            operation,
             cwd,
             [
               "-c",
               "diff.relative=false",
               "diff",
+              "--ours",
+              "--text",
               "--no-color",
               "--no-ext-diff",
               "--no-textconv",
-              "--text",
-              emptyTree,
+              "--submodule=short",
+              "--unified=0",
+              "--output-indicator-new=~",
               "--",
               `:(top,literal)${file}`,
             ],
@@ -4652,7 +4733,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             Effect.mapError(
               (cause) =>
                 new GitCommandError({
-                  operation: "GitVcsDriver.commit.conflictMarkers",
+                  operation,
                   command: "git commit",
                   cwd,
                   detail: `Could not check ${file} for conflict markers.`,
@@ -4660,15 +4741,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 }),
             ),
           );
-          const diffLines = fileDiff.split("\n");
-          const lines = diffLines
-            .slice(diffLines.findIndex((line) => line.startsWith("@@")) + 1)
-            .filter((line) => line.startsWith("+"))
-            .map((line) => line.slice(1));
-          // Git also reports a lone "=======", which is valid content such as a heading underline.
-          const reported = (marker: string) =>
-            lines.some((line, index) => markerLines.has(index) && line.startsWith(marker));
-          if (reported("<") && reported(">")) conflicted.push(file);
+          const markerSize = conflictMarkerSize(attributes[index * 3 + 2]);
+          // A lone "=======" is valid content such as a heading underline.
+          let hasOpen = false;
+          let hasClose = false;
+          for (const [, marker] of added.matchAll(ADDED_CONFLICT_BOUNDARY)) {
+            if (marker!.length !== markerSize) continue;
+            if (marker![0] === "<") hasOpen = true;
+            else hasClose = true;
+          }
+          if (hasOpen && hasClose) conflicted.push(file);
         }
         if (conflicted.length > 0) {
           return yield* new GitCommandError({
@@ -7851,21 +7933,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
   });
 
+  // Ask HEAD, because sparse patterns can leave .gitmodules out of the working tree.
+  const hasGitmodules = (repositoryPath: string) =>
+    runGitStdout("GitVcsDriver.findSubmodules", repositoryPath, [
+      "ls-tree",
+      "-z",
+      "HEAD",
+      "--",
+      ":/.gitmodules",
+    ]).pipe(Effect.map((entry) => entry.length > 0));
+
   const updateWorktreeSubmodules = Effect.fn("updateWorktreeSubmodules")(function* (
     worktreePath: string,
     options?: Pick<GitVcsDriver.CreateWorktreeOptions, "progress" | "submodules">,
   ) {
     const progress = options?.progress;
-    // Ask HEAD, because sparse patterns can leave .gitmodules out of the working tree. ls-tree
-    // lists nothing for a missing file and fails only when it cannot read HEAD.
-    const hasGitmodules = (repositoryPath: string) =>
-      runGitStdout("GitVcsDriver.createWorktree.findSubmodules", repositoryPath, [
-        "ls-tree",
-        "-z",
-        "HEAD",
-        "--",
-        ".gitmodules",
-      ]).pipe(Effect.map((entry) => entry.length > 0));
     // worktree add leaves submodules empty, potentially omitting project skills, tools or source.
     const probe = yield* hasGitmodules(worktreePath).pipe(Effect.option);
     if (probe._tag === "None") return;
@@ -8490,12 +8572,37 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return { headCommit, moved: false, onTarget };
       }
 
-      const worktreeChanges = yield* runGitStdout(
-        "GitVcsDriver.refreshCheckedOutBranch.status",
-        input.cwd,
-        ["status", "--porcelain"],
-      );
-      if (worktreeChanges.trim().length > 0) {
+      const isClean = (args: readonly string[]) =>
+        runGitStdoutWithOptions(
+          "GitVcsDriver.refreshCheckedOutBranch.status",
+          input.cwd,
+          [
+            ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+            "-c",
+            "status.showUntrackedFiles=normal",
+            ...args,
+          ],
+          { maxOutputBytes: 1, appendTruncationMarker: true },
+        ).pipe(Effect.match({ onFailure: () => false, onSuccess: (stdout) => stdout === "" }));
+      // Each parent checks gitlinks. Check each populated worktree once because the parent's
+      // --ignore-submodules flag does not reach nested submodules.
+      const hasSubmodules = yield* hasGitmodules(input.cwd);
+      const status = [
+        "status",
+        "--porcelain",
+        hasSubmodules ? "--ignore-submodules=dirty" : "--ignore-submodules=none",
+      ];
+      if (
+        !(yield* isClean(status)) ||
+        (hasSubmodules &&
+          !(yield* isClean([
+            "submodule",
+            "foreach",
+            "--quiet",
+            "--recursive",
+            `git ${status.join(" ")}`,
+          ])))
+      ) {
         return { headCommit, moved: false, onTarget: false };
       }
 
@@ -8518,15 +8625,26 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           detail: "Git index is locked by another command.",
           cause,
         });
+      // Checkout would drop these, and status does not show them.
+      const operationStates = [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "BISECT_LOG",
+      ];
       // Git's relative paths use the physical cwd, even when the project uses a symlink.
-      const indexPath = path.resolve(
-        yield* fileSystem.realPath(input.cwd).pipe(Effect.mapError(lockFailed)),
-        yield* runGitStdout("GitVcsDriver.refreshCheckedOutBranch.indexPath", input.cwd, [
-          "rev-parse",
-          "--git-path",
-          "index",
-        ]).pipe(Effect.map((stdout) => stdout.trim())),
-      );
+      const realCwd = yield* fileSystem.realPath(input.cwd).pipe(Effect.mapError(lockFailed));
+      const [indexPath = "", ...operationPaths] = (yield* runGitStdout(
+        "GitVcsDriver.refreshCheckedOutBranch.gitPaths",
+        input.cwd,
+        ["rev-parse", ...["index", ...operationStates].flatMap((name) => ["--git-path", name])],
+      ))
+        .split("\n")
+        .slice(0, operationStates.length + 1)
+        .map((relative) => path.resolve(realCwd, relative));
       const lockPath = `${indexPath}.lock`;
       let lockHeld = false;
       // Holding index.lock keeps git switch, merge and reset from starting, so HEAD names the same
@@ -8554,6 +8672,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ) {
           return { headCommit: lockedHead, moved: false, onTarget: false };
         }
+        // Checked under the lock, which git merge, cherry-pick, revert and rebase also take.
+        if (operationPaths.some((operationPath) => NodeFS.existsSync(operationPath))) {
+          return { headCommit, moved: false, onTarget: false };
+        }
 
         if (!isAncestor) {
           // Retain the reset-away commit; rewritten remote heads no longer provide a path back.
@@ -8565,50 +8687,118 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           );
         }
 
-        const lockedIndex = { GIT_INDEX_FILE: lockPath };
-        const checkout = (from: string, to: string) =>
-          executeGit(
-            "GitVcsDriver.refreshCheckedOutBranch.move",
-            input.cwd,
-            // A two-way merge refuses to overwrite edits racing our cleanliness check.
-            ["read-tree", "-m", "-u", from, to],
-            {
-              env: lockedIndex,
-              // Killing a slow checkout partway through strands a half-updated working tree.
-              timeoutMs: null,
-              fallbackErrorDetail: "git failed to move the checkout onto the pull request head",
-            },
-          );
         // Uninterruptible so a cancelled refresh cannot leave the files, branch and index apart.
-        yield* Effect.uninterruptible(
+        const moved = yield* Effect.uninterruptible(
           Effect.gen(function* () {
-            yield* checkout(headCommit, input.targetCommit);
-            // Moves only the branch HEAD named under the lock, and only from the commit just checked.
-            yield* executeGit(
-              "GitVcsDriver.refreshCheckedOutBranch.moveRef",
-              input.cwd,
-              [
-                "update-ref",
-                "-m",
-                `refresh: moving to ${input.targetCommit}`,
-                ...(headRef === null ? ["--no-deref", "HEAD"] : [headRef]),
-                input.targetCommit,
-                headCommit,
-              ],
-              { fallbackErrorDetail: "git failed to move the branch onto the pull request head" },
-            ).pipe(
-              Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
-            );
-            yield* Effect.try({
+            // Status hides ignored files and read-tree always overwrites them. Checkout with
+            // --no-overwrite-ignore refuses them, as its two-way merge refuses racing edits.
+            // It detaches HEAD so the branch can move only from the commit checked under the lock.
+            const checkoutTo = (commit: string) =>
+              executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.move",
+                input.cwd,
+                [
+                  "-c",
+                  "core.hooksPath=/dev/null",
+                  "checkout",
+                  "--quiet",
+                  "--no-overwrite-ignore",
+                  // Recursing would overwrite ignored files inside submodules.
+                  "--no-recurse-submodules",
+                  "--detach",
+                  commit,
+                  "--",
+                ],
+                {
+                  env: { GIT_INDEX_FILE: lockPath },
+                  // Killing a slow checkout partway through strands a half-updated working tree.
+                  timeoutMs: null,
+                  allowNonZeroExit: true,
+                },
+              );
+            const commitIndex = Effect.try({
               try: () => {
                 NodeFS.renameSync(lockPath, indexPath);
                 lockHeld = false;
               },
               catch: lockFailed,
             });
+            const reattach = Effect.fn("GitVcsDriver.refreshCheckedOutBranch.reattach")(function* (
+              ref: string,
+            ) {
+              // A branch deleted or renamed meanwhile would leave HEAD on an unborn branch.
+              const exists = yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.branchExists",
+                input.cwd,
+                ["show-ref", "--verify", "--quiet", ref],
+                { allowNonZeroExit: true },
+              );
+              if (exists.exitCode !== 0) {
+                yield* Effect.logWarning("pull request refresh left HEAD detached", {
+                  cwd: input.cwd,
+                  ref,
+                });
+                return;
+              }
+              yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.reattach",
+                input.cwd,
+                ["symbolic-ref", "-m", `refresh: back on ${ref}`, "HEAD", ref],
+                { fallbackErrorDetail: "git failed to put HEAD back on its branch" },
+              );
+            });
+            const checkout = yield* checkoutTo(input.targetCommit);
+            if (checkout.exitCode !== 0) {
+              yield* Effect.logWarning("pull request refresh left the checkout in place", {
+                cwd: input.cwd,
+                stderr: checkout.stderr,
+              });
+              return false;
+            }
+            if (headRef === null) {
+              yield* commitIndex;
+              return true;
+            }
+            // From here the locked index matches the files, so it is committed even on failure.
+            return yield* Effect.gen(function* () {
+              const moveRef = yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.moveRef",
+                input.cwd,
+                [
+                  "update-ref",
+                  "-m",
+                  `refresh: moving to ${input.targetCommit}`,
+                  headRef,
+                  input.targetCommit,
+                  headCommit,
+                ],
+                { allowNonZeroExit: true },
+              );
+              if (moveRef.exitCode !== 0) {
+                // The branch moved under us (git reset --soft does not take the index lock).
+                const restored = yield* checkoutTo(headCommit);
+                yield* Effect.logWarning("pull request refresh lost a race for the branch", {
+                  cwd: input.cwd,
+                  stderr: moveRef.stderr,
+                  restoreStderr: restored.stderr,
+                });
+                if (restored.exitCode !== 0) {
+                  // Keep HEAD, index and files together on the target, detached from the branch.
+                  yield* commitIndex;
+                  return false;
+                }
+                yield* reattach(headRef);
+                return false;
+              }
+              yield* reattach(headRef);
+              yield* commitIndex;
+              return true;
+            }).pipe(Effect.onError(() => (lockHeld ? Effect.ignore(commitIndex) : Effect.void)));
           }),
         );
-        return { headCommit: input.targetCommit, moved: true, onTarget: true };
+        return moved
+          ? { headCommit: input.targetCommit, moved: true, onTarget: true }
+          : { headCommit, moved: false, onTarget: false };
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {

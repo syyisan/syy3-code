@@ -1,7 +1,9 @@
 import type { ProviderInstanceId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 
 // Executions share `room` and an update drains it. A Semaphore lets a smaller request overtake a
@@ -21,10 +23,17 @@ export class ProviderInstallationGate extends Context.Service<
       instanceId: ProviderInstanceId,
       effect: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
-    /** Runs an installation update after the instances' in-flight work, excluding new work. */
+    /**
+     * Runs an installation update after the instances' in-flight work, excluding new work. Work
+     * still running after `drainTimeout` runs `onTimeout` instead, and new work goes on.
+     */
     readonly update: <A, E, R>(
       instanceIds: ReadonlyArray<ProviderInstanceId>,
       effect: Effect.Effect<A, E, R>,
+      options?: {
+        readonly drainTimeout: Duration.Input;
+        readonly onTimeout: Effect.Effect<A, E, R>;
+      },
     ) => Effect.Effect<A, E, R>;
   }
 >()("t3/provider/ProviderInstallationGate") {}
@@ -56,16 +65,26 @@ export const layer = Layer.sync(ProviderInstallationGate, () => {
   const update = Effect.fn("ProviderInstallationGate.update")(function* <A, E, R>(
     instanceIds: ReadonlyArray<ProviderInstanceId>,
     effect: Effect.Effect<A, E, R>,
+    options?: {
+      readonly drainTimeout: Duration.Input;
+      readonly onTimeout: Effect.Effect<A, E, R>;
+    },
   ) {
     // A stable order keeps two updates that share instances from deadlocking.
     const instanceGates = yield* Effect.forEach(Array.from(new Set(instanceIds)).sort(), gateFor);
-    const drained = instanceGates.reduceRight(
-      (inner, gate) => gate.room.withPermits(ROOM_PERMITS)(inner),
-      effect,
-    );
-    return yield* instanceGates.reduceRight(
-      (inner, gate) => gate.turnstile.withPermits(1)(inner),
-      drained,
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        for (const gate of instanceGates) yield* gate.turnstile.takeScoped(1);
+        const drain = Effect.forEach(instanceGates, (gate) => gate.room.takeScoped(ROOM_PERMITS), {
+          discard: true,
+        });
+        if (options === undefined) {
+          yield* drain;
+        } else if (Option.isNone(yield* drain.pipe(Effect.timeoutOption(options.drainTimeout)))) {
+          return yield* options.onTimeout;
+        }
+        return yield* effect;
+      }),
     );
   });
 
