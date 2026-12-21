@@ -819,7 +819,7 @@
     },
     {
       "name": "@anthropic-ai/claude-agent-sdk",
-      "version": "0.3.321",
+      "version": "0.3.326",
       "license": "LicenseRef-Anthropic-Commercial",
       "sourceUrl": "https://code.claude.com/docs/en/legal-and-compliance"
     },
