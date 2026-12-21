@@ -84,6 +84,7 @@ interface SerializedFile {
 
 interface SerializedCache {
   readonly grokTurnFallback?: boolean;
+  readonly piCacheWrite1h?: boolean;
   readonly version: number;
   readonly models: readonly string[];
   readonly sessions: readonly string[];
@@ -163,6 +164,7 @@ export function makeScanCacheWriter(): (
       ...extra,
       version: USAGE_SCAN_CACHE_VERSION,
       grokTurnFallback: true,
+      piCacheWrite1h: true,
       models: tables.models,
       sessions: tables.sessions,
     });
@@ -327,9 +329,11 @@ export function decodeScanCache(
     // v15 repairs skipped Codex requests whose counters rewound; clean v14 entries stay served.
     // v17 keys Grok turns by time, restoring turns previously dropped as repeats.
     // `grokTurnFallback` restores Grok turns whose per-model counts were all zero.
+    // `piCacheWrite1h` adds one-hour cache writes to Pi and OMP.
     const legacy =
       (entry.p === "claude" && version < 13) ||
       (entry.p === "grok" && (version < 17 || root.grokTurnFallback !== true)) ||
+      ((entry.p === "pi" || entry.p === "omp") && root.piCacheWrite1h !== true) ||
       (format.state !== undefined &&
         (version < 6 ||
           (entry.p === "codex" && (version < 14 || (version < 15 && malformedCount > 0)))));
