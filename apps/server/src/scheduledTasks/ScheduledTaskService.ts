@@ -1215,16 +1215,30 @@ export const layer = Layer.effect(
         : null;
     });
 
-    // The run already started the thread, so a failed write only costs the binding.
-    // A thread deleted before the binding landed already ran its task cleanup, so apply that
-    // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
+    // A failed write only costs the binding. A thread deleted before the binding landed already
+    // ran its task cleanup, so apply it here; an unconfirmed lookup keeps the binding. A launch
+    // whose reply was lost binds only a live thread, as restart recovery does, and never cleans up.
     const bindThread = Effect.fn("ScheduledTaskService.bindThread")(
-      function* (task: ScheduledTask, threadId: ThreadId, webhookDeliveryId?: string) {
+      function* (
+        task: ScheduledTask,
+        threadId: ThreadId,
+        webhookDeliveryId?: string,
+        recovered = false,
+      ) {
         const bind = sql`
           UPDATE scheduled_tasks SET thread_id = ${threadId}
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
             AND project_id = ${task.projectId}
             AND thread_id IS NULL AND thread_mode != 'new_thread'
+            ${
+              recovered
+                ? sql`AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_threads t
+                    WHERE t.thread_id = ${threadId} AND t.project_id = ${task.projectId}
+                      AND t.deleted_at IS NULL
+                  )`
+                : sql``
+            }
         `;
         // Together, so a restart cannot find the window still owing a binding that was made.
         yield* webhookDeliveryId === undefined
@@ -1236,6 +1250,7 @@ export const layer = Layer.effect(
                   WHERE delivery_id = ${webhookDeliveryId}`),
               ),
             );
+        if (recovered) return;
         const shell = yield* threadManagement.getThreadShell(threadId);
         if (shell === null || shell.deletedAt != null) yield* deleteForThread(threadId);
       },
@@ -1648,7 +1663,7 @@ export const layer = Layer.effect(
                         yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running',
                           task_json = CASE WHEN ${owesBinding ? 1 : 0} = 1
                             THEN json_set(task_json, '$.owesThreadBinding', 1)
-                            ELSE task_json END
+                            ELSE json_remove(task_json, '$.owesThreadBinding') END
                         WHERE delivery_id = ${webhook.deliveryId} RETURNING delivery_id`;
                       persistedWebhook = pending.length > 0;
                       return consumed;
@@ -1764,7 +1779,7 @@ export const layer = Layer.effect(
         const threadId = runSucceeded ? result.value : null;
         // A launch whose reply was lost skipped its binding; nothing could have unbound it since.
         if (webhook !== undefined && receipt !== undefined && owesBinding) {
-          yield* bindThread(active, receipt.aggregate_id, webhook.deliveryId);
+          yield* bindThread(active, receipt.aggregate_id, webhook.deliveryId, true);
         }
         // One transaction, so an edit cannot land between reading the stored next run and
         // writing it back. The origin is read first: it reads files, and the transaction holds

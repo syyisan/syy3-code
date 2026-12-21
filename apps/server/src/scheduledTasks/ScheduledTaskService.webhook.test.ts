@@ -2133,6 +2133,92 @@ it.effect("a webhook launch accepted before its reply failed keeps its replay ke
   }),
 );
 
+it.effect("a resend under new_thread drops the binding an interrupted continue launch owed", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const schedule = {
+      type: "webhook",
+      dedupe: { replayKey: "{{body}}", coalesceKey: "{{body}}", coalesceWindowSeconds: 10 },
+    };
+    const workers = new Map<string, Effect.Effect<void>>();
+    // The continue launch stops before its command is accepted.
+    yield* withService(
+      ({ service, launches }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(
+            yield* webhookTaskInput({ schedule, threadMode: "continue" }),
+          );
+          yield* service.triggerWebhook(requestFor(task));
+          yield* TestClock.adjust("10 seconds");
+          yield* workers.get("webhook-coalescing")!;
+          yield* Queue.take(launches);
+        }),
+      { sql, workers, gate: yield* Deferred.make<void>() },
+    );
+    // The resend runs as new_thread, and the task goes back to continue before it finishes.
+    const resendWorkers = new Map<string, Effect.Effect<void>>();
+    yield* withService(
+      ({ service, launches }) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 second");
+          yield* service.upsert(yield* webhookTaskInput({ schedule, threadMode: "new_thread" }));
+          yield* resendWorkers.get("webhook-coalescing")!;
+          yield* recordAcceptedLaunch(sql, yield* Queue.take(launches));
+          yield* TestClock.adjust("1 second");
+          yield* service.upsert(yield* webhookTaskInput({ schedule, threadMode: "continue" }));
+        }),
+      { sql, workers: resendWorkers, gate: yield* Deferred.make<void>() },
+    );
+    const restartedWorkers = new Map<string, Effect.Effect<void>>();
+    yield* withService(
+      () =>
+        Effect.gen(function* () {
+          yield* drainPendingDispatch(restartedWorkers);
+          assert.deepEqual(yield* sql`SELECT thread_id, thread_mode FROM scheduled_tasks`, [
+            { thread_id: null, thread_mode: "continue" },
+          ]);
+        }),
+      { sql, workers: restartedWorkers },
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a lost launch reply does not bind a thread deleted before the binding", () =>
+  Effect.gen(function* () {
+    const gate = yield* Deferred.make<void>();
+    yield* withService(
+      ({ service, sql, launches }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(
+            yield* webhookTaskInput({
+              threadMode: "continue",
+              schedule: { type: "webhook", dedupe: { replayKey: "{{body}}" } },
+            }),
+          );
+          const delivered = yield* waitForSpan(
+            service.triggerWebhook(requestFor(task)),
+            "ScheduledTaskService.runWebhookDelivery",
+          ).pipe(Effect.forkChild);
+          yield* recordAcceptedLaunch(sql, yield* Queue.take(launches));
+          const deletedAt = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${deletedAt}`;
+          yield* Deferred.succeed(gate, undefined);
+          yield* Fiber.join(delivered);
+          // The thread's deletion found no binding, and the task outlives it.
+          assert.deepEqual(yield* sql`SELECT thread_id, last_run_status FROM scheduled_tasks`, [
+            { thread_id: null, last_run_status: "succeeded" },
+          ]);
+        }),
+      {
+        gate,
+        failLaunches: { remaining: 1 },
+        getThreadShell: () =>
+          Effect.succeed({ deletedAt: DateTime.makeUnsafe("2026-11-03T00:00:00Z") } as never),
+      },
+    );
+  }),
+);
+
 it.effect("removes a window with a render defect and dispatches the task's next window", () => {
   const workers = new Map<string, Effect.Effect<void>>();
   return withService(
