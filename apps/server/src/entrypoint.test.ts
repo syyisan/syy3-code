@@ -122,6 +122,44 @@ describe("isEntrypoint", () => {
 });
 
 describe("t3 CLI", () => {
+  it.skipIf(!isLinux)("serve exits 0 when a supervisor stops it while it is starting", () => {
+    const dir = makeTempDir();
+    try {
+      const probePath = NodePath.join(dir, "probe.mjs");
+      // Stopping from the server module's load needs no timing.
+      NodeFS.writeFileSync(
+        probePath,
+        [
+          'import * as NodeModule from "node:module";',
+          "NodeModule.registerHooks({",
+          "  load(url, context, nextLoad) {",
+          `    if (url === ${JSON.stringify(new URL("./server.ts", import.meta.url).href)}) process.kill(process.pid, "SIGTERM");`,
+          "    return nextLoad(url, context);",
+          "  },",
+          "});",
+        ].join("\n"),
+      );
+
+      const result = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "--import",
+          NodeURL.pathToFileURL(probePath).href,
+          binPath,
+          "serve",
+          "--base-dir",
+          NodePath.join(dir, "home"),
+        ],
+        { encoding: "utf8", env: { HOME: dir, PATH: "/usr/bin:/bin" } },
+      );
+
+      expect(result.signal).toBeNull();
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reports an unexpected failure on stderr, so --json stdout stays empty", () => {
     const dir = makeTempDir();
     try {
