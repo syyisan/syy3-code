@@ -2,6 +2,7 @@ import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -1614,6 +1615,43 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
 
         const files = yield* sh(laptop, ["ls-tree", "-r", "--name-only", packed.snapshot]);
         assert.notInclude(files.split("\n"), "fixture/secret.env");
+      }),
+    ),
+  );
+
+  it.effect.skipIf(!symlinksSupported)("carries force-added links, wherever they point", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* sh(laptop, ["checkout", "--quiet", "-b", "fix/force-added-links"]);
+        yield* fileSystem.writeFileString(
+          path.join(laptop, ".gitignore"),
+          "dir-link\ndead-link\ntarget/\n",
+        );
+        yield* fileSystem.makeDirectory(path.join(laptop, "target"));
+        yield* fileSystem.writeFileString(path.join(laptop, "target", "secret.env"), "token\n");
+        yield* fileSystem.symlink("target", path.join(laptop, "dir-link"));
+        yield* fileSystem.symlink("nowhere", path.join(laptop, "dead-link"));
+        yield* sh(laptop, ["add", "-f", "dir-link", "dead-link"]);
+
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "force-links", outDir });
+        const worktree = path.join(root, "box-force-links");
+        yield* handoff.apply({
+          repoRoot: box,
+          worktreePath: worktree,
+          handoffId: "force-links",
+          bundlePath: packed.bundlePath,
+          branch: packed.branch,
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+
+        assert.equal(yield* fileSystem.readLink(path.join(worktree, "dir-link")), "target");
+        assert.equal(yield* fileSystem.readLink(path.join(worktree, "dead-link")), "nowhere");
+        assert.isFalse(yield* fileSystem.exists(path.join(worktree, "target")));
       }),
     ),
   );

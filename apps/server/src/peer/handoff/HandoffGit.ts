@@ -1300,8 +1300,9 @@ const make = Effect.gen(function* () {
       yield* git(topLevel, [...NO_HOOKS_ARGS, "add", "--all", "--", ":/"], { env });
       // `add --all` skips ignored paths that HEAD lacks, even when the user force-added them.
       // A directory now at a force-added path would pull in every ignored file beneath it.
+      // A link is carried as itself, so it is not followed.
       const onDisk = yield* Effect.filter(forceAdded, (entry) =>
-        fileSystem.stat(path.join(topLevel, entry)).pipe(
+        fileSystem.lstat(path.join(topLevel, entry)).pipe(
           Effect.map((info) => info.type !== "Directory"),
           Effect.orElseSucceed(() => false),
         ),
