@@ -1775,9 +1775,10 @@ it.effect.each([
   { tracking: "committed-only", committed: ["committed.txt"], staged: [] },
   { tracking: "staged-only", committed: [], staged: ["staged.txt"] },
   { tracking: "mixed", committed: ["committed.txt"], staged: ["staged.txt"] },
+  { tracking: "unreadable-index", committed: ["committed.txt"], staged: [], corrupt: true },
 ])(
   "checkpoint capture keeps $tracking tracked edits but excludes new files in a project ignored later",
-  ({ committed, staged }) =>
+  ({ committed, staged, corrupt }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -1803,6 +1804,12 @@ it.effect.each([
         yield* fs.writeFileString(path.join(cwd, file), `${file} working\n`);
       }
       yield* fs.writeFileString(path.join(cwd, "secret.txt"), "private\n");
+      if (corrupt === true) {
+        // An index header with a version no Git writes.
+        const bytes = yield* fs.readFile(path.join(parent, ".git", "index"));
+        new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(4, 99);
+        yield* fs.writeFile(path.join(parent, ".git", "index"), bytes);
+      }
       const originalIndex = yield* fs.readFile(path.join(parent, ".git", "index"));
 
       const captured = yield* Effect.result(

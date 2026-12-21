@@ -1766,6 +1766,25 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               })
               .pipe(Effect.andThen(Effect.sync(() => onLine(pending))));
           };
+          // Git cannot read a corrupt index either, so it stages nothing to keep; the scratch
+          // index built from HEAD still captures the files.
+          const whenIndexUnreadable = (onUnreadable: () => void) =>
+            Effect.catchTags({
+              VcsProcessExitError: (error: VcsProcessExitError) =>
+                execute({
+                  operation,
+                  cwd: input.cwd,
+                  args: ["ls-files", "--cached", "-z", "--", ":(exclude,top)*"],
+                  env: { GIT_OPTIONAL_LOCKS: "0" },
+                  allowNonZeroExit: true,
+                  maxOutputBytes: 1,
+                  outputMode: "truncate",
+                }).pipe(
+                  Effect.flatMap((probe) =>
+                    probe.exitCode === 0 ? Effect.fail(error) : Effect.sync(onUnreadable),
+                  ),
+                ),
+            });
           let ignoredPaths: Set<string> | undefined;
           if (!workspaceIgnored) {
             // Lists committed ignored paths too, so it streams rather than buffering.
@@ -1787,26 +1806,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               (line) => {
                 if (line.length > 0) paths.add(line);
               },
-            ).pipe(
-              // Git cannot read a corrupt index either, so it stages nothing to keep; the scratch
-              // index built from HEAD still captures the files.
-              Effect.catchTags({
-                VcsProcessExitError: (error) =>
-                  execute({
-                    operation,
-                    cwd: input.cwd,
-                    args: ["ls-files", "--cached", "-z", "--", ":(exclude,top)*"],
-                    env: { GIT_OPTIONAL_LOCKS: "0" },
-                    allowNonZeroExit: true,
-                    maxOutputBytes: 1,
-                    outputMode: "truncate",
-                  }).pipe(
-                    Effect.flatMap((probe) =>
-                      probe.exitCode === 0 ? Effect.fail(error) : Effect.sync(() => paths.clear()),
-                    ),
-                  ),
-              }),
-            );
+            ).pipe(whenIndexUnreadable(() => paths.clear()));
           }
           if (ignoredPaths === undefined || ignoredPaths.size > 0) {
             // Git's core.ignorecase folds ASCII letters only.
@@ -1878,15 +1878,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               ...excludedPathspecs(input.excludePaths),
             ];
             if (ignoredPaths === undefined) {
-              const diff = yield* execute({
+              yield* execute({
                 operation,
                 cwd: input.cwd,
                 args: diffArgs,
                 env: { GIT_OPTIONAL_LOCKS: "0" },
                 maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
                 outputMode: "error",
-              });
-              diff.stdout.split("\n").forEach(collect);
+              }).pipe(
+                Effect.map((diff) => diff.stdout.split("\n").forEach(collect)),
+                whenIndexUnreadable(() => undefined),
+              );
             } else {
               // Stream so a large import of ordinary files is never buffered; only ignored ones are kept.
               yield* streamLines(diffArgs, collect);
