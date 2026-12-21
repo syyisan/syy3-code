@@ -1523,6 +1523,8 @@ interface ActiveCodexTurnContext {
   recoveredProviderRetries?: number;
   /** The latest non-async reply to show text or complete; earlier unfinished ones are dropped. */
   latestAgentMessageId?: string;
+  /** The reply each one superseded, restored when it completes as a hidden duplicate. */
+  supersededAgentMessageIds?: Map<string, string | undefined>;
   latestProviderFailure?: {
     readonly needsQuotaCheck?: boolean;
     readonly nativeMessage: string;
@@ -1556,6 +1558,13 @@ interface ActiveCodexTurnContext {
     { readonly ordinal: number; readonly startedAt: DateTime.Utc }
   >;
 }
+
+const markLatestAgentMessage = (context: ActiveCodexTurnContext, itemId: string) => {
+  if (context.latestAgentMessageId === itemId) return;
+  const superseded = (context.supersededAgentMessageIds ??= new Map());
+  if (!superseded.has(itemId)) superseded.set(itemId, context.latestAgentMessageId);
+  context.latestAgentMessageId = itemId;
+};
 
 interface ActiveCodexProviderRetry {
   readonly context?: ActiveCodexTurnContext;
@@ -5633,7 +5642,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* completeProviderRetry(context, yield* DateTime.now);
               // Whitespace alone shows nothing, so it must not supersede a reply that showed text.
               if (!context.asyncMessageIds.has(payload.itemId) && payload.delta.trim().length > 0) {
-                context.latestAgentMessageId = payload.itemId;
+                markLatestAgentMessage(context, payload.itemId);
               }
             }
             yield* agentMessageDeltas.append({
@@ -6667,11 +6676,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             if (payload.item.phase != null)
               context.messagePhases.set(payload.item.id, payload.item.phase);
+            const finalAnswer = payload.item.phase == null || payload.item.phase === "final_answer";
+            const completedTextsBefore =
+              (yield* Ref.get(completedFinalAnswerTextsByTurn)).get(payload.turnId) ??
+              new Set<string>();
+            // A repeated final answer stays hidden, so it must not supersede another reply.
+            const hiddenDuplicate = finalAnswer && completedTextsBefore.has(payload.item.text);
             if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
+            else if (hiddenDuplicate) {
+              if (context.latestAgentMessageId === payload.item.id)
+                context.latestAgentMessageId = context.supersededAgentMessageIds?.get(
+                  payload.item.id,
+                );
+            }
             // An empty completion replaces nothing, so it must not supersede a reply that showed text.
             else if (payload.item.text.trim().length > 0)
-              context.latestAgentMessageId = payload.item.id;
-            const finalAnswer = payload.item.phase == null || payload.item.phase === "final_answer";
+              markLatestAgentMessage(context, payload.item.id);
             if (finalAnswer) {
               yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
                 const updated = new Map(current);
@@ -6681,9 +6701,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 return updated;
               });
             }
-            const completedTextsBefore =
-              (yield* Ref.get(completedFinalAnswerTextsByTurn)).get(payload.turnId) ??
-              new Set<string>();
             const text = yield* agentMessageDeltas.complete({
               turnId: payload.turnId,
               itemId: payload.item.id,

@@ -8536,6 +8536,57 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  // regression: a repeated final answer stays hidden, so it must not drop a partial answer.
+  it.effect.each([false, true])(
+    "keeps a partial answer when a hidden repeat of the final answer completes (streamed: %s)",
+    (streamed) =>
+      Effect.gen(function* () {
+        const transcript = finalAnswerTranscript("codex-partial-after-final", [
+          { id: "final-a", text: "CODEX_RECOVERY_OK" },
+          {
+            id: "partial-b",
+            text: "Still checking",
+            phase: "partial_answer",
+            streamed: true,
+            retry: "silent",
+          },
+          { id: "final-c", text: "CODEX_RECOVERY_OK", streamed },
+        ]);
+        const harness = yield* makeCodexReplayHarness(transcript);
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-partial-after-final"),
+            text: "Reply with the requested recovery marker.",
+          }),
+        );
+        yield* harness.awaitTerminal(1);
+        const latest = new Map(
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+              ? [[event.turnItem.nativeItemRef?.nativeId, event.turnItem] as const]
+              : [],
+          ),
+        );
+        assert.equal(latest.get("partial-b")?.text, "Still checking");
+        assert.deepEqual(
+          assistantMessages(harness.events).map((event) => event.message.text),
+          ["CODEX_RECOVERY_OK", "Still checking"],
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect.each([false, true])("marks a reply cut off by Stop interrupted (image: %s)", (image) =>
     Effect.gen(function* () {
       const scenario = "codex-stopped-reply";
