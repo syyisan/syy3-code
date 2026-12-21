@@ -12,6 +12,10 @@ import * as NodeURL from "node:url";
 
 import { APP_HOME_DIR_NAME, UPSTREAM_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
 import {
+  findLinkedIncompatibleBackup,
+  incompatibleBackupPrefix,
+} from "@t3tools/shared/databaseBackupNames";
+import {
   LAST_SHARED_MIGRATION_ID,
   migrationManifest,
   startupMigrationHistoryProblem,
@@ -36,6 +40,62 @@ export type HomeImportOutcome =
   | { readonly _tag: "NotNeeded" }
   | ({ readonly _tag: "Imported" } & HomeImportReport)
   | { readonly _tag: "Recovered"; readonly source?: string; readonly backup: string };
+
+/**
+ * A source database with nothing in it. `olderDatabase` is a V1 database beside it with data, or,
+ * when `olderDataUnconfirmed`, with a log of changes that may or may not hold data.
+ */
+export class EmptySourceDatabaseError extends Schema.TaggedError<EmptySourceDatabaseError>()(
+  "EmptySourceDatabaseError",
+  {
+    database: Schema.String,
+    olderDatabase: Schema.optionalKey(Schema.String),
+    olderDataUnconfirmed: Schema.optionalKey(Schema.Boolean),
+  },
+) {
+  override get message(): string {
+    return `The source database at ${this.database} is empty.`;
+  }
+}
+
+/** The database still shares its file with another name, so starting the server could corrupt it. */
+export class DatabaseHasTwoNamesError extends Schema.TaggedError<DatabaseHasTwoNamesError>()(
+  "DatabaseHasTwoNamesError",
+  {
+    database: Schema.String,
+    /** Absent when the other name is not in the database's folder. */
+    backup: Schema.optionalKey(Schema.String),
+    backupHasPendingWrites: Schema.Boolean,
+  },
+) {
+  override get message(): string {
+    return `The database at ${this.database} is the same file as ${this.backup ?? "another name outside its folder"}.`;
+  }
+}
+
+const isDatabaseHasTwoNamesError = Schema.is(DatabaseHasTwoNamesError);
+
+/** The file system does not report how many names the V1 database has. */
+export class DatabaseNameCountUnknownError extends Schema.TaggedError<DatabaseNameCountUnknownError>()(
+  "DatabaseNameCountUnknownError",
+  { database: Schema.String },
+) {
+  override get message(): string {
+    return `Could not find out whether the database at ${this.database} has another name.`;
+  }
+}
+
+const isDatabaseNameCountUnknownError = Schema.is(DatabaseNameCountUnknownError);
+
+/** Whether the database can be opened safely could not be found out. */
+export class DatabaseNamesUnknownError extends Schema.TaggedError<DatabaseNamesUnknownError>()(
+  "DatabaseNamesUnknownError",
+  { stateDir: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Could not check the databases in ${this.stateDir}.`;
+  }
+}
 
 /** What this launch's import did, for startup to log and show. */
 export const DesktopHomeImport = Context.Reference<HomeImportOutcome>(
@@ -183,11 +243,58 @@ function readHistory(database: NodeSqlite.DatabaseSync): MigrationRow[] {
     });
 }
 
+const fileInfo = (path: string) => NodeFS.lstatSync(path, { bigint: true, throwIfNoEntry: false });
+
+const SQLITE_MAGIC = Buffer.from("SQLite format 3\0");
+const WAL_HEADER_SIZE = 32n;
+
+/**
+ * Page 1 holds only the schema, so a database with a table has a second page. A non-empty log may
+ * hold uncommitted pages, in the file or in the log itself, so data there is only possible. Read
+ * from the header and sizes alone: opening it could change its log.
+ */
+function olderSqliteData(file: string): "committed" | "possible" | undefined {
+  try {
+    using handle = {
+      fd: NodeFS.openSync(file, "r"),
+      [Symbol.dispose]() {
+        NodeFS.closeSync(this.fd);
+      },
+    };
+    const header = Buffer.alloc(100);
+    if (NodeFS.readSync(handle.fd, header, 0, header.length, 0) !== header.length) return;
+    if (!header.subarray(0, SQLITE_MAGIC.length).equals(SQLITE_MAGIC)) return;
+    const stored = header.readUInt16BE(16);
+    const pageSize = stored === 1 ? 65536 : stored;
+    if (pageSize < 512 || (pageSize & (pageSize - 1)) !== 0) return;
+    const journalSize = fileInfo(`${file}-journal`)?.size ?? 0n;
+    const walSize = fileInfo(`${file}-wal`)?.size ?? 0n;
+    if (journalSize === 0n && NodeFS.fstatSync(handle.fd).size >= 2 * pageSize) return "committed";
+    return journalSize > 0n || walSize > WAL_HEADER_SIZE ? "possible" : undefined;
+  } catch {
+    return;
+  }
+}
+
+function emptyDatabaseError(database: string) {
+  const older = NodePath.join(NodePath.dirname(database), "state.sqlite");
+  const data = older === database ? undefined : olderSqliteData(older);
+  return new EmptySourceDatabaseError({
+    database,
+    ...(data === undefined ? {} : { olderDatabase: older }),
+    ...(data === "possible" ? { olderDataUnconfirmed: true } : {}),
+  });
+}
+
 function copyLiveDatabase(source: string, destination: string) {
   removeDatabaseArtifacts(destination);
   const database = new NodeSqlite.DatabaseSync(source, { readOnly: true });
   try {
     database.exec("PRAGMA busy_timeout = 30000");
+    // VACUUM INTO turns an empty source into a database of one page.
+    if (database.prepare("PRAGMA page_count").get()?.page_count === 0) {
+      throw emptyDatabaseError(source);
+    }
     database.prepare("VACUUM INTO ?").run(destination);
   } finally {
     database.close();
@@ -265,7 +372,6 @@ function isRejectedUpstreamHistory(database: NodeSqlite.DatabaseSync) {
   );
 }
 
-const fileInfo = (path: string) => NodeFS.lstatSync(path, { bigint: true, throwIfNoEntry: false });
 const sameFile = (left: NodeFS.BigIntStats, right: NodeFS.BigIntStats | undefined) =>
   right?.isFile() === true && left.dev === right.dev && left.ino === right.ino;
 const databaseSidecars = (file: string) =>
@@ -276,15 +382,43 @@ const hasLinkedSidecar = (file: string) =>
     return info !== undefined && (!info.isFile() || info.nlink !== 1n);
   });
 
-function checkRecoveryDatabase(file: string) {
-  using database = new NodeSqlite.DatabaseSync(file, { readOnly: true });
+/** Readers leave an empty -wal behind, so only content marks writes SQLite has yet to apply. */
+const hasPendingWrites = (file: string) =>
+  [`${file}-wal`, `${file}-journal`].some((path) => {
+    const info = fileInfo(path);
+    return info !== undefined && (!info.isFile() || info.size !== 0n);
+  });
+
+/**
+ * SQLite rejects a URI authority other than `localhost`, so a UNC path (`\\server\share`) keeps its
+ * server in the path: `file:////server/share/...`, which Windows reads as the same UNC path. The
+ * server comes from the path, because a URL drops `localhost` and punycodes other names.
+ */
+export function sqliteFileUri(
+  file: string,
+  params: Readonly<Record<string, string>>,
+  windows = NodePath.sep === "\\",
+) {
+  const url = NodeURL.pathToFileURL(file, { windows });
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  const uncServer = windows
+    ? /^(?:[\\/]{2}\?[\\/]UNC[\\/]|[\\/]{2})([^\\/]+)[\\/]/i.exec(file)?.[1]
+    : undefined;
+  // `\\?\C:\...` is a local path; `\\.\` names a device, which the URL keeps as its host.
+  const server = uncServer === undefined || uncServer === "?" ? url.hostname : uncServer;
+  if (server === "") return url.href;
+  return `file:////${encodeURIComponent(server)}${url.pathname}${url.search}`;
+}
+
+function checkRecoveryDatabase(file: string, { immutable = false } = {}) {
+  // `immutable` reads the file alone, creating no -wal or -shm and ignoring any log.
+  const uri = sqliteFileUri(file, immutable ? { immutable: "1" } : {});
+  using database = new NodeSqlite.DatabaseSync(uri, { readOnly: true });
   return isRejectedUpstreamHistory(database);
 }
 
 function makeStandaloneDatabase(file: string) {
-  const url = NodeURL.pathToFileURL(file);
-  url.searchParams.set("mode", "rw");
-  using database = new NodeSqlite.DatabaseSync(url.href);
+  using database = new NodeSqlite.DatabaseSync(sqliteFileUri(file, { mode: "rw" }));
   if (!isRejectedUpstreamHistory(database)) return false;
   verifyQuickCheck(database, file);
   const checkpoint = database.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
@@ -306,12 +440,13 @@ function recoverDatabase(stateDir: string, now: string) {
     if (name === undefined) return undefined;
     const file = NodePath.join(stateDir, name);
     const original = fileInfo(file);
-    if (
-      !original?.isFile() ||
-      isOwnedByLiveServer(stateDir) ||
-      hasLinkedSidecar(file) ||
-      !checkRecoveryDatabase(file)
-    ) {
+    if (!original?.isFile()) return undefined;
+    // Decide from names and logs alone: opening the file would start a log under its own name.
+    const linkedBackup = original.nlink === 1n ? undefined : findLinkedIncompatibleBackup(file);
+    if (original.nlink !== 1n && (linkedBackup === undefined || hasPendingWrites(linkedBackup))) {
+      return undefined;
+    }
+    if (isOwnedByLiveServer(stateDir) || hasLinkedSidecar(file) || !checkRecoveryDatabase(file)) {
       return undefined;
     }
 
@@ -323,42 +458,88 @@ function recoverDatabase(stateDir: string, now: string) {
     owner.prepare("SELECT 1 FROM sqlite_schema").get();
     const locked = fileInfo(file);
     if (!locked || !sameFile(original, locked) || hasLinkedSidecar(file)) return undefined;
-
-    const backupPrefix = `${name}.incompatible-`;
-    const linkedBackup =
-      locked.nlink === 2n
-        ? NodeFS.readdirSync(stateDir)
-            .filter((entry) => entry.startsWith(backupPrefix))
-            .map((entry) => NodePath.join(stateDir, entry))
-            .find((entry) => sameFile(locked, fileInfo(entry)))
-        : undefined;
-    if (locked.nlink !== 1n && linkedBackup === undefined) return undefined;
+    if (locked.nlink !== (linkedBackup === undefined ? 1n : 2n)) return undefined;
+    if (linkedBackup !== undefined && !sameFile(locked, fileInfo(linkedBackup))) return undefined;
     // A leftover V1 file would be copied back to V2 by the server on startup.
     const legacy = NodePath.join(stateDir, "state.sqlite");
     const legacyInfo = name === "state.sqlite" ? undefined : fileInfo(legacy);
     if (legacyInfo) {
-      if (!legacyInfo.isFile() || hasLinkedSidecar(legacy)) return undefined;
+      if (!legacyInfo.isFile() || legacyInfo.nlink !== 1n || hasLinkedSidecar(legacy)) {
+        return undefined;
+      }
       using database = new NodeSqlite.DatabaseSync(legacy, { readOnly: true });
       if (startupMigrationHistoryProblem(readHistory(database))) return undefined;
       verifyQuickCheck(database, legacy);
     }
 
-    // Checkpoint before creating another name for the same inode. A crash between the link and
-    // unlink leaves two names for the complete DB, and the next launch can finish the unlink.
+    // Another tool can write through the backup's name. Its log belongs to the shared inode, so
+    // opening the backup after a checkpoint here would put that log's older pages back.
+    if (linkedBackup !== undefined && hasPendingWrites(linkedBackup)) return undefined;
+
     if (!makeStandaloneDatabase(file)) return undefined;
     if (databaseSidecars(file).some((path) => fileInfo(path))) return undefined;
     if (!sameFile(locked, fileInfo(file))) return undefined;
-    const backup =
-      linkedBackup ??
-      NodePath.join(
-        stateDir,
-        `${backupPrefix}${now.replaceAll(/[^0-9TZ]/g, "-")}-${NodeCrypto.randomUUID()}`,
-      );
-    if (linkedBackup === undefined) NodeFS.linkSync(file, backup);
-    NodeFS.unlinkSync(file);
+    if (linkedBackup !== undefined) {
+      NodeFS.unlinkSync(file);
+      return { backup: linkedBackup, name };
+    }
+    const backup = NodePath.join(
+      stateDir,
+      `${incompatibleBackupPrefix(file)}${now.replaceAll(/[^0-9TZ]/g, "-")}-${NodeCrypto.randomUUID()}`,
+    );
+    if (fileInfo(backup) !== undefined) return undefined;
+    renameWithRetry(file, backup);
     return { backup, name };
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Throws while the database the server would open is also another file name. Any reason that kept
+ * `recoverDatabase` from finishing the move ends here, because opening it would start a second log.
+ */
+function requireSingleDatabaseName(stateDir: string) {
+  try {
+    const database = DATABASES.map((name) => NodePath.join(stateDir, name)).find(
+      (file) => fileInfo(file) !== undefined,
+    );
+    if (database === undefined) return;
+    const backup = findLinkedIncompatibleBackup(database);
+    if (backup !== undefined) {
+      throw new DatabaseHasTwoNamesError({
+        database,
+        backup,
+        backupHasPendingWrites: hasPendingWrites(backup),
+      });
+    }
+    const info = fileInfo(database);
+    if (!info?.isFile() || info.nlink === 1n) return;
+    // The server copies a V1 database into a new V2 one, which would then miss what the other name
+    // holds. A V2 database it opens in place may be hard linked by the user if this app can use it.
+    if (NodePath.basename(database) === "state.sqlite") {
+      // Some file systems report no link count (0), which says nothing about other names.
+      if (info.nlink === 0n) throw new DatabaseNameCountUnknownError({ database });
+      throw new DatabaseHasTwoNamesError({ database, backupHasPendingWrites: false });
+    }
+    const refuse = () =>
+      info.nlink === 0n
+        ? new DatabaseNameCountUnknownError({ database })
+        : new DatabaseHasTwoNamesError({ database, backupHasPendingWrites: false });
+    // A log or index shared with another name shows that name's view, not this one's.
+    if (hasLinkedSidecar(database)) throw refuse();
+    let rejected = true;
+    try {
+      // Committed rows in this name's log are part of the database the server would open. A
+      // reader adds only -shm beside an existing log; without one, nothing is created.
+      rejected = checkRecoveryDatabase(database, { immutable: !hasPendingWrites(database) });
+    } catch {
+      // An unreadable database may be half-written through its other name.
+    }
+    if (rejected) throw refuse();
+  } catch (cause) {
+    if (isDatabaseHasTwoNamesError(cause) || isDatabaseNameCountUnknownError(cause)) throw cause;
+    throw new DatabaseNamesUnknownError({ stateDir, cause });
   }
 }
 
@@ -454,7 +635,10 @@ function stageHome(input: {
   let databaseIssue: HomeImportReport["databaseIssue"];
   if (databaseName !== undefined) {
     const database = NodePath.join(staged, databaseName);
-    const dbUsedLive = copyDatabase(NodePath.join(source, databaseName), database, source);
+    const sourceDatabase = NodePath.join(source, databaseName);
+    const dbUsedLive = copyDatabase(sourceDatabase, database, source);
+    // SQLite opens an empty file as a valid database, and importing it would end all retries.
+    if (NodeFS.statSync(database).size === 0) throw emptyDatabaseError(sourceDatabase);
     sourceWasRunning ||= dbUsedLive;
     databaseIssue = stagedDatabaseIssue(database);
     if (databaseIssue) {
@@ -618,5 +802,6 @@ export function importHomeAtStartup(input: {
     }
     return { _tag: "Recovered", backup: recovered.backup, ...(source ? { source } : {}) };
   }
+  requireSingleDatabaseName(destinationStateDir);
   return importHome({ sourceHome, destinationHome, platform: input.platform, now: input.now });
 }

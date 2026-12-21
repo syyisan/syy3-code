@@ -171,13 +171,16 @@ const make = Effect.gen(function* () {
             extras: input.subagentBranches,
           }),
         ),
-        Effect.mapError(
-          (error) =>
-            new OrchestratorMcpFailure({
-              // Git setup failures occur before the imported thread is written.
-              code: "invalid_request",
-              message: error.message,
-            }),
+        Effect.mapError((error) =>
+          // A damaged upload refuses only this request: the next one may arrive whole. Its named
+          // base can be damaged too, which reads the same as a base missing here.
+          error._tag === "HandoffBundleUnreadableError" || error._tag === "HandoffMissingBaseError"
+            ? new ThreadImportService.ThreadImportUploadError({ reason: error.message })
+            : new OrchestratorMcpFailure({
+                // Git setup failures occur before the imported thread is written.
+                code: "invalid_request",
+                message: error.message,
+              }),
         ),
       );
       return {

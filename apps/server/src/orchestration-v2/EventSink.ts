@@ -957,7 +957,12 @@ const layerBase: Layer.Layer<
             return receipt;
           }
           const existing = yield* commandReceipts.getByCommandId(input.commandId);
-          return Option.getOrElse(existing, () => receipt);
+          if (Option.isNone(existing)) {
+            return yield* Effect.fail(
+              `Command ${input.commandId} was already used by a project command.` as const,
+            );
+          }
+          return existing.value;
         }),
       );
     });

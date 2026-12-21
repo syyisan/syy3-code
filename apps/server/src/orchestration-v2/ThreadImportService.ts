@@ -152,13 +152,18 @@ const make = Effect.gen(function* () {
 
   const refusalId = (threadId: ThreadId) =>
     CommandId.make(`command:thread-import:${threadId}:refused`);
+  /** The id could hold another command's receipt; only this handoff's refusal refuses it. */
+  const isRefusal = (threadId: ThreadId, receipt: CommandReceiptStore.CommandReceiptV2) =>
+    receipt.status === "rejected" &&
+    receipt.commandType === "thread.import" &&
+    receipt.threadId === threadId;
 
   /** Records the refusal before anyone hears of it; unrecorded, it decides nothing. */
   const refuse = Effect.fn("ThreadImportService.refuse")(function* (
     threadId: ThreadId,
     reason: string,
   ) {
-    yield* sink
+    const saved = yield* sink
       .commitRejectedCommand({
         commandId: refusalId(threadId),
         threadId,
@@ -167,7 +172,13 @@ const make = Effect.gen(function* () {
         error: reason,
       })
       .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
-    return yield* new ThreadImportRefusedError({ threadId, reason });
+    if (!isRefusal(threadId, saved)) {
+      return yield* new ThreadImportWriteError({
+        threadId,
+        cause: `Command ${saved.commandId} already holds another receipt.`,
+      });
+    }
+    return yield* new ThreadImportRefusedError({ threadId, reason: saved.error ?? reason });
   });
 
   const historyEvents = (
@@ -199,7 +210,7 @@ const make = Effect.gen(function* () {
           const refused = yield* receipts
             .getByCommandId(refusalId(threadId))
             .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
-          if (Option.isSome(refused)) {
+          if (Option.isSome(refused) && isRefusal(threadId, refused.value)) {
             return yield* new ThreadImportRefusedError({
               threadId,
               reason: refused.value.error ?? "This move was refused.",

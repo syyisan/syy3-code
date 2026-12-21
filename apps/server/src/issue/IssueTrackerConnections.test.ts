@@ -23,8 +23,8 @@ const LINEAR = IssueTrackerKind.make("linear");
 describe("IssueTrackerConnections", () => {
   it.effect("keeps each account's key and bindings apart, and no key past its account", () => {
     const secrets = new Map<string, string>();
-    const probing = Deferred.makeUnsafe<void>();
-    const released = Deferred.makeUnsafe<void>();
+    let probing = Deferred.makeUnsafe<void>();
+    let released = Deferred.makeUnsafe<void>();
     let random = 0;
     const tracker = {
       kind: LINEAR,
@@ -135,6 +135,26 @@ describe("IssueTrackerConnections", () => {
         ),
       ).toMatchObject({ detail: "This account is not saved on the server." });
 
+      // Disconnecting the first account during a replacement probe rejects the stale write,
+      // and a failed binding clear restores the removed credential.
+      probing = Deferred.makeUnsafe<void>();
+      released = Deferred.makeUnsafe<void>();
+      const replacingPrimary = yield* connections
+        .connect({ tracker: LINEAR, token: "slow" })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(probing);
+      yield* connections.connect({ tracker: LINEAR, token: null });
+      yield* Deferred.succeed(released, undefined);
+      expect(yield* Effect.flip(Fiber.join(replacingPrimary))).toMatchObject({
+        detail: "This account was disconnected while checking the credential.",
+      });
+      expect(Object.fromEntries(secrets)).toEqual({});
+
+      yield* connections.connect({ tracker: LINEAR, token: "work" });
+      yield* (yield* SqlClient.SqlClient)`DROP TABLE issue_tracker_bindings`;
+      yield* Effect.flip(connections.connect({ tracker: LINEAR, token: null }));
+      expect(Object.fromEntries(secrets)).toEqual({ "issue-tracker-bGluZWFy-token": "work" });
+
       // An account that cannot be saved takes its new key with it.
       yield* (yield* SqlClient.SqlClient)`DROP TABLE issue_tracker_accounts`;
       yield* Effect.flip(connections.connect({ tracker: LINEAR, token: "home", addAccount: true }));
@@ -145,6 +165,15 @@ describe("IssueTrackerConnections", () => {
   it.effect("stores and removes self-hosted base URLs per account", () => {
     const VIKUNJA = IssueTrackerKind.make("vikunja");
     const secrets = new Map<string, string>();
+    let unreadable: string | undefined;
+    let unwritable: string | undefined;
+    const storeFailure = (name: string) =>
+      Effect.fail(
+        new ServerSecretStore.SecretStorePersistError({
+          resource: `secret ${name}`,
+          cause: new Error("store failure"),
+        }),
+      );
     let random = 0;
     const tracker = {
       kind: VIKUNJA,
@@ -189,13 +218,17 @@ describe("IssueTrackerConnections", () => {
           ),
           Layer.mock(ServerSecretStore.ServerSecretStore)({
             get: (name) =>
-              Effect.succeed(
-                Option.map(Option.fromNullishOr(secrets.get(name)), (value) =>
-                  new TextEncoder().encode(value),
-                ),
-              ),
+              name === unreadable
+                ? storeFailure(name)
+                : Effect.succeed(
+                    Option.map(Option.fromNullishOr(secrets.get(name)), (value) =>
+                      new TextEncoder().encode(value),
+                    ),
+                  ),
             set: (name, value) =>
-              Effect.sync(() => void secrets.set(name, new TextDecoder().decode(value))),
+              name === unwritable
+                ? storeFailure(name)
+                : Effect.sync(() => void secrets.set(name, new TextDecoder().decode(value))),
             remove: (name) => Effect.sync(() => void secrets.delete(name)),
           }),
           Layer.succeed(
@@ -283,6 +316,34 @@ describe("IssueTrackerConnections", () => {
       });
       expect(Object.fromEntries(secrets)).toEqual({
         "issue-tracker-dmlrdW5qYQ-token": "tok-1",
+        "issue-tracker-dmlrdW5qYQ-base-url": "https://work.vikunja.example",
+      });
+
+      // A value that cannot be read could not be restored either, so nothing is removed.
+      const saved = {
+        "issue-tracker-dmlrdW5qYQ-token": "tok-1",
+        "issue-tracker-dmlrdW5qYQ-base-url": "https://work.vikunja.example",
+      };
+      for (const name of Object.keys(saved)) {
+        unreadable = name;
+        expect(
+          yield* Effect.flip(connections.connect({ tracker: VIKUNJA, token: null })),
+        ).toMatchObject({ detail: "The stored credential could not be read." });
+        expect(Object.fromEntries(secrets)).toEqual(saved);
+      }
+      unreadable = undefined;
+
+      // A failed binding clear restores the token and its server URL together.
+      yield* (yield* SqlClient.SqlClient)`DROP TABLE issue_tracker_bindings`;
+      yield* Effect.flip(connections.connect({ tracker: VIKUNJA, token: null }));
+      expect(Object.fromEntries(secrets)).toEqual(saved);
+
+      // One value that cannot be restored does not keep the other from coming back.
+      unwritable = "issue-tracker-dmlrdW5qYQ-token";
+      const error = yield* Effect.flip(connections.connect({ tracker: VIKUNJA, token: null }));
+      expect(error.detail).toContain("restore the credential");
+      expect((error.cause as AggregateError).errors).toHaveLength(2);
+      expect(Object.fromEntries(secrets)).toEqual({
         "issue-tracker-dmlrdW5qYQ-base-url": "https://work.vikunja.example",
       });
     }).pipe(Effect.provide(layer));

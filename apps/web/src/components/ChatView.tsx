@@ -63,6 +63,7 @@ import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
 import {
   filterNonRolledBackSubagentShells,
   hasAnyThreadSubagents,
+  withSettledDelegations,
   partitionProjectionSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
@@ -341,6 +342,7 @@ import {
   useDescendantSubagentShells,
   useQuietThreadShell,
   useReopenedRemoteTasks,
+  useSettledDelegations,
   useSubagentChildShellsComplete,
   useThreadCheckpointSummaries,
 } from "../state/entities";
@@ -2341,6 +2343,7 @@ export default function ChatView(props: ChatViewProps) {
     rolledBackOnlyChildThreadIds,
   );
   const reopenedRemoteTasks = useReopenedRemoteTasks(subagentsOwnerRef);
+  const settledDelegations = useSettledDelegations(subagentsOwnerRef);
   const hasActiveSubagents = hasActiveFamilySubagents({
     projectedSubagents,
     pendingSubagentTasks,
@@ -2353,7 +2356,7 @@ export default function ChatView(props: ChatViewProps) {
     (pendingSubagentTasks.length > 0 ||
       hasAnyThreadSubagents({
         currentThreadId: activeThreadId,
-        projection: serverProjection,
+        projection: withSettledDelegations(serverProjection, activeThreadId, settledDelegations),
         shells: childSubagentShells,
         childShellsComplete: subagentChildShellsComplete,
       }));
