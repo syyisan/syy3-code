@@ -31,7 +31,7 @@ it.effect("checks bundle ownership before looking up the upload", () =>
       .pipe(Effect.flip);
 
     expect(failure).toMatchObject({
-      code: "invalid_request",
+      _tag: "ThreadImportUploadError",
       message: "Only the caller that prepared a pending upload can import it.",
     });
     expect(owners.owns(attachmentId, "client:sender")).toBe(true);

@@ -13,7 +13,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -22,7 +21,6 @@ import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 
 import * as Electron from "electron";
-import { msg } from "gt-i18n";
 
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -42,7 +40,7 @@ import * as ElectronUpdater from "./electron/ElectronUpdater.ts";
 import * as ElectronWindow from "./electron/ElectronWindow.ts";
 import * as DesktopApp from "./app/DesktopApp.ts";
 import * as DesktopHomeImport from "./app/DesktopHomeImport.ts";
-import { m } from "./i18n/messages.ts";
+import { startAfterHomeImport } from "./app/DesktopHomeImportStart.ts";
 import * as DesktopAppActivation from "./app/DesktopAppActivation.ts";
 import * as DesktopWebLinks from "./app/DesktopWebLinks.ts";
 import * as DesktopAppIdentity from "./app/DesktopAppIdentity.ts";
@@ -318,31 +316,19 @@ const importUpstreamHome = Effect.gen(function* () {
 
 // Synchronous and before the app starts: it must finish before anything creates the new home, and
 // blocking here keeps Electron from becoming ready before userData is set.
-const homeImport = process.argv.includes("--version")
-  ? undefined
+const homeImport: Exit.Exit<DesktopHomeImport.HomeImportOutcome> = process.argv.includes(
+  "--version",
+)
+  ? Exit.succeed({ _tag: "NotNeeded" })
   : Effect.runSyncExit(importUpstreamHome);
 
-if (homeImport !== undefined && Exit.isFailure(homeImport)) {
-  // Quitting leaves the new home without data, so the next launch tries again.
-  const homes = DesktopHomeImport.startupImportHomes(NodeOS.homedir());
-  const guidance = m(
-    msg(
-      "Nothing in {source} was changed. To start without importing, create the folder {destination} and open the app again.",
+startAfterHomeImport(homeImport, DesktopHomeImport.startupImportHomes(NodeOS.homedir()), {
+  start: (outcome) =>
+    DesktopApp.program.pipe(
+      Effect.provide(layerDesktopRuntime),
+      Effect.provideService(DesktopHomeImport.DesktopHomeImport, outcome),
+      NodeRuntime.runMain,
     ),
-    { source: homes.sourceHome, destination: homes.destinationStateDir },
-  );
-  Electron.dialog.showErrorBox(
-    m(msg("Could not import your data")),
-    `${guidance}\n\n${Cause.pretty(homeImport.cause)}`,
-  );
-  Electron.app.exit(1);
-} else {
-  DesktopApp.program.pipe(
-    Effect.provide(layerDesktopRuntime),
-    Effect.provideService(
-      DesktopHomeImport.DesktopHomeImport,
-      homeImport === undefined ? { _tag: "NotNeeded" } : homeImport.value,
-    ),
-    NodeRuntime.runMain,
-  );
-}
+  showErrorBox: Electron.dialog.showErrorBox,
+  exit: (code) => Electron.app.exit(code),
+});

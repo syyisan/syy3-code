@@ -215,6 +215,33 @@ const layerProjectServiceDependencies = Layer.mergeAll(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
+it.effect("preserves a concurrent override when saving project settings", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const projectId = ProjectId.make("project:override-race");
+    const saveElsewhere = settings.updateSettings({
+      projectSettingsOverrides: { [projectId]: { enableAgentBrowserAccess: false } },
+    });
+    const service = yield* ProjectService.make.pipe(
+      Effect.provideService(ServerSettings.ServerSettingsService, {
+        ...settings,
+        getSettings: settings.getSettings.pipe(Effect.tap(() => saveElsewhere)),
+        updateProjectSettingsOverrides: (id, update, patch) =>
+          saveElsewhere.pipe(
+            Effect.andThen(settings.updateProjectSettingsOverrides(id, update, patch)),
+          ),
+      }),
+    );
+    const cmd = (suffix: string) => CommandId.make(`command:override-race:${suffix}`);
+    yield* service.create({ commandId: cmd("c"), projectId, title: "Race", workspaceRoot: "/w" });
+    yield* service.update({ commandId: cmd("u"), projectId, autoPull: true });
+    assert.deepEqual((yield* settings.getSettings).projectSettingsOverrides[projectId], {
+      defaultAutoPull: true,
+      enableAgentBrowserAccess: false,
+    });
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
 const waitForProject = Effect.fn("ProjectServiceTest.waitForProject")(function* (
   service: ProjectService.ProjectService["Service"],
   projectId: ProjectId,

@@ -282,6 +282,8 @@ export const startsThreads = <P, A, E, R>(
   },
   handle: (params: P, modes: StartedModes) => Effect.Effect<A, E, R>,
   linked: "stamped" | { readonly refused: string },
+  /** What this tool answers for a caller or mode refused here; the refusal itself stands. */
+  answerRefusal: (refusal: OrchestratorMcpFailure) => OrchestratorMcpFailure = (refusal) => refusal,
 ) => {
   const started = Effect.fn("McpToolAccess.started")(function* (caller: Caller, params: P) {
     const requested = modes(params);
@@ -297,9 +299,11 @@ export const startsThreads = <P, A, E, R>(
   return declare(
     (params: P) =>
       Effect.gen(function* () {
-        const caller = yield* writingCaller;
-        if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
-        return yield* handle(params, yield* started(caller, params));
+        const caller = yield* writingCaller.pipe(Effect.mapError(answerRefusal));
+        if (linked !== "stamped")
+          yield* assertNotLinked(caller, linked.refused).pipe(Effect.mapError(answerRefusal));
+        const modes = yield* started(caller, params).pipe(Effect.mapError(answerRefusal));
+        return yield* handle(params, modes);
       }),
     (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
   );

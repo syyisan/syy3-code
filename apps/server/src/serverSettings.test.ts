@@ -1761,6 +1761,24 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect("a guarded update sees saved credentials and skips the write it refuses", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const saveToken = (token: string, replaces?: string) =>
+        service.updateSettings(
+          { sourceControlHosts: { github: { tokens: { "github.com": token } } } },
+          replaces === undefined
+            ? undefined
+            : (current) =>
+                JSON.stringify(current.sourceControlHosts).includes(JSON.stringify(replaces)),
+        );
+      yield* saveToken("first");
+      assert.include(JSON.stringify(yield* saveToken("second", "first")), '"second"');
+      assert.include(JSON.stringify(yield* saveToken("third", "first")), '"second"');
+      assert.notInclude(JSON.stringify(yield* service.getSettings), '"third"');
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("moves saved provider credentials to the secret store when settings load", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

@@ -1178,6 +1178,69 @@ it.effect("a client that is not a linked environment cannot import a thread", ()
   }),
 );
 
+it.effect(
+  "an import above a lowered mode ceiling does not tell an older sender it was refused",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "approval-required",
+        launched,
+        linked: true,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const imported: Array<unknown> = [];
+      const result = yield* toolkit
+        .handle("t3_thread_import", {
+          source: {
+            environmentId: EnvironmentId.make("elsewhere"),
+            threadId: ThreadId.make("thread-there"),
+            handoffId: "handoff-1",
+          },
+          projectId: ProjectId.make("project:client-target"),
+          title: "Moved",
+          modelSelection,
+          runtimeMode: "full-access",
+          messages: [],
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provide(
+            Layer.mergeAll(
+              dependencies,
+              Layer.mock(ThreadImportService.ThreadImportService)({
+                importThread: (input) => Effect.sync(() => imported.push(input)) as never,
+              }),
+              Layer.mock(HandoffImport.HandoffImport)({}),
+            ),
+          ),
+        );
+      // An earlier request may have landed the thread before the ceiling was lowered.
+      expect(result.at(-1)?.result).toMatchObject({
+        code: "orchestration_error",
+        message: expect.stringContaining("full-access"),
+      });
+      expect(imported).toEqual([]);
+
+      const launch = yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "Fix",
+          projectId: ProjectId.make("project:client-target"),
+          runtimeMode: "full-access",
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(launch.at(-1)?.result).toMatchObject({ code: "runtime_mode_escalation_denied" });
+      expect(launched).toEqual([]);
+    }),
+);
+
 it.effect("a retried worktree launch replays after its base ref is gone", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
