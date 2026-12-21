@@ -1894,7 +1894,11 @@ const make = Effect.gen(function* () {
           // Sessions can outlive their run and can be shared across app threads.
           const sessionRows = yield* sql<{ payload_json: string }>`
             SELECT payload_json FROM orchestration_v2_projection_provider_sessions
-            WHERE status != 'stopped'
+            WHERE rowid IN (
+              SELECT rowid FROM orchestration_v2_projection_provider_sessions
+                INDEXED BY orchestration_v2_projection_provider_sessions_instance_status_idx
+              WHERE status <> 'stopped'
+            )
           `.pipe(NodeSqliteClient.readOnly);
           const sessions = yield* Effect.forEach(sessionRows, (row) =>
             decodeCleanupSession(row.payload_json),
