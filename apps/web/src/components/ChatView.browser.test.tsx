@@ -1,8 +1,13 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import {
   EnvironmentId,
   IssueTrackerKind,
+  MessageId,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderDriverKind,
@@ -17,6 +22,7 @@ import {
   type ThreadIssueLink,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
@@ -41,7 +47,11 @@ import { usePromptStashStore } from "~/promptStashStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { environmentThreadDetails } from "~/state/threads";
+import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
+import {
+  addPreparingComposerImages,
+  removePreparingComposerImages,
+} from "~/components/chat/preparingComposerImages";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
   CLAUDE_PROVIDER,
@@ -972,6 +982,60 @@ it("a rejected send leaves the timeline when a new draft was typed meanwhile", a
   await expect.element(page.getByText("Attachment 'sample.png' cannot be sent.")).toBeVisible();
   await expect.element(page.getByText("Failed prompt")).not.toBeInTheDocument();
   expect(editor.element().textContent).toContain("Next draft");
+});
+
+it("a send leaves a queued message alone that was opened for an edit before it ended", async () => {
+  const history = threadWithHistory("rejected-send-edit", 1);
+  const queuedRun = {
+    ...history.runs[0]!,
+    id: RunId.make("queued-run"),
+    ordinal: 2,
+    userMessageId: MessageId.make("queued-user"),
+    status: "queued" as const,
+    startedAt: null,
+    completedAt: null,
+  };
+  const thread = { ...history, runs: [...history.runs, queuedRun] };
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    holdCommand: (command) => command.type === "message.dispatch",
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await userEvent.keyboard("Failed prompt");
+  // The send waits for this image, so it clears its draft after the edit opened.
+  const image = { id: "image", name: "shot.png", file: new File([PNG], "shot.png"), hidden: false };
+  const draftKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id));
+  addPreparingComposerImages(draftKey, [image]);
+  await userEvent.keyboard("{Enter}");
+  await userEvent.click(page.getByLabelText("Edit queued message"));
+  // The placeholder of a queued run whose message is not loaded.
+  await expect.element(editor).toHaveTextContent("Queued message");
+  removePreparingComposerImages(draftKey, new Set([image.id]));
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().map((command) => command.type)).toContain("message.dispatch"),
+  );
+
+  await rejectPendingCommand("The message was refused.");
+  await expect.element(page.getByText("The message was refused.")).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: "queued-run.edit", text: "Queued message" }),
+    ),
+  );
 });
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {
@@ -2189,10 +2253,16 @@ it("choice-only pending question keeps keyboard focus in the composer", async ()
   );
 });
 
-it("a sent message keeps its prompt in the saved draft until its file finishes uploading", async () => {
-  const thread = threadWithHistory("thread-56383", 1);
+it.each([
+  ["its file finishes uploading", true],
+  ["the thread's earlier command is answered", false],
+])("a sent message keeps its prompt in the saved draft until %s", async (_until, hasFile) => {
+  const thread = threadWithHistory(hasFile ? "thread-56383" : "thread-behind-command", 1);
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
-  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    holdCommand: (command) => command.type === "thread.visit",
+  });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -2213,28 +2283,34 @@ it("a sent message keeps its prompt in the saved draft until its file finishes u
   const editor = page.getByTestId("composer-editor");
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
   await userEvent.click(editor);
-  const input = document.querySelector<HTMLInputElement>(
-    'form[data-chat-composer-form] input[type="file"]',
-  );
-  const files = new DataTransfer();
-  files.items.add(new File(["step 1 took 9s\n"], "build.log", { type: "text/plain" }));
-  input!.files = files.files;
-  input!.dispatchEvent(new Event("change", { bubbles: true }));
-  await expect.element(page.getByText("build.log").first()).toBeVisible();
-
-  await userEvent.click(editor);
+  if (hasFile) {
+    const input = document.querySelector<HTMLInputElement>(
+      'form[data-chat-composer-form] input[type="file"]',
+    );
+    const files = new DataTransfer();
+    files.items.add(new File(["step 1 took 9s\n"], "build.log", { type: "text/plain" }));
+    input!.files = files.files;
+    input!.dispatchEvent(new Event("change", { bubbles: true }));
+    await expect.element(page.getByText("build.log").first()).toBeVisible();
+    await userEvent.click(editor);
+  } else {
+    // Commands of one thread go out one at a time, so the message waits behind this one.
+    void runAtomCommand(appAtomRegistry, threadEnvironment.visit, {
+      environmentId: ENVIRONMENT_ID,
+      input: { threadId: thread.id, visitedAt: "2026-01-01T00:00:00.000Z" },
+    });
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().map((sent) => sent.type)).toContain("thread.visit"),
+    );
+  }
   await insertText("Summarise the slowest steps");
   await userEvent.keyboard("{Enter}");
-  await expect.element(page.getByText("Sending…").first()).toBeVisible();
-
-  expect(dispatchedCommands().map((sent) => sent.type)).not.toContain("message.dispatch");
   // The composer is empty again; a reload must still bring back the unsent prompt.
-  const savedPrompt = () =>
-    useComposerDraftStore.getState().getComposerDraft(threadRef)?.prompt ?? "";
-  expect(savedPrompt()).toBe("");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(threadRef)).toBe(""));
+  expect(dispatchedCommands().map((sent) => sent.type)).not.toContain("message.dispatch");
   window.dispatchEvent(new Event("beforeunload"));
   await useComposerDraftStore.persist.rehydrate();
-  expect(savedPrompt()).toContain("Summarise the slowest steps");
+  expect(readComposerDraftPrompt(threadRef)).toContain("Summarise the slowest steps");
 });
 
 it("pastes oversized local files as path chips in full access and keeps the limit error otherwise", async () => {
