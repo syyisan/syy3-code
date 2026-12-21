@@ -4856,22 +4856,22 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 : { command: "git commit -am report" },
           },
         ];
+        const batchFrame = (call: (typeof calls)[number]) =>
+          claudeSdkFrame({
+            type: "assistant",
+            uuid: `assistant-${call.id}`,
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            message: {
+              id: "batch-message",
+              type: "message",
+              role: "assistant",
+              model: "claude-sonnet-4-6",
+              content: [{ type: "tool_use", ...call }],
+            },
+          });
         for (const call of steerMidStream ? calls.slice(0, 1) : calls) {
-          yield* harness.offerAndWait(
-            claudeSdkFrame({
-              type: "assistant",
-              uuid: `assistant-${call.id}`,
-              session_id: WAKE_NATIVE_SESSION,
-              parent_tool_use_id: null,
-              message: {
-                id: "batch-message",
-                type: "message",
-                role: "assistant",
-                model: "claude-sonnet-4-6",
-                content: [{ type: "tool_use", ...call }],
-              },
-            }),
-          );
+          yield* harness.offerAndWait(batchFrame(call));
         }
         if (!steerMidStream) {
           yield* harness.offerAndWait(streamFrame("message_stop", "batch-message-stop"));
@@ -4923,6 +4923,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         });
         assert.lengthOf(harness.offeredMessages, 2);
         assert.deepEqual(moves, moved);
+        if (steerMidStream) {
+          // The steer's one chance to move has passed; the rest of the batch moves nothing.
+          yield* harness.offerAndWait(batchFrame(calls[1]!));
+          yield* harness.offerAndWait(streamFrame("message_stop", "batch-message-stop"));
+          assert.lengthOf(harness.offeredMessages, 2);
+          assert.deepEqual(moves, []);
+        }
       }).pipe(
         Effect.scoped,
         Effect.provide(
