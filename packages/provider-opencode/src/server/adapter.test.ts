@@ -1599,6 +1599,48 @@ describe("OpenCodeAdapterV2", () => {
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
+  it.effect("publishes a streaming part's running text once per window, not once per delta", () =>
+    Effect.gen(function* () {
+      const turn = yield* openTextStreamHarness("delta-window");
+      const { push } = turn;
+      // A build touching watched files interleaves notifications that emit nothing.
+      const watcher = {
+        type: "file.watcher.updated",
+        properties: { file: "/repo/src/index.ts", event: "change" },
+      };
+      const burst = (count: number) =>
+        push(...Array.from({ length: count }, () => [turn.delta("t", "chunk "), watcher]).flat());
+      yield* push(turn.user(), turn.status("busy"), turn.assistant(), turn.part("t", "a", 3));
+      yield* burst(200);
+      yield* TestClock.adjust("50 millis");
+      // A quiet window lets the flusher exit; the next burst starts another.
+      yield* TestClock.adjust("50 millis");
+      yield* burst(200);
+      yield* TestClock.adjust("50 millis");
+      yield* burst(100);
+      yield* push(turn.status("idle"));
+      yield* turn.awaitTerminal;
+      yield* TestClock.adjust("200 millis");
+
+      const full = `a${"chunk ".repeat(500)}`;
+      assert.deepEqual(
+        turn.items().map((item) => [item.status, item.text.length]),
+        [
+          ["running", 1],
+          ["running", 1 + 6 * 200],
+          ["running", 1 + 6 * 400],
+          ["running", full.length],
+          ["completed", full.length],
+        ],
+      );
+      assert.deepEqual(
+        turn.messages().map((message) => [message.streaming, message.text]),
+        turn.items().map((item) => [item.status === "running", item.text]),
+      );
+      assert.equal(turn.items().at(-1)?.text, full);
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
   it.effect("drops context usage carried over from before a completed compaction", () =>
     Effect.gen(function* () {
       const nativeEvents = asyncEventStream();
