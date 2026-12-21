@@ -791,6 +791,24 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.isFalse(overrides.allowedTools?.includes(ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_WILDCARD));
   });
 
+  it("turns off Claude's PushNotification only when T3's notify_user is there", () => {
+    const disallowedTools = (mcpSession: McpProviderSession.McpProviderSessionConfig | undefined) =>
+      ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        nativeThreadId: "native-push-notification",
+        resume: false,
+        cwd: "/workspace",
+        disallowedTools: ["WebSearch"],
+        ...ClaudeAdapterV2.claudeMcpQueryOverrides({ mcpSession, readOnlySandbox: false }),
+      }).disallowedTools;
+
+    assert.deepEqual(disallowedTools(mcpSessionFor(ThreadId.make("thread-claude-push"))), [
+      "WebSearch",
+      "PushNotification",
+    ]);
+    assert.deepEqual(disallowedTools(undefined), ["WebSearch"]);
+  });
+
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
     const threadId = ThreadId.make("thread-claude-mcp-credential-rotation");
     const mcpSession = mcpSessionFor(threadId);
