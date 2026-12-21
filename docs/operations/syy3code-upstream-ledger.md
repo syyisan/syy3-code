@@ -34,6 +34,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#308 予約タスクとワークフローの実行の抜けとずれ](upstream-ledger/308.md)
 - [#410 Node.js の 2026 年 12 月の脆弱性](upstream-ledger/syy3-410.md)
 - [#430 外向き通信の OS 証明書の信頼・管理ポリシー・起動時の不具合](upstream-ledger/syy3-430.md)
+- [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
 
 ## 台帳の書き方
 
