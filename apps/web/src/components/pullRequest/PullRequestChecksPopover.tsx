@@ -158,7 +158,7 @@ export function PullRequestChecksPopover({
   environmentId?: EnvironmentId;
   reference?: PullRequestRef;
   threadRef?: ScopedThreadRef | null;
-  variant?: "icon" | "count" | "summary";
+  variant?: "icon" | "count";
   className?: string;
   render?: React.ReactElement;
 }) {
@@ -167,12 +167,10 @@ export function PullRequestChecksPopover({
   const presentation = pullRequestChecksStatePresentation(checksState, resolve);
   const summary =
     checks === undefined || stale ? null : summarizePullRequestChecks(checks, resolve);
-  const label =
+  const countLabel =
     variant === "count" && checks !== undefined
       ? pullRequestChecksCountLabel(checks, resolve)
-      : variant === "summary"
-        ? summary
-        : null;
+      : null;
   return (
     <Popover>
       <PopoverTrigger
@@ -195,7 +193,7 @@ export function PullRequestChecksPopover({
         }
         onClick={(event) => event.stopPropagation()}
       >
-        {variant === "summary" &&
+        {variant === "count" &&
         checksState === "pending" &&
         !stale &&
         checks !== undefined &&
@@ -204,7 +202,9 @@ export function PullRequestChecksPopover({
         ) : (
           <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
         )}
-        {label !== null ? <span className="min-w-0 truncate tabular-nums">{label}</span> : null}
+        {countLabel !== null ? (
+          <span className="min-w-0 truncate tabular-nums">{countLabel}</span>
+        ) : null}
       </PopoverTrigger>
       <PopoverPopup align="start" width="md" side="bottom">
         <p className="mb-2 font-medium text-sm">{presentation.label}</p>
