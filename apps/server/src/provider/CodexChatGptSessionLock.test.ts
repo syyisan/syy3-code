@@ -159,7 +159,8 @@ it.live("a lease that another server took stays lost", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const directory = yield* fs.makeTempDirectoryScoped();
-      const held = yield* withChatGptSessionLock(
+      let held: Exit.Exit<void, unknown> | undefined;
+      const error = yield* withChatGptSessionLock(
         directory,
         "session",
         instanceId,
@@ -168,10 +169,11 @@ it.live("a lease that another server took stays lost", () =>
             // The lock folder stays, as it does when an older server holds the lease.
             lease.compromise!();
             assert.isTrue(Exit.isFailure(yield* Effect.exit(reacquire)));
-            return yield* Effect.exit(assertHeld);
+            held = yield* Effect.exit(assertHeld);
           }),
-      );
-      assert.isTrue(Exit.isFailure(held));
+      ).pipe(Effect.flip);
+      assert.isTrue(held !== undefined && Exit.isFailure(held));
+      assert.strictEqual(error.operation, "credential-lock");
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
 );
