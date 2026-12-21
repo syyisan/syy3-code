@@ -495,6 +495,8 @@ describe("HtmlRender", () => {
         "/??/unc/server/share/b.PNG",
         "/%3F%3F/Unc/server/share/c.png",
         "file:///??/UNC/server/share/d.png",
+        "/%2Fserver/share/e.png",
+        "/%5Cserver/share/f.png",
       ];
       // These are not local references at all, so the page keeps them as written.
       const kept = [

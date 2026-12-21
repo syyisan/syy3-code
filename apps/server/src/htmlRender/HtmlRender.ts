@@ -242,9 +242,8 @@ const filePathCandidatesFor = (reference: string) => {
   if (/^file:/i.test(literal)) return [];
   const decoded = safeDecodeURIComponent(literal);
   const candidates = /^file:/i.test(reference) ? [decoded, literal] : [literal, decoded];
-  return [...new Set(candidates)].filter(
-    (candidate) => !candidate.includes("\0") && !isNetworkPath(candidate),
-  );
+  if (candidates.some(isNetworkPath)) return [];
+  return [...new Set(candidates)].filter((candidate) => !candidate.includes("\0"));
 };
 
 // Refuses the whole reference before any file is touched if one reading of it leads to another
