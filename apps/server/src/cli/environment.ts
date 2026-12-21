@@ -23,6 +23,7 @@ import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { outsideServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -35,17 +36,21 @@ import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 
 /**
  * Links live in this environment's database and secret store, so these
- * commands work whether or not its server is running.
+ * commands work whether or not its server is running. A change to them goes
+ * through `change`, which refuses it while a service update could undo it.
  */
-const runWithPeerLinks = Effect.fn("environment.runWithPeerLinks")(function* <A, E>(
+const runWithPeerLinks = Effect.fn("environment.runWithPeerLinks")(function* <A, E, R>(
   flags: CliAuthLocationFlags,
-  run: (links: PeerLinks.PeerLinks["Service"]) => Effect.Effect<A, E>,
+  run: (
+    links: PeerLinks.PeerLinks["Service"],
+    change: ReturnType<typeof outsideServiceUpdate>,
+  ) => Effect.Effect<A, E, R>,
   options?: { readonly quietLogs?: boolean },
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel, options);
   return yield* PeerLinks.PeerLinks.pipe(
-    Effect.flatMap(run),
+    Effect.flatMap((links) => run(links, outsideServiceUpdate(config.serverRuntimeStatePath))),
     // A refused or unreachable link is an expected outcome: print its message, not a stack.
     Effect.catchIf(Schema.is(PeerLinkError), (error) =>
       Effect.fail(new CliError.UserError({ cause: error, userMessage: error.message })),
@@ -153,6 +158,7 @@ const parseLinkBatch = (text: string) =>
 
 const linkBatch = Effect.fn("environment.linkBatch")(function* (
   links: PeerLinks.PeerLinks["Service"],
+  change: ReturnType<typeof outsideServiceUpdate>,
   text: string,
   access: AuthMcpClientAccess,
 ) {
@@ -172,6 +178,7 @@ const linkBatch = Effect.fn("environment.linkBatch")(function* (
             text: `line ${entry.line}: failed: expected \`<url> <pairing-code>\``,
           })
         : links.linkUnlessLinked({ url: entry.url, pairingCode: entry.pairingCode, access }).pipe(
+            change,
             Effect.map(({ link, alreadyLinked }) => ({
               linked: true,
               text: alreadyLinked
@@ -181,7 +188,7 @@ const linkBatch = Effect.fn("environment.linkBatch")(function* (
             Effect.catch((error) =>
               Effect.succeed({
                 linked: false,
-                text: `${linkBatchEntryName(entry)}: ${FAILURE_KIND_LABELS[peerLinkFailureKind(error)]}: ${error.message}`,
+                text: `${linkBatchEntryName(entry)}: ${FAILURE_KIND_LABELS[error._tag === "PeerLinkError" ? peerLinkFailureKind(error) : "other"]}: ${error.message}`,
               }),
             ),
           ),
@@ -253,7 +260,9 @@ const environmentLinkCommand = Command.make("link", {
           });
         }
         const text = yield* readLinkBatch(flags.from.value);
-        return yield* runWithPeerLinks(flags, (links) => linkBatch(links, text, flags.access));
+        return yield* runWithPeerLinks(flags, (links, change) =>
+          linkBatch(links, change, text, flags.access),
+        );
       }
       if (Option.isNone(flags.url) || Option.isNone(flags.pairingCode)) {
         return yield* new EnvironmentLinkUsageError({
@@ -262,14 +271,16 @@ const environmentLinkCommand = Command.make("link", {
       }
       const url = flags.url.value;
       const pairingCode = flags.pairingCode.value;
-      return yield* runWithPeerLinks(flags, (links) =>
+      return yield* runWithPeerLinks(flags, (links, change) =>
         Effect.gen(function* () {
-          const linked = yield* links.link({
-            url,
-            alternateUrls: flags.alternateUrl,
-            pairingCode,
-            access: flags.access,
-          });
+          const linked = yield* links
+            .link({
+              url,
+              alternateUrls: flags.alternateUrl,
+              pairingCode,
+              access: flags.access,
+            })
+            .pipe(change);
           yield* Console.log(
             `Linked ${linked.label} (${linked.environmentId}) with ${linked.access} access, until ${DateTime.formatIso(linked.expiresAt)}.\n`,
           );
@@ -306,11 +317,11 @@ const environmentUnlinkCommand = Command.make("unlink", {
     "Forget a linked environment here, and end its session there when that environment answers.",
   ),
   Command.withHandler((flags) =>
-    runWithPeerLinks(flags, (links) =>
+    runWithPeerLinks(flags, (links, change) =>
       Effect.gen(function* () {
-        const { removed, endedThere } = yield* links.unlink(
-          EnvironmentId.make(flags.environmentId),
-        );
+        const { removed, endedThere } = yield* links
+          .unlink(EnvironmentId.make(flags.environmentId))
+          .pipe(change);
         yield* Console.log(
           !removed
             ? `No linked environment ${flags.environmentId}.\n`

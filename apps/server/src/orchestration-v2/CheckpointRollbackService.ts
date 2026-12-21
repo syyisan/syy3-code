@@ -13,7 +13,6 @@ import {
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -148,6 +147,71 @@ export const layer: Layer.Layer<
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
 
+    // A submodule's repository goes with the lost checkout; a .git file still naming it would fail
+    // every git status and add in the new one.
+    const removeDanglingGitFiles = Effect.fnUntraced(function* (moved: ReadonlyArray<string>) {
+      const pending = [...moved];
+      for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+        const { type } = yield* fileSystem.lstat(entry);
+        if (path.basename(entry) !== ".git") {
+          if (type !== "Directory") continue;
+          for (const name of yield* fileSystem.readDirectory(entry)) {
+            pending.push(path.join(entry, name));
+          }
+        } else if (type === "File") {
+          const gitDir = /^gitdir: (.+?)\r?\n?$/.exec(yield* fileSystem.readFileString(entry))?.[1];
+          if (
+            gitDir !== undefined &&
+            !(yield* fileSystem.exists(path.resolve(path.dirname(entry), gitDir)))
+          ) {
+            yield* fileSystem.remove(entry);
+          }
+        }
+      }
+    });
+
+    // Merges `from` into `to` by renaming; an entry `to` already has stays as it is there. Fails,
+    // leaving the rest in `from`, where a folder meets anything else: ignored files may be lost.
+    const moveMissingEntries = Effect.fn("orchestrationV2.checkpointRollback.moveMissingEntries")(
+      function* (from: string, to: string) {
+        const moved: string[] = [];
+        const blocked: string[] = [];
+        yield* Effect.gen(function* () {
+          const pending = [{ from, to }];
+          for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+            for (const name of yield* fileSystem.readDirectory(next.from)) {
+              const source = path.join(next.from, name);
+              const target = path.join(next.to, name);
+              // Not exists, which follows links and so calls a broken one missing.
+              const existing = yield* fileSystem.lstat(target).pipe(
+                Effect.map((info) => info.type),
+                Effect.catchIf(
+                  (error) => error.reason._tag === "NotFound",
+                  () => Effect.succeed(null),
+                ),
+              );
+              if (existing === null) {
+                yield* fileSystem.rename(source, target);
+                moved.push(target);
+                continue;
+              }
+              const isFolder = (yield* fileSystem.lstat(source)).type === "Directory";
+              if (isFolder && existing === "Directory") pending.push({ from: source, to: target });
+              else if (isFolder || existing === "Directory") blocked.push(target);
+            }
+          }
+        }).pipe(
+          // Only once everything moved can a repository that came along be told from a lost one.
+          Effect.onExit(() => removeDanglingGitFiles(moved)),
+        );
+        if (blocked.length > 0) {
+          return yield* Effect.fail(
+            `The checkout has a different kind of entry at ${blocked.join(", ")}.`,
+          );
+        }
+      },
+    );
+
     const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (input: {
       readonly threadId: ThreadId;
       readonly providerThreadId: ProviderThreadId;
@@ -156,6 +220,24 @@ export const layer: Layer.Layer<
       readonly restoreFiles?: boolean;
       readonly requestId?: CommandId;
     }) {
+      // A leftover folder set aside for a new checkout, kept until the session opens: any failure
+      // before then puts the folder back.
+      let setAside: { readonly worktreePath: string; readonly aside: string } | undefined;
+      yield* Effect.addFinalizer(() => {
+        if (setAside === undefined) return Effect.void;
+        const { worktreePath, aside } = setAside;
+        return fileSystem.remove(worktreePath, { recursive: true, force: true }).pipe(
+          Effect.andThen(fileSystem.rename(path.join(aside, "folder"), worktreePath)),
+          Effect.andThen(fileSystem.remove(aside, { recursive: true, force: true })),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Edit from here left a worktree folder set aside", {
+              worktreePath,
+              setAside: path.join(aside, "folder"),
+              cause,
+            }),
+          ),
+        );
+      });
       const context = yield* projections.getCheckpointRollbackContext(input.threadId, input);
       if (context.thread.deletedAt !== null) return;
       if (context.hasActiveRun === true) {
@@ -313,38 +395,17 @@ export const layer: Layer.Layer<
             );
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
-              // Set aside, not removed: a checkout that fails puts the folder and its files back.
-              yield* Effect.acquireUseRelease(
+              yield* Effect.uninterruptible(
                 Effect.gen(function* () {
                   const aside = yield* fileSystem.makeTempDirectory({
                     directory: path.dirname(worktreePath),
                     prefix: ".t3-replaced-",
                   });
                   yield* fileSystem.rename(worktreePath, path.join(aside, "folder"));
-                  return aside;
+                  setAside = { worktreePath, aside };
                 }),
-                () => recreate,
-                (aside, exit) =>
-                  (Exit.isSuccess(exit)
-                    ? Effect.void
-                    : fileSystem
-                        .remove(worktreePath, { recursive: true, force: true })
-                        .pipe(
-                          Effect.andThen(
-                            fileSystem.rename(path.join(aside, "folder"), worktreePath),
-                          ),
-                        )
-                  ).pipe(
-                    Effect.andThen(fileSystem.remove(aside, { recursive: true, force: true })),
-                    Effect.catchCause((cause) =>
-                      Effect.logWarning("Edit from here left a worktree folder set aside", {
-                        worktreePath,
-                        setAside: path.join(aside, "folder"),
-                        cause,
-                      }),
-                    ),
-                  ),
               );
+              yield* recreate;
             } else {
               yield* recreate;
             }
@@ -430,6 +491,24 @@ export const layer: Layer.Layer<
               initialProviderItemIdentityVersion: providerThread.nativeMetadata.itemIdentityVersion,
             }),
       });
+      if (setAside !== undefined) {
+        const { aside } = setAside;
+        const recreated = setAside.worktreePath;
+        setAside = undefined;
+        // The restore below resets tracked and untracked files, so ignored ones such as
+        // .env.local survive as in any file rewind; a failed move keeps the set-aside copy.
+        yield* moveMissingEntries(path.join(aside, "folder"), recreated).pipe(
+          Effect.andThen(fileSystem.remove(aside, { recursive: true, force: true })),
+          Effect.uninterruptible,
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Edit from here left a worktree folder set aside", {
+              worktreePath,
+              setAside: path.join(aside, "folder"),
+              cause,
+            }),
+          ),
+        );
+      }
 
       // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
       const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
@@ -644,7 +723,7 @@ export const layer: Layer.Layer<
         thread: committed.thread,
         ordinals: committed.runsToRollback.map((run) => run.ordinal),
       });
-    });
+    }, Effect.scoped);
 
     return CheckpointRollbackServiceV2.of({
       // The inner execute owns the rollback span; this wrapper selects the workspace lease.
