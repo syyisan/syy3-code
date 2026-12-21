@@ -210,7 +210,7 @@ CREATE TABLE pull_request_files_viewed (
       viewed_at TEXT NOT NULL,
       PRIMARY KEY (provider, host, repository, number, viewer, path)
     ) WITHOUT ROWID
-;
+  ;
 CREATE TABLE orchestration_v2_events (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
       event_id TEXT NOT NULL UNIQUE,
@@ -546,7 +546,7 @@ CREATE TABLE pull_request_review_guides (
       guide_json TEXT NOT NULL,
       PRIMARY KEY (host, repository, number)
     ) WITHOUT ROWID
-;
+  ;
 CREATE TABLE scheduled_task_webhook_replay_keys (
     task_id TEXT NOT NULL REFERENCES scheduled_tasks(task_id) ON DELETE CASCADE,
     replay_key TEXT NOT NULL,
@@ -583,64 +583,64 @@ CREATE TABLE peer_environment_links (
     , fenced INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX idx_orch_events_stream_version
     ON orchestration_events(aggregate_kind, stream_id, stream_version)
-;
+  ;
 CREATE INDEX idx_orch_events_stream_sequence
     ON orchestration_events(aggregate_kind, stream_id, sequence)
-;
+  ;
 CREATE INDEX idx_orch_events_command_id
     ON orchestration_events(command_id)
-;
+  ;
 CREATE INDEX idx_orch_command_receipts_aggregate
     ON orchestration_command_receipts(aggregate_kind, aggregate_id)
-;
+  ;
 CREATE INDEX idx_orch_command_receipts_sequence
     ON orchestration_command_receipts(result_sequence)
-;
+  ;
 CREATE INDEX idx_provider_session_runtime_status
     ON provider_session_runtime(status)
-;
+  ;
 CREATE INDEX idx_provider_session_runtime_provider
     ON provider_session_runtime(provider_name)
-;
+  ;
 CREATE INDEX idx_projection_projects_updated_at
     ON projection_projects(updated_at)
-;
+  ;
 CREATE INDEX idx_projection_thread_sessions_provider_session
     ON projection_thread_sessions(provider_session_id)
-;
+  ;
 CREATE INDEX idx_projection_threads_project_archived_at
     ON projection_threads(project_id, archived_at)
-;
+  ;
 CREATE INDEX idx_projection_projects_workspace_root_deleted_at
     ON projection_projects(workspace_root, deleted_at)
-;
+  ;
 CREATE INDEX idx_projection_threads_project_deleted_created
     ON projection_threads(project_id, deleted_at, created_at)
-;
+  ;
 CREATE INDEX idx_provider_session_runtime_instance
     ON provider_session_runtime(provider_instance_id)
-;
+  ;
 CREATE INDEX idx_projection_thread_sessions_instance
     ON projection_thread_sessions(provider_instance_id)
-;
+  ;
 CREATE INDEX idx_projection_thread_messages_thread_created_id
     ON projection_thread_messages(thread_id, created_at, message_id)
-;
+  ;
 CREATE INDEX idx_projection_threads_shell_active
     ON projection_threads(deleted_at, archived_at, project_id, created_at, thread_id)
-;
+  ;
 CREATE INDEX idx_projection_threads_shell_archived
     ON projection_threads(deleted_at, archived_at, project_id, thread_id)
-;
+  ;
 CREATE INDEX idx_auth_pairing_links_active
     ON auth_pairing_links(revoked_at, consumed_at, expires_at)
-;
+  ;
 CREATE INDEX idx_auth_sessions_active
     ON auth_sessions(revoked_at, expires_at, issued_at)
-;
+  ;
 CREATE INDEX idx_projection_thread_pull_requests_pr
     ON projection_thread_pull_requests(host, repository, number)
-;
+  ;
 CREATE INDEX orchestration_v2_events_command_idx ON orchestration_v2_events(command_id, sequence);
 CREATE INDEX orchestration_v2_events_thread_sequence_idx ON orchestration_v2_events(thread_id, sequence);
 CREATE INDEX orchestration_v2_events_thread_type_sequence_idx ON orchestration_v2_events(thread_id, event_type, sequence);
@@ -694,95 +694,95 @@ CREATE INDEX orchestration_v2_projection_provider_sessions_instance_status_idx O
 CREATE INDEX orchestration_v2_projection_provider_threads_instance_status_idx ON orchestration_v2_projection_provider_threads(provider_instance_id, status);
 CREATE INDEX orchestration_v2_projection_provider_session_bindings_thread_idx
     ON orchestration_v2_projection_provider_session_bindings(thread_id)
-;
+  ;
 CREATE INDEX idx_orchestration_events_application_sequence
     ON orchestration_events(application_event_version, sequence)
-;
+  ;
 CREATE INDEX orchestration_v2_effect_outbox_claim_idx
     ON orchestration_v2_effect_outbox(status, available_at, lease_expires_at, created_at)
-;
+  ;
 CREATE INDEX orchestration_v2_effect_outbox_command_idx
     ON orchestration_v2_effect_outbox(command_id, effect_id)
-;
+  ;
 CREATE INDEX orchestration_v2_effect_outbox_thread_status_idx
     ON orchestration_v2_effect_outbox(thread_id, status, effect_type)
-;
+  ;
 CREATE INDEX idx_scheduled_tasks_due
     ON scheduled_tasks(enabled, next_run_at)
     WHERE enabled = 1 AND next_run_at IS NOT NULL
-;
+  ;
 CREATE INDEX idx_scheduled_tasks_project
     ON scheduled_tasks(project_id, updated_at)
-;
+  ;
 CREATE INDEX orchestration_v2_legacy_imports_pending_transcript_idx
     ON orchestration_v2_legacy_imports(transcript_imported_at, shell_imported_at, thread_id)
-;
+  ;
 CREATE INDEX idx_orchestration_events_application_high_water
     ON orchestration_events(sequence)
     WHERE aggregate_kind = 'project'
       OR (application_event_version = 2 AND aggregate_kind = 'thread')
-;
+  ;
 CREATE INDEX idx_orchestration_events_agent_stream_sequence
     ON orchestration_events(stream_id, sequence)
     WHERE application_event_version = 2 AND aggregate_kind = 'thread'
-;
+  ;
 CREATE INDEX orchestration_events_v2_created_threads_idx
     ON orchestration_events(stream_id)
     WHERE application_event_version = 2
       AND aggregate_kind = 'thread'
       AND event_type = 'thread.created'
-;
+  ;
 CREATE INDEX orchestration_v2_projection_runs_recovery_idx
     ON orchestration_v2_projection_runs(status, thread_id)
     WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-;
+  ;
 CREATE INDEX orchestration_v2_projection_requests_recovery_idx
     ON orchestration_v2_projection_runtime_requests(thread_id)
     WHERE status = 'pending'
-;
+  ;
 CREATE INDEX orchestration_v2_projection_turn_items_recovery_idx
     ON orchestration_v2_projection_turn_items(thread_id)
     WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
       AND status IN ('pending', 'running', 'waiting')
-;
+  ;
 CREATE INDEX orchestration_v2_projection_turn_items_thread_run_idx
     ON orchestration_v2_projection_turn_items(thread_id, run_id)
-;
+  ;
 CREATE INDEX orchestration_v2_projection_turn_items_shell_pending_idx
     ON orchestration_v2_projection_turn_items(thread_id, run_id)
     WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
       AND status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
-;
+  ;
 CREATE INDEX orchestration_v2_projection_messages_latest_user_idx
     ON orchestration_v2_projection_messages(thread_id, updated_at DESC, message_id DESC)
     WHERE role = 'user'
-;
+  ;
 CREATE INDEX idx_scheduled_task_webhook_deliveries_task
     ON scheduled_task_webhook_deliveries(task_id, received_at)
-;
+  ;
 CREATE INDEX idx_scheduled_task_webhook_relay_deliveries_seen
     ON scheduled_task_webhook_relay_deliveries(seen_at)
-;
+  ;
 CREATE INDEX orchestration_v2_projection_turn_items_user_message_idx
     ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id)
     WHERE type = 'user_message'
-;
+  ;
 CREATE INDEX orchestration_v2_projection_nodes_live_idx
     ON orchestration_v2_projection_nodes(thread_id)
     WHERE status IN ('pending', 'starting', 'running', 'waiting')
-;
+  ;
 CREATE INDEX orchestration_v2_projection_turn_items_failed_error_idx
     ON orchestration_v2_projection_turn_items(
       thread_id, run_id, node_id, updated_at DESC, ordinal DESC, turn_item_id DESC
     )
     WHERE type = 'error' AND status = 'failed'
-;
+  ;
 CREATE INDEX orchestration_v2_provider_turns_codex_native_id_idx
     ON orchestration_v2_projection_provider_turns (
       json_extract(payload_json, '$.nativeTurnRef.nativeId')
     )
     WHERE json_extract(payload_json, '$.nativeTurnRef.driver') = 'codex'
-;
+  ;
 CREATE INDEX idx_webhook_replay_expiry ON scheduled_task_webhook_replay_keys(expires_at);
 CREATE INDEX idx_webhook_replay_delivery ON scheduled_task_webhook_replay_keys(delivery_id);
 CREATE INDEX idx_webhook_pending_due ON scheduled_task_webhook_pending(state, due_at);
@@ -791,22 +791,22 @@ CREATE UNIQUE INDEX idx_webhook_pending_key
 CREATE INDEX orchestration_v2_projection_turn_items_stop_request_idx
     ON orchestration_v2_projection_turn_items(thread_id, run_id)
     WHERE type = 'run_interrupt_request'
-;
+  ;
 CREATE INDEX orchestration_v2_projection_turn_items_waiting_link_idx
     ON orchestration_v2_projection_turn_items(thread_id, updated_at DESC, turn_item_id DESC)
     WHERE type = 'link_request' AND status = 'waiting'
-;
+  ;
 CREATE INDEX orchestration_v2_projection_turn_items_active_ordinal_idx
     ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id)
     WHERE status IN ('pending', 'running', 'waiting')
-;
+  ;
 CREATE INDEX orchestration_v2_projection_turn_items_active_run_idx
     ON orchestration_v2_projection_turn_items(thread_id, run_id)
     WHERE status IN ('pending', 'running', 'waiting')
-;
+  ;
 CREATE INDEX orchestration_v2_projection_subagents_settled_idx
     ON orchestration_v2_projection_subagents(thread_id, status, completion_delivery_state, run_id)
-;
+  ;
 CREATE INDEX orchestration_v2_projection_threads_subagent_result_idx
     ON orchestration_v2_projection_threads(
       thread_id, json_extract(payload_json, '$.lineage.parentThreadId')
@@ -816,17 +816,17 @@ CREATE INDEX orchestration_v2_projection_threads_subagent_result_idx
       AND json_extract(payload_json, '$.lineage.parentThreadId') IS NOT NULL
       AND json_extract(payload_json, '$.forkedFrom.type') = 'node'
       ELSE 0 END
-;
+  ;
 CREATE INDEX orchestration_v2_projection_runs_delegated_delivery_idx
     ON orchestration_v2_projection_runs(thread_id)
     WHERE CASE WHEN json_valid(payload_json)
       THEN json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
       ELSE 0 END
-;
+  ;
 CREATE TRIGGER orchestration_v2_message_search_insert
       AFTER INSERT ON orchestration_v2_projection_messages
-      WHEN
-
+      WHEN 
+  
   new.streaming = 0
   AND (
     new.role = 'assistant'
@@ -841,10 +841,10 @@ CREATE TRIGGER orchestration_v2_message_search_insert
       AND json_extract(subagent_threads.payload_json, '$.lineage.relationshipToParent') = 'subagent'
   )
 
-  AND
+  AND 
   CASE
     WHEN substr(json_extract(new.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
-      THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), '
+      THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), '	
                   　﻿')
     ELSE json_extract(new.payload_json, '$.text')
   END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
@@ -869,8 +869,8 @@ CREATE TRIGGER orchestration_v2_message_search_update
         DELETE FROM orchestration_v2_message_search WHERE rowid = old.rowid AND old.streaming = 0;
         INSERT INTO orchestration_v2_message_search (rowid, text)
         SELECT new.rowid, replace(replace(json_extract(new.payload_json, '$.text'), '’', ''''), '‘', '''')
-        WHERE
-
+        WHERE 
+  
   new.streaming = 0
   AND (
     new.role = 'assistant'
@@ -885,10 +885,10 @@ CREATE TRIGGER orchestration_v2_message_search_update
       AND json_extract(subagent_threads.payload_json, '$.lineage.relationshipToParent') = 'subagent'
   )
 
-  AND
+  AND 
   CASE
     WHEN substr(json_extract(new.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
-      THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), '
+      THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), '	
                   　﻿')
     ELSE json_extract(new.payload_json, '$.text')
   END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
