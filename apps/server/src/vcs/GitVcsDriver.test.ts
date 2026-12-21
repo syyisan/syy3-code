@@ -3032,6 +3032,132 @@ it.effect.each([
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "puts a linked split index back with its own time",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const { git } = yield* makeCheckpointFixture(driver, cwd);
+      yield* git(["config", "core.splitIndex", "true"]);
+      yield* fs.writeFileString(path.join(cwd, "staged.txt"), "staged\n");
+      yield* git(["add", "staged.txt"]);
+      const index = path.join(cwd, ".git", "index");
+      const actual = path.join(cwd, ".git", "actual-index");
+      yield* fs.rename(index, actual);
+      yield* fs.symlink("actual-index", index);
+      yield* fs.utimes(actual, 1_000_000_000, 1_000_000_000);
+
+      const restoreIndex = yield* driver.checkpoints.snapshotIndex(cwd);
+      yield* git(["reset", "--quiet"]);
+      yield* restoreIndex;
+
+      assert.equal(yield* fs.readLink(index), "actual-index");
+      const { mtime } = yield* fs.stat(actual);
+      assert.equal(Option.getOrThrow(mtime).getTime(), 1_000_000_000_000);
+      assert.equal((yield* git(["show", ":staged.txt"])).stdout, "staged\n");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.live("retries a briefly locked index when putting it back", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    let refusals = 0;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        writeFile: (file, data, options) =>
+          Effect.suspend(() =>
+            file.endsWith("index.lock") && refusals++ === 0
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "AlreadyExists",
+                    module: "FileSystem",
+                    method: "writeFile",
+                    pathOrDescriptor: file,
+                  }),
+                )
+              : fs.writeFile(file, data, options),
+          ),
+      }),
+    );
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    yield* fs.writeFileString(path.join(cwd, "staged.txt"), "staged\n");
+    yield* git(["add", "staged.txt"]);
+    const restoreIndex = yield* driver.checkpoints.snapshotIndex(cwd);
+    yield* git(["reset", "--quiet"]);
+    yield* restoreIndex;
+    assert.equal(refusals, 2);
+    assert.equal((yield* git(["show", ":staged.txt"])).stdout, "staged\n");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("rewinds without a copy of an index Git cannot read", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    yield* makeCheckpointFixture(driver, cwd);
+    const index = path.join(cwd, ".git", "index");
+    yield* fs.writeFileString(index, "not an index");
+    yield* yield* driver.checkpoints.snapshotIndex(cwd);
+    assert.equal(yield* fs.readFileString(index), "not an index");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+// it.live: the lock held below is retried on the real clock.
+it.live("puts nested submodules' staged files back even when another folder fails", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const git = (cwd: string, args: ReadonlyArray<string>) =>
+      driver
+        .execute({
+          operation: "test",
+          cwd,
+          args: [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@test.com",
+            "-c",
+            "protocol.file.allow=always",
+            ...args,
+          ],
+        })
+        .pipe(Effect.map((result) => result.stdout));
+    for (const [name, child] of [["inner"], ["middle", "inner"], ["root", "middle"]] as const) {
+      const repository = path.join(parent, name);
+      yield* fs.makeDirectory(repository);
+      yield* git(repository, ["init"]);
+      yield* git(repository, ["commit", "--allow-empty", "-m", "initial"]);
+      if (child === undefined) continue;
+      yield* git(repository, ["submodule", "add", path.join(parent, child), child]);
+      yield* git(repository, ["commit", "-m", "submodule"]);
+    }
+    const root = path.join(parent, "root");
+    yield* git(root, ["submodule", "update", "--init", "--recursive"]);
+    const inner = path.join(root, "middle", "inner");
+    yield* fs.writeFileString(path.join(inner, "staged.txt"), "staged\n");
+    yield* git(inner, ["add", "staged.txt"]);
+
+    const restoreIndex = yield* driver.checkpoints.snapshotIndex(root);
+    yield* git(inner, ["reset", "--quiet"]);
+    yield* fs.writeFileString(path.join(root, ".git", "index.lock"), "");
+    const result = yield* Effect.result(restoreIndex);
+
+    assert.equal(result._tag, "Failure");
+    assert.equal(yield* git(inner, ["show", ":staged.txt"]), "staged\n");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("keeps a force-added ignored file in later captures only while it stays staged", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

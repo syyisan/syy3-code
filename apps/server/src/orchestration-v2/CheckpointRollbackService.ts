@@ -153,33 +153,54 @@ export const layer: Layer.Layer<
       return gitDir !== undefined && !(yield* fileSystem.exists(path.resolve(directory, gitDir)));
     });
 
+    // A submodule's repository goes with the lost checkout; a .git file still naming it would fail
+    // every git status and add in the new one. `to` is where the folder at `from` will be.
+    const removeDanglingGitFiles = Effect.fnUntraced(function* (from: string, to: string) {
+      const pending = [{ from, to }];
+      for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+        for (const name of yield* fileSystem.readDirectory(next.from)) {
+          const source = path.join(next.from, name);
+          if (name === ".git") {
+            if (yield* isDanglingGitFile(source, next.to)) yield* fileSystem.remove(source);
+          } else if ((yield* fileSystem.lstat(source)).type === "Directory") {
+            pending.push({ from: source, to: path.join(next.to, name) });
+          }
+        }
+      }
+    });
+
     // Merges `from` into `to` by renaming; an entry `to` already has stays as it is there. Fails,
-    // leaving the rest in `from`, where a folder meets a file: ignored files may be inside.
+    // leaving the rest in `from`, where a folder meets anything else: ignored files may be lost.
     const moveMissingEntries = Effect.fn("orchestrationV2.checkpointRollback.moveMissingEntries")(
       function* (from: string, to: string) {
+        yield* removeDanglingGitFiles(from, to);
         const blocked: string[] = [];
         const pending = [{ from, to }];
         for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
           for (const name of yield* fileSystem.readDirectory(next.from)) {
             const source = path.join(next.from, name);
             const target = path.join(next.to, name);
-            if (!(yield* fileSystem.exists(target))) {
-              // A submodule's repository goes with the lost checkout; a .git file still naming it
-              // would fail every git status and add in the new one.
-              if (name === ".git" && next.to !== to && (yield* isDanglingGitFile(source, next.to)))
-                continue;
+            // Not exists, which follows links and so calls a broken one missing.
+            const existing = yield* fileSystem.lstat(target).pipe(
+              Effect.map((info) => info.type),
+              Effect.catchIf(
+                (error) => error.reason._tag === "NotFound",
+                () => Effect.succeed(null),
+              ),
+            );
+            if (existing === null) {
               yield* fileSystem.rename(source, target);
-            } else if ((yield* fileSystem.lstat(source)).type === "Directory") {
-              if ((yield* fileSystem.lstat(target)).type === "Directory") {
-                pending.push({ from: source, to: target });
-              } else {
-                blocked.push(target);
-              }
+              continue;
             }
+            const isFolder = (yield* fileSystem.lstat(source)).type === "Directory";
+            if (isFolder && existing === "Directory") pending.push({ from: source, to: target });
+            else if (isFolder || existing === "Directory") blocked.push(target);
           }
         }
         if (blocked.length > 0) {
-          return yield* Effect.fail(`The checkout has a file at ${blocked.join(", ")}.`);
+          return yield* Effect.fail(
+            `The checkout has a different kind of entry at ${blocked.join(", ")}.`,
+          );
         }
       },
     );

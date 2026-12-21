@@ -12416,6 +12416,42 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect.each(["docs", "docs/", "./docs", ".", ""])(
+      "refuses a conflicted file selected through the folder %j",
+      (selected) =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* (yield* FileSystem.FileSystem).makeDirectory((yield* Path.Path).join(cwd, "docs"));
+          yield* writeTextFile(cwd, "docs/guide.md", "base\n");
+          yield* git(cwd, ["add", "docs"]);
+          yield* git(cwd, ["commit", "-m", "Add guide"]);
+          yield* writeTextFile(cwd, "docs/guide.md", "stashed\n");
+          yield* git(cwd, ["stash"]);
+          yield* writeTextFile(cwd, "docs/guide.md", "committed\n");
+          yield* git(cwd, ["commit", "-am", "Change guide"]);
+          yield* driver.execute({
+            operation: "test.stashPop",
+            cwd,
+            args: ["stash", "pop"],
+            allowNonZeroExit: true,
+          });
+          const unmerged = yield* git(cwd, ["ls-files", "--unmerged"]);
+          assert.notEqual(unmerged, "");
+
+          const refused = yield* driver
+            .commit(cwd, "Commit docs", "", { stage: { filePaths: [selected] } })
+            .pipe(Effect.flip);
+
+          assert.equal(
+            refused.detail,
+            "Cannot commit with unresolved merge conflicts in docs/guide.md. Resolve them, then commit.",
+          );
+          assert.equal(yield* git(cwd, ["ls-files", "--unmerged"]), unmerged);
+        }),
+    );
+
     it.effect("keeps other files conflicted through a selected-file commit", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

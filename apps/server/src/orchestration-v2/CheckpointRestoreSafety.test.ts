@@ -504,6 +504,13 @@ it.effect.each([{ checkoutHasFile: false }, { checkoutHasFile: true }])(
       yield* fs.writeFileString(path.join(worktreePath, "library", ".env"), "LIBRARY=1\n");
       yield* fs.makeDirectory(path.join(worktreePath, "out"));
       yield* fs.writeFileString(path.join(worktreePath, "out", "ignored.log"), "log\n");
+      // A submodule the checkout has no folder for.
+      const nested = path.join(worktreePath, "tools", "nested");
+      yield* fs.makeDirectory(nested, { recursive: true });
+      yield* fs.writeFileString(path.join(nested, ".git"), "gitdir: ../../../gone\n");
+      yield* fs.writeFileString(path.join(nested, ".env"), "NESTED=1\n");
+      yield* fs.writeFileString(path.join(worktreePath, "cache"), "ignored\n");
+      yield* fs.writeFileString(path.join(worktreePath, "link"), "ignored\n");
       const threadId = ThreadId.make("restore-leftover");
       const projectId = ProjectId.make("restore-project");
       const providerThreadId = ProviderThreadId.make("restore-provider");
@@ -565,7 +572,11 @@ it.effect.each([{ checkoutHasFile: false }, { checkoutHasFile: true }])(
                     Effect.andThen(fs.makeDirectory(path.join(input.path, "library"))),
                     Effect.andThen(
                       checkoutHasFile
-                        ? fs.writeFileString(path.join(input.path, "out"), "tracked\n")
+                        ? Effect.all([
+                            fs.writeFileString(path.join(input.path, "out"), "tracked\n"),
+                            fs.makeDirectory(path.join(input.path, "cache")),
+                            fs.symlink("missing", path.join(input.path, "link")),
+                          ])
                         : Effect.void,
                     ),
                     Effect.orDie,
@@ -625,6 +636,8 @@ it.effect.each([{ checkoutHasFile: false }, { checkoutHasFile: true }])(
       const library = path.join(worktreePath, "library");
       assert.equal(yield* fs.readFileString(path.join(library, ".env")), "LIBRARY=1\n");
       assert.isFalse(yield* fs.exists(path.join(library, ".git")));
+      assert.equal(yield* fs.readFileString(path.join(nested, ".env")), "NESTED=1\n");
+      assert.isFalse(yield* fs.exists(path.join(nested, ".git")));
       const siblings = yield* fs.readDirectory(path.dirname(worktreePath));
       const aside = siblings.filter((entry) => entry.startsWith(".t3-replaced-"));
       // What the checkout has no room for stays in the set-aside folder.
@@ -633,5 +646,10 @@ it.effect.each([{ checkoutHasFile: false }, { checkoutHasFile: true }])(
         ? path.join(path.dirname(worktreePath), aside[0]!, "folder")
         : worktreePath;
       assert.equal(yield* fs.readFileString(path.join(kept, "out", "ignored.log")), "log\n");
+      assert.equal(yield* fs.readFileString(path.join(kept, "cache")), "ignored\n");
+      // The checkout's own link stays, even one that leads nowhere.
+      if (checkoutHasFile) {
+        assert.equal(yield* fs.readLink(path.join(worktreePath, "link")), "missing");
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

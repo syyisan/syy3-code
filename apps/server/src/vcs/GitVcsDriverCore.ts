@@ -440,6 +440,28 @@ function indexEntriesByPath(stdout: string): Map<string, string> {
   return entries;
 }
 
+// Another git process or Windows reader can briefly hold index.lock or prevent replacement.
+export const acquireGitIndexLock = (fileSystem: FileSystem.FileSystem, lockPath: string) =>
+  fileSystem.writeFile(lockPath, new Uint8Array(), { flag: "wx" }).pipe(
+    Effect.retry({
+      while: ({ reason }) =>
+        reason._tag === "AlreadyExists" ||
+        reason._tag === "PermissionDenied" ||
+        reason._tag === "Busy",
+      times: 5,
+      schedule: Schedule.exponential("5 millis"),
+    }),
+  );
+
+export const retryIndexPublish = <A, R>(effect: Effect.Effect<A, PlatformError.PlatformError, R>) =>
+  effect.pipe(
+    Effect.retry({
+      while: ({ reason }) => reason._tag === "PermissionDenied" || reason._tag === "Busy",
+      times: 5,
+      schedule: Schedule.exponential("5 millis"),
+    }),
+  );
+
 function commitPathspecs(filePaths: readonly string[], fromStdin: boolean) {
   // Status paths are repository-relative, while cwd can be a subdirectory.
   const pathspecs = filePaths.map((file) => `:(top,literal)${file}`);
@@ -4503,7 +4525,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     env: NodeJS.ProcessEnv | undefined,
     filePaths?: readonly string[],
   ) {
-    const selected = filePaths === undefined ? undefined : new Set(filePaths);
+    // As Git reads the pathspecs: "dir/" and "./dir" are "dir", and "." or "" is everything.
+    const normalized = filePaths?.map((file) =>
+      file
+        .split("/")
+        .filter((part) => part !== "" && part !== ".")
+        .join("/"),
+    );
+    const selected =
+      normalized === undefined || normalized.includes("") ? undefined : new Set(normalized);
     // Staging marks unmerged paths resolved, so refuse while one still has conflict markers.
     const unmergedPaths = (yield* runGitStdoutWithOptions(
       "GitVcsDriver.commit.unmergedPaths",
@@ -4921,27 +4951,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     yield* fileSystem.utimes(to, indexTime, indexTime);
   });
 
-  // Another git process or Windows reader can briefly hold index.lock or prevent replacement.
-  const acquireIndexLock = (lockPath: string) =>
-    fileSystem.writeFile(lockPath, new Uint8Array(), { flag: "wx" }).pipe(
-      Effect.retry({
-        while: ({ reason }) =>
-          reason._tag === "AlreadyExists" ||
-          reason._tag === "PermissionDenied" ||
-          reason._tag === "Busy",
-        times: 5,
-        schedule: Schedule.exponential("5 millis"),
-      }),
-    );
-
-  const retryIndexPublish = <A, R>(effect: Effect.Effect<A, PlatformError.PlatformError, R>) =>
-    effect.pipe(
-      Effect.retry({
-        while: ({ reason }) => reason._tag === "PermissionDenied" || reason._tag === "Busy",
-        times: 5,
-        schedule: Schedule.exponential("5 millis"),
-      }),
-    );
+  const acquireIndexLock = (lockPath: string) => acquireGitIndexLock(fileSystem, lockPath);
 
   // A failed git commit rolls back its index lock. Staging into the real index beforehand needs
   // the same rollback, or a rejected commit replaces what the user had staged.
