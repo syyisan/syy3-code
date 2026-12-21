@@ -1808,6 +1808,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     }),
   );
 
+  it.effect("startup finishes a removal left behind before any release was active", () =>
+    Effect.gen(function* () {
+      const { installation, fs, path, baseDir } = yield* makeHarness();
+      const versions = path.join(installation.managedDirectory, "versions");
+      const id = "0b5a3c1e-7d2f-4c8a-9e6b-1f2d3c4b5a69";
+      yield* fs.makeDirectory(path.join(versions, `.remove-${id}`, "bin"), { recursive: true });
+      yield* fs.makeDirectory(path.join(versions, ".remove-me-not"));
+      yield* makeHarness({ baseDir });
+      expect(yield* fs.readDirectory(versions)).toEqual([".remove-me-not"]);
+    }),
+  );
+
+  it.effect("startup deletes a root an earlier build detached without its platform", () =>
+    Effect.gen(function* () {
+      const { installation, fs, path, baseDir } = yield* makeHarness();
+      const parent = path.dirname(installation.managedDirectory);
+      const id = "0b5a3c1e-7d2f-4c8a-9e6b-1f2d3c4b5a69";
+      yield* fs.makeDirectory(path.join(parent, `.remove-${id}`, "versions"), { recursive: true });
+      yield* fs.makeDirectory(path.join(parent, ".remove-me-not"));
+      yield* makeHarness({ baseDir });
+      expect(yield* fs.readDirectory(parent)).toEqual([".remove-me-not"]);
+    }),
+  );
+
   it.effect("a removal that loses its lock deletes nothing and can be retried", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

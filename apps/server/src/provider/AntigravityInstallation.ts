@@ -518,8 +518,18 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     fs.readDirectory(directory).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
 
   const listRemovedRoots = listDirectory(path.dirname(managedDirectory)).pipe(
-    Effect.map((entries) => entries.filter((entry) => removedRoot.test(entry))),
+    // Earlier builds named a detached root like a removed release, without the platform.
+    Effect.map((entries) =>
+      entries.filter((entry) => removedRoot.test(entry) || REMOVED_RELEASE.test(entry)),
+    ),
   );
+
+  const hasInterruptedChanges = Effect.gen(function* () {
+    if ((yield* listRemovedRoots).length > 0) return true;
+    return (yield* listDirectory(versionsDirectory)).some(
+      (entry) => REMOVED_RELEASE.test(entry) || DISPLACED_RELEASE.test(entry),
+    );
+  });
 
   // Finish what a lost lock or an exited process left behind. Repairs and removals create these
   // names only under the managed lock, so its new holder knows no one is still using them.
@@ -1222,7 +1232,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   );
 
   const pruneInactiveReleases = Effect.gen(function* () {
-    if (!(yield* fs.exists(activePath)) && (yield* listRemovedRoots).length === 0) return;
+    if (!(yield* fs.exists(activePath)) && !(yield* hasInterruptedChanges)) return;
     yield* withManagedLock("activate", pruneInactiveReleasesBody);
   }).pipe(
     gate.withPermitsIfAvailable(1),
