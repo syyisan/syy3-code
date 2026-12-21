@@ -317,6 +317,126 @@ it.effect("resumes a session whose history exceeds the status-probe output limit
   }).pipe(Effect.provide(Layer.merge(realQueryRunner, NodeServices.layer))),
 );
 
+it.effect.each([
+  {
+    case: "an interrupted reply",
+    ending: [
+      { role: "assistant", content: [{ type: "text", text: "partial" }] },
+      { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] },
+    ],
+    pinned: undefined,
+    resumesAt: 5,
+    rerunsInterruptedTurn: true,
+  },
+  {
+    case: "a finished reply",
+    ending: [{ role: "assistant", content: [{ type: "text", text: "done" }] }],
+    pinned: undefined,
+    resumesAt: undefined,
+    rerunsInterruptedTurn: true,
+  },
+  {
+    case: "a failed request",
+    ending: [{ role: "assistant", model: "<synthetic>", content: "API Error: 429" }],
+    pinned: undefined,
+    resumesAt: undefined,
+    rerunsInterruptedTurn: false,
+  },
+  {
+    case: "a failed request after the pinned message",
+    ending: [{ role: "assistant", model: "<synthetic>", content: "API Error: 429" }],
+    pinned: 2,
+    resumesAt: 2,
+    rerunsInterruptedTurn: true,
+  },
+  {
+    case: "a pinned message missing from the history",
+    ending: [{ role: "assistant", model: "<synthetic>", content: "API Error: 429" }],
+    pinned: 99,
+    resumesAt: 99,
+    rerunsInterruptedTurn: true,
+  },
+])("receives a bounded amount of a long history that ends on $case", (testCase) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-claude-bounded-history-",
+    });
+    const uuid = (index: number) => `aaaaaaaa-0000-4000-8000-${String(index).padStart(12, "0")}`;
+    const text = "x".repeat(512 * 1024);
+    const messages = [
+      { role: "user", content: text },
+      { role: "assistant", content: [{ type: "text", text }] },
+      { role: "user", content: text },
+      { role: "assistant", content: [{ type: "text", text }] },
+      ...testCase.ending,
+    ];
+    yield* writeClaudeSession(
+      configDir,
+      messages.map((message, index) => ({
+        ...sessionEntry(uuid(index + 1), index === 0 ? null : uuid(index), message),
+        type: message.role,
+      })),
+    );
+    const querySpy = vi
+      .spyOn(ClaudeSdk, "query")
+      .mockImplementation(() => ({ close: vi.fn() }) as unknown as ClaudeSdk.Query);
+    yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    let receivedBytes = 0;
+    const countingSpawner = ChildProcessSpawner.make((command) =>
+      spawner.spawn(command).pipe(
+        Effect.map((handle) =>
+          ChildProcessSpawner.makeHandle({
+            ...handle,
+            stdout: handle.stdout.pipe(
+              Stream.tap((chunk) =>
+                Effect.sync(() => {
+                  receivedBytes += chunk.byteLength;
+                }),
+              ),
+            ),
+          }),
+        ),
+      ),
+    );
+    const { mcpServers: _mcpServers, ...options } = resumedMcpQueryInput.options;
+    yield* Effect.gen(function* () {
+      const runner = yield* ClaudeAgentSdkQueryRunner;
+      const session = yield* runner.open({
+        ...resumedMcpQueryInput,
+        resume: true,
+        options: {
+          ...options,
+          ...(testCase.pinned === undefined ? {} : { resumeSessionAt: uuid(testCase.pinned) }),
+          cwd: "/repo",
+          env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+        },
+      });
+      yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+    }).pipe(
+      Effect.provide(
+        forkRunnerLayer.pipe(
+          Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, countingSpawner)),
+        ),
+      ),
+    );
+
+    const opened = querySpy.mock.calls[0]?.[0].options;
+    assert.equal(
+      opened?.resumeSessionAt,
+      testCase.resumesAt === undefined ? undefined : uuid(testCase.resumesAt),
+    );
+    assert.equal(
+      opened?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN,
+      testCase.rerunsInterruptedTurn ? "1" : undefined,
+    );
+    assert.isAbove(receivedBytes, 0);
+    assert.isBelow(receivedBytes, 1024);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("reopens a stalled MCP registration before delivering the resumed prompt", () =>
   Effect.gen(function* () {
     const registrationStarted = Promise.withResolvers<void>();

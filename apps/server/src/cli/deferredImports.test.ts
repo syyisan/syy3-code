@@ -155,7 +155,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("CLI deferred imp
 
   it.effect("never starts the history worker after an interrupted import", () =>
     Effect.gen(function* () {
-      const history = yield* runCli(["__claude-history", "getSessionMessages", "session"]).pipe(
+      const history = yield* runCli(["__claude-history", "getResumePoint", "session"]).pipe(
         Effect.forkChild,
       );
       yield* Effect.promise(() => hooks.historyImportStarted.promise);
@@ -164,10 +164,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("CLI deferred imp
       yield* Effect.promise(() => import("../claudeHistoryWorker.ts"));
       assert.equal(hooks.runClaudeHistoryWorker.mock.calls.length, 0);
 
-      yield* runCli(["__claude-history", "getSessionMessages", "session"]);
+      yield* runCli(["__claude-history", "getResumePoint", "session"]);
       yield* runCli(["__claude-history", "forkSession", "session", '{"dir":"/repo"}']);
       assert.deepEqual(hooks.runClaudeHistoryWorker.mock.calls, [
-        ["getSessionMessages", "session", undefined],
+        ["getResumePoint", "session", undefined],
         ["forkSession", "session", '{"dir":"/repo"}'],
       ]);
     }),
