@@ -18,10 +18,10 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -534,6 +534,19 @@ describe("remote thread lifecycle commands", () => {
     ["setAutoSettle", { enabled: false }, { autoSettleDisabledAt: expect.any(Object) }],
     ["reorderPin", { orderKey: "b" }, { pinOrderKey: "b" }],
     ["reorderActive", { orderKey: "b" }, { activeOrderKey: "b" }],
+    // Hidden, not deleted: `deletedAt` closes the open thread, and the server can still refuse.
+    ["delete", {}, { archivedAt: expect.any(Object), deletedAt: null }],
+    ["archive", {}, { archivedAt: expect.any(Object), deletedAt: null }],
+    ["setGroup", { group: { id: "g", name: "G" } }, { group: { id: "g", name: "G" } }],
+    [
+      "markUnread",
+      {},
+      {
+        lastVisitedAt: DateTime.subtract(NOW, { milliseconds: 1 }),
+        snoozedUntil: null,
+        snoozedAt: null,
+      },
+    ],
   ] as const;
 
   it.effect.each(actions)(
@@ -556,6 +569,14 @@ describe("remote thread lifecycle commands", () => {
               ...(action === "unpin" || action === "settle"
                 ? { pinnedAt: NOW, pinOrderKey: "a" }
                 : {}),
+              ...(action === "markUnread"
+                ? {
+                    latestRunCompletedAt: NOW,
+                    lastVisitedAt: DateTime.add(NOW, { hours: 1 }),
+                    snoozedUntil: NOW,
+                    snoozedAt: NOW,
+                  }
+                : {}),
             },
           ],
         };
@@ -571,6 +592,7 @@ describe("remote thread lifecycle commands", () => {
                 enabled: false,
                 orderKey: "a",
                 snoozedUntil: "2099-01-01T00:00:00.000Z",
+                group: null,
                 ...input,
               },
             }),
@@ -584,6 +606,63 @@ describe("remote thread lifecycle commands", () => {
         expect((yield* Fiber.join(result))._tag).toBe("Failure");
         expect(h.registry.get(h.visibleAtom)).toBe(initial);
       }),
+  );
+
+  // The server refuses to archive over running tasks, and keeps a used thread without an error.
+  it.effect.each([
+    [
+      "archive",
+      { pendingBackgroundTasks: [{ taskId: "task", kind: "subagent" as const }] },
+      { archivedAt: expect.any(Object) },
+    ],
+    ["delete", {}, { archivedAt: null }],
+  ] as const)("keeps the row while %s may be refused", ([action, fields, accepted]) =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), {
+        ...SNAPSHOT,
+        threads: [{ ...SNAPSHOT.threads[0]!, ...fields }],
+      });
+      const result = yield* Effect.forkChild(
+        h.commands[action].run(h.registry, {
+          environmentId: ENVIRONMENT_ID,
+          input: { threadId: THREAD_ID, onlyIfUnused: true },
+        }),
+        { startImmediately: true },
+      );
+      const request = yield* Queue.take(h.requests);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]?.archivedAt).toBeNull();
+      yield* Deferred.succeed(request.reply, { sequence: 5 });
+      yield* Fiber.join(result);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject(accepted);
+    }),
+  );
+
+  // The socket can close before the reply. Callers stay silent about an interrupt, so an action whose
+  // row would come back without a word fails with a reason.
+  it.effect.each([
+    ["archive", "EnvironmentRpcUnavailableError"],
+    ["pin", undefined],
+  ] as const)("rolls back %s when the connection drops, with the error %s", ([action, error]) =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const result = yield* Effect.forkChild(
+        Effect.exit(
+          h.commands[action].run(h.registry, {
+            environmentId: ENVIRONMENT_ID,
+            input: { threadId: THREAD_ID, orderKey: "a" },
+          }),
+        ),
+        { startImmediately: true },
+      );
+      expect(h.registry.get(h.visibleAtom)).not.toBe(SNAPSHOT);
+      yield* Deferred.interrupt((yield* Queue.take(h.requests)).reply);
+      const exit = yield* Fiber.join(result);
+      expect(
+        Exit.isFailure(exit) && Option.getOrUndefined(Cause.findErrorOption(exit.cause))?._tag,
+      ).toBe(error);
+      expect(h.registry.get(h.visibleAtom)).toBe(SNAPSHOT);
+    }),
   );
 
   it.effect("restamps snoozedAt when re-snoozing to the same wake time", () =>

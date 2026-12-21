@@ -13959,5 +13959,7 @@
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
   "8e88c79246f9b4a5": "This device is no longer available. Open it again to continue.",
-  "6fa081a65a3eed5a": "Copy other"
+  "6fa081a65a3eed5a": "Copy other",
+  "bb2392ace5755e54": "The connection dropped before this finished.",
+  "4a0fe8fbac74b25f": "Could not mark thread unread"
 }

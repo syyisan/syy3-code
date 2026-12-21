@@ -13946,5 +13946,7 @@
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "Der Ordnername endet mit einem Leerzeichen oder einem anderen Leerraumzeichen. Projektpfade können diese Zeichen am Ende nicht beibehalten. Benenne den Ordner um und wähle ihn erneut aus.",
   "8e88c79246f9b4a5": "Dieses Gerät ist nicht mehr verfügbar. Öffne es erneut, um fortzufahren.",
-  "6fa081a65a3eed5a": "Anderes kopieren"
+  "6fa081a65a3eed5a": "Anderes kopieren",
+  "bb2392ace5755e54": "Die Verbindung brach ab, bevor dies fertig war.",
+  "4a0fe8fbac74b25f": "Thread konnte nicht als ungelesen markiert werden"
 }
