@@ -1015,6 +1015,8 @@ export const layer = Layer.effect(
       readonly status: "succeeded" | "failed";
       readonly error: string | null;
       readonly startedAtIso: string;
+      /** The stored schedule the run started from. */
+      readonly startedSchedule: string;
       readonly pendingOutcome: {
         readonly threadId: ThreadId;
         readonly messageId: MessageId;
@@ -1029,7 +1031,12 @@ export const layer = Layer.effect(
             pending_outcome_thread_id = ${input.pendingOutcome?.threadId ?? null},
             pending_outcome_message_id = ${input.pendingOutcome?.messageId ?? null},
             -- Only NULL-ness matters: a schedule edit clears it, which blocks a late postponement.
-            pending_outcome_schedule_stamp = ${input.pendingOutcome === null ? null : "valid"},
+            -- The run already cleared it, so an edit during the run is seen in the schedule.
+            pending_outcome_schedule_stamp = CASE
+              WHEN ${input.pendingOutcome === null ? 0 : 1} = 1
+                AND schedule_json = ${input.startedSchedule}
+              THEN 'valid' ELSE NULL
+            END,
             usage_limit_attempts = CASE
               WHEN ${input.pendingOutcome === null ? 1 : 0} = 1 THEN 0 ELSE usage_limit_attempts
             END,
@@ -1861,6 +1868,7 @@ export const layer = Layer.effect(
             status: lastRunStatus,
             error: lastRunError,
             startedAtIso,
+            startedSchedule: found!.row.schedule_json,
             pendingOutcome: threadId === null ? null : { threadId, messageId },
           });
           let written = false;

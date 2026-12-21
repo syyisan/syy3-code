@@ -1999,6 +1999,48 @@ it.effect.each([{ edit: "title" }, { edit: "interval" }] as const)(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect.each([{ edit: "title" }, { edit: "interval" }] as const)(
+  "a run that ends after a $edit edit keeps the schedule stamp only for the same schedule",
+  ({ edit }) =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      yield* withService(
+        ({ service, sql, launches }) =>
+          Effect.gen(function* () {
+            const { task } = yield* service.upsert(yield* webhookTaskInput());
+            yield* waitForSpan(
+              Effect.gen(function* () {
+                yield* service.triggerWebhook(requestFor(task));
+                yield* Queue.take(launches);
+                yield* TestClock.adjust("1 second");
+                yield* service.upsert(
+                  yield* webhookTaskInput(
+                    edit === "title"
+                      ? { title: "Renamed" }
+                      : { schedule: { type: "interval", everyMs: 3_600_000 } },
+                  ),
+                );
+                yield* Deferred.succeed(gate, undefined);
+              }),
+              "ScheduledTaskService.deliverImmediateWebhook",
+            );
+            // A trigger change during the run must also keep a usage limit of the delivery from
+            // replacing the new schedule's next run.
+            assert.deepEqual(
+              yield* sql`SELECT last_run_status, pending_outcome_schedule_stamp FROM scheduled_tasks`,
+              [
+                {
+                  last_run_status: "succeeded",
+                  pending_outcome_schedule_stamp: edit === "title" ? "valid" : null,
+                },
+              ],
+            );
+          }),
+        { gate },
+      );
+    }),
+);
+
 it.effect("a restart does not bind a new_thread launch to a task switched to continue", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
