@@ -169,13 +169,15 @@ const make = Effect.gen(function* () {
             fenced: input.fenced,
           }),
         ),
-        Effect.mapError(
-          (error) =>
-            new OrchestratorMcpFailure({
-              // Git setup failures occur before the imported thread is written.
-              code: "invalid_request",
-              message: error.message,
-            }),
+        Effect.mapError((error) =>
+          // A damaged upload refuses only this request: the next one may arrive whole.
+          error._tag === "HandoffBundleUnreadableError"
+            ? new ThreadImportService.ThreadImportUploadError({ reason: error.message })
+            : new OrchestratorMcpFailure({
+                // Git setup failures occur before the imported thread is written.
+                code: "invalid_request",
+                message: error.message,
+              }),
         ),
       );
       return {
