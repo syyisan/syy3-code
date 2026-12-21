@@ -2412,6 +2412,93 @@ it.live.each(localWork)("sees whether removing a checkout with $name loses work"
   }).pipe(Effect.provide(layerFor(state)), Effect.scoped);
 });
 
+const submoduleWork = [
+  { name: "nothing", expected: null, write: [], gitmodules: true },
+  {
+    name: "an ignored file",
+    expected: /files Git ignores \(vendor\/lib\/\.env\)/,
+    write: ["vendor/lib/.env"],
+    gitmodules: true,
+  },
+  {
+    name: "an ignored file and no .gitmodules entry",
+    expected: /files Git ignores \(vendor\/lib\/\.env\)/,
+    write: ["vendor/lib/.env"],
+    gitmodules: false,
+  },
+  {
+    name: "installed packages",
+    expected: null,
+    write: ["vendor/lib/node_modules/dep/index.js"],
+    gitmodules: true,
+  },
+  {
+    name: "a file in a folder never checked out",
+    expected: /files Git cannot see \(vendor\/lib\/\.env\)/,
+    write: ["vendor/lib/.env"],
+    gitmodules: true,
+    empty: true,
+  },
+] as const;
+
+it.live.each(submoduleWork)("looks inside a submodule with $name", (testCase) =>
+  withState(() =>
+    Effect.gen(function* () {
+      const { fileSystem, path, run, repository, tmp } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const lib = yield* repository("lib");
+      yield* fileSystem.writeFileString(path.join(lib, ".gitignore"), ".env\nnode_modules\n");
+      yield* run(lib, "add", ".");
+      yield* run(lib, "commit", "-m", "ignore");
+      const shop = yield* repository("shop");
+      yield* run(shop, "-c", "protocol.file.allow=always", "submodule", "add", lib, "vendor/lib");
+      if (!testCase.gitmodules) yield* run(shop, "rm", "-q", "-f", ".gitmodules");
+      yield* run(shop, "commit", "-m", "submodule");
+      const worktreePath = path.join(tmp, "checkout");
+      yield* run(shop, "worktree", "add", "-q", "-b", "feature/new", worktreePath);
+      if (!("empty" in testCase)) {
+        yield* run(path.join(worktreePath, "vendor"), "clone", "-q", lib, "lib");
+      }
+      for (const file of testCase.write) {
+        const target = path.join(worktreePath, file);
+        yield* fileSystem.makeDirectory(path.dirname(target), { recursive: true });
+        yield* fileSystem.writeFileString(target, "x");
+      }
+      const work = yield* taskFolders.checkoutWork(
+        { repositoryPath: shop, worktreePath },
+        "feature/new",
+      );
+      if (testCase.expected === null) assert.isNull(work);
+      else assert.match(work ?? "", testCase.expected);
+    }),
+  ),
+);
+
+it.live("keeps the branch of a checkout whose folder is gone while only it holds commits", () =>
+  withState(() =>
+    Effect.gen(function* () {
+      const { fileSystem, path, run, repository, tmp } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = yield* repository("shop");
+      const worktreePath = path.join(tmp, "checkout");
+      const checkout = { repositoryPath: shop, worktreePath };
+      yield* run(shop, "worktree", "add", "-q", "-b", "feature/new", worktreePath);
+      yield* run(worktreePath, "commit", "--allow-empty", "-m", "work");
+      yield* fileSystem.remove(worktreePath, { recursive: true });
+
+      assert.match(
+        (yield* taskFolders.checkoutWork(checkout, "feature/new")) ?? "",
+        /commits that are on no other branch/,
+      );
+      // A branch that stays keeps its commits, and one already deleted has none to lose.
+      assert.isNull(yield* taskFolders.checkoutWork(checkout, undefined));
+      assert.isNull(yield* taskFolders.checkoutWork(checkout, "feature/absent"));
+      yield* run(shop, "branch", "copy", "feature/new");
+      assert.isNull(yield* taskFolders.checkoutWork(checkout, "feature/new"));
+    }),
+  ),
+);
+
 it.live("removes an untouched folder of nested checkouts, and none of one that holds work", () => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   return Effect.gen(function* () {
