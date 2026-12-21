@@ -241,7 +241,7 @@ describe("resolveAutoSettlementAt", () => {
       layers: [42, 43].map((number) => ({
         number,
         state: "merged" as const,
-        headRefName: `feature-${number}`,
+        headBranch: `feature-${number}`,
       })),
     };
     // The user resumed the thread between the two merges.
