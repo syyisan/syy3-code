@@ -6596,6 +6596,179 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  // thread/name/set waits for every resume on the app-server and holds its thread's next turn.
+  it.effect.each([
+    { name: "sends renames made during another thread's resume once it ends", abandon: false },
+    // regression: a timed-out caller stops waiting, but the app-server keeps resuming.
+    { name: "holds renames until a resume its caller abandoned ends", abandon: true },
+    // regression: an app-server that never answers the abandoned resume must not hold renames.
+    {
+      name: "sends held renames once an abandoned resume passes its deadline",
+      abandon: true,
+      unanswered: true,
+    },
+  ])("$name", ({ abandon, unanswered = false }) =>
+    Effect.gen(function* () {
+      const nativeThreadId = "renamed-thread";
+      const slowThreadId = "slow-resume-thread";
+      const resumeSent = yield* Deferred.make<void>();
+      const releaseResume = yield* Deferred.make<void>();
+      const renameSent = yield* Deferred.make<void>();
+      const turn = (
+        id: number,
+        nativeTurnId: string,
+      ): Array<CodexReplay.CodexAppServerReplayEntry> => {
+        const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" });
+        return [
+          withReplayRequestId(entries[5]!, id),
+          withReplayRequestId(entries[6]!, id),
+          {
+            type: "emit_inbound",
+            label: "turn/completed",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              },
+            },
+          },
+        ];
+      };
+      const renames: Array<unknown> = [];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-rename-during-slow-resume",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: "unused",
+              prompt: "work",
+            }).slice(0, 5),
+            ...turn(3, "turn-before-resume"),
+            {
+              type: "expect_outbound",
+              label: "slow resume",
+              frame: {
+                id: 4,
+                method: "thread/resume",
+                params: {
+                  threadId: slowThreadId,
+                  excludeTurns: true,
+                  cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
+                  model: CODEX_TEST_MODEL_SELECTION.model,
+                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "slow resume received",
+              frame: { method: "thread/closed", params: { threadId: "unrelated-thread" } },
+            },
+            ...turn(5, "turn-during-resume"),
+            {
+              type: "emit_inbound",
+              label: "slow resume result",
+              frame: {
+                id: 4,
+                result: { thread: { id: slowThreadId, updatedAt: 1782622450, turns: [] } },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "thread/name/set",
+              frame: {
+                id: 6,
+                method: "thread/name/set",
+                params: { threadId: nativeThreadId, name: "Newest title" },
+              },
+            },
+            { type: "emit_inbound", label: "thread/name/set", frame: { id: 6, result: {} } },
+          ],
+        }),
+        undefined,
+        (method, params) =>
+          Effect.suspend(() => {
+            if (method !== "thread/name/set" || !Deferred.isDoneUnsafe(resumeSent))
+              return Effect.void;
+            renames.push(params);
+            return Deferred.succeed(renameSent, undefined);
+          }),
+        undefined,
+        (entry) =>
+          entry.label === "slow resume received"
+            ? Deferred.succeed(resumeSent, undefined)
+            : entry.label === "slow resume result"
+              ? Deferred.await(releaseResume)
+              : Effect.void,
+      );
+      const runTurn = Effect.fnUntraced(function* (ordinal: number) {
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`rename-during-resume-${ordinal}`),
+            text: "work",
+          }),
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+        });
+        yield* harness.awaitTerminal(ordinal);
+      });
+      yield* runTurn(1);
+      const resuming = yield* harness.runtime
+        .resumeThread({
+          providerThread: {
+            ...harness.providerThread,
+            nativeThreadRef: { ...harness.providerThread.nativeThreadRef!, nativeId: slowThreadId },
+          },
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(resumeSent);
+
+      if (abandon) yield* Fiber.interrupt(resuming);
+
+      yield* runTurn(2);
+      const applyTitles = Effect.forEach(
+        ["New title", "Newest title"],
+        (title) =>
+          harness.runtime.applyThreadTitle!({ providerThread: harness.providerThread, title }),
+        { discard: true },
+      );
+      // A rename sent too early waits on the held resume result, so stop at the send.
+      yield* Effect.raceFirst(applyTitles, Deferred.await(renameSent));
+      assert.deepEqual(renames, []);
+
+      if (unanswered) {
+        const sent = yield* Deferred.await(renameSent).pipe(
+          Effect.timeoutOption("5 minutes"),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("5 minutes");
+        assert.isTrue(Option.isSome(yield* Fiber.join(sent)), "the held rename was never sent");
+        assert.deepEqual(renames, [{ threadId: nativeThreadId, name: "Newest title" }]);
+        return;
+      }
+      yield* Deferred.succeed(releaseResume, undefined);
+      if (!abandon) yield* Fiber.join(resuming);
+      yield* Deferred.await(renameSent);
+      assert.deepEqual(renames, [{ threadId: nativeThreadId, name: "Newest title" }]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // regression: #33747 Codex refuses thread/resume until an unsubscribed thread finishes closing
   it.effect.each([
     { name: "waits for thread/closed after a closing error", closedFirst: false },
@@ -8112,8 +8285,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       readonly omitPhase?: boolean;
       readonly streamed?: boolean;
       readonly completionDelayMs?: number;
-      readonly retry?: boolean;
+      // "silent": the reply just stops, with no retry notice and no completed item.
+      readonly retry?: "notice" | "silent";
     }>,
+    status: "completed" | "failed" | "interrupted" = "completed",
   ) => {
     const nativeThreadId = `native-${scenario}-thread`;
     const nativeTurnId = `native-${scenario}-turn`;
@@ -8152,7 +8327,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             if (!answer.streamed) {
               return [completed];
             }
-            return [
+            const streaming: ReadonlyArray<CodexReplay.CodexAppServerReplayEntry> = [
               {
                 type: "emit_inbound",
                 label: `item/started/${answer.id}`,
@@ -8185,7 +8360,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   },
                 },
               },
-              answer.retry
+            ];
+            if (answer.retry === "silent") return streaming;
+            return [
+              ...streaming,
+              answer.retry === "notice"
                 ? {
                     type: "emit_inbound",
                     label: `error/retry/${answer.id}`,
@@ -8216,7 +8395,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             method: "turn/completed",
             params: {
               threadId: nativeThreadId,
-              turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              turn: makeCodexReplayTurn({ id: nativeTurnId, status }),
             },
           },
         },
@@ -8224,17 +8403,74 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     });
   };
 
-  it.effect.each(["final", "draft-1", "draft-3"])(
-    "persists only the completed reply after stream retries (completed item: %s)",
-    (completedItemId) =>
+  const incompleteDrafts = [
+    "First incomplete reply",
+    "Second incomplete reply",
+    "Third incomplete reply",
+  ];
+  it.effect.each<{
+    readonly name: string;
+    readonly drafts: ReadonlyArray<string>;
+    readonly retry: "notice" | "silent";
+    readonly completed?: { readonly id: string; readonly text: string };
+    readonly status?: "completed" | "failed" | "interrupted";
+    readonly kept: ReadonlyArray<string>;
+  }>([
+    ...["final", "draft-1", "draft-3"].flatMap((id) =>
+      (["notice", "silent"] as const).map((retry) => ({
+        name: `${retry} retries, ${id} completes`,
+        drafts: incompleteDrafts,
+        retry,
+        completed: { id, text: "The completed reply" },
+        kept: ["The completed reply"],
+      })),
+    ),
+    {
+      name: "silent retries, turn failed",
+      drafts: incompleteDrafts,
+      retry: "silent",
+      status: "failed",
+      kept: ["Third incomplete reply"],
+    },
+    {
+      name: "retry streams only whitespace, turn interrupted",
+      drafts: ["First incomplete reply", "\n"],
+      retry: "silent",
+      status: "interrupted",
+      kept: ["First incomplete reply"],
+    },
+    {
+      name: "retry completes empty, turn interrupted",
+      drafts: ["First incomplete reply"],
+      retry: "silent",
+      completed: { id: "draft-2", text: "" },
+      status: "interrupted",
+      kept: ["First incomplete reply"],
+    },
+  ])(
+    "persists only the latest reply attempt after stream retries ($name)",
+    ({ drafts, retry, completed, status = "completed", kept }) =>
       Effect.gen(function* () {
-        const transcript = finalAnswerTranscript("codex-retried-final-answer", [
-          { id: "commentary", text: "Checking the sources", phase: "commentary" },
-          { id: "draft-1", text: "First incomplete reply", streamed: true, retry: true },
-          { id: "draft-2", text: "Second incomplete reply", streamed: true, retry: true },
-          { id: "draft-3", text: "Third incomplete reply", streamed: true, retry: true },
-          { id: completedItemId, text: "The completed reply" },
-        ]);
+        const transcript = finalAnswerTranscript(
+          "codex-retried-final-answer",
+          [
+            { id: "commentary", text: "Checking the sources", phase: "commentary" },
+            ...drafts.map((text, index) => ({
+              id: `draft-${index + 1}`,
+              text,
+              streamed: true,
+              retry,
+            })),
+            ...(completed === undefined ? [] : [completed]),
+          ],
+          status,
+        );
+        const afterFirstDraft =
+          retry === "notice"
+            ? "error/retry/draft-1"
+            : drafts.length > 1
+              ? "item/started/draft-2"
+              : `item/completed/${completed?.id}`;
         const ready = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
         const harness = yield* makeCodexReplayHarness(
@@ -8243,7 +8479,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           undefined,
           undefined,
           (entry) =>
-            entry.label === "error/retry/draft-1"
+            entry.label === afterFirstDraft
               ? Deferred.succeed(ready, undefined).pipe(Effect.andThen(Deferred.await(release)))
               : Effect.void,
         );
@@ -8270,8 +8506,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* Deferred.succeed(release, undefined);
         yield* harness.awaitTerminal(1);
         assert.deepEqual(
-          assistantMessages(harness.events).map((event) => event.message.text),
-          ["Checking the sources", "The completed reply"],
+          assistantMessages(harness.events)
+            .map((event) => event.message.text)
+            .filter((text) => text !== ""),
+          ["Checking the sources", ...kept],
         );
         const latest = new Map(
           harness.events.flatMap((event) =>
@@ -8282,7 +8520,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         assert.deepEqual(
           [...latest.values()].filter((item) => item.text).map((item) => item.text),
-          ["Checking the sources", "The completed reply"],
+          ["Checking the sources", ...kept],
         );
         assert.isTrue([...latest.values()].every((item) => !item.streaming));
       }).pipe(
@@ -8391,6 +8629,77 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           assert.isTrue(matching.some((item) => !item.streaming));
           if (streamed) assert.isTrue(matching.some((item) => item.streaming));
         }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  // regression: a repeated final answer stays hidden, so it must not drop a partial answer.
+  // "open" streams the repeat without completing it; a later completed-only entry ends it.
+  const repeat = (id: string, mode: "completed" | "streamed" | "open") => ({
+    id,
+    text: "CODEX_RECOVERY_OK",
+    streamed: mode !== "completed",
+    ...(mode === "open" ? { retry: "silent" as const } : {}),
+  });
+  it.effect.each([
+    { name: "completed only", repeats: [repeat("final-c", "completed")] },
+    { name: "streamed", repeats: [repeat("final-c", "streamed")] },
+    // regression: a hidden repeat must not become the reply a later hidden repeat falls back to.
+    {
+      name: "two streamed at once",
+      repeats: [
+        repeat("final-c", "open"),
+        repeat("final-d", "open"),
+        repeat("final-c", "completed"),
+        repeat("final-d", "completed"),
+      ],
+    },
+  ])(
+    "keeps a partial answer when hidden repeats of the final answer complete ($name)",
+    ({ repeats }) =>
+      Effect.gen(function* () {
+        const transcript = finalAnswerTranscript("codex-partial-after-final", [
+          { id: "final-a", text: "CODEX_RECOVERY_OK" },
+          {
+            id: "partial-b",
+            text: "Still checking",
+            phase: "partial_answer",
+            streamed: true,
+            retry: "silent",
+          },
+          ...repeats,
+        ]);
+        const harness = yield* makeCodexReplayHarness(transcript);
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-partial-after-final"),
+            text: "Reply with the requested recovery marker.",
+          }),
+        );
+        yield* harness.awaitTerminal(1);
+        const latest = new Map(
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+              ? [[event.turnItem.nativeItemRef?.nativeId, event.turnItem] as const]
+              : [],
+          ),
+        );
+        assert.equal(latest.get("partial-b")?.text, "Still checking");
+        assert.deepEqual(
+          assistantMessages(harness.events).map((event) => event.message.text),
+          ["CODEX_RECOVERY_OK", "Still checking"],
+        );
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
