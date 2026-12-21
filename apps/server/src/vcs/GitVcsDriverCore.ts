@@ -8625,15 +8625,26 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           detail: "Git index is locked by another command.",
           cause,
         });
+      // Checkout would drop these, and status does not show them.
+      const operationStates = [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "BISECT_LOG",
+      ];
       // Git's relative paths use the physical cwd, even when the project uses a symlink.
-      const indexPath = path.resolve(
-        yield* fileSystem.realPath(input.cwd).pipe(Effect.mapError(lockFailed)),
-        yield* runGitStdout("GitVcsDriver.refreshCheckedOutBranch.indexPath", input.cwd, [
-          "rev-parse",
-          "--git-path",
-          "index",
-        ]).pipe(Effect.map((stdout) => stdout.trim())),
-      );
+      const realCwd = yield* fileSystem.realPath(input.cwd).pipe(Effect.mapError(lockFailed));
+      const [indexPath = "", ...operationPaths] = (yield* runGitStdout(
+        "GitVcsDriver.refreshCheckedOutBranch.gitPaths",
+        input.cwd,
+        ["rev-parse", ...["index", ...operationStates].flatMap((name) => ["--git-path", name])],
+      ))
+        .split("\n")
+        .slice(0, operationStates.length + 1)
+        .map((relative) => path.resolve(realCwd, relative));
       const lockPath = `${indexPath}.lock`;
       let lockHeld = false;
       // Holding index.lock keeps git switch, merge and reset from starting, so HEAD names the same
@@ -8661,6 +8672,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ) {
           return { headCommit: lockedHead, moved: false, onTarget: false };
         }
+        // Checked under the lock, which git merge, cherry-pick, revert and rebase also take.
+        if (operationPaths.some((operationPath) => NodeFS.existsSync(operationPath))) {
+          return { headCommit, moved: false, onTarget: false };
+        }
 
         if (!isAncestor) {
           // Retain the reset-away commit; rewritten remote heads no longer provide a path back.
@@ -8677,32 +8692,82 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           Effect.gen(function* () {
             // Status hides ignored files and read-tree always overwrites them. Checkout with
             // --no-overwrite-ignore refuses them, as its two-way merge refuses racing edits.
-            const checkout = yield* executeGit(
-              "GitVcsDriver.refreshCheckedOutBranch.move",
-              input.cwd,
-              [
-                "-c",
-                "core.hooksPath=/dev/null",
-                "checkout",
-                "--quiet",
-                "--no-overwrite-ignore",
-                ...(headRef === null ? ["--detach"] : ["-B", headRef.slice("refs/heads/".length)]),
-                input.targetCommit,
-                "--",
-              ],
-              {
-                env: { GIT_INDEX_FILE: lockPath },
-                // Killing a slow checkout partway through strands a half-updated working tree.
-                timeoutMs: null,
-                allowNonZeroExit: true,
-              },
-            );
+            // It detaches HEAD so the branch can move only from the commit checked under the lock.
+            const checkoutTo = (commit: string) =>
+              executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.move",
+                input.cwd,
+                [
+                  "-c",
+                  "core.hooksPath=/dev/null",
+                  "checkout",
+                  "--quiet",
+                  "--no-overwrite-ignore",
+                  // Recursing would overwrite ignored files inside submodules.
+                  "--no-recurse-submodules",
+                  "--detach",
+                  commit,
+                  "--",
+                ],
+                {
+                  env: { GIT_INDEX_FILE: lockPath },
+                  // Killing a slow checkout partway through strands a half-updated working tree.
+                  timeoutMs: null,
+                  allowNonZeroExit: true,
+                },
+              );
+            const reattach = (ref: string) =>
+              executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.reattach",
+                input.cwd,
+                ["symbolic-ref", "-m", `refresh: back on ${ref}`, "HEAD", ref],
+                { fallbackErrorDetail: "git failed to put HEAD back on its branch" },
+              );
+            const checkout = yield* checkoutTo(input.targetCommit);
             if (checkout.exitCode !== 0) {
               yield* Effect.logWarning("pull request refresh left the checkout in place", {
                 cwd: input.cwd,
                 stderr: checkout.stderr,
               });
               return false;
+            }
+            if (headRef !== null) {
+              const moveRef = yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.moveRef",
+                input.cwd,
+                [
+                  "update-ref",
+                  "-m",
+                  `refresh: moving to ${input.targetCommit}`,
+                  headRef,
+                  input.targetCommit,
+                  headCommit,
+                ],
+                { allowNonZeroExit: true },
+              );
+              if (moveRef.exitCode !== 0) {
+                // The branch moved under us (git reset --soft does not take the index lock).
+                const restored = yield* checkoutTo(headCommit);
+                yield* Effect.logWarning("pull request refresh lost a race for the branch", {
+                  cwd: input.cwd,
+                  stderr: moveRef.stderr,
+                  restoreStderr: restored.stderr,
+                });
+                if (restored.exitCode !== 0) {
+                  // Keep HEAD, index and files together on the target, detached from the branch.
+                  yield* Effect.try({
+                    try: () => {
+                      NodeFS.renameSync(lockPath, indexPath);
+                      lockHeld = false;
+                    },
+                    catch: lockFailed,
+                  });
+                  return false;
+                }
+                yield* reattach(headRef);
+                return false;
+              }
+              yield* reattach(headRef);
             }
             yield* Effect.try({
               try: () => {
