@@ -1768,23 +1768,26 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           };
           // Git cannot read a corrupt index either, so it stages nothing to keep; the scratch
           // index built from HEAD still captures the files.
-          const whenIndexUnreadable = (onUnreadable: () => void) =>
-            Effect.catchTags({
-              VcsProcessExitError: (error: VcsProcessExitError) =>
-                execute({
-                  operation,
-                  cwd: input.cwd,
-                  args: ["ls-files", "--cached", "-z", "--", ":(exclude,top)*"],
-                  env: { GIT_OPTIONAL_LOCKS: "0" },
-                  allowNonZeroExit: true,
-                  maxOutputBytes: 1,
-                  outputMode: "truncate",
-                }).pipe(
-                  Effect.flatMap((probe) =>
-                    probe.exitCode === 0 ? Effect.fail(error) : Effect.sync(onUnreadable),
+          const whenIndexUnreadable =
+            (onUnreadable: () => void) =>
+            <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              effect.pipe(
+                Effect.catchIf(Schema.is(VcsProcessExitError), (error) =>
+                  execute({
+                    operation,
+                    cwd: input.cwd,
+                    args: ["ls-files", "--cached", "-z", "--", ":(exclude,top)*"],
+                    env: { GIT_OPTIONAL_LOCKS: "0" },
+                    allowNonZeroExit: true,
+                    maxOutputBytes: 1,
+                    outputMode: "truncate",
+                  }).pipe(
+                    Effect.flatMap((probe) =>
+                      probe.exitCode === 0 ? Effect.fail(error) : Effect.sync(onUnreadable),
+                    ),
                   ),
                 ),
-            });
+              );
           let ignoredPaths: Set<string> | undefined;
           if (!workspaceIgnored) {
             // Lists committed ignored paths too, so it streams rather than buffering.
