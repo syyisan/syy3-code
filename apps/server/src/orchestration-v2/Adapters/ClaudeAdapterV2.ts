@@ -5892,7 +5892,7 @@ interface ActiveClaudeTurnContext {
     { readonly assistantMessageId: string; readonly isSubagent: boolean }
   >;
   // The top-level assistant message still streaming; more of its tool calls may follow.
-  streamingAssistantMessageId?: string;
+  streamingAssistantMessageId?: string | undefined;
   // A completed result whose turn stays open while Claude still holds a steer; it settles the
   // turn if Claude drops that steer instead of starting it.
   heldResult: SDKResultMessage | undefined;

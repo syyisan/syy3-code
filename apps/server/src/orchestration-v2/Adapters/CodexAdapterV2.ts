@@ -1522,7 +1522,7 @@ interface ActiveCodexTurnContext {
   autoReviewDenials?: Map<string, string>;
   recoveredProviderRetries?: number;
   /** The latest non-async reply to show text or complete; earlier unfinished ones are dropped. */
-  latestAgentMessageId?: string;
+  latestAgentMessageId?: string | undefined;
   /** The reply each one superseded, restored when it completes as a hidden duplicate. */
   supersededAgentMessageIds?: Map<string, string | undefined>;
   latestProviderFailure?: {
