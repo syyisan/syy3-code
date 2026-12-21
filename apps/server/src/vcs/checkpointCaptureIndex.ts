@@ -355,13 +355,14 @@ export const make = (
 
       if (candidates.length > 0) {
         // Paths HEAD lacks are untracked to a rebuilt index: add -A skips them once ignored,
-        // and stages a directory that became a repository as one gitlink.
+        // unless the user staged them, and stages a directory that became a repository as one
+        // gitlink.
         // ./ avoids leading : pathspec magic; check-ignore rejects --literal-pathspecs.
         const stdin = candidates.map((entry) => `./${entry.path}\0`).join("");
         const ignored = yield* execute({
           operation,
           cwd: input.topLevel,
-          args: ["check-ignore", "--no-index", "-z", "--stdin"],
+          args: ["check-ignore", "-z", "--stdin"],
           stdin,
           allowNonZeroExit: true,
           maxOutputBytes: Buffer.byteLength(stdin),

@@ -39,7 +39,11 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
-import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import {
+  withStartupReservation,
+  withTurnStartReservation,
+  withWorkspaceLease,
+} from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -2966,24 +2970,34 @@ export const layer: Layer.Layer<
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
           const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
-          const cwd =
-            thread.worktreePath ??
-            (yield* projects
-              .getById(thread.projectId, { includeDeleted: true })
-              .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
+          const project =
+            thread.worktreePath === null
+              ? Option.getOrUndefined(
+                  yield* projects.getById(thread.projectId, { includeDeleted: true }),
+                )
+              : undefined;
+          const cwd = thread.worktreePath ?? project?.workspaceRoot;
           const providerTurn = yield* cwd === undefined
             ? start(input, captureStartingRun)
-            : withTurnStartReservation(
-                fileSystem,
-                path,
-                path.resolve(cwd),
-                thread.worktreePath === null
-                  ? start(input, captureStartingRun)
-                  : withWorkspaceLease(
-                      path.resolve(thread.worktreePath),
-                      start(input, captureStartingRun),
-                    ),
-              );
+            : Effect.suspend(() => {
+                // A thread in the project's own folder also works in the folders it tracks.
+                const startup = withStartupReservation(
+                  fileSystem,
+                  path,
+                  [cwd, ...(project?.trackedFolders ?? []).map((folder) => folder.path)].map(
+                    (folder) => path.resolve(folder),
+                  ),
+                  start(input, captureStartingRun),
+                );
+                return withTurnStartReservation(
+                  fileSystem,
+                  path,
+                  path.resolve(cwd),
+                  thread.worktreePath === null
+                    ? startup
+                    : withWorkspaceLease(path.resolve(thread.worktreePath), startup),
+                );
+              });
           if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
             yield* providerTurn.worktreeSetup;
           } else if (providerTurn !== undefined) {

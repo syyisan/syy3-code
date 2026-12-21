@@ -4349,6 +4349,40 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("wraps only the check and the branch switch of a feature branch", () =>
+    Effect.gen(function* () {
+      const cwd = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(cwd);
+      NodeFS.writeFileSync(NodePath.join(cwd, "README.md"), "pending change\n");
+      const git = (...args: ReadonlyArray<string>) =>
+        Effect.sync(() => NodeChildProcess.execFileSync("git", args, { cwd, encoding: "utf8" }));
+      const currentBranch = git("branch", "--show-current").pipe(Effect.map((name) => name.trim()));
+      const seen: string[] = [];
+      const { manager } = yield* makeManager();
+
+      yield* runStackedAction(
+        manager,
+        { cwd, action: "commit", featureBranch: true, commitMessage: "Add local notes" },
+        {
+          beforeCheckout: Effect.sync(() => {
+            seen.push("checked");
+          }),
+          withCheckout: (checkout) =>
+            Effect.gen(function* () {
+              seen.push(yield* currentBranch);
+              const result = yield* checkout;
+              seen.push(yield* currentBranch);
+              seen.push(yield* git("status", "--porcelain"));
+              return result;
+            }),
+        },
+      );
+
+      // The commit comes after: only the switch keeps turns waiting.
+      expect(seen).toEqual(["main", "checked", "feature/add-local-notes", " M README.md\n"]);
+    }),
+  );
+
   it.effect("starts a feature branch from the starting branch after a later checkout switch", () =>
     Effect.gen(function* () {
       const cwd = yield* makeTempDir("t3code-git-manager-");

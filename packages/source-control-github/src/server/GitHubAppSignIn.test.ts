@@ -53,6 +53,10 @@ function harness(options: {
   readonly ghSignedIn?: boolean;
   /** Makes every settings write fail, as a full disk would. */
   readonly settingsWritesFail?: boolean;
+  /** Runs after a settings write is requested and before it lands, as a write queued ahead would. */
+  readonly beforeWrite?: (
+    settings: SourceControlHost.SourceControlHost["Service"]["settings"],
+  ) => Effect.Effect<unknown, ServerSettingsError>;
   /** Holds a request open until it completes, to interleave other work with it. */
   readonly gate?: (sent: Sent) => Effect.Effect<void>;
   /** Defaults to a configured app; null runs without one. */
@@ -112,10 +116,27 @@ function harness(options: {
       },
     })),
   ).pipe(Layer.provideMerge(host));
+  const { beforeWrite } = options;
+  const queuedWrites = Layer.effect(
+    SourceControlHost.SourceControlHost,
+    Effect.map(Effect.service(SourceControlHost.SourceControlHost), (service) => ({
+      ...service,
+      settings: {
+        ...service.settings,
+        update: (...args: Parameters<typeof service.settings.update>) =>
+          (beforeWrite?.(service.settings) ?? Effect.void).pipe(
+            Effect.andThen(service.settings.update(...args)),
+            Effect.uninterruptible,
+          ),
+      },
+    })),
+  ).pipe(Layer.provideMerge(host));
   const layer = GitHubAppAccess.layer.pipe(
     Layer.provideMerge(GitHubRest.layerWithDependencies),
     Layer.provideMerge(SourceControlRateLimit.layer),
-    Layer.provideMerge(options.settingsWritesFail === true ? failingWrites : host),
+    Layer.provideMerge(
+      options.settingsWritesFail === true ? failingWrites : beforeWrite ? queuedWrites : host,
+    ),
     Layer.provide(NodeCrypto.layer),
     Layer.provide(
       FeatureFlags.layerTest({
@@ -265,6 +286,33 @@ describe("GitHubAppSignIn", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("reports a sign-in that was already being saved as finished, not cancelled", () => {
+    const saving = Deferred.makeUnsafe<void>();
+    const released = Deferred.makeUnsafe<void>();
+    const { layer } = harness({
+      beforeWrite: () =>
+        Deferred.succeed(saving, undefined).pipe(Effect.andThen(Deferred.await(released))),
+      handle: (sent) =>
+        sent.path === "/login/device/code"
+          ? { body: deviceCode }
+          : { body: { access_token: "ghu_new", expires_in: 28_800 } },
+    });
+    return Effect.gen(function* () {
+      const signIn = yield* GitHubAppSignIn.GitHubAppSignIn;
+      yield* signIn.start("github.com");
+      const waiting = yield* Effect.forkChild(signIn.wait("github.com"));
+      yield* TestClock.adjust("5 seconds");
+      yield* Deferred.await(saving);
+      const cancelling = yield* signIn
+        .cancel("github.com")
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.succeed(released, undefined);
+      yield* Fiber.join(cancelling);
+      yield* Fiber.join(waiting);
+      expect(Object.keys(yield* savedSignIns)).toEqual(["github.com"]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("refuses hosts the app is not registered on", () => {
     const { layer, requests } = harness({ handle: () => ({ body: {} }) });
     return Effect.gen(function* () {
@@ -395,6 +443,20 @@ describe("GitHubAppSignIn", () => {
         const pending = yield* Effect.forkChild(signIn.token("github.com"));
         yield* TestClock.adjust("1 second");
         expect(yield* Fiber.join(pending)).toEqual(Option.some("ghu_refreshed"));
+      }).pipe(Effect.provide(layer));
+    });
+
+    it.effect("does not bring a session back that was signed out while it was being saved", () => {
+      const { layer } = harness({
+        signIns: { "github.com": session({ accessTokenExpiresAt: 0 }) },
+        beforeWrite: (settings) =>
+          settings.update({ sourceControlHosts: { github: { signIns: {} } } }),
+        handle: () => ({ body: refreshed }),
+      });
+      return Effect.gen(function* () {
+        const signIn = yield* GitHubAppSignIn.GitHubAppSignIn;
+        expect(yield* signIn.token("github.com")).toEqual(Option.none());
+        expect(yield* savedSignIns).toEqual({});
       }).pipe(Effect.provide(layer));
     });
 

@@ -46,6 +46,7 @@ import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import * as HandoffGit from "./HandoffGit.ts";
+import { reasonRefusedForGood } from "./HandoffImport.ts";
 
 /** What the thread there starts with, unless the move names its own. */
 const DEFAULT_CONTINUATION =
@@ -127,8 +128,15 @@ const GROUP_REFUSAL =
 const refusesGroup = (failure: { readonly code: string; readonly message: string }) =>
   failure.code === "invalid_request" && GROUP_REFUSAL.test(failure.message);
 
+// Older peers returned invalid_request for conflicts that prove the thread already landed.
+const ALREADY_IMPORTED_REFUSAL = /^This handoff was already imported /;
+
 const fromRemote = (cause: OrchestratorMcpFailure) =>
-  new ThreadHandoffError({ reason: "failed", message: cause.message, cause });
+  new ThreadHandoffError({
+    reason: "failed",
+    message: reasonRefusedForGood(cause) ?? cause.message,
+    cause,
+  });
 
 const make = Effect.gen(function* () {
   const handoffs = yield* Scope.Scope;
@@ -536,16 +544,23 @@ const make = Effect.gen(function* () {
         );
       }
       yield* requireActive;
-      const reply = yield* Effect.result(importThere);
+      let reply = yield* Effect.result(importThere);
       if (reply._tag === "Success") return reply.success;
-      if (reply.failure.code !== "orchestration_error") {
-        // A retried import returns the thread an earlier one created, so a refusal means none landed.
-        uncertain = false;
-        return yield* fromRemote(reply.failure);
+      if (reply.failure.code === "orchestration_error") {
+        uncertain = true;
+        yield* requireActive;
+        const again = yield* Effect.result(importThere);
+        if (again._tag === "Success") return again.success;
+        if (reasonRefusedForGood(again.failure) === null) return yield* fromRemote(reply.failure);
+        reply = again;
       }
-      uncertain = true;
-      yield* requireActive;
-      return yield* importThere.pipe(Effect.mapError(() => fromRemote(reply.failure)));
+      // An import sent before this one may still be on its way, so an answer that only tells how
+      // things are now (no such thread, a lost link) does not release this thread. Older peers
+      // give no other, and the user can still keep the thread here.
+      uncertain =
+        reasonRefusedForGood(reply.failure) === null &&
+        (handoff.confirmingImport === true || ALREADY_IMPORTED_REFUSAL.test(reply.failure.message));
+      return yield* fromRemote(reply.failure);
     }).pipe(Effect.scoped, Effect.result);
     if (result._tag === "Failure") {
       if (uncertain || stale) return yield* result.failure;
