@@ -15,6 +15,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ThreadGroup,
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -214,7 +215,7 @@ const layerOrchestration = (
       },
     },
     layerProvider(name, captured, providerSelection, holdTurn),
-    { databaseLayer: layerDatabase },
+    { databaseLayer: layerDatabase, threadGroupsEnabled: true },
   );
   return ThreadManagement.layer.pipe(
     Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
@@ -924,16 +925,20 @@ it.live("a thread whose subagents were stopped moves with their task and their w
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-/** As a box from before moves carried subagent branches answers an import that has some. */
-const olderBox = (input: unknown) =>
-  typeof input === "object" && input !== null && "subagentBranches" in input
-    ? new OrchestratorMcpFailure({
+/** As a box from before moves carried groups and subagent branches answers an import with them. */
+const olderBox = (input: unknown) => {
+  const unknown = ["group", "subagentBranches"].filter(
+    (name) => typeof input === "object" && input !== null && name in input,
+  );
+  return unknown.length === 0
+    ? undefined
+    : new OrchestratorMcpFailure({
         code: "invalid_request",
-        message: `Invalid parameters for tool 't3_thread_import': Unknown argument "subagentBranches". Accepted arguments: source, projectId, bundle, messages.`,
-      })
-    : undefined;
+        message: `Invalid parameters for tool 't3_thread_import': Unknown argument${unknown.length === 1 ? "" : "s"} ${unknown.map((name) => `"${name}"`).join(", ")}. Accepted arguments: source, projectId, bundle, messages.`,
+      });
+};
 
-it.live("a thread with subagent work moves to an older box, which keeps it as it was", () =>
+const movesSubagentWorkToOlderBox = (group?: ThreadGroup) =>
   Effect.scoped(
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -954,6 +959,15 @@ it.live("a thread with subagent work moves to an older box, which keeps it as it
       );
       yield* linkTo(a.links, b, "full-access");
       yield* seedThread(a, laptopRepo);
+      if (group !== undefined) {
+        yield* a.orchestrator.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("command:group:laptop-login"),
+          threadId,
+          group,
+          expectedGroup: null,
+        });
+      }
       // A finished subagent left an unpushed commit in a checkout of its own.
       const own = path.join(root, "laptop-subagent");
       yield* git(laptopRepo, ["worktree", "add", "--quiet", "-b", "sub/bisect", own]);
@@ -1001,6 +1015,7 @@ it.live("a thread with subagent work moves to an older box, which keeps it as it
       if (moved?.state !== "departed") return yield* Effect.die("the thread did not move");
       const there = yield* idle(b.orchestrator, moved.threadId);
       expect(there.thread.movedSubagentBranches).toBeUndefined();
+      expect(there.thread.group ?? undefined).toBeUndefined();
       const reports = there.messages.find((message) =>
         message.text.includes("Task: SUBAGENT_TASK: bisect the flake"),
       );
@@ -1013,7 +1028,14 @@ it.live("a thread with subagent work moves to an older box, which keeps it as it
       // The work is still where the subagent left it.
       expect((yield* git(own, ["log", "-1", "--format=%s"])).trim()).toBe("subagent: bisect notes");
     }),
-  ).pipe(Effect.provide(layerTestHost)),
+  ).pipe(Effect.provide(layerTestHost));
+
+it.live("a thread with subagent work moves to an older box, which keeps it as it was", () =>
+  movesSubagentWorkToOlderBox(),
+);
+
+it.live("an older box that knows neither groups nor subagent branches still takes the move", () =>
+  movesSubagentWorkToOlderBox({ id: "group-login", name: "Login" }),
 );
 
 it.live("a move with Git LFS files to an older box says to update it", () =>
