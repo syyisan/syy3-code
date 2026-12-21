@@ -1,5 +1,5 @@
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { composerTargetKey, DraftId } from "../../composerDraftStore";
 import { composerCommandKeyHandler } from "./composerCommandKey";
@@ -102,7 +102,7 @@ it("keeps ArrowUp in the editor after a recalled prompt changes outside the edit
 
 describe("composer menu arrows", () => {
   function setupOpenMenu() {
-    const { input } = setup("/\nSecond paragraph", true);
+    const { input } = setup("/\nSecond paragraph");
     const nudgeComposerMenuHighlight = vi.fn();
     const onKey = composerCommandKeyHandler({
       ...input,
@@ -122,7 +122,11 @@ describe("composer menu arrows", () => {
       }),
       nudgeComposerMenuHighlight,
     });
-    return { onKey, nudgeComposerMenuHighlight };
+    return {
+      onKey,
+      nudgeComposerMenuHighlight,
+      onSelectComposerItem: input.onSelectComposerItem,
+    };
   }
 
   it.each(["ctrlKey", "metaKey", "altKey"] as const)(
@@ -132,7 +136,7 @@ describe("composer menu arrows", () => {
       for (const shift of [false, true]) {
         const event = { ...keyEvent("Tab", shift), [modifier]: true };
         expect(onKey("Tab", event)).toBe(false);
-        const list = setup("  - item", true);
+        const list = setup("  - item");
         expect(list.onKey("Tab", event)).toBe(false);
         expect(list.applyPromptReplacement).not.toHaveBeenCalled();
       }
