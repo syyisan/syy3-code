@@ -1775,9 +1775,10 @@ it.effect.each([
   { tracking: "committed-only", committed: ["committed.txt"], staged: [] },
   { tracking: "staged-only", committed: [], staged: ["staged.txt"] },
   { tracking: "mixed", committed: ["committed.txt"], staged: ["staged.txt"] },
+  { tracking: "unreadable-index", committed: ["committed.txt"], staged: [], corrupt: true },
 ])(
   "checkpoint capture keeps $tracking tracked edits but excludes new files in a project ignored later",
-  ({ committed, staged }) =>
+  ({ committed, staged, corrupt }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -1803,6 +1804,12 @@ it.effect.each([
         yield* fs.writeFileString(path.join(cwd, file), `${file} working\n`);
       }
       yield* fs.writeFileString(path.join(cwd, "secret.txt"), "private\n");
+      if (corrupt === true) {
+        // An index header with a version no Git writes.
+        const bytes = yield* fs.readFile(path.join(parent, ".git", "index"));
+        new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(4, 99);
+        yield* fs.writeFile(path.join(parent, ".git", "index"), bytes);
+      }
       const originalIndex = yield* fs.readFile(path.join(parent, ".git", "index"));
 
       const captured = yield* Effect.result(
@@ -2674,7 +2681,7 @@ it.effect.each(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-it.effect.each(["missing", "invalid"] as const)(
+it.effect.each(["missing", "invalid", "corrupt"] as const)(
   "checkpoint capture falls back when the user index is %s",
   (indexState) =>
     Effect.gen(function* () {
@@ -2684,10 +2691,15 @@ it.effect.each(["missing", "invalid"] as const)(
       const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-index-" });
       const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
       const indexPath = path.join(cwd, ".git", "index");
+      const corrupt = yield* fileSystem.readFile(indexPath);
+      // An index header with a version no Git writes.
+      new DataView(corrupt.buffer, corrupt.byteOffset, corrupt.byteLength).setUint32(4, 99);
       if (indexState === "missing") {
         yield* fileSystem.remove(indexPath);
-      } else {
+      } else if (indexState === "invalid") {
         yield* fileSystem.writeFileString(indexPath, "invalid index");
+      } else {
+        yield* fileSystem.writeFile(indexPath, corrupt);
       }
 
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
@@ -2695,8 +2707,10 @@ it.effect.each(["missing", "invalid"] as const)(
       assert.strictEqual((yield* git(["show", `${checkpointRef}:file.txt`])).stdout, "unstaged\n");
       if (indexState === "missing") {
         assert.isFalse(yield* fileSystem.exists(indexPath));
-      } else {
+      } else if (indexState === "invalid") {
         assert.strictEqual(yield* fileSystem.readFileString(indexPath), "invalid index");
+      } else {
+        assert.deepEqual(yield* fileSystem.readFile(indexPath), corrupt);
       }
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
@@ -2704,6 +2718,7 @@ it.effect.each(["missing", "invalid"] as const)(
 const captureRecordingGitCommands = Effect.fn("test.captureRecordingGitCommands")(function* (
   cwd: string,
   checkpointRef: CheckpointRef,
+  options?: { readonly echoesPathFormat?: boolean },
 ) {
   const liveProcess = yield* VcsProcess.VcsProcess;
   const commands: Array<string | undefined> = [];
@@ -2713,7 +2728,15 @@ const captureRecordingGitCommands = Effect.fn("test.captureRecordingGitCommands"
         let index = 0;
         while (input.args[index] === "-C" || input.args[index] === "-c") index += 2;
         commands.push(input.args[index]);
-        return liveProcess.run(input);
+        const result = liveProcess.run(input);
+        return options?.echoesPathFormat === true && input.args.includes("--show-toplevel")
+          ? result.pipe(
+              Effect.map((output) => ({
+                ...output,
+                stdout: `--path-format=absolute\n${output.stdout}`,
+              })),
+            )
+          : result;
       },
     }),
   );
@@ -2765,6 +2788,57 @@ it.effect.each(["committed", "unborn"] as const)(
         parents,
         head === "committed" ? [(yield* git(["rev-parse", "HEAD"])).stdout.trim()] : [],
       );
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+// Git before 2.31 echoes --path-format, which takes the same fallback as a newline in the path.
+it.effect.each([
+  { checkout: "repository", index: "clean", listings: 1 },
+  { checkout: "repository", index: "invalid", listings: 0 },
+  { checkout: "repository", index: "corrupt", listings: 2 },
+  { checkout: "repository", index: "force-added", listings: 2 },
+  { checkout: "linked worktree", index: "force-added", listings: 2 },
+] as const)(
+  "checkpoint capture without parsed paths reads a $index index in a $checkout",
+  ({ checkout, index, listings }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-old-git-" });
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
+      let cwd = root;
+      if (checkout === "linked worktree") {
+        cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-old-git-" });
+        yield* git(["worktree", "add", "-b", "task", cwd]);
+      }
+      if (index === "force-added") {
+        yield* fileSystem.writeFileString(
+          path.join(root, ".git", "info", "exclude"),
+          "fixture.json\n",
+        );
+        yield* fileSystem.writeFileString(path.join(cwd, "fixture.json"), "[]\n");
+        yield* git(["-C", cwd, "add", "-f", "fixture.json"]);
+      }
+      if (index === "invalid") {
+        yield* fileSystem.writeFileString(path.join(root, ".git", "index"), "invalid index");
+      }
+      if (index === "corrupt") {
+        // An index header with a version no Git writes.
+        const indexPath = path.join(root, ".git", "index");
+        const bytes = yield* fileSystem.readFile(indexPath);
+        new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(4, 99);
+        yield* fileSystem.writeFile(indexPath, bytes);
+      }
+
+      const commands = yield* captureRecordingGitCommands(cwd, checkpointRef, {
+        echoesPathFormat: true,
+      });
+
+      assert.strictEqual(commands.filter((command) => command === "ls-files").length, listings);
+      const captured = (yield* git(["ls-tree", "-r", "--name-only", checkpointRef])).stdout;
+      assert.strictEqual(captured.split("\n").includes("fixture.json"), index === "force-added");
+      assert.include(captured.split("\n"), "file.txt");
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
@@ -2866,6 +2940,75 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         );
       }
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.each(["ignored", "ordinary", "ignored beside a large import"])(
+  "restores a staged %s addition present before the turn",
+  (kind) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
+      yield* git(["worktree", "add", "-b", "task", cwd]);
+      const file = path.join(cwd, "fixture.json");
+      if (kind === "ignored beside a large import") {
+        // Quoted as octal, each set of paths lists more than the 16 MiB output cap: one is
+        // committed and later ignored, the other a staged import.
+        const deep = path.join(...Array.from({ length: 12 }, () => "記事資料集目録".repeat(12)));
+        for (const folder of ["committed", "imported"]) {
+          yield* fs.makeDirectory(path.join(cwd, folder, deep), { recursive: true });
+          for (let index = 0; index < 1500; index++) {
+            yield* fs.writeFileString(path.join(cwd, folder, deep, `${index}.txt`), "x\n");
+          }
+          yield* git(["-C", cwd, "add", "--", folder]);
+          if (folder === "committed") yield* git(["-C", cwd, "commit", "-qm", "committed"]);
+        }
+      }
+      if (kind !== "ordinary") {
+        yield* fs.writeFileString(
+          path.join(root, ".git", "info", "exclude"),
+          "fixture.json\ncommitted/\n",
+        );
+      }
+      yield* fs.writeFileString(file, "[]\n");
+      yield* git(["-C", cwd, "add", "-f", "fixture.json"]);
+      assert.equal((yield* git(["-C", cwd, "show", ":fixture.json"])).stdout, "[]\n");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "turn edit\n");
+      assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+      assert.isTrue(yield* fs.exists(file));
+      assert.equal(yield* fs.readFileString(file), "[]\n");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("keeps a force-added ignored file in later captures only while it stays staged", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const file = path.join(cwd, "fixture.json");
+    yield* fs.writeFileString(path.join(cwd, ".git", "info", "exclude"), "fixture.json\n");
+    yield* fs.writeFileString(file, "[]\n");
+    yield* git(["add", "-f", "fixture.json"]);
+    const captured = (turn: number) =>
+      Effect.gen(function* () {
+        const ref = CheckpointRef.make(checkpointRef.replace(/[^/]+$/, String(turn)));
+        yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: ref });
+        return (yield* git(["ls-tree", "-r", "--name-only", ref])).stdout.split("\n");
+      });
+
+    assert.include(yield* captured(1), "fixture.json");
+    yield* fs.writeFileString(file, "[1]\n");
+    assert.include(yield* captured(2), "fixture.json");
+    yield* git(["rm", "--cached", "--force", "--quiet", "fixture.json"]);
+    assert.notInclude(yield* captured(3), "fixture.json");
+    assert.equal(yield* fs.readFileString(file), "[1]\n");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
 it.effect("restores empty checkpoints without changing paths outside the workspace", () =>
