@@ -308,34 +308,55 @@ it.effect("prunes events the projections cover once the retained day has passed"
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("keeps the anchor a retained stream head borrows from", () =>
-  Effect.gen(function* () {
-    const sink = yield* EventSink.EventSinkV2;
-    const eventStore = yield* EventStore.EventStoreV2;
-    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-    const now = yield* DateTime.now;
-    const threadId = ThreadId.make("thread:prune-head");
-    yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
-    yield* sink.write({ events: subagentEvents(threadId, now, 0) });
-    // The stream's newest row borrows prompt A, so it is kept below the boundary.
-    yield* sink.write({ events: subagentEvents(threadId, now, 0, "repeat") });
-    yield* maintenance.pruneEventStore();
-    yield* TestClock.adjust("1 day");
-    assert.isAbove((yield* maintenance.pruneEventStore()).deletedEventCount, 0);
+it.effect.each([
+  { otherStreams: 0 },
+  // Cleanup reads stream heads a page at a time, newest stream key first.
+  { otherStreams: 600 },
+])(
+  "keeps the anchor a retained stream head borrows from (other streams=$otherStreams)",
+  ({ otherStreams }) =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:prune-head");
+      // Half sort above the thread kind and half above this stream, so the walk crosses both.
+      yield* sql`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${otherStreams})
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+        )
+        SELECT
+          'event:other-stream:' || i, CASE WHEN i % 2 = 0 THEN 'zz-other' ELSE 'thread' END,
+          'thread:zz-other-' || i, 1, 'message.updated', ${DateTime.formatIso(now)}, 'server',
+          '{}', '{}', 2
+        FROM n
+        WHERE ${otherStreams} > 0
+      `;
+      yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
+      yield* sink.write({ events: subagentEvents(threadId, now, 0) });
+      // The stream's newest row borrows prompt A, so it is kept below the boundary.
+      yield* sink.write({ events: subagentEvents(threadId, now, 0, "repeat") });
+      yield* maintenance.pruneEventStore();
+      yield* TestClock.adjust("1 day");
+      assert.isAbove((yield* maintenance.pruneEventStore()).deletedEventCount, 0);
 
-    assert.include(
-      yield* remainingEventIds(threadId),
-      "event:turn-item-compaction:subagent-item:0",
-    );
-    const stored = yield* eventStore.read({ threadId }).pipe(Stream.runCollect);
-    const head = Array.from(stored).at(-1)?.event;
-    assert.deepEqual(
-      head?.type === "turn-item.updated" && head.payload.type === "subagent"
-        ? head.payload.prompt
-        : null,
-      "Review prompt A. ".repeat(40),
-    );
-  }).pipe(Effect.provide(layerTest)),
+      assert.include(
+        yield* remainingEventIds(threadId),
+        "event:turn-item-compaction:subagent-item:0",
+      );
+      const stored = yield* eventStore.read({ threadId }).pipe(Stream.runCollect);
+      const head = Array.from(stored).at(-1)?.event;
+      assert.deepEqual(
+        head?.type === "turn-item.updated" && head.payload.type === "subagent"
+          ? head.payload.prompt
+          : null,
+        "Review prompt A. ".repeat(40),
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("keeps an anchor that a row appended during the pass borrows from", () =>
