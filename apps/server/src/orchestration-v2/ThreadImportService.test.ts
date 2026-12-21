@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
-  type CommandId,
+  CommandId,
   EnvironmentId,
   OrchestratorMcpFailure,
   ProjectId,
@@ -10,7 +10,10 @@ import {
   ThreadId,
   threadMoveMessageId,
 } from "@t3tools/contracts";
+import * as Digest from "effect/crypto/Digest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
@@ -60,6 +63,7 @@ const request = {
 
 const stores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(NodeCrypto.layer),
 );
 
 /** This environment's provider instances, which a test can take away. */
@@ -77,7 +81,8 @@ const layerProviders = (installed: Effect.Effect<ReadonlyArray<ProviderInstanceI
       ),
   });
 
-const layerFor = (
+/** The service alone, over stores a test can keep across restarts. */
+const layerService = (
   dispatched: Ref.Ref<ReadonlyArray<CommandId>>,
   rejectContinuation = false,
   installed = Effect.succeed<ReadonlyArray<ProviderInstanceId>>([modelSelection.instanceId]),
@@ -121,9 +126,11 @@ const layerFor = (
     ),
     Layer.provide(EventSink.layer),
     Layer.provide(CommandReceiptStore.layer),
-    Layer.provideMerge(stores),
     Layer.provide(NodeCrypto.layer),
   );
+
+const layerFor = (...args: Parameters<typeof layerService>) =>
+  layerService(...args).pipe(Layer.provideMerge(stores));
 
 it.effect("an import writes the conversation as imported history, once", () =>
   Effect.gen(function* () {
@@ -301,4 +308,93 @@ it.effect("a retry that cannot look up the thread makes no second checkout for i
       assert.deepEqual(retried, { ...first, created: false });
     }).pipe(Effect.provide(layerFor(dispatched, false, undefined, beforeLookup)));
   }),
+);
+
+/** Where the service records a refusal of `source`'s handoff. */
+const refusalOfSource = Digest.Digest.pipe(
+  Effect.flatMap((crypto) =>
+    crypto.digest(
+      Digest.sha256,
+      new TextEncoder().encode(`${source.environmentId}\n${source.threadId}\n${source.handoffId}`),
+    ),
+  ),
+  Effect.orDie,
+  Effect.map((digest) => {
+    const threadId = ThreadId.make(`thread:import:${Hex.encode(digest).slice(0, 32)}`);
+    return { threadId, commandId: CommandId.make(`command:thread-import:${threadId}:refused`) };
+  }),
+);
+const diverged = Effect.fail(
+  new OrchestratorMcpFailure({ code: "invalid_request", message: "The branch diverged." }),
+);
+
+it.effect.each([
+  [
+    "a project command",
+    {
+      projectId: ProjectId.make("project:box"),
+      commandType: "project.create",
+      resultSequence: 0,
+      status: "accepted",
+      error: null,
+    },
+  ],
+  [
+    "another thread command",
+    {
+      commandType: "thread.turn.start",
+      resultSequence: 0,
+      status: "accepted",
+      error: null,
+    },
+  ],
+] as const)("a refusal whose id %s holds is not kept, so it refuses nothing for good", ([, held]) =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    yield* Effect.gen(function* () {
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const { threadId, commandId } = yield* refusalOfSource;
+      yield* receipts.insertIfAbsent(
+        "projectId" in held
+          ? { ...held, commandId, acceptedAt: yield* DateTime.now }
+          : { ...held, commandId, threadId, acceptedAt: yield* DateTime.now },
+      );
+      const imports = yield* ThreadImportService.ThreadImportService;
+
+      const failed = yield* imports
+        .importThread({ ...request, workspace: diverged })
+        .pipe(Effect.flip);
+      assert.equal(failed._tag, "ThreadImportWriteError");
+      assert.isTrue((yield* imports.importThread({ ...request, workspace })).created);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(CommandReceiptStore.layer, NodeCrypto.layer).pipe(
+          Layer.provideMerge(layerFor(dispatched)),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect("a refusal still holds for a late import after a restart", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    const importWith = (
+      input: Parameters<ThreadImportService.ThreadImportService["Service"]["importThread"]>[0],
+    ) =>
+      ThreadImportService.ThreadImportService.pipe(
+        Effect.flatMap((imports) => imports.importThread(input)),
+        Effect.provide(Layer.fresh(layerService(dispatched))),
+      );
+    const refused = yield* importWith({ ...request, workspace: diverged }).pipe(Effect.flip);
+    assert.equal(refused._tag, "ThreadImportRefusedError");
+
+    const late = yield* importWith({ ...request, workspace }).pipe(Effect.flip);
+    assert.equal(late._tag, "ThreadImportRefusedError");
+    assert.equal(late.message, "The branch diverged.");
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    assert.deepEqual((yield* projections.getShellSnapshot()).threads, []);
+  }).pipe(Effect.provide(stores)),
 );
