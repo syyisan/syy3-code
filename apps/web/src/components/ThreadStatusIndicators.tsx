@@ -43,6 +43,8 @@ import {
 } from "react";
 import { cn } from "../lib/utils";
 import { revealThreadTerminal } from "../lib/revealThreadTerminal";
+import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
+import { threadPopoutWindow } from "../threadPopoutStore";
 
 import { useEnvironmentQuery } from "../state/query";
 import { linkedPullRequestDetailAtom, useSharedPullRequestSummary } from "../state/pullRequests";
@@ -806,7 +808,11 @@ export function ThreadTerminalStatusButton({
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
-              revealThreadTerminal(threadRef, terminalId);
+              // A popped-out thread draws its drawer and panel in its own window.
+              const view = threadPopoutWindow(threadRef) ?? window;
+              revealThreadTerminal(threadRef, terminalId, {
+                sheetLayout: view.matchMedia(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY).matches,
+              });
               onThreadActivate(threadRef);
             }}
           />
