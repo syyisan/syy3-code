@@ -2371,6 +2371,82 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each([
+    { from: "out", to: "out/report.txt", local: null, moves: true },
+    { from: "out/report.txt", to: "out", local: null, moves: true },
+    { from: "out", to: "out/report.txt", local: "out", moves: true },
+    { from: "out/report.txt", to: "out", local: "out/notes.txt", moves: false },
+  ] as const)(
+    "branch refresh replacing tracked $from with $to with ignored $local",
+    ({ from, to, local, moves }) =>
+      Effect.gen(function* () {
+        const { cwd, updater, initialBranch } = yield* cloneBehindRemote;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const publish = (message: string) =>
+          Effect.gen(function* () {
+            yield* git(updater, ["add", "-A"]);
+            yield* git(updater, ["commit", "-m", message]);
+            yield* git(updater, ["push", "origin", initialBranch]);
+            yield* git(cwd, ["fetch", "origin", initialBranch]);
+            return yield* git(updater, ["rev-parse", "HEAD"]);
+          });
+        yield* writeTextFile(updater, from, "before\n");
+        const before = yield* publish("track the old shape");
+        assert.isTrue((yield* driver.refreshCheckedOutBranch({ cwd, targetCommit: before })).moved);
+        yield* git(updater, ["rm", "-r", "-q", "--", from.split("/")[0] ?? from]);
+        yield* writeTextFile(updater, to, "after\n");
+        const targetCommit = yield* publish("track the new shape");
+        if (local !== null) {
+          yield* writeTextFile(cwd, ".git/info/exclude", `${local}\n`);
+          if (local !== from) yield* writeTextFile(cwd, local, "local only\n");
+        }
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+
+        const result = yield* driver.refreshCheckedOutBranch({ cwd, targetCommit });
+
+        assert.equal(result.moved, moves);
+        assert.equal(
+          NodeFS.readFileSync(NodePath.join(cwd, moves ? to : from), "utf8"),
+          moves ? "after\n" : "before\n",
+        );
+        if (local !== null && local !== from) {
+          assert.equal(NodeFS.readFileSync(NodePath.join(cwd, local), "utf8"), "local only\n");
+        }
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("branch refresh keeps an ignored file written just before the checkout", () =>
+    Effect.gen(function* () {
+      const { cwd, updater, initialBranch } = yield* cloneBehindRemote;
+      yield* writeTextFile(updater, ".env", "from the pull request\n");
+      yield* git(updater, ["add", "-f", "--", ".env"]);
+      yield* git(updater, ["commit", "-m", "track a path ignored locally"]);
+      yield* git(updater, ["push", "origin", initialBranch]);
+      const targetCommit = yield* git(updater, ["rev-parse", "HEAD"]);
+      yield* git(cwd, ["fetch", "origin", initialBranch]);
+      yield* writeTextFile(cwd, ".git/info/exclude", ".env\n");
+      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) => {
+            if (ChildProcess.isStandardCommand(command) && command.args.includes("checkout")) {
+              NodeFS.writeFileSync(NodePath.join(cwd, ".env"), "local only\n");
+            }
+            return delegate.spawn(command);
+          }),
+        ),
+      );
+
+      const result = yield* driver.refreshCheckedOutBranch({ cwd, targetCommit });
+
+      assert.isFalse(result.moved);
+      assert.equal(NodeFS.readFileSync(NodePath.join(cwd, ".env"), "utf8"), "local only\n");
+      assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("branch refresh leaves hidden work in a nested submodule in place", () =>
     Effect.gen(function* () {
       const driver = yield* GitVcsDriver.GitVcsDriver;
@@ -2410,7 +2486,7 @@ describe("pullCurrentBranch", () => {
 
   // A slow smudge filter (LFS) can hold the checkout past 30 seconds; killing it there leaves a
   // half-updated working tree. The automatic pulls and pull request refresh use these defaults.
-  it.effect.each(["pull", "read-tree"] as const)(
+  it.effect.each(["pull", "checkout"] as const)(
     "lets a slow %s checkout finish instead of killing it at 30 seconds",
     (subcommand) =>
       Effect.gen(function* () {
@@ -2422,7 +2498,7 @@ describe("pullCurrentBranch", () => {
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || command.args[0] !== subcommand) {
+            if (!ChildProcess.isStandardCommand(command) || !command.args.includes(subcommand)) {
               return handle;
             }
             yield* Deferred.succeed(checkoutStarted, undefined);
@@ -2465,7 +2541,7 @@ describe("pullCurrentBranch", () => {
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || command.args[0] !== "read-tree") {
+            if (!ChildProcess.isStandardCommand(command) || !command.args.includes("checkout")) {
               return handle;
             }
             yield* Deferred.succeed(moveStarted, undefined);

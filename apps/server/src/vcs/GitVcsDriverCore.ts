@@ -8550,51 +8550,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return yield* resolveCommit({ cwd: input.cwd, revision: "FETCH_HEAD" });
   });
 
-  // Status shows no ignored files, yet a two-way merge writes over one at a path the target adds.
-  // A clean checkout holds only ignored files there, so anything on disk at such a path counts.
-  const overwritesIgnoredFiles = Effect.fn("GitVcsDriver.refreshCheckedOutBranch.ignoredFiles")(
-    function* (cwd: string, from: string, to: string) {
-      const topLevel = (yield* runGitStdout("GitVcsDriver.refreshCheckedOutBranch.topLevel", cwd, [
-        "rev-parse",
-        "--show-toplevel",
-      ])).replace(/\n$/, "");
-      const added = yield* executeGit(
-        "GitVcsDriver.refreshCheckedOutBranch.addedPaths",
-        cwd,
-        ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--diff-filter=A", from, to],
-        { maxOutputBytes: 16 * 1024 * 1024 },
-      );
-      if (added.stdoutTruncated) return true;
-      const checked = new Map<string, boolean>();
-      // Whether the path holds something the checkout would replace: anything at the added path
-      // itself, or a non-directory where it needs a folder.
-      const occupied = (relative: string, leaf: boolean) => {
-        const key = `${leaf ? "f" : "d"}:${relative}`;
-        const known = checked.get(key);
-        if (known !== undefined) return known;
-        let result: boolean;
-        try {
-          const stat = NodeFS.lstatSync(path.join(topLevel, relative));
-          result = leaf || !stat.isDirectory();
-        } catch (error) {
-          result = (error as NodeJS.ErrnoException).code !== "ENOENT";
-        }
-        checked.set(key, result);
-        return result;
-      };
-      for (const entry of added.stdout.split("\0")) {
-        if (entry === "") continue;
-        // A name that is not UTF-8 cannot be looked up from here.
-        if (entry.includes("\uFFFD")) return true;
-        const names = entry.split("/");
-        for (let index = 1; index <= names.length; index++) {
-          if (occupied(names.slice(0, index).join("/"), index === names.length)) return true;
-        }
-      }
-      return false;
-    },
-  );
-
   const refreshCheckedOutBranch: GitVcsDriver.GitVcsDriver["Service"]["refreshCheckedOutBranch"] =
     Effect.fn("refreshCheckedOutBranch")(function* (input) {
       const readHeadRef = executeGit(
@@ -8648,10 +8603,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             `git ${status.join(" ")}`,
           ])))
       ) {
-        return { headCommit, moved: false, onTarget: false };
-      }
-
-      if (yield* overwritesIgnoredFiles(input.cwd, headCommit, input.targetCommit)) {
         return { headCommit, moved: false, onTarget: false };
       }
 
@@ -8721,40 +8672,38 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           );
         }
 
-        const lockedIndex = { GIT_INDEX_FILE: lockPath };
-        const checkout = (from: string, to: string) =>
-          executeGit(
-            "GitVcsDriver.refreshCheckedOutBranch.move",
-            input.cwd,
-            // A two-way merge refuses to overwrite edits racing our cleanliness check.
-            ["read-tree", "-m", "-u", from, to],
-            {
-              env: lockedIndex,
-              // Killing a slow checkout partway through strands a half-updated working tree.
-              timeoutMs: null,
-              fallbackErrorDetail: "git failed to move the checkout onto the pull request head",
-            },
-          );
         // Uninterruptible so a cancelled refresh cannot leave the files, branch and index apart.
-        yield* Effect.uninterruptible(
+        const moved = yield* Effect.uninterruptible(
           Effect.gen(function* () {
-            yield* checkout(headCommit, input.targetCommit);
-            // Moves only the branch HEAD named under the lock, and only from the commit just checked.
-            yield* executeGit(
-              "GitVcsDriver.refreshCheckedOutBranch.moveRef",
+            // Status hides ignored files and read-tree always overwrites them. Checkout with
+            // --no-overwrite-ignore refuses them, as its two-way merge refuses racing edits.
+            const checkout = yield* executeGit(
+              "GitVcsDriver.refreshCheckedOutBranch.move",
               input.cwd,
               [
-                "update-ref",
-                "-m",
-                `refresh: moving to ${input.targetCommit}`,
-                ...(headRef === null ? ["--no-deref", "HEAD"] : [headRef]),
+                "-c",
+                "core.hooksPath=/dev/null",
+                "checkout",
+                "--quiet",
+                "--no-overwrite-ignore",
+                ...(headRef === null ? ["--detach"] : ["-B", headRef.slice("refs/heads/".length)]),
                 input.targetCommit,
-                headCommit,
+                "--",
               ],
-              { fallbackErrorDetail: "git failed to move the branch onto the pull request head" },
-            ).pipe(
-              Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
+              {
+                env: { GIT_INDEX_FILE: lockPath },
+                // Killing a slow checkout partway through strands a half-updated working tree.
+                timeoutMs: null,
+                allowNonZeroExit: true,
+              },
             );
+            if (checkout.exitCode !== 0) {
+              yield* Effect.logWarning("pull request refresh left the checkout in place", {
+                cwd: input.cwd,
+                stderr: checkout.stderr,
+              });
+              return false;
+            }
             yield* Effect.try({
               try: () => {
                 NodeFS.renameSync(lockPath, indexPath);
@@ -8762,9 +8711,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               },
               catch: lockFailed,
             });
+            return true;
           }),
         );
-        return { headCommit: input.targetCommit, moved: true, onTarget: true };
+        return moved
+          ? { headCommit: input.targetCommit, moved: true, onTarget: true }
+          : { headCommit, moved: false, onTarget: false };
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
