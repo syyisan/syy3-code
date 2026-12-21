@@ -998,3 +998,36 @@ it("links a prose path with a literal %20 to the file of that name", () => {
   visit(processor.runSync(processor.parse(markdown), markdown) as Root);
   expect(urls).toEqual(["file:///C:/work/a%2520b.md", "/tmp/a%2520b.md"]);
 });
+
+// Each `]` used to walk back over every earlier event looking for an opening, so a run of them
+// took quadratic time. The run is sized so the old parser needs far longer than the test timeout
+// (150,000 of them took nearly seven minutes), while the patched one takes well under a second.
+it.each([
+  ["a bare run", "]".repeat(60_000)],
+  ["a run after a footnote marker", `[^${"]".repeat(60_000)}`],
+])("parses %s of closing brackets in linear time", (_name, markdown) => {
+  const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
+  expect(processor.parse(markdown).children).toHaveLength(1);
+});
+
+it("still pairs brackets that follow a long run of closing brackets", () => {
+  const markdown = [
+    `${"]".repeat(5_000)} [label](https://example.com/a) ${"]".repeat(5_000)}`,
+    "",
+    `${"]".repeat(5_000)} Note[^n] and ![alt](https://example.com/b.png)`,
+    "",
+    "[^n]: Footnote.",
+  ].join("\n");
+  const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
+  const tree = processor.parse(markdown);
+  processor.runSync(tree, markdown);
+  const types = (node: Root | RootContent): Array<string> => [
+    node.type,
+    ...("children" in node ? node.children.flatMap(types) : []),
+  ];
+  const found = types(tree);
+  expect(found).toContain("link");
+  expect(found).toContain("image");
+  expect(found).toContain("footnoteReference");
+  expect(found).toContain("footnoteDefinition");
+});
