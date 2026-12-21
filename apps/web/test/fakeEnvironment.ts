@@ -28,6 +28,7 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
+  type OrchestrationV2SettledDelegation,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -141,7 +142,7 @@ const makeServerConfig = (
 let baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
 // A server only leaves threads out of the shell when it serves their families.
 const serverConfig = (): ServerConfig =>
-  threads.some((thread) => thread.olderSettled)
+  threads.some((thread) => thread.olderSettled || thread.settledDelegations)
     ? { ...baseServerConfig, shellThreadFamilies: true }
     : baseServerConfig;
 
@@ -237,6 +238,8 @@ export interface FakeThread {
   readonly providerSubagentOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
+  /** Finished tasks outside the loaded history; only the family read returns them. */
+  readonly settledDelegations?: ReadonlyArray<OrchestrationV2SettledDelegation>;
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -353,6 +356,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
+    ...(thread.settledDelegations ? { hasSettledSubagents: true } : {}),
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
     createdAt: AT,
@@ -544,6 +548,9 @@ const handlers: Record<string, (input: never) => unknown> = {
       threads: requested
         ? threads.filter((thread) => rootOf(thread) === rootOf(requested)).map(shellOf)
         : [],
+      ...(requested?.settledDelegations
+        ? { settledDelegations: requested.settledDelegations }
+        : {}),
     });
   },
   [WS_METHODS.subscribeVcsStatus]: () =>
