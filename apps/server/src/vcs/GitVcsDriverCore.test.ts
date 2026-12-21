@@ -2553,6 +2553,97 @@ describe("pullCurrentBranch", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "branch refresh keeps the index on the moved files when HEAD cannot be reattached",
+    () =>
+      Effect.gen(function* () {
+        const { cwd, initialBranch, remoteHead } = yield* cloneBehindRemote;
+        yield* git(cwd, ["fetch", "origin", initialBranch]);
+        const headLock = NodePath.join(cwd, ".git", "HEAD.lock");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) => {
+              if (
+                ChildProcess.isStandardCommand(command) &&
+                command.args.includes("symbolic-ref") &&
+                command.args.includes("-m")
+              ) {
+                NodeFS.writeFileSync(headLock, "");
+              }
+              return delegate.spawn(command);
+            }),
+          ),
+        );
+
+        const result = yield* Effect.exit(
+          driver.refreshCheckedOutBranch({ cwd, branch: initialBranch, targetCommit: remoteHead }),
+        );
+        NodeFS.rmSync(headLock, { force: true });
+
+        assert.isTrue(Exit.isFailure(result));
+        assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
+        assert.equal(yield* git(cwd, ["rev-parse", initialBranch]), remoteHead);
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "branch refresh leaves HEAD detached when its branch is deleted during the checkout",
+    () =>
+      Effect.gen(function* () {
+        const { cwd, initialBranch, remoteHead } = yield* cloneBehindRemote;
+        yield* git(cwd, ["fetch", "origin", initialBranch]);
+        const headCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        let raced = false;
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) => {
+              if (
+                !raced &&
+                ChildProcess.isStandardCommand(command) &&
+                command.args.includes("checkout")
+              ) {
+                raced = true;
+                NodeChildProcess.execFileSync(
+                  "git",
+                  ["update-ref", "-d", `refs/heads/${initialBranch}`],
+                  { cwd },
+                );
+              }
+              return delegate.spawn(command);
+            }),
+          ),
+        );
+
+        const result = yield* driver.refreshCheckedOutBranch({
+          cwd,
+          branch: initialBranch,
+          targetCommit: remoteHead,
+        });
+
+        assert.isTrue(raced);
+        assert.isFalse(result.moved);
+        assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), headCommit);
+        const attached = yield* GitVcsDriver.GitVcsDriver.pipe(
+          Effect.flatMap((external) =>
+            external.execute({
+              operation: "GitVcsDriver.test.git",
+              cwd,
+              args: ["symbolic-ref", "--quiet", "HEAD"],
+              allowNonZeroExit: true,
+              timeoutMs: 10_000,
+            }),
+          ),
+        );
+        assert.notEqual(attached.exitCode, 0);
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("branch refresh leaves hidden work in a nested submodule in place", () =>
     Effect.gen(function* () {
       const driver = yield* GitVcsDriver.GitVcsDriver;

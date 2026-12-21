@@ -8716,13 +8716,37 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   allowNonZeroExit: true,
                 },
               );
-            const reattach = (ref: string) =>
-              executeGit(
+            const commitIndex = Effect.try({
+              try: () => {
+                NodeFS.renameSync(lockPath, indexPath);
+                lockHeld = false;
+              },
+              catch: lockFailed,
+            });
+            const reattach = Effect.fn("GitVcsDriver.refreshCheckedOutBranch.reattach")(function* (
+              ref: string,
+            ) {
+              // A branch deleted or renamed meanwhile would leave HEAD on an unborn branch.
+              const exists = yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.branchExists",
+                input.cwd,
+                ["show-ref", "--verify", "--quiet", ref],
+                { allowNonZeroExit: true },
+              );
+              if (exists.exitCode !== 0) {
+                yield* Effect.logWarning("pull request refresh left HEAD detached", {
+                  cwd: input.cwd,
+                  ref,
+                });
+                return;
+              }
+              yield* executeGit(
                 "GitVcsDriver.refreshCheckedOutBranch.reattach",
                 input.cwd,
                 ["symbolic-ref", "-m", `refresh: back on ${ref}`, "HEAD", ref],
                 { fallbackErrorDetail: "git failed to put HEAD back on its branch" },
               );
+            });
             const checkout = yield* checkoutTo(input.targetCommit);
             if (checkout.exitCode !== 0) {
               yield* Effect.logWarning("pull request refresh left the checkout in place", {
@@ -8731,7 +8755,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               });
               return false;
             }
-            if (headRef !== null) {
+            if (headRef === null) {
+              yield* commitIndex;
+              return true;
+            }
+            // From here the locked index matches the files, so it is committed even on failure.
+            return yield* Effect.gen(function* () {
               const moveRef = yield* executeGit(
                 "GitVcsDriver.refreshCheckedOutBranch.moveRef",
                 input.cwd,
@@ -8755,28 +8784,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 });
                 if (restored.exitCode !== 0) {
                   // Keep HEAD, index and files together on the target, detached from the branch.
-                  yield* Effect.try({
-                    try: () => {
-                      NodeFS.renameSync(lockPath, indexPath);
-                      lockHeld = false;
-                    },
-                    catch: lockFailed,
-                  });
+                  yield* commitIndex;
                   return false;
                 }
                 yield* reattach(headRef);
                 return false;
               }
               yield* reattach(headRef);
-            }
-            yield* Effect.try({
-              try: () => {
-                NodeFS.renameSync(lockPath, indexPath);
-                lockHeld = false;
-              },
-              catch: lockFailed,
-            });
-            return true;
+              yield* commitIndex;
+              return true;
+            }).pipe(Effect.onError(() => (lockHeld ? Effect.ignore(commitIndex) : Effect.void)));
           }),
         );
         return moved
