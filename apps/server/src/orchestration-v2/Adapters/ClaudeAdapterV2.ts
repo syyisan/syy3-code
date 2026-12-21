@@ -19,6 +19,11 @@ import {
   type WorkflowAgentTranscriptCursor,
 } from "../workflowAgentTranscript.ts";
 import {
+  type ClaudeHistoryMessage,
+  claudeMessagesBeforeTrailingAborts,
+  ClaudeResumePoint,
+} from "./claudeResumePoint.ts";
+import {
   CLAUDE_WORKFLOW_TASK_TYPE,
   hasClaudeWorkflowSnapshot,
   mergeClaudeWorkflowProgress,
@@ -1482,17 +1487,8 @@ const decodeClaudeHistoryFork = Schema.decodeUnknownEffect(
   ),
 );
 
-const decodeClaudeHistoryMessages = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Array(
-      Schema.Struct({
-        type: Schema.String,
-        uuid: Schema.String,
-        isQueuedCommand: Schema.optional(Schema.Unknown),
-        message: Schema.Struct({ content: Schema.Unknown, model: Schema.optional(Schema.Unknown) }),
-      }),
-    ),
-  ),
+const decodeClaudeResumePoint = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ClaudeResumePoint),
 );
 
 const decodeClaudeSubagentMessages = Schema.decodeUnknownEffect(
@@ -1506,74 +1502,6 @@ const decodeClaudeSubagentMessages = Schema.decodeUnknownEffect(
     ),
   ),
 );
-
-interface ClaudeHistoryMessage {
-  readonly type: string;
-  readonly uuid: string;
-  readonly isQueuedCommand?: unknown;
-  readonly message: { readonly content: unknown; readonly model?: unknown };
-}
-
-// The placeholder reply the CLI records for a failed request.
-export function claudeHistoryEndsOnFailedRequest(
-  messages: ReadonlyArray<ClaudeHistoryMessage>,
-): boolean {
-  const last = messages.at(-1);
-  return last?.type === "assistant" && last.message.model === "<synthetic>";
-}
-
-// Claude's interactive reply-on-resume removes native abort rows before querying the saved history.
-function claudeMessagesBeforeTrailingAborts(messages: ReadonlyArray<ClaudeHistoryMessage>): number {
-  let end = messages.length;
-  let toolInterrupted = false;
-  while (end > 0) {
-    const message = messages[end - 1]!;
-    const content = message.message.content;
-    const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
-    if (message.type !== "user" || !Array.isArray(blocks) || blocks.length === 0) break;
-    const stop = blocks.every(
-      (block: unknown) =>
-        Predicate.isObject(block) &&
-        block.type === "text" &&
-        (block.text === "[Request interrupted by user]" ||
-          block.text === "[Request interrupted by user for tool use]"),
-    );
-    if (stop) {
-      toolInterrupted ||= blocks.some(
-        (block: unknown) =>
-          Predicate.isObject(block) && block.text === "[Request interrupted by user for tool use]",
-      );
-      end--;
-      continue;
-    }
-    if (
-      toolInterrupted &&
-      blocks.every(
-        (block: unknown) =>
-          Predicate.isObject(block) &&
-          block.type === "tool_result" &&
-          block.is_error === true &&
-          typeof block.content === "string" &&
-          block.content.startsWith("The user doesn't want to proceed with this tool use."),
-      )
-    ) {
-      end--;
-      continue;
-    }
-    break;
-  }
-  return end;
-}
-
-export function claudeResumeSessionAt(
-  messages: ReadonlyArray<ClaudeHistoryMessage>,
-): string | undefined {
-  let end = claudeMessagesBeforeTrailingAborts(messages);
-  if (end === messages.length) return undefined;
-  // A steer taken mid-turn is stored only as a queued_command attachment, so the CLI cannot resume at it.
-  while (end > 0 && messages[end - 1]!.isQueuedCommand === true) end--;
-  return messages[end - 1]?.uuid;
-}
 
 // Transcript lines can exceed 100 KB; the tail only has to reach this process's last message.
 const CLAUDE_TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
@@ -1636,10 +1564,11 @@ const sharesServerClaudeHome = Effect.fnUntraced(function* (
 });
 
 const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
-  readonly method: "forkSession" | "getSessionMessages" | "getSubagentMessages";
+  readonly method: "forkSession" | "getResumePoint" | "getSubagentMessages";
   readonly sessionId: string;
   readonly options?:
     | ForkSessionOptions
+    | { readonly dir?: string; readonly resumeSessionAt?: string }
     | (GetSubagentMessagesOptions & { readonly agentId: string });
   readonly environment: NodeJS.ProcessEnv;
 }) {
@@ -1670,8 +1599,10 @@ const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
         },
       },
     ),
-    // Complete session histories have no status-probe size limit; stderr stays bounded.
-    input.method === "forkSession" ? undefined : { maxStdoutBytes: Number.POSITIVE_INFINITY },
+    // Subagent transcripts have no status-probe size limit; stderr stays bounded.
+    input.method === "getSubagentMessages"
+      ? { maxStdoutBytes: Number.POSITIVE_INFINITY }
+      : undefined,
   ).pipe(Effect.timeout("30 seconds"));
   if (result.code !== 0) {
     return yield* new ClaudeAgentSdkQueryRunnerError({
@@ -1848,24 +1779,21 @@ export const layerQueryRunner: Layer.Layer<
       let resumeSessionAt = sdkOptions.resumeSessionAt;
       let endsOnFailedRequest = false;
       if (input.resume && sdkOptions.resume !== undefined) {
-        const messages = yield* runClaudeWorker({
-          method: "getSessionMessages",
+        const resumePoint = yield* runClaudeWorker({
+          method: "getResumePoint",
           sessionId: sdkOptions.resume,
-          options: sdkOptions.cwd === undefined ? {} : { dir: sdkOptions.cwd },
+          options: {
+            ...(sdkOptions.cwd === undefined ? {} : { dir: sdkOptions.cwd }),
+            ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
+          },
           environment: sdkOptions.env ?? hostEnvironment,
         }).pipe(
-          Effect.flatMap(decodeClaudeHistoryMessages),
-          Effect.mapError((cause) => queryRunnerError(cause, "getSessionMessages")),
+          Effect.flatMap(decodeClaudeResumePoint),
+          Effect.mapError((cause) => queryRunnerError(cause, "getResumePoint")),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(Path.Path, path),
         );
-        const boundary =
-          resumeSessionAt === undefined
-            ? messages.length
-            : messages.findIndex((message) => message.uuid === resumeSessionAt) + 1;
-        const history = messages.slice(0, boundary);
-        endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(history);
-        resumeSessionAt = claudeResumeSessionAt(history) ?? resumeSessionAt;
+        ({ resumeSessionAt, endsOnFailedRequest } = resumePoint);
       }
       const queryOptions = {
         ...sdkOptions,
@@ -2680,7 +2608,7 @@ const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
 ### Background work you wait on
 
-To wait for a background command or Monitor you started (tests, a build), call \`t3_background_wait\` with its task ID before you end your turn. Do not mark work you leave running, or PRs. T3 MCP tools are deferred: load one with ToolSearch before you call it.
+To wait for a background command or Monitor you started (tests, a build), call \`t3_background_wait\` with its task ID before you end your turn. If only the user can end it (a sign-in), add \`needsUserAction: true\`. Do not mark work you leave running, or PRs. T3 MCP tools are deferred: load one with ToolSearch before you call it.
 `;
 
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
@@ -2699,6 +2627,10 @@ const subagentDeviceInstructions: HookCallback = () =>
       additionalContext: T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
     },
   });
+
+// Claude Code's own notifier, which the model picks over T3's notify_user and which skips the
+// environment's notification settings.
+const CLAUDE_PUSH_NOTIFICATION_TOOL = "PushNotification";
 
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
@@ -2821,6 +2753,11 @@ export function makeClaudeQueryOptions(input: {
           },
         } as ClaudeSdkSettings);
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
+  // T3's MCP server is the only one passed here, and it always lists notify_user to Claude.
+  const disallowedTools =
+    input.mcpServers === undefined
+      ? input.disallowedTools
+      : Array.from(new Set([...(input.disallowedTools ?? []), CLAUDE_PUSH_NOTIFICATION_TOOL]));
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -2841,7 +2778,7 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(disallowedTools === undefined ? {} : { disallowedTools: [...disallowedTools] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
@@ -4589,9 +4526,16 @@ function isClaudeLocalCommandEcho(message: SDKMessage): boolean {
 function claudePendingBackgroundTasksFromRoster(
   roster: ReadonlyMap<string, OrchestrationV2PendingBackgroundTask>,
   awaitedTaskIds: ReadonlySet<string>,
+  userActionTaskIds: ReadonlySet<string> = new Set(),
 ): ReadonlyArray<OrchestrationV2PendingBackgroundTask> {
   return Array.from(roster.values(), (task) =>
-    awaitedTaskIds.has(task.taskId) ? { ...task, awaited: true as const } : task,
+    !awaitedTaskIds.has(task.taskId)
+      ? task
+      : {
+          ...task,
+          awaited: true as const,
+          ...(userActionTaskIds.has(task.taskId) ? { needsUserAction: true as const } : {}),
+        },
   );
 }
 
@@ -6949,6 +6893,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const awaitedBackgroundTasksByNativeThread = yield* Ref.make(
           new Map<string, Set<string>>(),
         );
+        // Awaited tasks only a person can finish; a subset of the awaited set, cleared with it.
+        const userActionBackgroundTasksByNativeThread = yield* Ref.make(
+          new Map<string, Set<string>>(),
+        );
         // Wake eligibility is separate from the Waiting roster. It survives empty
         // background_tasks_changed levels (SDK: empty level can precede task_notification) and
         // is consumed when the first idle notification is buffered/offered so duplicates cannot
@@ -7179,8 +7127,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           nativeThreadId: string | null,
           roster: ReadonlyMap<string, OrchestrationV2PendingBackgroundTask>,
           awaitedTaskIds: ReadonlySet<string>,
+          userActionTaskIds: ReadonlySet<string>,
         ): ReadonlyArray<OrchestrationV2PendingBackgroundTask> => {
-          const tasks = claudePendingBackgroundTasksFromRoster(roster, awaitedTaskIds);
+          const tasks = claudePendingBackgroundTasksFromRoster(
+            roster,
+            awaitedTaskIds,
+            userActionTaskIds,
+          );
           return nativeThreadId !== null && scheduledWakeupsByNativeThread.has(nativeThreadId)
             ? [...tasks, CLAUDE_SCHEDULED_WAKEUP_TASK]
             : tasks;
@@ -7361,6 +7314,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           yield* moveRefMapKey(lastTurnRouteByNativeThread, fromId, toId);
           yield* moveRefMapKey(pendingBackgroundTasksByNativeThread, fromId, toId);
           yield* moveRefMapKey(awaitedBackgroundTasksByNativeThread, fromId, toId);
+          yield* moveRefMapKey(userActionBackgroundTasksByNativeThread, fromId, toId);
           yield* moveRefMapKey(wakeEligibleBackgroundTasksByNativeThread, fromId, toId);
           yield* moveRefMapKey(opaqueBackgroundTaskReplayTombstonesByNativeThread, fromId, toId);
           yield* moveRefMapKey(wakeBuffers, fromId, toId);
@@ -7929,8 +7883,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               !tasks.some((owed) => owed.taskId === task.taskId) &&
               !roster.has(task.taskId) &&
               (yield* isKnownOpaqueBackgroundTaskOnNativeThread(nativeThreadId, task.taskId))
-            )
-              tasks.push(task);
+            ) {
+              // The work ended, so only its wake is owed; nobody has to act any more.
+              const { needsUserAction: _ended, ...owed } = task;
+              tasks.push(owed);
+            }
           }
           // A background subagent's notice reaches the agent only through the continuation it
           // requested, so the thread still has work until that continuation starts.
@@ -7966,6 +7923,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             yield* Ref.get(awaitedBackgroundTasksByNativeThread),
             input.nativeThreadId,
           );
+          const userActionTaskIds = taskIdSetForNativeThread(
+            yield* Ref.get(userActionBackgroundTasksByNativeThread),
+            input.nativeThreadId,
+          );
           const owedWakeTasks = yield* owedWakeTasksForNativeThread(input.nativeThreadId);
           const now = yield* DateTime.now;
           const providerThread: OrchestrationV2ProviderThread = {
@@ -7973,7 +7934,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             providerSessionId: session.id,
             ...(input.status === undefined ? {} : { status: input.status }),
             pendingBackgroundTasks: [
-              ...publishedPendingBackgroundTasks(input.nativeThreadId, roster, awaitedTaskIds),
+              ...publishedPendingBackgroundTasks(
+                input.nativeThreadId,
+                roster,
+                awaitedTaskIds,
+                userActionTaskIds,
+              ),
               ...owedWakeTasks,
             ],
             ...(goalsByNativeThread.has(input.nativeThreadId)
@@ -8072,16 +8038,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               );
             }
             const listed = new Set(tasks.map((task) => task.taskId));
-            yield* Ref.update(awaitedBackgroundTasksByNativeThread, (current) => {
-              const awaited = current.get(nativeThreadId);
-              if (awaited === undefined) return current;
-              const kept = new Set([...awaited].filter((taskId) => listed.has(taskId)));
-              if (kept.size === awaited.size) return current;
+            const keepListed = (current: Map<string, Set<string>>) => {
+              const marked = current.get(nativeThreadId);
+              if (marked === undefined) return current;
+              const kept = new Set([...marked].filter((taskId) => listed.has(taskId)));
+              if (kept.size === marked.size) return current;
               const updated = new Map(current);
               if (kept.size === 0) updated.delete(nativeThreadId);
               else updated.set(nativeThreadId, kept);
               return updated;
-            });
+            };
+            yield* Ref.update(awaitedBackgroundTasksByNativeThread, keepListed);
+            yield* Ref.update(userActionBackgroundTasksByNativeThread, keepListed);
           });
 
         const upsertPendingBackgroundTask =
@@ -8133,11 +8101,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return [true, updated] as const;
           }).pipe(
             Effect.tap(() =>
-              clearTaskIdFromNativeThreadSet(
-                awaitedBackgroundTasksByNativeThread,
-                nativeThreadId,
-                taskId,
-              ),
+              Effect.all([
+                clearTaskIdFromNativeThreadSet(
+                  awaitedBackgroundTasksByNativeThread,
+                  nativeThreadId,
+                  taskId,
+                ),
+                clearTaskIdFromNativeThreadSet(
+                  userActionBackgroundTasksByNativeThread,
+                  nativeThreadId,
+                  taskId,
+                ),
+              ]),
             ),
           );
 
@@ -8153,6 +8128,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               return updated;
             });
             yield* clearNativeThreadTaskIdSet(awaitedBackgroundTasksByNativeThread, nativeThreadId);
+            yield* clearNativeThreadTaskIdSet(
+              userActionBackgroundTasksByNativeThread,
+              nativeThreadId,
+            );
             yield* endClaudeMonitorTasks((_taskId, task) => task.nativeThreadId === nativeThreadId);
           });
 
@@ -11206,6 +11185,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   yield* Ref.get(awaitedBackgroundTasksByNativeThread),
                   nativeThreadId,
                 );
+                const userActionTaskIds = taskIdSetForNativeThread(
+                  yield* Ref.get(userActionBackgroundTasksByNativeThread),
+                  nativeThreadId,
+                );
                 const owedWakeTasks = yield* owedWakeTasksForNativeThread(nativeThreadId);
                 // A stopped turn that wrote to the transcript moved past the pinned head.
                 const clearConversationHead =
@@ -11243,7 +11226,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     input.context.input.runOrdinal,
                   lastRunOrdinal: input.context.input.runOrdinal,
                   pendingBackgroundTasks: [
-                    ...publishedPendingBackgroundTasks(nativeThreadId, roster, awaitedTaskIds),
+                    ...publishedPendingBackgroundTasks(
+                      nativeThreadId,
+                      roster,
+                      awaitedTaskIds,
+                      userActionTaskIds,
+                    ),
                     ...owedWakeTasks,
                   ],
                   status: input.status === "completed" ? "active" : "idle",
@@ -16829,7 +16817,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             );
           }),
           awaitBackgroundTasks: Effect.fn("ClaudeAdapterV2.awaitBackgroundTasks")(
-            function* ({ providerThread, taskIds, awaited }) {
+            function* ({ providerThread, taskIds, awaited, needsUserAction }) {
               const requestedNativeThreadId = providerThread.nativeThreadRef?.nativeId;
               if (requestedNativeThreadId == null) return { matched: [] };
               const nativeThreadId = resolveAdoptedNativeThreadId(requestedNativeThreadId);
@@ -16849,6 +16837,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 for (const taskId of matched) {
                   yield* clearTaskIdFromNativeThreadSet(
                     awaitedBackgroundTasksByNativeThread,
+                    nativeThreadId,
+                    taskId,
+                  );
+                }
+              }
+              if (awaited && needsUserAction === true) {
+                yield* addTaskIdsToNativeThreadSet(
+                  userActionBackgroundTasksByNativeThread,
+                  nativeThreadId,
+                  matched,
+                );
+              } else {
+                for (const taskId of matched) {
+                  yield* clearTaskIdFromNativeThreadSet(
+                    userActionBackgroundTasksByNativeThread,
                     nativeThreadId,
                     taskId,
                   );

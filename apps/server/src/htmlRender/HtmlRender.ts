@@ -1,6 +1,7 @@
 import type { ThreadId } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
 import { isNetworkPath } from "@t3tools/shared/path";
 import {
   clampHtmlRenderHeight,
@@ -24,6 +25,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -211,10 +213,10 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
   ico: "image/x-icon",
 };
 const IMAGE_EXTENSIONS = Object.keys(IMAGE_MIME_TYPES).join("|");
-const ABSOLUTE_PATH = String.raw`(?:/(?!/)|[a-z]:[\\/])`;
+const ABSOLUTE_PATH = String.raw`(?:file:\/\/(?=\/(?![\\/]))|file:\/\/\/(?=[a-z]:[\\/]))?(?:/(?![\\/])|[a-z]:[\\/])`;
 const LOCAL_IMAGE_PATTERN = new RegExp(
   String.raw`(["'\x60])(${ABSOLUTE_PATH}(?:(?!\1)[^\r\n]){0,2048}?\.(?:${IMAGE_EXTENSIONS}))\1` +
-    String.raw`|url\(\s*(${ABSOLUTE_PATH}[^\s"'\x60()]{0,2048}?\.(?:${IMAGE_EXTENSIONS}))\s*\)`,
+    String.raw`|url\(\s*(${ABSOLUTE_PATH}[^\r\n"'\x60()]{0,2048}?\.(?:${IMAGE_EXTENSIONS}))\s*\)`,
   "gid",
 );
 
@@ -225,8 +227,25 @@ const findLocalImages = (html: string) =>
   });
 
 // Inside a JS string literal a Windows path's backslashes are escaped.
-const filePathFor = (reference: string) =>
-  /^[a-z]:/i.test(reference) ? reference.replaceAll("\\\\", "\\") : reference;
+const filePathFor = (reference: string) => {
+  const local = /^file:\/\/\/[a-z]:[\\/]/i.test(reference)
+    ? reference.slice("file:///".length)
+    : /^file:\/\/\/(?![\\/])/i.test(reference)
+      ? reference.slice("file://".length)
+      : reference;
+  return /^[a-z]:/i.test(local) ? local.replaceAll("\\\\", "\\") : local;
+};
+
+// A file: URL means its decoded path; a raw path tries itself before its decoded form.
+const filePathCandidatesFor = (reference: string) => {
+  const literal = filePathFor(reference);
+  if (/^file:/i.test(literal)) return [];
+  const decoded = safeDecodeURIComponent(literal);
+  const candidates = /^file:/i.test(reference) ? [decoded, literal] : [literal, decoded];
+  return [...new Set(candidates)].filter(
+    (candidate) => !candidate.includes("\0") && !isNetworkPath(candidate),
+  );
+};
 
 const dataUriPrefix = (path: string) =>
   `data:${IMAGE_MIME_TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? "application/octet-stream"};base64,`;
@@ -302,13 +321,15 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
   const files = yield* Effect.forEach(
     [...new Set(references.map((reference) => reference.path))],
     (path) =>
-      fileSystem.stat(filePathFor(path)).pipe(
-        Effect.map((info) => ({
-          path,
-          size: info.type === "File" ? Number(info.size) : undefined,
-        })),
-        Effect.orElseSucceed(() => ({ path, size: undefined })),
-      ),
+      Effect.gen(function* () {
+        for (const candidate of filePathCandidatesFor(path)) {
+          const info = yield* fileSystem.stat(candidate).pipe(Effect.option);
+          if (Option.isSome(info) && info.value.type === "File") {
+            return { path, filePath: candidate, size: Number(info.value.size) };
+          }
+        }
+        return { path, filePath: undefined, size: undefined };
+      }),
     { concurrency: 8 },
   );
   const oversized = files.find((file) => file.size !== undefined && file.size > MAX_IMAGE_BYTES);
@@ -337,8 +358,9 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
     files.filter((file) => file.size !== undefined),
     (file) =>
       Effect.gen(function* () {
+        if (file.filePath === undefined) return [];
         const read = yield* fileSystem
-          .stream(filePathFor(file.path), { bytesToRead: MAX_IMAGE_BYTES + 1 })
+          .stream(file.filePath, { bytesToRead: MAX_IMAGE_BYTES + 1 })
           .pipe(Stream.mkUint8Array, Effect.option);
         if (Option.isNone(read) || !isImageBytes(read.value)) return [];
         const bytes = read.value;
@@ -469,16 +491,32 @@ const make = Effect.gen(function* () {
 
   const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (filePath: string) {
     const unreadable = new HtmlRenderFileError({ path: filePath });
-    if (!path.isAbsolute(filePath) || isNetworkPath(filePath)) return yield* unreadable;
-    if (
-      yield* absolutePathLeadsToForeignShare(filePath).pipe(Effect.provideService(Path.Path, path))
-    ) {
-      return yield* unreadable;
+    const [primary, fallback] = filePathCandidatesFor(filePath).filter((candidate) =>
+      path.isAbsolute(candidate),
+    );
+    if (primary === undefined) return yield* unreadable;
+    for (const candidate of fallback === undefined ? [primary] : [primary, fallback]) {
+      if (
+        yield* absolutePathLeadsToForeignShare(candidate).pipe(
+          Effect.provideService(Path.Path, path),
+        )
+      ) {
+        return yield* unreadable;
+      }
     }
     // Check the resolved file, so a symlink named .html cannot reach another file.
-    const realPath = yield* fileSystem
-      .realPath(filePath)
-      .pipe(Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })));
+    const realPath = yield* fileSystem.realPath(primary).pipe(
+      Effect.catchIf(
+        (cause) =>
+          fallback !== undefined &&
+          (cause.reason._tag === "NotFound" ||
+            (cause.reason._tag === "Unknown" &&
+              Predicate.hasProperty(cause.reason.cause, "code") &&
+              cause.reason.cause.code === "ENAMETOOLONG")),
+        () => fileSystem.realPath(fallback!),
+      ),
+      Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })),
+    );
     if (!HTML_FILE_EXTENSION.test(realPath) || (yield* isServerInternalPath(realPath))) {
       return yield* unreadable;
     }

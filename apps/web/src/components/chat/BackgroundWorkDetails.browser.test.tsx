@@ -16,7 +16,7 @@ vi.mock(import("./CommandOutputPanel"), () => ({
 }));
 
 import { render } from "../../../test/render";
-import { backgroundWorkNowItem } from "./ThreadActivityBanners";
+import { backgroundWorkNowItems } from "./ThreadActivityBanners";
 import { ThreadNow } from "./ThreadNow";
 
 it("opens full command details for short labels and keeps pending tasks current", async () => {
@@ -49,37 +49,39 @@ it("opens full command details for short labels and keeps pending tasks current"
       attention={null}
       syncPhase={null}
       goal={null}
-      work={backgroundWorkNowItem({
-        environmentId: EnvironmentId.make("test"),
-        threadId: ThreadId.make("thread"),
-        tasks: [
-          {
-            taskId: "native-task",
-            itemId: explicitItem ? TurnItemId.make("bash-1") : undefined,
-            kind: "command",
-            description,
-            command,
-            awaited: true,
-          },
-        ],
-        turnItems: [
-          commandItem(status),
-          {
-            ...commandItem("running"),
-            id: TurnItemId.make("native-match"),
-            nativeItemRef: {
-              driver: ProviderDriverKind.make("codex"),
-              nativeId: "native-task",
-              strength: "strong",
+      work={
+        backgroundWorkNowItems({
+          environmentId: EnvironmentId.make("test"),
+          threadId: ThreadId.make("thread"),
+          tasks: [
+            {
+              taskId: "native-task",
+              itemId: explicitItem ? TurnItemId.make("bash-1") : undefined,
+              kind: "command",
+              description,
+              command,
+              awaited: true,
             },
-            ordinal: 2,
-          },
-        ],
-        stopDisabled: false,
-        stopping: false,
-        onStop: async () => undefined,
-        onOpenThread: () => undefined,
-      })}
+          ],
+          turnItems: [
+            commandItem(status),
+            {
+              ...commandItem("running"),
+              id: TurnItemId.make("native-match"),
+              nativeItemRef: {
+                driver: ProviderDriverKind.make("codex"),
+                nativeId: "native-task",
+                strength: "strong",
+              },
+              ordinal: 2,
+            },
+          ],
+          stopDisabled: false,
+          stopping: false,
+          onStop: async () => undefined,
+          onOpenThread: () => undefined,
+        }).background
+      }
     />
   );
   await using screen = await render(view("Audit"));
@@ -109,23 +111,25 @@ it("gives a subagent the same status as the background work line", async () => {
       attention={null}
       syncPhase={null}
       goal={null}
-      work={backgroundWorkNowItem({
-        environmentId: EnvironmentId.make("test"),
-        threadId: ThreadId.make("thread"),
-        tasks: [
-          {
-            taskId: "subagent-task",
-            kind: "subagent",
-            description: "Review refactor diffs",
-            childThreadId: ThreadId.make("child"),
-          },
-        ],
-        turnItems: [],
-        stopDisabled: false,
-        stopping: false,
-        onStop: async () => undefined,
-        onOpenThread: () => undefined,
-      })}
+      work={
+        backgroundWorkNowItems({
+          environmentId: EnvironmentId.make("test"),
+          threadId: ThreadId.make("thread"),
+          tasks: [
+            {
+              taskId: "subagent-task",
+              kind: "subagent",
+              description: "Review refactor diffs",
+              childThreadId: ThreadId.make("child"),
+            },
+          ],
+          turnItems: [],
+          stopDisabled: false,
+          stopping: false,
+          onStop: async () => undefined,
+          onOpenThread: () => undefined,
+        }).background
+      }
     />,
   );
   await expect.element(page.getByText("Waiting · Review refactor diffs")).toBeVisible();
@@ -142,57 +146,103 @@ it("offers to open a subagent running in a linked environment", async () => {
       attention={null}
       syncPhase={null}
       goal={null}
-      work={backgroundWorkNowItem({
-        environmentId: EnvironmentId.make("mac"),
-        threadId: ThreadId.make("parent"),
-        tasks: [
-          {
-            taskId: "remote-task",
-            itemId: remoteItemId,
-            kind: "subagent",
-            description: "Implement Anzen",
-          },
-        ],
-        turnItems: [
-          {
-            id: remoteItemId,
-            threadId: ThreadId.make("parent"),
-            runId: null,
-            nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 1,
-            status: "running",
-            title: "Implement Anzen",
-            startedAt: null,
-            completedAt: null,
-            updatedAt: DateTime.makeUnsafe("2026-11-09T00:00:00Z"),
-            type: "subagent",
-            subagentId: NodeId.make("subagent-1"),
-            origin: "app_owned",
-            driver: ProviderDriverKind.make("remote"),
-            providerInstanceId: ProviderInstanceId.make("remote"),
-            childThreadId: null,
-            remoteChild: {
-              environmentId: EnvironmentId.make("boat"),
-              threadId: ThreadId.make("remote-child"),
-              label: "Boat",
+      work={
+        backgroundWorkNowItems({
+          environmentId: EnvironmentId.make("mac"),
+          threadId: ThreadId.make("parent"),
+          tasks: [
+            {
+              taskId: "remote-task",
+              itemId: remoteItemId,
+              kind: "subagent",
+              description: "Implement Anzen",
             },
-            prompt: "",
-            result: null,
-          },
-        ],
-        stopDisabled: false,
-        stopping: false,
-        onStop: async () => undefined,
-        onOpenThread: () => undefined,
-      })}
+          ],
+          turnItems: [
+            {
+              id: remoteItemId,
+              threadId: ThreadId.make("parent"),
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "running",
+              title: "Implement Anzen",
+              startedAt: null,
+              completedAt: null,
+              updatedAt: DateTime.makeUnsafe("2026-11-09T00:00:00Z"),
+              type: "subagent",
+              subagentId: NodeId.make("subagent-1"),
+              origin: "app_owned",
+              driver: ProviderDriverKind.make("remote"),
+              providerInstanceId: ProviderInstanceId.make("remote"),
+              childThreadId: null,
+              remoteChild: {
+                environmentId: EnvironmentId.make("boat"),
+                threadId: ThreadId.make("remote-child"),
+                label: "Boat",
+              },
+              prompt: "",
+              result: null,
+            },
+          ],
+          stopDisabled: false,
+          stopping: false,
+          onStop: async () => undefined,
+          onOpenThread: () => undefined,
+        }).background
+      }
     />,
   );
   await screen.getByRole("button", { name: "Details", exact: true }).click();
   await expect
     .element(page.getByRole("dialog").getByRole("button", { name: "Open subagent" }))
     .toBeVisible();
+});
+
+it("gives work only the user can finish its own line, with one Stop in all", async () => {
+  const login = {
+    taskId: "login",
+    kind: "command" as const,
+    description: "Log in to the registry",
+    awaited: true as const,
+    needsUserAction: true as const,
+  };
+  const server = { taskId: "server", kind: "command" as const, description: "Dev server" };
+  const view = (tasks: Parameters<typeof backgroundWorkNowItems>[0]["tasks"]) => {
+    const items = backgroundWorkNowItems({
+      environmentId: EnvironmentId.make("test"),
+      threadId: ThreadId.make("thread"),
+      tasks,
+      turnItems: [],
+      stopDisabled: false,
+      stopping: false,
+      onStop: async () => undefined,
+      onOpenThread: () => undefined,
+    });
+    return (
+      <ThreadNow
+        attention={items.userAction}
+        syncPhase={null}
+        goal={null}
+        work={items.background}
+      />
+    );
+  };
+  await using screen = await render(view([server, login]));
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("Waiting on you Log in to the registryDetails");
+  await expect.element(page.getByText("Running · Dev server")).toBeVisible();
+  expect(page.getByRole("button", { name: "Stop", exact: true }).elements()).toHaveLength(1);
+
+  await screen.rerender(view([login]));
+  await expect.element(page.getByText("Running · Dev server")).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("Waiting on you Log in to the registryDetailsStop");
+  expect(page.getByRole("button", { name: "Stop", exact: true }).elements()).toHaveLength(1);
 });

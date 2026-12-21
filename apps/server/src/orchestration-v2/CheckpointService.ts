@@ -959,7 +959,10 @@ export const layer: Layer.Layer<
         const nested = yield* resolveNestedScopePaths(input.scopes);
         const realPath = (cwd: string) =>
           fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
-        const snapshots: Array<Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead">> = [];
+        const snapshots: Array<{
+          readonly folder: Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead">;
+          readonly restoreIndex: Effect.Effect<void, CheckpointStoreError>;
+        }> = [];
         // A snapshot that could not be put back is the only copy of the folder's pre-rewind state.
         const unrecovered = new Set<string>();
         yield* Effect.forEach(
@@ -991,6 +994,10 @@ export const layer: Layer.Layer<
                   cwd: target.scope.cwd,
                   checkpointRef: preRewindRef,
                 });
+                // A kept snapshot predates whatever is staged now, so that is not its index.
+                const restoreIndex = kept
+                  ? Effect.void
+                  : yield* checkpointStore.snapshotIndex(target.scope.cwd);
                 if (!kept) {
                   yield* checkpointStore.captureCheckpoint({
                     ...folder,
@@ -998,7 +1005,10 @@ export const layer: Layer.Layer<
                   });
                   yield* Cache.invalidate(preparationAttempts, folder.cwd);
                 }
-                snapshots.push({ ...folder, checkpointRef: preRewindRef });
+                snapshots.push({
+                  folder: { ...folder, checkpointRef: preRewindRef },
+                  restoreIndex,
+                });
                 // What this process knew of the folder no longer holds.
                 repositoryStates.delete(target.scope.id);
                 const restored = yield* checkpointStore.restoreCheckpoint({
@@ -1014,18 +1024,26 @@ export const layer: Layer.Layer<
           Effect.onError(() =>
             Effect.forEach(
               snapshots.toReversed(),
-              (snapshot) =>
+              ({ folder: snapshot, restoreIndex }) =>
                 withWorkspaceLock(
                   snapshot.cwd,
-                  checkpointStore
-                    .restoreCheckpoint(snapshot)
-                    .pipe(
-                      Effect.flatMap((restored) =>
-                        restored
-                          ? Effect.void
-                          : Effect.fail("Pre-rewind checkpoint ref is unavailable."),
+                  checkpointStore.restoreCheckpoint(snapshot).pipe(
+                    Effect.flatMap((restored) =>
+                      restored
+                        ? Effect.void
+                        : Effect.fail("Pre-rewind checkpoint ref is unavailable."),
+                    ),
+                    Effect.andThen(
+                      restoreIndex.pipe(
+                        Effect.catch((cause) =>
+                          Effect.logWarning("A failed rewind left a folder's changes unstaged", {
+                            cwd: snapshot.cwd,
+                            cause,
+                          }),
+                        ),
                       ),
                     ),
+                  ),
                 ).pipe(
                   Effect.catchCause((cause) => {
                     unrecovered.add(snapshot.checkpointRef);
@@ -1042,8 +1060,8 @@ export const layer: Layer.Layer<
           Effect.ensuring(
             Effect.suspend(() =>
               Effect.forEach(
-                snapshots.filter((snapshot) => !unrecovered.has(snapshot.checkpointRef)),
-                (snapshot) =>
+                snapshots.filter(({ folder }) => !unrecovered.has(folder.checkpointRef)),
+                ({ folder: snapshot }) =>
                   withWorkspaceLock(
                     snapshot.cwd,
                     checkpointStore.deleteCheckpointRefs({
@@ -1057,6 +1075,7 @@ export const layer: Layer.Layer<
           ),
         );
       },
+      Effect.scoped,
     );
 
     const repositoryScopesIfReadable: CheckpointServiceV2Shape["repositoryScopesIfReadable"] =

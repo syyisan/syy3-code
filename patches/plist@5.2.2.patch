@@ -1,0 +1,16 @@
+diff --git a/dist/index.js b/dist/index.js
+index bdcfcacb71b0eacc9c902f37f3c0010af448ca35..ed47e28f97a7b31afd0a19c4e96565ccfa091dfa 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3,4 +3,11 @@ export { parseOpenStep } from './parse-openstep.js';
+ export { parseBinary } from './parse-binary.js';
+ export { build } from './build.js';
+ export { buildBinary } from './build-binary.js';
++// @electron/osx-sign default-imports plist, which 4.0 stopped providing.
++import { parse } from './parse.js';
++import { parseOpenStep } from './parse-openstep.js';
++import { parseBinary } from './parse-binary.js';
++import { build } from './build.js';
++import { buildBinary } from './build-binary.js';
++export default { parse, parseOpenStep, parseBinary, build, buildBinary };
+ //# sourceMappingURL=index.js.map

@@ -36,7 +36,9 @@ it.effect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-" });
+      const stateDir = path.join(baseDir, "userdata");
+      yield* fs.makeDirectory(stateDir);
       const serverRuntimeStatePath = path.join(stateDir, "server-runtime.json");
       const dbPath = path.join(stateDir, "statev2.sqlite");
       yield* fs.writeFileString(dbPath, "");
@@ -95,6 +97,18 @@ it.effect(
         );
       yield* doctor(true);
       assert.deepEqual(calls, []);
+
+      const serviceState = path.join(baseDir, "runtime", "service-state.json");
+      yield* fs.makeDirectory(path.dirname(serviceState));
+      yield* fs.writeFileString(
+        serviceState,
+        JSON.stringify({ update: { id: "trial", status: "pending" } }),
+      );
+      const updating = yield* doctor(false).pipe(Effect.flip);
+      assert.equal(updating._tag, "ServiceUpdateInProgressError");
+      assert.deepEqual(calls, []);
+      yield* fs.remove(serviceState);
+
       yield* doctor(false);
       yield* startServer;
       assert.deepEqual(calls, [
@@ -296,4 +310,92 @@ it.effect(
       assert.include(refused.message, "of free disk space in ");
       assert.deepEqual(calls, []);
     }).pipe(Effect.provide(layerHost)),
+);
+
+it.effect.each([
+  {
+    begins: "while the service stops",
+    failure: "ServiceUpdateInProgressError",
+    calls: ["pause", "resume"],
+  },
+  {
+    begins: "during compaction",
+    failure: "ServiceUpdateStartedError",
+    calls: ["pause", "compact", "resume"],
+  },
+  {
+    begins: "after the service restarts",
+    failure: undefined,
+    calls: ["pause", "compact", "resume"],
+  },
+] as const)("--fix handles a service update that begins $begins", ({ begins, failure, calls }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-update-" });
+    const stateDir = path.join(baseDir, "userdata");
+    const dbPath = path.join(stateDir, "statev2.sqlite");
+    yield* fs.makeDirectory(stateDir);
+    yield* fs.makeDirectory(path.join(baseDir, "runtime"));
+    yield* fs.writeFileString(dbPath, "");
+    const file = yield* fs.stat(dbPath);
+    const beginUpdate = (when: typeof begins) =>
+      when === begins
+        ? fs
+            .writeFileString(
+              path.join(baseDir, "runtime", "service-state.json"),
+              JSON.stringify({ update: { id: "trial", status: "pending" } }),
+            )
+            .pipe(Effect.orDie)
+        : Effect.void;
+    const seen: string[] = [];
+    const result = yield* runDoctor(
+      { dbPath, serverRuntimeStatePath: path.join(stateDir, "server-runtime.json") },
+      { fix: true, dryRun: false, interactive: false },
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(BootService.BootService)({
+            withStopped: (operation) =>
+              Effect.sync(() => seen.push("pause")).pipe(
+                Effect.andThen(beginUpdate("while the service stops")),
+                Effect.andThen(operation),
+                Effect.ensuring(
+                  Effect.sync(() => seen.push("resume")).pipe(
+                    Effect.andThen(beginUpdate("after the service restarts")),
+                  ),
+                ),
+              ),
+          }),
+          Layer.mock(DatabaseMaintenance)({
+            inspect: () =>
+              Effect.succeed({
+                databaseBytes: 2000,
+                reclaimableBytes: 1000,
+                file,
+                autoVacuum: 0,
+                legacyDatabaseBytes: null,
+                legacyOnlyRecords: null,
+              }),
+            compact: () =>
+              Effect.sync(() => seen.push("compact")).pipe(
+                Effect.andThen(beginUpdate("during compaction")),
+                Effect.as({
+                  beforeBytes: 2000,
+                  afterBytes: 1000,
+                  deletedEventCount: 0,
+                  deletedReceiptCount: 0,
+                }),
+              ),
+          }),
+        ),
+      ),
+      Effect.result,
+    );
+    const done = (yield* TestConsole.logLines).filter((line) => String(line).startsWith("Done in"));
+
+    assert.equal(result._tag === "Failure" ? result.failure._tag : undefined, failure);
+    assert.deepEqual(seen, [...calls]);
+    assert.lengthOf(done, failure === undefined ? 1 : 0);
+  }).pipe(Effect.provide(Layer.merge(layerHost, TestConsole.layer))),
 );
