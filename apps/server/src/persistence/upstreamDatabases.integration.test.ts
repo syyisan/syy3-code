@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  EnvironmentId,
   MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -355,11 +356,29 @@ describe("databases upstream releases created", () => {
           commandId: CommandId.make("unarchive"),
           threadId: ThreadId.make("thread:archived"),
         });
-        assert.deepEqual(yield* found("lighthouse"), [
-          "thread:archived",
-          "thread:delegated",
-          threadId,
-        ]);
+        const everyLighthouse = ["thread:archived", "thread:delegated", threadId];
+        assert.deepEqual(yield* found("lighthouse"), everyLighthouse);
+        // Upstream 130's thread triggers would take a thread out of the index as it moves away.
+        const handoff = {
+          handoffId: "handoff:1",
+          environmentId: EnvironmentId.make("environment:other"),
+          label: "Other",
+        };
+        yield* orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("depart"),
+          threadId: ThreadId.make("thread:archived"),
+          expected: null,
+          handoff: { state: "departing", ...handoff },
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("departed"),
+          threadId: ThreadId.make("thread:archived"),
+          expected: "departing",
+          handoff: { state: "departed", ...handoff, threadId: ThreadId.make("thread:there") },
+        });
+        assert.deepEqual(yield* found("lighthouse"), everyLighthouse);
 
         yield* orchestrator.dispatch({
           type: "message.dispatch",
