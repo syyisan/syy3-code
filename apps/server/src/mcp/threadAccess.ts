@@ -61,8 +61,12 @@ const suggestedThreadId = (threadId: ThreadId) => {
 const attachedThreadContextPrefix = "thread_";
 
 // A pasted link (bare, Markdown, or hosted) names its thread; only this environment's can be read here.
-const candidateThreadIds = (threadId: ThreadId, environmentId: EnvironmentId) => {
-  if (!hasThreadLinks(threadId)) {
+const candidateThreadIds = (
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  link: ReturnType<typeof parseThreadLinkHref>,
+) => {
+  if (link === null && !hasThreadLinks(threadId)) {
     const ids = [threadId];
     if (
       threadId.startsWith(attachedThreadContextPrefix) &&
@@ -76,7 +80,6 @@ const candidateThreadIds = (threadId: ThreadId, environmentId: EnvironmentId) =>
       return id === threadId ? candidates : [id, ...candidates];
     });
   }
-  const link = parseThreadLinkHref(threadId);
   const refs =
     link === null
       ? threadLinkRefs(threadId, environmentId)
@@ -103,14 +106,19 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
     });
   }
   let suggested: ThreadId | null = null;
-  for (const candidate of candidateThreadIds(threadId, scope.environmentId)) {
+  // An outside client's own thread links are on the address it reached (`threadLinkFor`).
+  const link = parseThreadLinkHref(
+    threadId,
+    scope.client?.hostedAppUrl === undefined ? [] : [scope.client.hostedAppUrl],
+  );
+  for (const candidate of candidateThreadIds(threadId, scope.environmentId, link)) {
     const shell = yield* threads.getThreadShell(candidate).pipe(Effect.orElseSucceed(() => null));
     if (shell !== null && shell.deletedAt === null) {
       suggested = candidate;
       break;
     }
   }
-  if (suggested !== null && hasThreadLinks(threadId)) {
+  if (suggested !== null && (link !== null || hasThreadLinks(threadId))) {
     return yield* new OrchestratorMcpFailure({
       code: "thread_not_found",
       message: `\`${threadId}\` is a thread link, not a thread id. Pass \`${suggested}\` instead.`,

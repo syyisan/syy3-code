@@ -204,3 +204,19 @@ it.effect("names a linked environment's id only to callers that may use the link
     }
   }),
 );
+
+it.effect("points a thread link on the address an outside client reached at the thread", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make(`mcp:${bareId}`);
+    const outside = {
+      ...client,
+      client: { ...claudeCode, hostedAppUrl: "http://127.0.0.1:39123" },
+    };
+    const link = McpInvocationContext.threadLinkFor(outside, threadId);
+    const error = yield* readBare([threadId], outside, ThreadId.make(link));
+
+    expect(error.message).toBe(
+      `\`${link}\` is a thread link, not a thread id. Pass \`${threadId}\` instead.`,
+    );
+  }),
+);
