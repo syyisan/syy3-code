@@ -221,6 +221,7 @@ class DesktopShellCertificatesUpdateFailed extends Schema.TaggedError<DesktopShe
 export function makeApplyDesktopShellEnvironmentSnapshot(
   environment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
+  tls: Pick<typeof NodeTls, "getCACertificates" | "setDefaultCACertificates"> = NodeTls,
 ) {
   let baseCertificates: Array<string> | undefined;
   return Effect.fn("resourceMonitor.desktopHostChannel.applyShellEnvironment")(function* (
@@ -230,13 +231,21 @@ export function makeApplyDesktopShellEnvironmentSnapshot(
     // Node's first default-CA enumeration consults process.env, so capture it before the patch.
     if (message.environment.NODE_EXTRA_CA_CERTS !== undefined && baseCertificates === undefined) {
       // Remove only the startup extras, preserving duplicates from bundled or system trust.
-      const extras = [...NodeTls.getCACertificates("extra")];
-      baseCertificates = NodeTls.getCACertificates("default").filter((certificate) => {
+      const extras = [...tls.getCACertificates("extra")];
+      const removed = new Set<string>();
+      baseCertificates = tls.getCACertificates("default").filter((certificate) => {
         const index = extras.indexOf(certificate);
         if (index === -1) return true;
         extras.splice(index, 1);
+        removed.add(certificate);
         return false;
       });
+      // Startup adds an OS root only once when an extra already has it, so restore those.
+      // An empty base means OpenSSL trust that must not be replaced.
+      if (baseCertificates.length > 0) {
+        const system = tls.getCACertificates("system").filter((cert) => removed.has(cert));
+        baseCertificates.push(...system);
+      }
     }
     applyShellEnvironment(environment, message.environment, platform);
     if (message.environment.NODE_EXTRA_CA_CERTS !== undefined) {
@@ -259,7 +268,7 @@ export function makeApplyDesktopShellEnvironmentSnapshot(
             if (bundle?.trim() && extras.length === 0) {
               throw new Error("No PEM certificates found.");
             }
-            NodeTls.setDefaultCACertificates([...certificates, ...extras]);
+            tls.setDefaultCACertificates([...certificates, ...extras]);
           },
           catch: (cause) => new DesktopShellCertificatesUpdateFailed({ cause }),
         });
