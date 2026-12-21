@@ -1658,6 +1658,9 @@ export const layer = Layer.effect(
                         nextRunAtIso,
                         webhook.deliveryId,
                       );
+                      // An immediate delivery is kept only until here: a stop from now on fails it.
+                      yield* sql`DELETE FROM scheduled_task_webhook_pending
+                        WHERE delivery_id = ${webhook.deliveryId} AND state = 'queued'`;
                       // Recovery must distinguish this delivery from other windows waiting on the same task.
                       const pending =
                         yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running',
@@ -2008,6 +2011,8 @@ export const layer = Layer.effect(
     // Meanwhile the task keeps any postponed run it consumed, so the thread does not resume it too;
     // a paused task drops the occurrence and gives the run back.
     yield* Effect.gen(function* () {
+      // Immediate deliveries a stop left waiting for their task go out as persisted windows do.
+      yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'dispatching' WHERE state = 'queued'`;
       const rows = yield* selectAllRows();
       const stuck = rows.filter((row) => row.last_run_status === "running");
       if (stuck.length === 0) return;
@@ -3495,9 +3500,23 @@ export const layer = Layer.effect(
           }
           yield* observe("accepted");
           const permit = yield* webhookPermit(task.id);
-          yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(
+          // A delivery handled without a start, such as one skipped, leaves its row behind. A
+          // stop is not handled: the row stays for the next start to send.
+          const unqueue = sql`DELETE FROM scheduled_task_webhook_pending
+            WHERE delivery_id = ${deliveryId} AND state = 'queued'`.pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not clear a handled webhook delivery", { cause }),
+            ),
+          );
+          yield* Effect.uninterruptibleMask((restore) =>
+            Effect.flatMap(
+              restore(runWebhookDelivery(task, deliveryId, rendered.prompt)),
+              (handled) => (handled ? unqueue : Effect.void),
+            ),
+          ).pipe(
             permit.withPermits(1),
             Effect.ensuring(release),
+            Effect.withSpan("ScheduledTaskService.deliverImmediateWebhook"),
             Effect.forkIn(serviceScope),
           );
           // Dispatch owns the accepted delivery now; retries must keep its claim.
