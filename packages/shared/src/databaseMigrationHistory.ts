@@ -144,16 +144,22 @@ type MigrationManifest = ReadonlyArray<readonly [id: number, name: string]>;
 // Upstream T3 Code and this fork number migrations identically through this id.
 export const LAST_SHARED_MIGRATION_ID = 80;
 
-// This fork has no corresponding migrations. Their effects can stay in the database.
-// Adopted databases keep 121's `agent_feedback.error_code` and index and 122's receipts table.
-// Port any of them under a new id only idempotently (`IF NOT EXISTS`, `pragma_table_info`
-// before `ADD COLUMN`), or startup fails with a duplicate column on those databases.
+// This fork has no corresponding migrations. Their columns, tables, indexes and triggers stay in an
+// adopted database, so port any of them under a new id only idempotently (`IF NOT EXISTS`,
+// `pragma_table_info` before `ADD COLUMN`), or startup fails on a duplicate there.
 const upstreamOnlyMigrations = new Map<number, string>([
   [120, "PeerLinkReachabilityErrors"],
   [121, "AgentFeedbackErrorCode"],
   [122, "WorkflowOpenedRunReceipts"],
   // Only indexes on workflow_run_references for a key/url lookup this fork has no query for.
   [125, "WorkflowRunReferenceLookup"],
+  // Rebuilt the message search index without archived, deleted, delegated and workflow-step threads,
+  // and added two thread triggers that keep it so. This fork's search filters most of those itself.
+  [130, "CleanMessageSearchIndex"],
+  // Only a workflow_run_result_previews table, whose rows go with their run.
+  [131, "WorkflowRunResultPreviews"],
+  // Only drops idx_orch_command_receipts_sequence, which no query here uses.
+  [132, "DropCommandReceiptSequenceIndex"],
 ]);
 
 /** Recorded migrations this build has no name for, other than the upstream-only ones it tolerates. */
