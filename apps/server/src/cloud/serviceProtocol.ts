@@ -311,6 +311,22 @@ export function serviceStateHasPendingUpdate(value: string): boolean {
   }
 }
 
+/**
+ * The recorded update, or undefined when the state records none. Skips the full decode so a state
+ * another version wrote still counts, and throws on contents that cannot tell.
+ */
+export function serviceStateUpdateOf(
+  value: string,
+): { readonly id: string; readonly pending: boolean } | undefined {
+  const parsed: unknown = JSON.parse(value);
+  if (!isRecord(parsed)) throw new Error("Service state is not an object.");
+  if (parsed.update === undefined) return undefined;
+  if (!isRecord(parsed.update) || typeof parsed.update.id !== "string") {
+    throw new Error("Service state has an invalid update record.");
+  }
+  return { id: parsed.update.id, pending: parsed.update.status === "pending" };
+}
+
 export function serviceStateActiveVersion(value: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(value);
