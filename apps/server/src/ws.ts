@@ -2190,9 +2190,22 @@ export const layerWsRpc = (
         [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: (_input) =>
           getOrchestrationV2ArchivedShellSnapshot,
         [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input) =>
-          readOmittableShellRows(
-            { location: "active", familyOf: input.threadId },
-            "Failed to load the thread family",
+          Effect.all({
+            family: readOmittableShellRows(
+              { location: "active", familyOf: input.threadId },
+              "Failed to load the thread family",
+            ),
+            settledDelegations: threadManagement.listSettledDelegations(input.threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationV2GetShellSnapshotError({
+                    message: "Failed to load the thread's finished tasks",
+                    cause,
+                  }),
+              ),
+            ),
+          }).pipe(
+            Effect.map(({ family, settledDelegations }) => ({ ...family, settledDelegations })),
           ),
         [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: (input) =>
           threadManagement.getThreadLinkMetadata(input.threadIds).pipe(

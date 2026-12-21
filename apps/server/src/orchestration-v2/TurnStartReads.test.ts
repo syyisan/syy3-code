@@ -207,7 +207,7 @@ it.effect.each(["sqlite"] as const)(
           (turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             type, status, ordinal, updated_at, payload_json)
           VALUES ('obsolete-tool', ${threadId}, ${oldRunId}, NULL, NULL, NULL,
-            'tool_call', 'completed', 2, ${DateTime.formatIso(now)}, '{"obsolete":true}')`;
+            'dynamic_tool', 'completed', 2, ${DateTime.formatIso(now)}, '{"obsolete":true}')`;
         assert.equal((yield* Effect.exit(store.getThreadProjection(threadId)))._tag, "Failure");
       }
       const selected = yield* store.getThreadRecords(threadId, ["runs", "messages"], {

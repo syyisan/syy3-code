@@ -122,16 +122,15 @@ export const layer: Layer.Layer<
           yield* sql`DELETE FROM orchestration_v2_projection_threads`;
           yield* sql`DELETE FROM orchestration_v2_turn_item_positions`;
 
-          const pageSize = 500;
-          let lastSequence = 0;
-          while (true) {
-            const page = yield* eventStore
-              .read({ afterSequence: lastSequence, throughSequence, limit: pageSize })
-              .pipe(Stream.runCollect);
-            for (const stored of page) {
-              yield* projectionStore.apply(stored.event);
-              if (stored.event.type === "turn-item.updated") {
-                yield* sql`
+          // Test only: events that carry an item of an unknown type are skipped, so the rebuilt
+          // projection loses those rows. The server never rebuilds and keeps them stored.
+          const events = yield* eventStore
+            .read({ throughSequence, skipUnknownEventTypes: true })
+            .pipe(Stream.runCollect);
+          for (const stored of events) {
+            yield* projectionStore.apply(stored.event);
+            if (stored.event.type === "turn-item.updated") {
+              yield* sql`
                 INSERT INTO orchestration_v2_turn_item_positions (
                   thread_id,
                   turn_item_id,
@@ -144,12 +143,8 @@ export const layer: Layer.Layer<
                 )
                 ON CONFLICT(thread_id, turn_item_id) DO UPDATE SET
                   ordinal = excluded.ordinal
-                `;
-              }
-              lastSequence = stored.sequence;
+              `;
             }
-            if (page.length < pageSize) break;
-            yield* Effect.yieldNow;
           }
           const now = DateTime.formatIso(yield* DateTime.now);
           yield* sql`
@@ -162,7 +157,7 @@ export const layer: Layer.Layer<
             VALUES (
               'thread-projections',
               ${ProjectionStore.ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION},
-              ${lastSequence},
+              ${throughSequence},
               ${now}
             )
             ON CONFLICT(projection_name) DO UPDATE SET
