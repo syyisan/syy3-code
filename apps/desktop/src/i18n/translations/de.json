@@ -14,6 +14,8 @@
   "9a60881ad2ba88ee": "Eine frühere Version wurde beim Verschieben der Datenbank unterbrochen, daher hat eine Datei jetzt zwei Namen. Das Verschieben konnte nicht abgeschlossen werden, und das Öffnen der Datenbank könnte die Daten beschädigen.",
   "cd30f3acb05a2275": "Deine Datenbank erfordert deine Aufmerksamkeit",
   "c2e85b89261afb22": "Schließe alle anderen Apps, die diese Dateien verwenden, und öffne die App erneut. Wenn diese Meldung wieder erscheint, verschiebe jede oben genannte Datei zusammen mit den danebenliegenden -wal-, -shm- und -journal-Dateien in einen einzigen neuen Ordner, ohne sie umzubenennen. Öffne die App dann erneut. Deine Daten bleiben in den verschobenen Dateien erhalten.",
+  "dc1a9a80c3dd646e": "Das Laufwerk mit {database} meldet nicht, ob die Datei noch einen anderen Namen hat. Ein anderer Name könnte neuere Daten enthalten, die beim Umwandeln dieser älteren Datenbank in das aktuelle Format fehlen würden, daher startet die App nicht.",
+  "9d984168441157ea": "Stelle sicher, dass der Ordner {folder} auf einem Laufwerk liegt, das dies meldet, etwa dem internen Laufwerk deines Computers, und öffne die App dann erneut.",
   "47177cd217627cf7": "Die App konnte nicht prüfen, ob die Datenbank in {folder} sicher geöffnet werden kann. Stelle sicher, dass du diesen Ordner lesen kannst, und öffne die App erneut.",
   "6e875ea45eb23e64": "In {source} wurde nichts geändert. Um ohne Import zu starten, erstelle den Ordner {destination} und öffne die App erneut.",
   "6da31dc0fe28b888": "Die Datenbank {database} ist leer. Stelle sie wieder her und öffne die App erneut.",

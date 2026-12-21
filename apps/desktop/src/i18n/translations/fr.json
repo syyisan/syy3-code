@@ -14,6 +14,8 @@
   "9a60881ad2ba88ee": "Une version antérieure s’est arrêtée pendant le déplacement de la base de données : un même fichier porte donc deux noms. Le déplacement n’a pas pu être terminé, et ouvrir la base de données pourrait endommager les données.",
   "cd30f3acb05a2275": "Votre base de données nécessite votre attention",
   "c2e85b89261afb22": "Fermez toutes les autres applications qui utilisent ces fichiers, puis rouvrez l’application. Si ce message réapparaît, déplacez chaque fichier indiqué ci-dessus, avec les fichiers -wal, -shm et -journal situés à côté, dans un seul nouveau dossier sans les renommer. Rouvrez ensuite l’application. Les fichiers déplacés conservent vos données.",
+  "dc1a9a80c3dd646e": "Le disque qui contient {database} n’indique pas si le fichier a aussi un autre nom. Un autre nom pourrait contenir des données plus récentes, que l’app omettrait en convertissant cette ancienne base de données au format actuel ; elle ne démarre donc pas.",
+  "9d984168441157ea": "Vérifiez que le dossier {folder} se trouve sur un disque qui l’indique, comme le disque interne de votre ordinateur, puis rouvrez l’app.",
   "47177cd217627cf7": "L’application n’a pas pu vérifier si la base de données dans {folder} peut être ouverte sans risque. Assurez-vous de pouvoir lire ce dossier, puis rouvrez l’application.",
   "6e875ea45eb23e64": "Rien n’a été modifié dans {source}. Pour démarrer sans importer, créez le dossier {destination} et rouvrez l’application.",
   "6da31dc0fe28b888": "La base de données {database} est vide. Restaurez-la, puis rouvrez l’application.",

@@ -14,6 +14,8 @@
   "9a60881ad2ba88ee": "En tidigare version avbröts medan den flyttade databasen, så en fil har nu två namn. Flytten kunde inte slutföras, och att öppna databasen kan skada data.",
   "cd30f3acb05a2275": "Din databas behöver ses över",
   "c2e85b89261afb22": "Stäng alla andra appar som använder de här filerna och öppna appen igen. Om meddelandet visas igen flyttar du varje fil som anges ovan, tillsammans med -wal-, -shm- och -journal-filer bredvid den, till en enda ny mapp utan att byta namn på dem. Öppna sedan appen igen. Dina data finns kvar i de flyttade filerna.",
+  "dc1a9a80c3dd646e": "Enheten som innehåller {database} rapporterar inte om filen också har ett annat namn. Ett annat namn kan innehålla nyare data, som appen skulle utelämna när den konverterar den här äldre databasen till det aktuella formatet, så den startar inte.",
+  "9d984168441157ea": "Se till att mappen {folder} ligger på en enhet som rapporterar detta, till exempel datorns interna enhet, och öppna sedan appen igen.",
   "47177cd217627cf7": "Appen kunde inte kontrollera om databasen i {folder} är säker att öppna. Kontrollera att du kan läsa mappen och öppna sedan appen igen.",
   "6e875ea45eb23e64": "Inget i {source} har ändrats. Om du vill starta utan att importera skapar du mappen {destination} och öppnar appen igen.",
   "6da31dc0fe28b888": "Databasen {database} är tom. Återställ den och öppna appen igen.",

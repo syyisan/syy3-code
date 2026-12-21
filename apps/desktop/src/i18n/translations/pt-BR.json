@@ -14,6 +14,8 @@
   "9a60881ad2ba88ee": "Uma versão anterior parou enquanto movia o banco de dados, por isso um único arquivo agora tem dois nomes. Não foi possível concluir a movimentação, e abrir o banco de dados pode danificar os dados.",
   "cd30f3acb05a2275": "Seu banco de dados precisa de atenção",
   "c2e85b89261afb22": "Feche todos os outros apps que usam estes arquivos e abra o app novamente. Se esta mensagem voltar a aparecer, mova cada arquivo listado acima, junto com os arquivos -wal, -shm e -journal ao lado dele, para uma única pasta nova, sem renomeá-los. Depois, abra o app novamente. Os arquivos movidos preservam seus dados.",
+  "dc1a9a80c3dd646e": "A unidade que contém {database} não informa se o arquivo também tem outro nome. Outro nome pode conter dados mais recentes, que o app deixaria de fora ao converter este banco de dados antigo para o formato atual, então ele não inicia.",
+  "9d984168441157ea": "Verifique se a pasta {folder} está em uma unidade que informe isso, como a unidade interna do computador, e abra o app novamente.",
   "47177cd217627cf7": "O app não conseguiu verificar se é seguro abrir o banco de dados em {folder}. Confirme que você pode ler esta pasta e abra o app novamente.",
   "6e875ea45eb23e64": "Nada foi alterado em {source}. Para iniciar sem importar, crie a pasta {destination} e abra o app novamente.",
   "6da31dc0fe28b888": "O banco de dados {database} está vazio. Restaure-o e abra o app novamente.",

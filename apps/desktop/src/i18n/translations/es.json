@@ -14,6 +14,8 @@
   "9a60881ad2ba88ee": "Una versión anterior se detuvo mientras movía la base de datos, por lo que un mismo archivo tiene ahora dos nombres. No se pudo completar el traslado y abrir la base de datos podría dañar los datos.",
   "cd30f3acb05a2275": "Tu base de datos requiere atención",
   "c2e85b89261afb22": "Cierra todas las demás aplicaciones que usen estos archivos y vuelve a abrir la aplicación. Si este mensaje aparece de nuevo, mueve cada archivo indicado arriba, junto con los archivos -wal, -shm y -journal que haya a su lado, a una única carpeta nueva sin cambiarles el nombre. Después, vuelve a abrir la aplicación. Los archivos movidos conservan tus datos.",
+  "dc1a9a80c3dd646e": "La unidad que contiene {database} no indica si el archivo también tiene otro nombre. Otro nombre podría contener datos más recientes, que la app omitiría al convertir esta base de datos antigua al formato actual, así que no se inicia.",
+  "9d984168441157ea": "Asegúrate de que la carpeta {folder} esté en una unidad que lo indique, como la unidad interna de tu equipo, y vuelve a abrir la app.",
   "47177cd217627cf7": "La aplicación no pudo comprobar si es seguro abrir la base de datos de {folder}. Asegúrate de que puedes leer esta carpeta y vuelve a abrir la aplicación.",
   "6e875ea45eb23e64": "No se cambió nada en {source}. Para iniciar sin importar, crea la carpeta {destination} y vuelve a abrir la app.",
   "6da31dc0fe28b888": "La base de datos {database} está vacía. Restáurala y vuelve a abrir la aplicación.",

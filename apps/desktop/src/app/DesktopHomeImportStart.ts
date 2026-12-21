@@ -6,6 +6,7 @@ import { msg } from "gt-i18n";
 import { m } from "../i18n/messages.ts";
 import {
   DatabaseHasTwoNamesError,
+  DatabaseNameCountUnknownError,
   DatabaseNamesUnknownError,
   EmptySourceDatabaseError,
   type HomeImportOutcome,
@@ -15,6 +16,7 @@ import {
 const isEmptySourceDatabaseError = Schema.is(EmptySourceDatabaseError);
 const isDatabaseHasTwoNamesError = Schema.is(DatabaseHasTwoNamesError);
 const isDatabaseNamesUnknownError = Schema.is(DatabaseNamesUnknownError);
+const isDatabaseNameCountUnknownError = Schema.is(DatabaseNameCountUnknownError);
 
 const twoNamesReason = ({ backup, backupHasPendingWrites }: DatabaseHasTwoNamesError) => {
   if (backup === undefined) {
@@ -52,6 +54,25 @@ function describeFailure(
           msg(
             "Close every other app that uses these files and open the app again. If this message returns, move each file listed above, together with any -wal, -shm, and -journal files next to it, into one new folder without renaming them. Then open the app again. The moved files keep your data.",
           ),
+        ),
+      ].join("\n\n"),
+    };
+  }
+  if (isDatabaseNameCountUnknownError(error)) {
+    return {
+      title: m(msg("Your database needs attention")),
+      detail: [
+        m(
+          msg(
+            "The drive that holds {database} does not report whether the file also has another name. Another name could hold newer data, which the app would leave out when it converts this older database to the current format, so it does not start.",
+          ),
+          { database: error.database },
+        ),
+        m(
+          msg(
+            "Make sure the folder {folder} is on a drive that reports this, such as your computer's internal drive, then open the app again.",
+          ),
+          { folder: homes.destinationStateDir },
         ),
       ].join("\n\n"),
     };

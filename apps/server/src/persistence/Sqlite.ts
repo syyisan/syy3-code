@@ -80,6 +80,12 @@ const refuseDatabaseWithTwoNames = Effect.fn("SqlitePersistence.refuseDatabaseWi
         catch: (cause) => fail(`Could not check whether ${file} is safe to copy.`, cause),
       });
       if (names === undefined || names === 1n) return;
+      // Some file systems report no link count, which says nothing about other names.
+      if (names === 0n) {
+        return yield* fail(
+          `The drive that holds the ${APP_NAME} database at ${file} does not report whether the file also has another name, so ${APP_NAME} cannot tell whether it holds all your data and does not copy it to ${dbPath}. Keep the file on a drive that reports this, such as the computer's internal drive, and start ${APP_NAME} again.`,
+        );
+      }
       return yield* fail(
         `The ${APP_NAME} database at ${file} is also another file name, so ${APP_NAME} cannot tell whether it holds all your data and does not copy it to ${dbPath}. Quit every app that uses this file, find its other name, then keep one copy of the file, with any -wal, -shm and -journal files next to it, at ${file} and start ${APP_NAME} again.`,
       );

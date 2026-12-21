@@ -68,6 +68,18 @@ export class DatabaseHasTwoNamesError extends Schema.TaggedError<DatabaseHasTwoN
 
 const isDatabaseHasTwoNamesError = Schema.is(DatabaseHasTwoNamesError);
 
+/** The file system does not report how many names the V1 database has. */
+export class DatabaseNameCountUnknownError extends Schema.TaggedError<DatabaseNameCountUnknownError>()(
+  "DatabaseNameCountUnknownError",
+  { database: Schema.String },
+) {
+  override get message(): string {
+    return `Could not find out whether the database at ${this.database} has another name.`;
+  }
+}
+
+const isDatabaseNameCountUnknownError = Schema.is(DatabaseNameCountUnknownError);
+
 /** Whether the database can be opened safely could not be found out. */
 export class DatabaseNamesUnknownError extends Schema.TaggedError<DatabaseNamesUnknownError>()(
   "DatabaseNamesUnknownError",
@@ -224,10 +236,16 @@ function readHistory(database: NodeSqlite.DatabaseSync): MigrationRow[] {
     });
 }
 
-const SQLITE_HEADER = Buffer.from("SQLite format 3\0");
+const fileInfo = (path: string) => NodeFS.lstatSync(path, { bigint: true, throwIfNoEntry: false });
 
-/** A file with SQLite's header holds at least its first page, so it is not empty. */
-function isSqliteFile(file: string) {
+const SQLITE_MAGIC = Buffer.from("SQLite format 3\0");
+const WAL_HEADER_SIZE = 32n;
+
+/**
+ * Page 1 holds only the schema, so a database with a table has a second page, in the file or in
+ * its write-ahead log. Read from the header and sizes alone: opening it could change its log.
+ */
+function hasSqliteData(file: string) {
   try {
     using handle = {
       fd: NodeFS.openSync(file, "r"),
@@ -235,11 +253,14 @@ function isSqliteFile(file: string) {
         NodeFS.closeSync(this.fd);
       },
     };
-    const header = Buffer.alloc(SQLITE_HEADER.length);
-    return (
-      NodeFS.readSync(handle.fd, header, 0, header.length, 0) === header.length &&
-      header.equals(SQLITE_HEADER)
-    );
+    const header = Buffer.alloc(100);
+    if (NodeFS.readSync(handle.fd, header, 0, header.length, 0) !== header.length) return false;
+    if (!header.subarray(0, SQLITE_MAGIC.length).equals(SQLITE_MAGIC)) return false;
+    const stored = header.readUInt16BE(16);
+    const pageSize = stored === 1 ? 65536 : stored;
+    if (pageSize < 512 || (pageSize & (pageSize - 1)) !== 0) return false;
+    const walSize = fileInfo(`${file}-wal`)?.size ?? 0n;
+    return NodeFS.fstatSync(handle.fd).size >= 2 * pageSize || walSize > WAL_HEADER_SIZE;
   } catch {
     return false;
   }
@@ -249,7 +270,7 @@ function emptyDatabaseError(database: string) {
   const older = NodePath.join(NodePath.dirname(database), "state.sqlite");
   return new EmptySourceDatabaseError({
     database,
-    ...(older !== database && isSqliteFile(older) ? { olderDatabase: older } : {}),
+    ...(older !== database && hasSqliteData(older) ? { olderDatabase: older } : {}),
   });
 }
 
@@ -339,7 +360,6 @@ function isRejectedUpstreamHistory(database: NodeSqlite.DatabaseSync) {
   );
 }
 
-const fileInfo = (path: string) => NodeFS.lstatSync(path, { bigint: true, throwIfNoEntry: false });
 const sameFile = (left: NodeFS.BigIntStats, right: NodeFS.BigIntStats | undefined) =>
   right?.isFile() === true && left.dev === right.dev && left.ino === right.ino;
 const databaseSidecars = (file: string) =>
@@ -357,18 +377,31 @@ const hasPendingWrites = (file: string) =>
     return info !== undefined && (!info.isFile() || info.size !== 0n);
   });
 
+/**
+ * SQLite rejects a URI authority other than `localhost`, so a UNC path (`\\server\share`) keeps its
+ * server in the path: `file:////server/share/...`, which Windows reads as the same UNC path.
+ */
+export function sqliteFileUri(
+  file: string,
+  params: Readonly<Record<string, string>>,
+  windows = NodePath.sep === "\\",
+) {
+  const url = NodeURL.pathToFileURL(file, { windows });
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  if (url.hostname === "") return url.href;
+  const server = encodeURIComponent(NodeURL.domainToUnicode(url.hostname));
+  return `file:////${server}${url.pathname}${url.search}`;
+}
+
 function checkRecoveryDatabase(file: string, { immutable = false } = {}) {
   // `immutable` reads the file alone, creating no -wal or -shm and ignoring any log.
-  const url = NodeURL.pathToFileURL(file);
-  if (immutable) url.searchParams.set("immutable", "1");
-  using database = new NodeSqlite.DatabaseSync(url.href, { readOnly: true });
+  const uri = sqliteFileUri(file, immutable ? { immutable: "1" } : {});
+  using database = new NodeSqlite.DatabaseSync(uri, { readOnly: true });
   return isRejectedUpstreamHistory(database);
 }
 
 function makeStandaloneDatabase(file: string) {
-  const url = NodeURL.pathToFileURL(file);
-  url.searchParams.set("mode", "rw");
-  using database = new NodeSqlite.DatabaseSync(url.href);
+  using database = new NodeSqlite.DatabaseSync(sqliteFileUri(file, { mode: "rw" }));
   if (!isRejectedUpstreamHistory(database)) return false;
   verifyQuickCheck(database, file);
   const checkpoint = database.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
@@ -467,18 +500,22 @@ function requireSingleDatabaseName(stateDir: string) {
     if (!info?.isFile() || info.nlink === 1n) return;
     // The server copies a V1 database into a new V2 one, which would then miss what the other name
     // holds. A V2 database it opens in place may be hard linked by the user if this app can use it.
-    let rejected = true;
     if (NodePath.basename(database) === "state.sqlite") {
+      // Some file systems report no link count (0), which says nothing about other names.
+      if (info.nlink === 0n) throw new DatabaseNameCountUnknownError({ database });
       throw new DatabaseHasTwoNamesError({ database, backupHasPendingWrites: false });
     }
+    let rejected = true;
     try {
-      rejected = checkRecoveryDatabase(database, { immutable: true });
+      // Committed rows in this name's log are part of the database the server would open. A
+      // reader adds only -shm beside an existing log; without one, nothing is created.
+      rejected = checkRecoveryDatabase(database, { immutable: !hasPendingWrites(database) });
     } catch {
       // An unreadable database may be half-written through its other name.
     }
     if (rejected) throw new DatabaseHasTwoNamesError({ database, backupHasPendingWrites: false });
   } catch (cause) {
-    if (isDatabaseHasTwoNamesError(cause)) throw cause;
+    if (isDatabaseHasTwoNamesError(cause) || isDatabaseNameCountUnknownError(cause)) throw cause;
     throw new DatabaseNamesUnknownError({ stateDir, cause });
   }
 }

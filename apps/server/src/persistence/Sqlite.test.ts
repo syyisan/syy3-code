@@ -23,6 +23,17 @@ import { migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const workerData = vi.hoisted((): Array<unknown> => []);
+/** A file whose link count the file system does not report, as some drives do. */
+const noLinkCount = vi.hoisted(() => ({ file: undefined as string | undefined }));
+
+vi.mock("@t3tools/shared/databaseBackupNames", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@t3tools/shared/databaseBackupNames")>();
+  return {
+    ...actual,
+    databaseNameCount: (file: string) =>
+      file === noLinkCount.file ? 0n : actual.databaseNameCount(file),
+  };
+});
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
@@ -304,6 +315,39 @@ it.effect("does not copy a V1 database whose other name is in another folder", (
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-v1-names-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
+
+it.effect("does not copy a V1 database whose link count the drive does not report", () =>
+  Effect.gen(function* () {
+    const { dbPath } = yield* ServerConfig.ServerConfig;
+    const directory = NodePath.dirname(dbPath);
+    const legacy = NodePath.join(directory, "state.sqlite");
+    NodeFS.mkdirSync(directory, { recursive: true });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE projects (name TEXT)`;
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: legacy })));
+    noLinkCount.file = legacy;
+
+    const opened = yield* Effect.void.pipe(
+      Effect.provide(SqlitePersistence.layerConfig),
+      Effect.result,
+      Effect.ensuring(Effect.sync(() => (noLinkCount.file = undefined))),
+    );
+
+    assert.equal(opened._tag, "Failure");
+    if (opened._tag === "Failure") {
+      assert.include(opened.failure.message, legacy);
+      assert.include(opened.failure.message, "does not report");
+    }
+    assert.isFalse(NodeFS.existsSync(dbPath));
+  }).pipe(
+    Effect.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-v1-link-count-" }).pipe(
         Layer.provideMerge(NodeServices.layer),
       ),
     ),
