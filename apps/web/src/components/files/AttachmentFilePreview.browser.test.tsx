@@ -74,6 +74,7 @@ vi.mock(import("./office/WordDocument"), async () => {
 });
 
 import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
+import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import LargeTextViewer from "./LargeTextViewer";
 import VirtualTablePreview from "./VirtualTablePreview";
@@ -1816,15 +1817,20 @@ it("copies every indexed line rather than the mounted preview rows", async () =>
 it("copies the whole CSV after Select All, also when the browser refuses the async write", async () => {
   const csv = `Event,Status\n${Array.from({ length: 5_000 }, (_, i) => `Event ${i + 1},complete`).join("\n")}\n`;
   const src = URL.createObjectURL(new Blob([csv]));
+  // Stands in for a thread pop-out: its clipboard takes the write, as only its document has focus.
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const popout = frame.contentWindow!;
   try {
     await using screen = await render(
       <ToastProvider timeout={0}>
-        <div style={{ display: "flex", height: 400, width: 600 }}>
-          <LargeTextViewer name="events.csv" src={src} delimiter="," />
-        </div>
+        <OwnerWindowContext value={popout}>
+          <div style={{ display: "flex", height: 400, width: 600 }}>
+            <LargeTextViewer name="events.csv" src={src} delimiter="," />
+          </div>
+        </OwnerWindowContext>
       </ToastProvider>,
     );
-    using write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
+    using write = vi.spyOn(popout.navigator.clipboard, "write").mockResolvedValue();
     const row = screen.getByText("Event 1", { exact: true });
     await expect.element(row).toBeVisible();
     const copy = () => {
@@ -1853,6 +1859,7 @@ it("copies the whole CSV after Select All, also when the browser refuses the asy
     window.getSelection()!.selectAllChildren(row.element());
     expect(copy().defaultPrevented).toBe(false);
   } finally {
+    frame.remove();
     URL.revokeObjectURL(src);
   }
 });
