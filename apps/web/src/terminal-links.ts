@@ -38,8 +38,10 @@ export interface WrappedTerminalLinkLine {
 const URL_PATTERN = /https?:\/\/[^\s"'`<>]+/giu;
 // The default PowerShell prompt delimits its unquoted path with `PS ` and `>`.
 const POWERSHELL_PROMPT_PATH_PATTERN = /^PS ((?:[A-Za-z]:[\\/]|\\\\|\/)[^>\r\n]*)>/u;
-// Windows PowerShell prints unquoted script locations as `At C:\My Repo\build.ps1:3 char:5`.
-const POWERSHELL_LOCATION_PATTERN = /^At ([A-Za-z]:[\\/][^:"<>|?*\r\n]+:\d+) char:(\d+)$/u;
+// PowerShell prints unquoted script locations as `At C:\My Repo\build.ps1:3 char:5`, or with a
+// POSIX path on macOS and Linux.
+const POWERSHELL_LOCATION_PATTERN =
+  /^At ((?:[A-Za-z]:[\\/]|\/(?!\/))[^:"<>|?*\r\n]+:\d+) char:(\d+)$/u;
 // Bare paths start only at a segment boundary: hover detection runs this on
 // every frame, so separator-free output must not be rescanned at every suffix.
 // Parenthesized path segments need a following slash to distinguish compiler locations.
