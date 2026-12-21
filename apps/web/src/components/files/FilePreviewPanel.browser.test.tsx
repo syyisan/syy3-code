@@ -794,6 +794,15 @@ describe("source file scroll", () => {
       targetFirstMounted: 201,
       expectedIncludedLine: 290,
     },
+    {
+      label: "keeps a downward drag released before its last selectionchange",
+      startLine: 65,
+      initialScrollLine: 65,
+      direction: "down" as const,
+      targetFirstMounted: 101,
+      expectedIncludedLine: 121,
+      lateSelectionChange: true,
+    },
   ])(
     "$label",
     async ({
@@ -802,6 +811,7 @@ describe("source file scroll", () => {
       direction,
       targetFirstMounted,
       expectedIncludedLine,
+      lateSelectionChange = false,
     }) => {
       using _settings = setup();
       localStorage.setItem("t3code.renderMarkdown", "false");
@@ -891,7 +901,18 @@ describe("source file scroll", () => {
       );
       await mouse("mousePressed", startX, startRect.top + 5);
       await anchored;
+      const extended = new Promise((resolve) =>
+        document.addEventListener("selectionchange", resolve, { once: true }),
+      );
       await mouse("mouseMoved", startRect.left + 80, nearEdgeY);
+      // A busy page can deliver the release before the selectionchange of the drag's last frames.
+      using held = new DisposableStack();
+      if (lateSelectionChange) {
+        await extended;
+        const hold = (event: Event) => event.stopImmediatePropagation();
+        window.addEventListener("selectionchange", hold, true);
+        held.defer(() => window.removeEventListener("selectionchange", hold, true));
+      }
       await mouse("mouseMoved", startRect.left + 80, outsideEdgeY);
       await vi.waitFor(() => {
         const firstMounted = Number(rows()[0]?.getAttribute("data-line"));
@@ -902,6 +923,8 @@ describe("source file scroll", () => {
         }
       });
       await mouse("mouseReleased", startRect.left + 80, outsideEdgeY);
+      held.dispose();
+      if (lateSelectionChange) document.dispatchEvent(new Event("selectionchange"));
 
       const overlayRanges = shadowRoot()!.querySelectorAll("[data-selection-range]");
       expect(overlayRanges.length).toBeGreaterThan(0);

@@ -15,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -535,23 +536,47 @@ layer("OrchestrationEventStore", (it) => {
           aggregateKind === "thread" ? "project.meta-updated" : "provider-session.detached",
           "{}",
         );
+        // A known event can carry a turn item of a type only another build knows.
+        if (aggregateKind === "thread")
+          yield* insertRow(
+            2_000,
+            "turn-item.updated",
+            JSON.stringify({ id: "item:unknown", type: "feedback_request", ordinal: 1 }),
+          );
         const after = yield* insertRow(1_002, knownType, knownPayload);
         const highWater = yield* insertRow(1_003, "future.trailing", "{}");
         yield* insertRow(1_004, knownType, knownPayload);
-        assert.deepEqual(yield* read(baseline, highWater, true), [before, after]);
+        let logged = 0;
+        const layerCounter = Logger.layer([Logger.make(() => void (logged += 1))]);
+        const skipping = read(baseline, highWater, true).pipe(Effect.provide(layerCounter));
+        assert.deepEqual(yield* skipping, [before, after]);
+        // Every reconnect replays these rows; the log names each of them once.
+        const skipped = aggregateKind === "thread" ? 1_003 : 1_002;
+        assert.equal(logged, skipped);
+        assert.deepEqual(yield* skipping, [before, after]);
+        assert.equal(logged, skipped);
         assert.isTrue(isPersistenceDecodeError(yield* read(baseline, highWater).pipe(Effect.flip)));
         if (reader === "agent") {
           assert.deepEqual(yield* read(baseline, highWater, true, 2), [before]);
         }
         const beforeBroken = yield* store.latestApplicationSequence;
-        const broken = yield* insertRow(
-          1_005,
-          aggregateKind === "thread" ? "thread.metadata-updated" : "project.created",
-          "{}",
-        );
-        assert.isTrue(
-          isPersistenceDecodeError(yield* read(beforeBroken, broken, true).pipe(Effect.flip)),
-        );
+        const brokenRows =
+          aggregateKind === "thread"
+            ? ([
+                ["thread.metadata-updated", "{}"],
+                ["turn-item.updated", "{}"],
+                ["turn-item.updated", "[]"],
+                ["turn-item.updated", JSON.stringify({ type: "error", ordinal: 1 })],
+              ] as const)
+            : ([["project.created", "{}"]] as const);
+        let brokenAfter = beforeBroken;
+        for (const [index, [eventType, payload]] of brokenRows.entries()) {
+          const broken = yield* insertRow(1_005 + index, eventType, payload);
+          assert.isTrue(
+            isPersistenceDecodeError(yield* read(brokenAfter, broken, true).pipe(Effect.flip)),
+          );
+          brokenAfter = broken;
+        }
       }),
   );
 });
