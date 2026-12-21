@@ -1,7 +1,44 @@
-import { isDelegatedAppThread } from "@t3tools/contracts";
+import { isCompactionCommandMessage, isDelegatedAppThread } from "@t3tools/contracts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 
 import type { ProviderAdapterV2TurnInput } from "./ProviderAdapter.ts";
+
+// A delivered steer has its own sender and attachments, with no inline history from the opening prompt.
+export function promptSuggestionSource(
+  turn: ProviderAdapterV2TurnInput,
+  steer: ProviderAdapterV2TurnInput["message"] | undefined,
+): Pick<
+  ProviderAdapterV2TurnInput,
+  "appThread" | "message" | "inlineContextLength" | "resume" | "restartContinuationOfRunId"
+> {
+  return steer === undefined ? turn : { appThread: turn.appThread, message: steer };
+}
+
+// Check the current send. Tasks inherit their author's identity and imports lose the original sender.
+export function canSuggestPrompt(
+  turn: Pick<
+    ProviderAdapterV2TurnInput,
+    "appThread" | "message" | "resume" | "restartContinuationOfRunId"
+  >,
+): boolean {
+  const { message } = turn;
+  return (
+    !turn.resume &&
+    turn.restartContinuationOfRunId === undefined &&
+    message.createdBy === "user" &&
+    (message.creationSource === "web" ||
+      message.creationSource === "mobile" ||
+      // The orchestrator sends a person's question card answer as `server`.
+      message.messageId.startsWith("async-answer:")) &&
+    message.scheduledTaskId === undefined &&
+    !isDelegatedAppThread(turn.appThread) &&
+    !isCompactionCommandMessage({
+      role: "user",
+      text: message.text,
+      attachments: message.attachments,
+    })
+  );
+}
 
 const ATTACHMENT_PLACEHOLDER_OPENING = ATTACHMENT_ONLY_BOOTSTRAP_PROMPT.slice(
   0,
