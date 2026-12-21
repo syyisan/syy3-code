@@ -186,9 +186,10 @@ it.effect.each([
   { order: "cleanup-first", restoreFiles: false, leavesFolder: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, shared: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: true },
+  { order: "cleanup-first", restoreFiles: true, leavesFolder: true, openFails: true },
 ])("locks rollback with %s", (row) =>
   Effect.gen(function* () {
-    const { order, restoreFiles, unmanaged, leavesFolder, shared, createFails } = row;
+    const { order, restoreFiles, unmanaged, leavesFolder, shared, createFails, openFails } = row;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const workspaceRoot = yield* fileSystem.realPath(
@@ -319,6 +320,7 @@ it.effect.each([
                     cwd: worktreePath,
                   });
                 }
+                if (openFails) return yield* Effect.die("the provider is gone");
                 calls.push("session");
                 yield* Deferred.succeed(openEntered, undefined);
                 if (order === "rollback-first") yield* Deferred.await(release);
@@ -376,7 +378,7 @@ it.effect.each([
         }
         return;
       }
-      if (createFails) {
+      if (createFails || openFails) {
         yield* Fiber.join(rollback).pipe(Effect.exit);
         assert.deepEqual(calls, ["cleanup", "prune", "create"]);
         assert.equal(

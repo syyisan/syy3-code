@@ -124,6 +124,7 @@ import {
   PROVIDER_RETRY_BUDGET_MS,
 } from "@t3tools/provider-core/server/failure";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import { claudeHistoryEndsOnFailedRequest, claudeResumeSessionAt } from "./claudeResumePoint.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
@@ -350,7 +351,7 @@ describe("ClaudeAdapterV2 native resume history", () => {
       head: undefined,
     },
   ])("selects the native history head for $name", ({ messages, head }) => {
-    assert.equal(ClaudeAdapterV2.claudeResumeSessionAt(messages), head);
+    assert.equal(claudeResumeSessionAt(messages), head);
   });
 
   it("does not resume at a steer Claude absorbed mid-turn", () => {
@@ -360,7 +361,7 @@ describe("ClaudeAdapterV2 native resume history", () => {
       isQueuedCommand: true,
     };
     assert.equal(
-      ClaudeAdapterV2.claudeResumeSessionAt([
+      claudeResumeSessionAt([
         prompt,
         call,
         completed,
@@ -377,19 +378,14 @@ describe("ClaudeAdapterV2 native resume history", () => {
       type: "assistant",
       message: { content: "API Error: Request rejected (429)", model: "<synthetic>" },
     };
-    assert.isTrue(ClaudeAdapterV2.claudeHistoryEndsOnFailedRequest([prompt, failed]));
+    assert.isTrue(claudeHistoryEndsOnFailedRequest([prompt, failed]));
     assert.isFalse(
-      ClaudeAdapterV2.claudeHistoryEndsOnFailedRequest([
+      claudeHistoryEndsOnFailedRequest([
         prompt,
         entry("stop", "user", "[Request interrupted by user]"),
       ]),
     );
-    assert.isFalse(
-      ClaudeAdapterV2.claudeHistoryEndsOnFailedRequest([
-        prompt,
-        entry("reply", "assistant", "Done"),
-      ]),
-    );
+    assert.isFalse(claudeHistoryEndsOnFailedRequest([prompt, entry("reply", "assistant", "Done")]));
   });
 });
 
@@ -793,6 +789,24 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       mcpServers: T3_MCP_SERVERS,
     });
     assert.isFalse(overrides.allowedTools?.includes(ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_WILDCARD));
+  });
+
+  it("turns off Claude's PushNotification only when T3's notify_user is there", () => {
+    const disallowedTools = (mcpSession: McpProviderSession.McpProviderSessionConfig | undefined) =>
+      ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        nativeThreadId: "native-push-notification",
+        resume: false,
+        cwd: "/workspace",
+        disallowedTools: ["WebSearch"],
+        ...ClaudeAdapterV2.claudeMcpQueryOverrides({ mcpSession, readOnlySandbox: false }),
+      }).disallowedTools;
+
+    assert.deepEqual(disallowedTools(mcpSessionFor(ThreadId.make("thread-claude-push"))), [
+      "WebSearch",
+      "PushNotification",
+    ]);
+    assert.deepEqual(disallowedTools(undefined), ["WebSearch"]);
   });
 
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
@@ -15831,7 +15845,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }
       });
       const marks = (tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>) =>
-        tasks.map((task) => [task.taskId, task.awaited === true]);
+        tasks.map((task) => [task.taskId, task.awaited === true, task.needsUserAction === true]);
 
       yield* harness.runtime.startTurn(
         makeClaudeTestTurnInput({
@@ -15853,13 +15867,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         providerThread: harness.providerThread,
         taskIds: [WAKE_TASK_ID, "already-finished"],
         awaited: true,
+        needsUserAction: true,
       });
       assert.deepStrictEqual(marked.matched, [WAKE_TASK_ID]);
       assert.deepStrictEqual(
         marks(yield* nextRoster((tasks) => tasks.some((task) => task.awaited === true))),
         [
-          [WAKE_TASK_ID, true],
-          ["dev-server", false],
+          [WAKE_TASK_ID, true, true],
+          ["dev-server", false, false],
         ],
       );
       // A replacing level rebuilds every entry; the mark must survive it.
@@ -15870,36 +15885,58 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepStrictEqual(
         marks(yield* nextRoster((tasks) => tasks[0]?.taskId === "dev-server")),
         [
-          ["dev-server", false],
-          [WAKE_TASK_ID, true],
+          ["dev-server", false, false],
+          [WAKE_TASK_ID, true, true],
         ],
       );
+      // Off the live roster, it still holds for its wake but no longer asks the user to act.
+      yield* Queue.offer(
+        harness.sdkMessages,
+        roster(["dev-server"], "00000000-0000-4000-8000-000000000305"),
+      );
+      assert.deepStrictEqual(marks(yield* nextRoster((tasks) => tasks.length === 2)), [
+        ["dev-server", false, false],
+        [WAKE_TASK_ID, true, false],
+      ]);
 
       // Once the task ends, a reused id starts unmarked.
       yield* Queue.offer(
         harness.sdkMessages,
         claudeSdkFrame({ ...wakeNotification, uuid: "00000000-0000-4000-8000-000000000303" }),
       );
-      yield* nextRoster((tasks) => tasks.length === 1);
       yield* Queue.offer(
         harness.sdkMessages,
         roster(["dev-server", WAKE_TASK_ID], "00000000-0000-4000-8000-000000000304"),
       );
       assert.deepStrictEqual(marks(yield* nextRoster((tasks) => tasks.length === 2)), [
-        ["dev-server", false],
-        [WAKE_TASK_ID, false],
+        ["dev-server", false, false],
+        [WAKE_TASK_ID, false, false],
       ]);
 
       yield* awaitBackgroundTasks({
         providerThread: harness.providerThread,
         taskIds: ["dev-server"],
         awaited: true,
+        needsUserAction: true,
+      });
+      yield* nextRoster((tasks) => tasks.some((task) => task.needsUserAction === true));
+      // A plain mark replaces the last one, so the task keeps waiting without asking the user.
+      yield* awaitBackgroundTasks({
+        providerThread: harness.providerThread,
+        taskIds: ["dev-server"],
+        awaited: true,
       });
       assert.deepStrictEqual(
-        marks(yield* nextRoster((tasks) => tasks.some((task) => task.awaited === true))),
+        marks(
+          yield* nextRoster(
+            (tasks) =>
+              tasks.some((task) => task.awaited === true) &&
+              !tasks.some((task) => task.needsUserAction === true),
+          ),
+        ),
         [
-          ["dev-server", true],
-          [WAKE_TASK_ID, false],
+          ["dev-server", true, false],
+          [WAKE_TASK_ID, false, false],
         ],
       );
       const released = yield* awaitBackgroundTasks({
@@ -15911,8 +15948,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepStrictEqual(
         marks(yield* nextRoster((tasks) => !tasks.some((task) => task.awaited === true))),
         [
-          ["dev-server", false],
-          [WAKE_TASK_ID, false],
+          ["dev-server", false, false],
+          [WAKE_TASK_ID, false, false],
         ],
       );
       yield* Queue.offer(harness.sdkMessages, turnOneResult);

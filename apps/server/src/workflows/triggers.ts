@@ -81,7 +81,11 @@ export const daily = (
   return {
     kind: "schedule",
     id: `daily:${timeOfDay}:${weekdays?.toSorted().join(",") ?? "all"}`,
-    schedule: { type: "fixed_time", timeOfDay, ...(weekdays === undefined ? {} : { weekdays }) },
+    schedule: {
+      type: "fixed_time",
+      timeOfDay,
+      ...(weekdays === undefined ? {} : { weekdays: [...weekdays] }),
+    },
   };
 };
 

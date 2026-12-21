@@ -147,6 +147,8 @@ interface HarnessOptions {
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   /** Defaults to a project that tracks no repository, so worktrees are single checkouts. */
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
+  /** What a single checkout holds that its removal would lose; nothing by default. */
+  readonly checkoutWork?: TaskFolders.TaskFolders["Service"]["checkoutWork"];
   readonly createWorktree?: GitWorkflow.GitWorkflowService["Service"]["createWorktree"];
   readonly fetchWorktreeBaseCommit?: GitWorkflow.GitWorkflowService["Service"]["fetchWorktreeBaseCommit"];
   readonly remoteExists?: GitWorkflow.GitWorkflowService["Service"]["remoteExists"];
@@ -271,7 +273,10 @@ function makeHarness(options: HarnessOptions = {}) {
     layerServerSettings,
     ProviderRegistryMock.layer(options.providers, options.rescanWorkspace),
     options.taskFolders ??
-      Layer.mock(TaskFolders.TaskFolders)({ plan: () => Effect.succeed(null) }),
+      Layer.mock(TaskFolders.TaskFolders)({
+        plan: () => Effect.succeed(null),
+        checkoutWork: options.checkoutWork ?? (() => Effect.succeed(null)),
+      }),
     options.managedFolders ??
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
         namedProjectsRoot: "/projects",
@@ -3698,6 +3703,7 @@ const concurrentTaskFolderUses = [
   "side chat",
   "side chat without a run",
   "independent launch",
+  "an edited file",
 ] as const;
 
 it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (concurrent) => {
@@ -3818,6 +3824,19 @@ it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (con
           (yield* threads.getThreadProjection(sideChatId)).thread.worktreePath,
           taskFolder!.projectPath,
         );
+        return;
+      }
+      if (concurrent === "an edited file") {
+        const [api, web] = taskFolder!.repositories;
+        const edited = path.join(web!.worktreePath, "README.md");
+        yield* fileSystem.writeFileString(edited, "edited during setup\n");
+        assert.isTrue(yield* tracker.cancel(launched.threadId));
+        assert.equal(yield* fileSystem.readFileString(edited), "edited during setup\n");
+        // The thread keeps a folder that works, so the checkout nobody touched stays as well.
+        assert.isTrue(yield* fileSystem.exists(path.join(api!.worktreePath, "README.md")));
+        const kept = yield* threads.getThreadProjection(launched.threadId);
+        assert.equal(kept.thread.worktreePath, taskFolder!.projectPath);
+        assert.isTrue(kept.turnItems.some((item) => item.type === "system_notice"));
         return;
       }
       const refused = yield* forkSideChat(threads, launched.threadId, "during-setup").pipe(
@@ -4013,6 +4032,41 @@ it.effect(
         );
       }).pipe(Effect.provide(harness.layer));
     }),
+);
+
+it.effect("a cancelled setup keeps a worktree that holds work, and says so in the thread", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const harness = makeHarness({
+      checkoutWork: () => Effect.succeed("has uncommitted changes (1 file)"),
+      runSetup: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "launch:cancel-edited",
+          thread: "thread:cancel-edited",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature/edited" },
+        }),
+      );
+      yield* Deferred.await(entered);
+      assert.isTrue(yield* tracker.cancel(launched.threadId));
+      assert.equal(harness.removeWorktree.mock.calls.length, 0);
+      assert.equal(harness.deleteLocalBranch.mock.calls.length, 0);
+      const { thread, turnItems } = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(thread.worktreePath, "/repo-worktrees/feature");
+      assert.equal(thread.branch, "feature/edited");
+      const notice = turnItems.find((item) => item.type === "system_notice");
+      assert.include(
+        notice?.type === "system_notice" ? notice.message : "",
+        "/repo-worktrees/feature has uncommitted changes (1 file)",
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
 );
 
 it.effect("stops an in-flight branch rename when tracked setup is cancelled", () =>
