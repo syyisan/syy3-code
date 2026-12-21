@@ -6512,7 +6512,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     { name: "sends renames made during another thread's resume once it ends", abandon: false },
     // regression: a timed-out caller stops waiting, but the app-server keeps resuming.
     { name: "holds renames until a resume its caller abandoned ends", abandon: true },
-  ])("$name", ({ abandon }) =>
+    // regression: an app-server that never answers the abandoned resume must not hold renames.
+    {
+      name: "sends held renames once an abandoned resume passes its deadline",
+      abandon: true,
+      unanswered: true,
+    },
+  ])("$name", ({ abandon, unanswered = false }) =>
     Effect.gen(function* () {
       const nativeThreadId = "renamed-thread";
       const slowThreadId = "slow-resume-thread";
@@ -6648,6 +6654,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* Effect.raceFirst(applyTitles, Deferred.await(renameSent));
       assert.deepEqual(renames, []);
 
+      if (unanswered) {
+        const sent = yield* Deferred.await(renameSent).pipe(
+          Effect.timeoutOption("5 minutes"),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("5 minutes");
+        assert.isTrue(Option.isSome(yield* Fiber.join(sent)), "the held rename was never sent");
+        assert.deepEqual(renames, [{ threadId: nativeThreadId, name: "Newest title" }]);
+        return;
+      }
       yield* Deferred.succeed(releaseResume, undefined);
       if (!abandon) yield* Fiber.join(resuming);
       yield* Deferred.await(renameSent);
@@ -8537,9 +8553,29 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   );
 
   // regression: a repeated final answer stays hidden, so it must not drop a partial answer.
-  it.effect.each([false, true])(
-    "keeps a partial answer when a hidden repeat of the final answer completes (streamed: %s)",
-    (streamed) =>
+  // "open" streams the repeat without completing it; a later completed-only entry ends it.
+  const repeat = (id: string, mode: "completed" | "streamed" | "open") => ({
+    id,
+    text: "CODEX_RECOVERY_OK",
+    streamed: mode !== "completed",
+    ...(mode === "open" ? { retry: "silent" as const } : {}),
+  });
+  it.effect.each([
+    { name: "completed only", repeats: [repeat("final-c", "completed")] },
+    { name: "streamed", repeats: [repeat("final-c", "streamed")] },
+    // regression: a hidden repeat must not become the reply a later hidden repeat falls back to.
+    {
+      name: "two streamed at once",
+      repeats: [
+        repeat("final-c", "open"),
+        repeat("final-d", "open"),
+        repeat("final-c", "completed"),
+        repeat("final-d", "completed"),
+      ],
+    },
+  ])(
+    "keeps a partial answer when hidden repeats of the final answer complete ($name)",
+    ({ repeats }) =>
       Effect.gen(function* () {
         const transcript = finalAnswerTranscript("codex-partial-after-final", [
           { id: "final-a", text: "CODEX_RECOVERY_OK" },
@@ -8550,7 +8586,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             streamed: true,
             retry: "silent",
           },
-          { id: "final-c", text: "CODEX_RECOVERY_OK", streamed },
+          ...repeats,
         ]);
         const harness = yield* makeCodexReplayHarness(transcript);
         yield* harness.runtime.startTurn(

@@ -1566,6 +1566,16 @@ const markLatestAgentMessage = (context: ActiveCodexTurnContext, itemId: string)
   context.latestAgentMessageId = itemId;
 };
 
+// Unlinks a hidden reply so neither it nor a later reply's rollback can make it the latest.
+const forgetHiddenAgentMessage = (context: ActiveCodexTurnContext, itemId: string) => {
+  const superseded = context.supersededAgentMessageIds;
+  const previous = superseded?.get(itemId);
+  if (context.latestAgentMessageId === itemId) context.latestAgentMessageId = previous;
+  if (superseded === undefined) return;
+  superseded.delete(itemId);
+  for (const [id, before] of superseded) if (before === itemId) superseded.set(id, previous);
+};
+
 interface ActiveCodexProviderRetry {
   readonly context?: ActiveCodexTurnContext;
   readonly nativeMessage: string;
@@ -2668,11 +2678,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           else appliedThreadNames.delete(threadId);
         });
         // A caller that stops waiting (a timeout) does not end the resume on the app-server, so
-        // the request runs in the session scope and counts until Codex answers or the scope ends.
+        // the request runs in the session scope and counts until Codex answers, the deadline
+        // retires the app-server, or the scope ends.
         const requestNativeResume = (params: Record<string, unknown>) =>
           Effect.acquireUseRelease(
             Effect.sync(() => nativeResumesInFlight++),
-            () => client.raw.request("thread/resume", params),
+            () =>
+              client.raw
+                .request("thread/resume", params)
+                .pipe(withAppServerDeadline("thread/resume")),
             () =>
               Effect.suspend(() => {
                 nativeResumesInFlight--;
@@ -6683,12 +6697,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             // A repeated final answer stays hidden, so it must not supersede another reply.
             const hiddenDuplicate = finalAnswer && completedTextsBefore.has(payload.item.text);
             if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
-            else if (hiddenDuplicate) {
-              if (context.latestAgentMessageId === payload.item.id)
-                context.latestAgentMessageId = context.supersededAgentMessageIds?.get(
-                  payload.item.id,
-                );
-            }
+            else if (hiddenDuplicate) forgetHiddenAgentMessage(context, payload.item.id);
             // An empty completion replaces nothing, so it must not supersede a reply that showed text.
             else if (payload.item.text.trim().length > 0)
               markLatestAgentMessage(context, payload.item.id);
