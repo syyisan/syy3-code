@@ -112,6 +112,8 @@ export interface GitRunStackedActionOptions {
   readonly progressReporter?: GitActionProgressReporter;
   /** Runs right before a feature branch is checked out, after its name is prepared. */
   readonly beforeCheckout?: Effect.Effect<void, GitManagerServiceError>;
+  /** Wraps `beforeCheckout` and the branch switch, and nothing slower. */
+  readonly withCheckout?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }
 
 export interface GitLocalStatusOptions {
@@ -4580,7 +4582,7 @@ export const make = Effect.gen(function* () {
     cwd: string,
     branch: string | null,
     recordCheckout: (branch: string) => Effect.Effect<void>,
-    beforeCheckout: Effect.Effect<void, GitManagerServiceError>,
+    options: Pick<GitRunStackedActionOptions, "beforeCheckout" | "withCheckout"> | undefined,
     commitMessage?: string,
     filePaths?: readonly string[],
   ) {
@@ -4615,33 +4617,36 @@ export const make = Effect.gen(function* () {
     const existingBranchNames = yield* gitCore.listLocalBranchNames(cwd);
     const resolvedBranch = resolveAutoFeatureBranchName(existingBranchNames, preferredBranch);
 
-    yield* beforeCheckout;
-    // Another checkout can switch HEAD while the branch name is generated.
-    const checkedOutBranch = yield* gitCore.readCurrentBranch(cwd);
-    if (checkedOutBranch !== branch || (yield* readStartPoint(checkedOutBranch)) !== startPoint) {
-      return yield* new GitManagerError({
-        operation: "runFeatureBranchStep",
+    const checkout = Effect.gen(function* () {
+      if (options?.beforeCheckout) yield* options.beforeCheckout;
+      // Another checkout can switch HEAD while the branch name is generated.
+      const checkedOutBranch = yield* gitCore.readCurrentBranch(cwd);
+      if (checkedOutBranch !== branch || (yield* readStartPoint(checkedOutBranch)) !== startPoint) {
+        return yield* new GitManagerError({
+          operation: "runFeatureBranchStep",
+          cwd,
+          detail: `${branch ?? "The starting commit"} is no longer checked out at ${cwd}. Nothing was changed.`,
+        });
+      }
+      yield* gitCore.createRef({
         cwd,
-        detail: `${branch ?? "The starting commit"} is no longer checked out at ${cwd}. Nothing was changed.`,
+        refName: resolvedBranch,
+        ...(startPoint !== null ? { startPoint } : {}),
       });
-    }
-    yield* gitCore.createRef({
-      cwd,
-      refName: resolvedBranch,
-      ...(startPoint !== null ? { startPoint } : {}),
-    });
-    yield* Effect.scoped(gitCore.switchRef({ cwd, refName: resolvedBranch })).pipe(
-      Effect.tap(() => recordCheckout(resolvedBranch)),
-      // A failing post-checkout hook can leave HEAD on the new branch.
-      Effect.tapError(() =>
-        gitCore.readCurrentBranch(cwd).pipe(
-          Effect.flatMap((branch) =>
-            branch === resolvedBranch ? recordCheckout(resolvedBranch) : Effect.void,
+      yield* Effect.scoped(gitCore.switchRef({ cwd, refName: resolvedBranch })).pipe(
+        Effect.tap(() => recordCheckout(resolvedBranch)),
+        // A failing post-checkout hook can leave HEAD on the new branch.
+        Effect.tapError(() =>
+          gitCore.readCurrentBranch(cwd).pipe(
+            Effect.flatMap((branch) =>
+              branch === resolvedBranch ? recordCheckout(resolvedBranch) : Effect.void,
+            ),
+            Effect.ignore,
           ),
-          Effect.ignore,
         ),
-      ),
-    );
+      );
+    });
+    yield* options?.withCheckout?.(checkout) ?? checkout;
 
     return {
       branchStep: { status: "created" as const, name: resolvedBranch },
@@ -4760,7 +4765,7 @@ export const make = Effect.gen(function* () {
             input.cwd,
             initialStatus.branch,
             (branch) => Ref.set(createdBranch, branch),
-            options?.beforeCheckout ?? Effect.void,
+            options,
             input.commitMessage,
             input.filePaths,
           );

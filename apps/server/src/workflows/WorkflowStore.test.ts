@@ -113,6 +113,20 @@ it.effect("a run still waits while one of the things it started side by side is 
         yield* store.runUnpaused("r1", { pauses: 1, updatedAt: paused?.updated_at ?? "" }),
       );
       assert.equal((yield* store.run("r1"))?.status, "paused");
+
+      // The sweep's pause is for the state it read, not for a run resumed since.
+      assert.isTrue(yield* store.runUnpaused("r1"));
+      const seen = yield* store.run("r1");
+      const current = {
+        pauses: Number(seen?.pauses),
+        updatedAt: seen?.updated_at ?? "",
+        held: Number(seen?.held),
+        status: seen?.status ?? "running",
+      };
+      yield* TestClock.adjust("1 second");
+      yield* store.runUnheld("r1");
+      assert.isFalse(yield* store.runPaused("r1", "stale", undefined, current));
+      assert.deepStrictEqual(yield* now, ["running", null]);
     }),
   ),
 );
@@ -781,6 +795,32 @@ it.effect("reads that run on every change or sweep do not read every run", () =>
           (run) => run.run_id,
         ),
         ["r1", "r0"],
+      );
+    }),
+  ),
+);
+
+it.effect("keeps new runs in start order when the list shares a timestamp", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      for (const runId of ["run-a", "run-c", "run-b"]) {
+        yield* store.runStarted({
+          runId,
+          workflow: "batch",
+          version: 1,
+          engineTag: "batch@1",
+          idempotencyKey: runId,
+          input: {},
+        });
+      }
+      // Skipped runs are read apart from the rest, and still belong in start order.
+      yield* store.runEnded("run-c", "skipped", "nothing to do", null);
+      const listed = yield* store.runs(undefined);
+      assert.strictEqual(new Set(listed.map((run) => run.started_at)).size, 1);
+      assert.deepStrictEqual(
+        listed.map((run) => run.run_id),
+        ["run-b", "run-c", "run-a"],
       );
     }),
   ),

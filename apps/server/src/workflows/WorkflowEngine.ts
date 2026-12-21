@@ -123,6 +123,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const forge = WorkflowForge.of({
     issues: {
       list: plain(trackers.issues.list),
+      listPage: plain(trackers.issues.listPage),
       read: plain(trackers.issues.read),
       comment: plain(trackers.issues.comment),
       setState: plain(trackers.issues.setState),
@@ -379,6 +380,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         if (trigger.kind !== "schedule") continue;
         const id = `${definition.name}/${trigger.id}`;
         const due = yield* store.triggerNext(id);
+        let intervalDueAt: DateTime.DateTime | undefined;
         if (due !== undefined) {
           const dueAt = DateTime.makeUnsafe(due);
           if (DateTime.isLessThan(now, dueAt)) continue;
@@ -407,8 +409,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             // Not moved past a time it has not started: the next sweep tries that one again.
             if (!started) continue;
           }
+          if (!missed) intervalDueAt = dueAt;
         }
-        const next = nextScheduledRunAt(trigger.schedule, now);
+        const next = nextScheduledRunAt(trigger.schedule, now, intervalDueAt);
         if (next !== null) {
           yield* store.triggerSet(id, DateTime.formatIso(DateTime.toUtc(next)));
         }
@@ -443,7 +446,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         lookedAt.set(id, at);
         const found =
           trigger.kind === "issues"
-            ? forge.issues.list({
+            ? forge.issues.listPage({
                 project: trigger.project,
                 // Closed ones too: an item can open and close between two looks.
                 state: "all",
@@ -452,16 +455,24 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                 labels: trigger.labels,
                 query: trigger.query,
               })
-            : forge.pullRequests.list({
-                project: trigger.project,
-                state: "all",
-                limit: LOOK_AT_MOST,
-                query: trigger.query,
-              });
+            : forge.pullRequests
+                .list({
+                  project: trigger.project,
+                  state: "all",
+                  limit: LOOK_AT_MOST,
+                  query: trigger.query,
+                })
+                .pipe(Effect.map((entries) => ({ entries, incomplete: false })));
         const sinceMillis = millisOf(since) ?? at;
         yield* found.pipe(
           Effect.flatMap(
-            Effect.fnUntraced(function* (entries: ReadonlyArray<Issue | PullRequest>) {
+            Effect.fnUntraced(function* ({
+              entries,
+              incomplete,
+            }: {
+              entries: ReadonlyArray<Issue | PullRequest>;
+              incomplete: boolean;
+            }) {
               // From the mark on, not after it: two items can share a moment. As times, since a
               // host writes them in its own format and the mark is ours.
               const fresh = entries
@@ -509,7 +520,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                     }),
                   );
                 }
-                yield* store.triggerSet(id, DateTime.formatIso(DateTime.makeUnsafe(created)));
+                // A failed tracker scope read may hide an earlier opening until the next poll.
+                if (!incomplete)
+                  yield* store.triggerSet(id, DateTime.formatIso(DateTime.makeUnsafe(created)));
               }
             }),
           ),
@@ -683,6 +696,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     yield* store.runPaused(
       row.run_id,
       cause === undefined ? "A step failed." : text(Cause.squash(cause)),
+      undefined,
+      {
+        pauses: Number(row.pauses),
+        updatedAt: row.updated_at,
+        held: Number(row.held),
+        status: row.status,
+      },
     );
   });
 
@@ -704,10 +724,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ending.delete(row.run_id);
       return;
     }
-    yield* store.stepStarted(row.run_id, END_STEP, "step");
     const payloadCodec = Schema.toCodecJson(definition.payload);
     const decode = Schema.decodeEffect(payloadCodec);
-    yield* decode(row.input_json === null ? null : WorkflowStore.jsonValue(row.input_json)).pipe(
+    const cleanup = decode(
+      row.input_json === null ? null : WorkflowStore.jsonValue(row.input_json),
+    ).pipe(
       Effect.flatMap((input) =>
         onEnd(input as never, {
           id: row.run_id,
@@ -723,8 +744,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         onFailure: (cause) =>
           store.stepEnded(row.run_id, END_STEP, "failed", text(Cause.squash(cause))),
       }),
-      Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))),
     );
+    // A shutdown cuts the cleanup off without a failure. That start is given back, or a few
+    // restarts mid-cleanup would use up its tries and leave it running.
+    yield* Effect.uninterruptibleMask((restore) =>
+      Effect.andThen(
+        store.stepStarted(row.run_id, END_STEP, "step"),
+        restore(cleanup).pipe(Effect.onInterrupt(() => store.stepCutOff(row.run_id, END_STEP))),
+      ),
+    ).pipe(Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))));
   });
 
   const prune = Effect.fn("WorkflowEngine.prune")(function* (at: DateTime.Utc) {

@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,6 +19,11 @@ import * as DesktopLifecycle from "./DesktopLifecycle.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
+
+const updatesWith = (isInstallActive: Effect.Effect<boolean>, stoppingSinceNanos?: bigint) => ({
+  isInstallActive,
+  installStoppingSinceNanos: Effect.succeed(Option.fromUndefinedOr(stoppingSinceNanos)),
+});
 
 function layerElectronApp(
   appListeners: Map<string, (...args: readonly unknown[]) => void>,
@@ -144,7 +150,7 @@ describe("DesktopLifecycle", () => {
       return Effect.scoped(
         Effect.gen(function* () {
           const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
-          yield* lifecycle.register;
+          yield* lifecycle.register(updatesWith(Effect.succeed(true)));
 
           appListeners.get("before-quit-for-update")?.();
           yield* Effect.yieldNow;
@@ -199,8 +205,9 @@ describe("DesktopLifecycle", () => {
       });
 
       const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
-        platform: "darwin",
+        platform: "linux",
         isDevelopment: false,
+        appImagePath: Option.none(),
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
 
       const layer = DesktopLifecycle.layer.pipe(
@@ -216,18 +223,23 @@ describe("DesktopLifecycle", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
-          yield* lifecycle.register;
+          const installing = yield* Ref.make(true);
+          yield* lifecycle.register(updatesWith(Ref.get(installing)));
 
-          const event = { preventDefault: () => undefined } as Electron.Event;
+          const event = { preventDefault: () => events.push("prevent") };
+          appListeners.get("before-quit")?.(event);
+          assert.deepEqual(events, ["prevent"]);
+
+          yield* Ref.set(installing, false);
           appListeners.get("before-quit")?.(event);
 
           yield* Deferred.await(shutdownRequested);
-          const eventsBeforeCleanup = [...events];
+          const beforeCleanup = [...events];
           yield* Deferred.succeed(allowShutdown, undefined);
           yield* Deferred.await(quitRequested);
 
-          assert.deepEqual(eventsBeforeCleanup, ["flush", "destroy", "request"]);
-          assert.deepEqual(events, ["flush", "destroy", "request", "quit"]);
+          assert.deepEqual(beforeCleanup, ["prevent", "prevent", "flush", "destroy", "request"]);
+          assert.deepEqual(events, [...beforeCleanup, "quit"]);
         }),
       ).pipe(Effect.provide(layer));
     }),
@@ -303,7 +315,7 @@ describe("DesktopLifecycle", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
-          yield* lifecycle.register;
+          yield* lifecycle.register(updatesWith(Effect.succeed(true)));
 
           let prevented = 0;
           const event = {
@@ -331,6 +343,146 @@ describe("DesktopLifecycle", () => {
     }),
   );
 
+  it.effect.each(["before-quit", "SIGTERM"] as const)(
+    "exits on %s once the backends an install stops have stalled",
+    (source) =>
+      Effect.gen(function* () {
+        const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+        const exitCodes: number[] = [];
+        const shutdownRequests: string[] = [];
+        const layer = DesktopLifecycle.layer.pipe(
+          Layer.provideMerge(
+            layerElectronApp(appListeners, Effect.void, (code) =>
+              Effect.sync(() => {
+                exitCodes.push(code);
+              }),
+            ),
+          ),
+          Layer.provideMerge(layerElectronTheme),
+          Layer.provideMerge(layerElectronWindow()),
+          Layer.provideMerge(layerDesktopWindow()),
+          Layer.provideMerge(
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              platform: "linux",
+              isDevelopment: false,
+              appImagePath: Option.none(),
+            } as DesktopEnvironment.DesktopEnvironment["Service"]),
+          ),
+          Layer.provideMerge(
+            Layer.succeed(DesktopShutdown.DesktopShutdown, {
+              request: Effect.sync(() => {
+                shutdownRequests.push("request");
+              }),
+              awaitRequest: Effect.never,
+              markComplete: Effect.void,
+              awaitComplete: Effect.never,
+              isComplete: Effect.succeed(false),
+            }),
+          ),
+          Layer.provideMerge(DesktopState.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+            const state = yield* DesktopState.DesktopState;
+            const runnerListeners = new Set(process.listeners("SIGTERM"));
+            const stopping = yield* Ref.make(Option.some(yield* Clock.monotonicTimeNanos));
+            yield* lifecycle.register({
+              isInstallActive: Effect.succeed(true),
+              installStoppingSinceNanos: Ref.get(stopping),
+            });
+            // The install sets this before it stops the backends.
+            yield* Ref.set(state.quitting, true);
+            const onSigterm = process
+              .listeners("SIGTERM")
+              .find((listener) => !runnerListeners.has(listener));
+            const askToQuit = () => {
+              if (source === "SIGTERM") onSigterm?.("SIGTERM");
+              else appListeners.get("before-quit")?.({ preventDefault: () => undefined });
+            };
+
+            yield* TestClock.adjust("9999 millis");
+            askToQuit();
+            assert.deepEqual(exitCodes, [], "the install keeps its grace period");
+
+            yield* TestClock.adjust("1 millis");
+            const since = yield* Ref.getAndSet(stopping, Option.none());
+            askToQuit();
+            assert.deepEqual(exitCodes, [], "an installer that has taken over is not cut short");
+
+            yield* Ref.set(stopping, since);
+            askToQuit();
+            assert.deepEqual(exitCodes, [0]);
+            assert.deepEqual(shutdownRequests, []);
+          }),
+        ).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect.each(["before-quit", "SIGTERM"] as const)(
+    "ends a stalled settings restart on a repeated %s",
+    (source) =>
+      Effect.gen(function* () {
+        const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+        const exitCodes: number[] = [];
+        const shutdownRequested = yield* Deferred.make<void>();
+        const layer = DesktopLifecycle.layer.pipe(
+          Layer.provideMerge(
+            layerElectronApp(appListeners, Effect.void, (code) =>
+              Effect.sync(() => {
+                exitCodes.push(code);
+              }),
+            ),
+          ),
+          Layer.provideMerge(layerElectronTheme),
+          Layer.provideMerge(layerElectronWindow()),
+          Layer.provideMerge(layerDesktopWindow()),
+          Layer.provideMerge(
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              platform: "darwin",
+              isDevelopment: false,
+            } as DesktopEnvironment.DesktopEnvironment["Service"]),
+          ),
+          Layer.provideMerge(
+            Layer.succeed(DesktopShutdown.DesktopShutdown, {
+              request: Deferred.succeed(shutdownRequested, undefined).pipe(Effect.asVoid),
+              awaitRequest: Deferred.await(shutdownRequested),
+              markComplete: Effect.void,
+              awaitComplete: Effect.never,
+              isComplete: Effect.succeed(false),
+            }),
+          ),
+          Layer.provideMerge(DesktopState.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+            const runnerListeners = new Set(process.listeners("SIGTERM"));
+            yield* lifecycle.register(updatesWith(Effect.succeed(false)));
+            const onSigterm = process
+              .listeners("SIGTERM")
+              .find((listener) => !runnerListeners.has(listener));
+            const askToQuit = () => {
+              if (source === "SIGTERM") onSigterm?.("SIGTERM");
+              else appListeners.get("before-quit")?.({ preventDefault: () => undefined });
+            };
+
+            yield* lifecycle.relaunch("network access changed");
+            yield* Deferred.await(shutdownRequested);
+            yield* TestClock.adjust("9999 millis");
+            askToQuit();
+            assert.deepEqual(exitCodes, []);
+
+            yield* TestClock.adjust("1 millis");
+            askToQuit();
+            assert.deepEqual(exitCodes, [0]);
+          }),
+        ).pipe(Effect.provide(layer));
+      }),
+  );
+
   it.effect("ignores app activation while quitting", () =>
     Effect.gen(function* () {
       const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
@@ -356,7 +508,7 @@ describe("DesktopLifecycle", () => {
         Effect.gen(function* () {
           const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
           const state = yield* DesktopState.DesktopState;
-          yield* lifecycle.register;
+          yield* lifecycle.register(updatesWith(Effect.succeed(false)));
           yield* Ref.set(state.quitting, true);
 
           appListeners.get("activate")?.();
