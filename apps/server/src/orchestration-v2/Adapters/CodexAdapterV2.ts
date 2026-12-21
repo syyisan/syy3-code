@@ -2658,6 +2658,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (renamed) appliedThreadNames.set(threadId, name);
           else appliedThreadNames.delete(threadId);
         });
+        // A caller that stops waiting (a timeout) does not end the resume on the app-server, so
+        // the request runs in the session scope and counts until Codex answers or the scope ends.
         const requestNativeResume = (params: Record<string, unknown>) =>
           Effect.acquireUseRelease(
             Effect.sync(() => nativeResumesInFlight++),
@@ -2676,7 +2678,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   { discard: true },
                 ).pipe(Effect.forkIn(scope), Effect.asVoid);
               }),
-          );
+          ).pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.flatMap(Fiber.join));
         /** Bind answers to the request's approval set so mode changes invalidate late answers. */
         const endSessionApprovalsOnModeChange = (context: ActiveCodexTurnContext) => {
           const nativeThreadId = context.providerThread.nativeThreadRef?.nativeId;

@@ -6508,7 +6508,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   );
 
   // thread/name/set waits for every resume on the app-server and holds its thread's next turn.
-  it.effect("sends renames made during another thread's resume once it ends", () =>
+  it.effect.each([
+    { name: "sends renames made during another thread's resume once it ends", abandon: false },
+    // regression: a timed-out caller stops waiting, but the app-server keeps resuming.
+    { name: "holds renames until a resume its caller abandoned ends", abandon: true },
+  ])("$name", ({ abandon }) =>
     Effect.gen(function* () {
       const nativeThreadId = "renamed-thread";
       const slowThreadId = "slow-resume-thread";
@@ -6631,17 +6635,21 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Deferred.await(resumeSent);
 
+      if (abandon) yield* Fiber.interrupt(resuming);
+
       yield* runTurn(2);
-      for (const title of ["New title", "Newest title"]) {
-        yield* harness.runtime.applyThreadTitle!({
-          providerThread: harness.providerThread,
-          title,
-        });
-      }
+      const applyTitles = Effect.forEach(
+        ["New title", "Newest title"],
+        (title) =>
+          harness.runtime.applyThreadTitle!({ providerThread: harness.providerThread, title }),
+        { discard: true },
+      );
+      // A rename sent too early waits on the held resume result, so stop at the send.
+      yield* Effect.raceFirst(applyTitles, Deferred.await(renameSent));
       assert.deepEqual(renames, []);
 
       yield* Deferred.succeed(releaseResume, undefined);
-      yield* Fiber.join(resuming);
+      if (!abandon) yield* Fiber.join(resuming);
       yield* Deferred.await(renameSent);
       assert.deepEqual(renames, [{ threadId: nativeThreadId, name: "Newest title" }]);
     }).pipe(
