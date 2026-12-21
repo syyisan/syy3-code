@@ -180,6 +180,11 @@ describe("isBareGitConfig", () => {
     expect(isBareGitConfig("[core]\nbare = false\nbare = -2\n")).toBe(true);
   });
 
+  it("keeps reading past U+2028 and U+2029 inside comments", () => {
+    expect(isBareGitConfig("[core] # note\u2028more\nbare = true\n")).toBe(true);
+    expect(isBareGitConfig("[core]\nbare # note\u2029more\n")).toBe(true);
+  });
+
   it("reads continued bare values after comments and at end of input", () => {
     const config = ["[core] bare = false # ignored backslash \\", 'bare = "tr\\', 'ue"'].join("\n");
 
