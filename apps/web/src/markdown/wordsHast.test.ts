@@ -413,6 +413,18 @@ describe("wordsHast", () => {
     }
   });
 
+  it("resolves an issue's GitLab uploads on its project and still typesets its math", () => {
+    const upload = `/uploads/${"0".repeat(32)}/shot.png`;
+    const html = wordsHtml(`![shot](${upload}) \\(x^2\\)`, {
+      math: true,
+      extensions: {
+        mediaPage: { provider: "gitlab", url: "https://gitlab.example.com/group/app/-/issues/3" },
+      },
+    });
+    expect(html).toContain(`src="https://gitlab.example.com/group/app${upload}"`);
+    expect(html).toContain("<svg ");
+  });
+
   it("keeps control bytes, blank lines, unclosed blocks, shell vars, and table dollars intact in math", () => {
     const options = { ...ASSISTANT, math: true };
     expect(toHtml(wordsHast("Pasted: $a\u001bb + c$", options))).toContain("<svg ");
