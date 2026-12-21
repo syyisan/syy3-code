@@ -16,6 +16,7 @@ import { assert, it, vi } from "vite-plus/test";
 import {
   fixPath,
   hydratePosixHome,
+  hydratePosixShell,
   refreshPathFromLoginShell,
   refreshWindowsPath,
 } from "./os-jank.ts";
@@ -48,6 +49,27 @@ it("preserves an explicitly configured HOME", () => {
   });
 
   assert.equal(env.HOME, "/custom/home");
+});
+
+it("fills a missing SHELL from the account shell but keeps an explicit one", () => {
+  const missing: NodeJS.ProcessEnv = { SHELL: " " };
+  const explicit: NodeJS.ProcessEnv = { SHELL: "/bin/bash" };
+
+  hydratePosixShell(missing, () => "/bin/zsh");
+  hydratePosixShell(explicit, () => {
+    throw new Error("the account shell lookup should not run");
+  });
+
+  assert.equal(missing.SHELL, "/bin/zsh");
+  assert.equal(explicit.SHELL, "/bin/bash");
+});
+
+it("leaves SHELL unset when the account shell is a disabled login", () => {
+  for (const shell of ["/usr/sbin/nologin", "/bin/false", undefined]) {
+    const env: NodeJS.ProcessEnv = {};
+    hydratePosixShell(env, () => shell);
+    assert.equal(env.SHELL, undefined);
+  }
 });
 
 effectIt.effect("hydrates PATH when the desktop handoff is absent", () =>

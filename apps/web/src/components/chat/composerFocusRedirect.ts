@@ -107,9 +107,21 @@ export function shouldTypeToFocusComposer(event: KeyboardEvent): boolean {
   return true;
 }
 
+export function wslImagePasteReader(data: DataTransfer, trusted: boolean) {
+  const read = window.desktopBridge?.takeWslImagePaste;
+  return read &&
+    trusted &&
+    data.files.length === 0 &&
+    data.types.every((type) => type === "text/plain") &&
+    data.getData("text/plain") === ""
+    ? read
+    : undefined;
+}
+
 export function pasteTextToFocusComposer(event: ClipboardEvent): string | null {
   if (!event.clipboardData || event.clipboardData.files.length > 0) return null;
   if (!shouldRedirectInputToComposer(event)) return null;
   const text = event.clipboardData.getData("text/plain");
-  return text.length > 0 ? text : null;
+  // A WSLg screenshot arrives as empty text; pasteTextAtEnd reads its image from the desktop.
+  return text.length > 0 || wslImagePasteReader(event.clipboardData, event.isTrusted) ? text : null;
 }
