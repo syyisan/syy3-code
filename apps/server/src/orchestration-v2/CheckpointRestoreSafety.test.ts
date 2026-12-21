@@ -1,28 +1,38 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
   CheckpointScopeId,
+  EventId,
+  NodeId,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ProviderSession,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import { isCheckpointRestoreIsolated } from "./CheckpointRestoreSafety.ts";
+import { isolationReads } from "./CheckpointRestoreSafety.testkit.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { ProjectionStoreV2, type ProjectionCheckpointRollbackContext } from "./ProjectionStore.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyV2 } from "./RuntimePolicy.ts";
@@ -100,7 +110,7 @@ it.effect.each([
       },
       scope: { id: scopeId, cwd },
       runsToRollback: [{ id: "later-run", ordinal: 1, status: "completed", rootNodeId: null }],
-    } as unknown as ProjectionCheckpointRollbackContext;
+    } as unknown as ProjectionStore.ProjectionCheckpointRollbackContext;
     const layerTest = CheckpointRollbackService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -114,42 +124,12 @@ it.effect.each([
           Layer.mock(ProjectStore.ProjectStoreV2)({
             get: () => Effect.succeedSome({ workspaceRoot: parent } as never),
           }),
-          Layer.mock(ProjectionStoreV2)({
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
-            getShellSnapshot: () =>
-              Effect.succeed({
-                schemaVersion: 1,
-                snapshotSequence: 0,
-                threads: [otherThread] as never,
-                archivedThreads: [],
-              }),
-            getCheckpointContext: () =>
-              Effect.succeed({
-                runs: [],
-                checkpoints: [],
-                checkpointScopes: [],
-              }),
-            getThreadProviderContext: () =>
-              Effect.succeed({
-                thread: otherThread as never,
-                providerThreads: [],
-                providerSessions:
-                  owner === "provider" || owner === "shared-provider"
-                    ? ([
-                        {
-                          cwd: owner === "shared-provider" ? cwd : nested,
-                          status: "running",
-                          capabilities: {
-                            sessions: {
-                              supportsMultipleProviderThreadsPerSession:
-                                owner === "shared-provider",
-                            },
-                          },
-                        },
-                      ] as never)
-                    : [],
-              }),
+            ...isolationReads([otherThread]),
+            getLiveSessionCwds: () =>
+              Effect.succeed(new Map(owner === "provider" ? [[otherId, [{ cwd: nested }]]] : [])),
           }),
           Layer.mock(CheckpointServiceV2)({
             discardRepositorySnapshots: () => Effect.void,
@@ -207,9 +187,7 @@ it.effect("lets rollback recreate a worktree storage cleanup removed", () =>
       {
         fileSystem,
         path,
-        projections: {
-          getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] }),
-        } as never,
+        projections: isolationReads([]) as never,
         projects: {} as never,
       },
     );
@@ -254,9 +232,8 @@ it.effect("counts a task folder's repository worktrees as part of what a restore
           fileSystem,
           path,
           projections: {
-            getShellSnapshot: () => Effect.succeed({ threads: [other], archivedThreads: [] }),
-            getCheckpointContext: () => Effect.succeed({ checkpointScopes: [] }),
-            getThreadProviderContext: () => Effect.succeed({ providerSessions: [] }),
+            ...isolationReads([other]),
+            getCheckpointContext: () => Effect.succeed({ runs: [] }),
           } as never,
           projects: {} as never,
         },
@@ -267,119 +244,154 @@ it.effect("counts a task folder's repository worktrees as part of what a restore
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("counts another thread's checkpoint scope folders as shared", () =>
+it.effect("reads other threads' folders, live sessions, and shells from the store", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
     const parent = yield* fileSystem.realPath(
-      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-v2-restore-scope-cwd-" }),
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-v2-restore-store-" }),
     );
-    const restored = path.join(parent, "restored");
-    const otherWorktree = path.join(parent, "other");
-    yield* fileSystem.makeDirectory(restored);
-    yield* fileSystem.makeDirectory(otherWorktree);
-    const otherId = ThreadId.make("restore-scope-cwd-other");
-    yield* projections.apply(
-      threadCreatedEvent(
-        "seed:scope-cwd:other",
-        makeThread(otherId, NOW, {
-          projectId: ProjectId.make("restore-project"),
-          worktreePath: otherWorktree,
-          // Archived threads keep their checkouts, so their folders still count.
-          archivedAt: NOW,
-        }),
-      ),
-    );
-    const check = checkIsolated(
-      { id: ThreadId.make("restore-scope-cwd"), worktreePath: restored },
-      { cwd: restored },
-    );
-
-    assert.isTrue(yield* check);
-    yield* projections.apply(
-      checkpointScopeCreatedEvent(
-        "seed:scope-cwd:other:scope",
-        makeCheckpointScope(otherId, CheckpointScopeId.make("restore-scope-cwd-other"), NOW, {
-          cwd: restored,
-        }),
-      ),
-    );
-    assert.isFalse(yield* check);
-  }).pipe(Effect.scoped, Effect.provide(makeIsolationStoreLayer())),
-);
-
-it.effect("builds full thread shells only for threads in the restored worktree", () =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const parent = yield* fileSystem.realPath(
-      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-v2-restore-shells-" }),
-    );
-    const worktreePath = path.join(parent, "restored");
-    yield* fileSystem.makeDirectory(worktreePath);
-    const parentId = ThreadId.make("restore-shells-parent");
-    yield* projections.apply(
-      threadCreatedEvent(
-        "seed:shells:side-chat",
-        makeThread(ThreadId.make("restore-shells-side-chat"), NOW, {
-          projectId: ProjectId.make("restore-project"),
-          worktreePath,
-          lineage: {
-            parentThreadId: parentId,
-            relationshipToParent: "fork",
-            rootThreadId: parentId,
-            sideChat: true,
-          },
-        }),
-      ),
-    );
-    for (const [index, archived] of [false, false, true].entries()) {
-      yield* projections.apply(
-        threadCreatedEvent(
-          `seed:shells:other:${index}`,
-          makeThread(ThreadId.make(`restore-shells-other-${index}`), NOW, {
+    const now = DateTime.makeUnsafe("2026-09-20T00:00:00.000Z");
+    const instanceId = ProviderInstanceId.make("codex");
+    const driver = ProviderDriverKind.make("codex");
+    let events = 0;
+    const eventId = () => EventId.make(`event:restore-store:${events++}`);
+    const addThread = (name: string, overrides: Partial<OrchestrationV2AppThread> = {}) => {
+      const id = ThreadId.make(`restore-store-${name}`);
+      return store
+        .apply({
+          id: eventId(),
+          type: "thread.created",
+          threadId: id,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id,
             projectId: ProjectId.make("restore-project"),
-            worktreePath: path.join(parent, `other-${index}`),
-            archivedAt: archived ? NOW : null,
-          }),
-        ),
-      );
-    }
-    let shellsBuilt = 0;
-    const isolated = yield* isCheckpointRestoreIsolated(
-      { id: parentId, worktreePath },
+            title: name,
+            providerInstanceId: instanceId,
+            modelSelection: { instanceId, model: "test" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: path.join(parent, name),
+            activeProviderThreadId: null,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+            ...overrides,
+          },
+        })
+        .pipe(Effect.as(id));
+    };
+    const worktreePath = path.join(parent, "restored");
+    const threadId = yield* addThread("restored");
+    const otherId = yield* addThread("other");
+    yield* addThread("archived", { archivedAt: now });
+    yield* addThread("deleted", { worktreePath, deletedAt: now });
+    yield* addThread("side-chat", {
+      worktreePath,
+      lineage: {
+        parentThreadId: threadId,
+        relationshipToParent: "fork",
+        rootThreadId: threadId,
+        sideChat: true,
+      },
+    });
+    const { threads, peers } = yield* store.getRestoreIsolationThreads(threadId, worktreePath);
+    assert.deepEqual(threads.map((thread) => thread.id).toSorted(), [
+      "restore-store-archived",
+      "restore-store-other",
+      "restore-store-restored",
+      "restore-store-side-chat",
+    ]);
+    assert.deepEqual(
+      peers.map((peer) => peer.id),
+      ["restore-store-side-chat"],
+    );
+
+    const isolated = isCheckpointRestoreIsolated(
+      { id: threadId, worktreePath },
       { cwd: worktreePath },
       null,
-      {
-        fileSystem,
-        path,
-        projects: yield* ProjectStore.ProjectStoreV2,
-        projections: {
-          ...projections,
-          getShellSnapshot: (options) =>
-            projections.getShellSnapshot(options).pipe(
-              Effect.tap((snapshot) =>
-                Effect.sync(() => {
-                  shellsBuilt += snapshot.threads.length + snapshot.archivedThreads.length;
-                }),
-              ),
-            ),
-          getRestoreIsolationThreads: (threadId, peerPath) =>
-            projections.getRestoreIsolationThreads(threadId, peerPath).pipe(
-              Effect.tap(({ peers }) =>
-                Effect.sync(() => {
-                  shellsBuilt += peers.length;
-                }),
-              ),
-            ),
-        },
-      },
+      { fileSystem, path, projections: store, projects: {} as never },
     );
-    assert.isTrue(isolated);
-    assert.equal(shellsBuilt, 1, "full shells built for threads outside the restored worktree");
-  }).pipe(Effect.scoped, Effect.provide(makeIsolationStoreLayer())),
+    const session = (
+      status: OrchestrationV2ProviderSession["status"],
+      supportsMultipleProviderThreadsPerSession: boolean,
+    ) =>
+      store.apply({
+        id: eventId(),
+        type: "provider-session.attached",
+        threadId: otherId,
+        driver,
+        occurredAt: now,
+        payload: {
+          id: ProviderSessionId.make("restore-store-session"),
+          driver,
+          providerInstanceId: instanceId,
+          status,
+          cwd: path.join(worktreePath, "nested"),
+          model: "test",
+          capabilities: {
+            ...CodexProviderCapabilitiesV2,
+            sessions: {
+              ...CodexProviderCapabilitiesV2.sessions,
+              supportsMultipleProviderThreadsPerSession,
+            },
+          },
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+    assert.isTrue(yield* isolated);
+    yield* session("running", true);
+    assert.isTrue(yield* isolated, "a shared session keeps another thread's opening folder");
+    yield* session("error", false);
+    assert.isFalse(yield* isolated, "an errored session can still write");
+    yield* session("stopped", false);
+    assert.isTrue(yield* isolated);
+
+    yield* store.apply({
+      id: eventId(),
+      type: "checkpoint-scope.created",
+      threadId: otherId,
+      occurredAt: now,
+      payload: {
+        id: CheckpointScopeId.make("restore-store-scope"),
+        threadId: otherId,
+        runId: null,
+        nodeId: NodeId.make("restore-store-node"),
+        parentScopeId: null,
+        providerThreadId: null,
+        kind: "root_run",
+        ordinalWithinParent: 0,
+        advancesAppRunCount: true,
+        cwd: worktreePath,
+        createdAt: now,
+      },
+    });
+    assert.isFalse(yield* isolated);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        ProjectionStore.layer.pipe(
+          Layer.provide([SqlitePersistence.layerMemory, NodeCrypto.layerDigest]),
+        ),
+      ),
+    ),
+  ),
 );
 
 it.effect.each([
@@ -417,13 +429,12 @@ it.effect.each([
           fileSystem,
           path,
           projections: {
-            getShellSnapshot: () => Effect.succeed({ threads: [sideChat], archivedThreads: [] }),
+            ...isolationReads([sideChat]),
             getThreadRecords: () =>
               Effect.succeed({
                 turnItems: Array.from({ length: toolItems }, () => ({ type: "command_execution" })),
               }),
-            getCheckpointContext: () => Effect.succeed({ checkpointScopes: [] }),
-            getThreadProviderContext: () => Effect.succeed({ providerSessions: [] }),
+            getCheckpointContext: () => Effect.succeed({ runs: [] }),
           } as never,
           projects: {} as never,
         },
@@ -517,17 +528,11 @@ it.effect.each([
         ? [child, ancestor]
         : [child];
     const projections = {
-      getShellSnapshot: () =>
-        Effect.succeed({
-          threads: children,
-          archivedThreads: [],
-        }),
+      ...isolationReads(children),
       getCheckpointContext: () =>
         Effect.succeed({
-          checkpointScopes: [],
           runs: name === "held queue" ? [{ status: "queued" }] : [],
         }),
-      getThreadProviderContext: () => Effect.succeed({ providerSessions: [] }),
       getThreadRecords: (
         _threadId: unknown,
         _fields: readonly string[],
@@ -676,7 +681,7 @@ it.effect.each([
         },
         scope: { id: scopeId, cwd: worktreePath },
         runsToRollback: [{ id: "later-run", ordinal: 1, status: "completed", rootNodeId: null }],
-      } as unknown as ProjectionCheckpointRollbackContext;
+      } as unknown as ProjectionStore.ProjectionCheckpointRollbackContext;
       const layerTest = CheckpointRollbackService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -712,24 +717,10 @@ it.effect.each([
             Layer.mock(ProjectStore.ProjectStoreV2)({
               get: () => Effect.succeedSome({ workspaceRoot: parent } as never),
             }),
-            Layer.mock(ProjectionStoreV2)({
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
-              getShellSnapshot: () =>
-                Effect.succeed({
-                  schemaVersion: 1,
-                  snapshotSequence: 0,
-                  threads: [],
-                  archivedThreads: [],
-                }),
-              getCheckpointContext: () =>
-                Effect.succeed({ runs: [], checkpoints: [], checkpointScopes: [] }),
-              getThreadProviderContext: () =>
-                Effect.succeed({
-                  thread: projection.thread as never,
-                  providerThreads: [],
-                  providerSessions: [],
-                }),
+              ...isolationReads([]),
             }),
             Layer.mock(CheckpointServiceV2)({
               discardRepositorySnapshots: () => Effect.void,
