@@ -512,5 +512,6 @@ thread back early.
 
 A snoozed thread keeps working and stays hidden until its wake time, even while
 its agent wakes itself for background work. It comes back early for an approval,
-a new question, a failed run, or a message or answer you send. You can snooze an existing
+a new question, background work that starts waiting on you (such as a sign-in only you can
+finish), a failed run, or a message or answer you send. You can snooze an existing
 question and answer when the thread wakes; the question stays unanswered.
