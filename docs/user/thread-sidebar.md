@@ -82,6 +82,13 @@ in a new thread's model picker to add or remove them. A regular click returns to
 single model. Choose a base branch and send. Each selection starts a separate thread
 and worktree while you stay in the new thread composer. This requires a Git project.
 
+### Cancel a worktree's setup
+
+Cancelling while a new worktree is being set up removes the worktree and its branch. If it already
+holds work, such as an edited file, a commit, or an ignored file like `.env`, the thread keeps the
+worktree and a note in the thread says why. Files a setup script wrote count too, except
+`node_modules`.
+
 ## Move a thread on the same machine
 
 Choose **Move to project…** from an idle thread's menu or the command palette. The thread keeps its conversation and link. The next message runs in the destination project folder. Files stay in the folder where you left them.
