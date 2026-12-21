@@ -136,6 +136,7 @@ export const migrationManifest = [
   [156, "ThreadMessageCjkSearch"],
   [157, "ActiveShellIndexDelegatedFrom"],
   [158, "LiveWindowReadIndexes"],
+  [159, "DeletedThreadWorktreeIndex"],
   [160, "LegacyCommandReceiptsIndex"],
   [161, "LiveRunForkIndex"],
   [162, "PendingMergeBackTransferIndex"],
