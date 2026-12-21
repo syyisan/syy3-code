@@ -2,6 +2,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   InferenceServerId,
   ProjectId,
+  type ProjectSettingsOverrides,
   ProviderDriverKind,
   ProviderInstanceId,
   SecretProviderId,
@@ -17,6 +18,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";
 import { createModelSelection } from "./model.ts";
 import { resolveProjectScripts } from "./projectScripts.ts";
+import { clearProjectSettingsOverrides } from "./projectSettings.ts";
 import {
   applyServerSettingsPatch,
   fallbackTextGenerationModelSelection,
@@ -712,6 +714,33 @@ describe("serverSettings helpers", () => {
       newWorktreesStartFromOrigin: false,
       providerInstances: { [instanceId]: { enabled: false } },
     });
+  });
+
+  it("keeps a project's MCP servers and skill switches when a patch entry omits them", () => {
+    const projectId = ProjectId.make("project-a");
+    const tools = {
+      mcpServers: { linear: { enabled: false } },
+      disabledSkills: { review: true },
+    };
+    const current = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: { [projectId]: { newWorktreesStartFromOrigin: true, ...tools } },
+    };
+    const patch = (entry: ProjectSettingsOverrides | null) =>
+      applyServerSettingsPatch(current, { projectSettingsOverrides: { [projectId]: entry } })
+        .projectSettingsOverrides[projectId];
+
+    expect(patch({ newWorktreesStartFromOrigin: false })).toEqual({
+      newWorktreesStartFromOrigin: false,
+      ...tools,
+    });
+    expect(patch({ mcpServers: undefined, disabledSkills: undefined })).toEqual(tools);
+    expect(patch({ mcpServers: {} })).toEqual({ disabledSkills: tools.disabledSkills });
+    expect(patch({ mcpServers: {}, disabledSkills: {} })).toBeUndefined();
+    expect(patch(null)).toBeUndefined();
+    expect(
+      patch(clearProjectSettingsOverrides(current, projectId, ["mcpServers", "disabledSkills"])),
+    ).toEqual({ newWorktreesStartFromOrigin: true });
   });
 
   // regression: #18334 a newer client must still see this server drop a key it does not know

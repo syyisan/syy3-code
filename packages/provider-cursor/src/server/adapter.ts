@@ -28,6 +28,7 @@ import {
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
+  mcpServerVariableRecord,
   type ProviderInstanceId,
   type ServerProviderModel,
   type ServerProviderSkill,
@@ -222,7 +223,25 @@ export function cursorMcpServers(
   if (session === undefined) {
     return undefined;
   }
+  const servers = session.tools?.servers ?? [];
   return {
+    ...Object.fromEntries(
+      servers.map((server): [string, McpServerConfig] => [
+        server.name,
+        server.transport.type === "stdio"
+          ? {
+              type: "stdio",
+              command: server.transport.command,
+              args: [...server.transport.args],
+              env: mcpServerVariableRecord(server.transport.env),
+            }
+          : {
+              type: "http",
+              url: server.transport.url,
+              headers: mcpServerVariableRecord(server.transport.headers),
+            },
+      ]),
+    ),
     [T3_MCP_SERVER]: {
       type: "http",
       url: session.endpoint,
@@ -1094,6 +1113,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
     driver: CursorAgentSdk.CURSOR_PROVIDER,
+    threadTools: Effect.succeed({ mcpServers: true, skills: false }),
     getCapabilities: Effect.fn("CursorAdapter.getCapabilities")(function () {
       return Effect.succeed(CursorProviderCapabilitiesV2);
     }),

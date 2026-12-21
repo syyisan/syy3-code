@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   DEFAULT_SERVER_SETTINGS,
+  DESKTOP_UPDATE_RESTART_MARKER_FILE,
   ProjectId,
   ProviderInstanceId,
   ProviderDriverKind,
@@ -11,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -18,6 +20,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
@@ -51,13 +54,16 @@ it.effect.each([
   "launch-failure",
   "project-failure",
   "project-refused",
+  "managed-service",
 ] as const)("keeps bootstrap launch failures separate from project failures: %s", (scenario) =>
   Effect.gen(function* () {
+    const now = yield* DateTime.now;
     const projectId = ProjectId.make("bootstrap-project");
     const instanceId = ProviderInstanceId.make(
       scenario === "disabled-default" ? "custom" : "codex",
     );
     const events: ServerLifecycleStreamEvent[] = [];
+    const plannedRestarts: Array<boolean | undefined> = [];
     const recovery = {
       terminalizedRuns: 0,
       stoppedSessions: 0,
@@ -99,7 +105,11 @@ it.effect.each([
       Layer.mock(ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)({
         recover: Effect.succeed(recovery),
         prepareForShutdown: Effect.void,
-        reconcile: () => Effect.succeed(recovery),
+        reconcile: (_trigger, options) =>
+          Effect.sync(() => {
+            plannedRestarts.push(options?.plannedRestart);
+            return recovery;
+          }),
       }),
       Layer.mock(Orchestrator.OrchestratorV2)({ recoverDelegatedTasks: Effect.void }),
       Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
@@ -191,13 +201,21 @@ it.effect.each([
         },
       }),
       Layer.mock(ServiceLauncherClient.ServiceLauncherClient)({
-        managed: false,
+        managed: scenario === "managed-service",
         protocol: undefined,
         prepareTrial: () => Effect.undefined,
       }),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       // No provider logins or Connect link, so startup records no owners.
-      FileSystem.layerNoop({}),
+      FileSystem.layerNoop({
+        // An update restart of this home was just marked.
+        stat: (path) =>
+          path.endsWith(DESKTOP_UPDATE_RESTART_MARKER_FILE)
+            ? Effect.succeed({
+                mtime: Option.some(DateTime.toDateUtc(now)),
+              } as FileSystem.File.Info)
+            : Effect.die(`unexpected stat: ${path}`),
+      }),
       Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       Layer.mock(ExternalLauncher.ExternalLauncher)({}),
@@ -227,6 +245,8 @@ it.effect.each([
       Effect.provide(ServerRuntimeStartup.layerWithOptions().pipe(Layer.provide(dependencies))),
       Effect.provideService(ServerActivation, Effect.never),
     );
+    // A foreground server has no supervisor to start its replacement.
+    assert.deepEqual(plannedRestarts, [scenario === "managed-service"]);
   }),
 );
 

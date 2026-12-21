@@ -182,8 +182,21 @@ export class WorkflowStore extends Context.Service<
      * side by side is still out, which it then waits on.
      */
     readonly runResumed: (runId: string) => Effect.Effect<void>;
-    /** `held` unsaid keeps what the run had: a run put back to paused is still held. */
-    readonly runPaused: (runId: string, detail: string, held?: boolean) => Effect.Effect<void>;
+    /**
+     * `held` unsaid keeps what the run had: a run put back to paused is still held. With `current`,
+     * only while that is still the state seen when deciding to pause. False when not changed.
+     */
+    readonly runPaused: (
+      runId: string,
+      detail: string,
+      held?: boolean,
+      current?: {
+        readonly pauses: number;
+        readonly updatedAt: string;
+        readonly held: number;
+        readonly status: WorkflowRunStatus;
+      },
+    ) => Effect.Effect<boolean>;
     /**
      * A paused run is running again. With `current`, only while that is still the pause: the
      * sweep's deadline was worked out from it. False when the run was not changed.
@@ -209,6 +222,8 @@ export class WorkflowStore extends Context.Service<
       name: string,
       kind: WorkflowStep["kind"],
     ) => Effect.Effect<number>;
+    /** Takes back the start of a step that something outside it cut off: it was no try. */
+    readonly stepCutOff: (runId: string, name: string) => Effect.Effect<void>;
     readonly stepEnded: (
       runId: string,
       name: string,
@@ -521,7 +536,7 @@ export const make = Effect.gen(function* () {
         `,
       );
     }),
-    runPaused: Effect.fn("WorkflowStore.runPaused")(function* (runId, detail, held) {
+    runPaused: Effect.fn("WorkflowStore.runPaused")(function* (runId, detail, held, current) {
       const at = yield* now;
       const reason = detailCut(detail);
       const paused = yield* sql`
@@ -529,12 +544,15 @@ export const make = Effect.gen(function* () {
         SET status = 'paused', detail = ${reason}, pauses = pauses + 1,
           held = ${held === undefined ? sql`held` : held ? 1 : 0}, updated_at = ${at}
         WHERE run_id = ${runId} AND ended_at IS NULL AND status != 'paused'
+          AND (${current === undefined ? 1 : 0} = 1
+            OR (pauses = ${current?.pauses ?? 0} AND updated_at = ${current?.updatedAt ?? ""}
+              AND held = ${current?.held ?? 0} AND status = ${current?.status ?? ""}))
         RETURNING run_id
       `.pipe(Effect.orDie);
+      if (paused.length === 0) return false;
       yield* PubSub.publish(changes, runId);
-      if (paused.length > 0) {
-        yield* tell(runId, `${runId}:${at}`, at, { type: "workflow.run_paused", reason });
-      }
+      yield* tell(runId, `${runId}:${at}`, at, { type: "workflow.run_paused", reason });
+      return true;
     }),
     runUnpaused: Effect.fn("WorkflowStore.runUnpaused")(function* (runId, current) {
       const at = yield* now;
@@ -551,10 +569,14 @@ export const make = Effect.gen(function* () {
       return true;
     }),
     runUnheld: Effect.fn("WorkflowStore.runUnheld")(function* (runId) {
+      const at = yield* now;
       // A pause since then set its own `held`.
       yield* write(
         runId,
-        sql`UPDATE workflow_runs SET held = 0 WHERE run_id = ${runId} AND status != 'paused'`,
+        sql`
+          UPDATE workflow_runs SET held = 0, updated_at = ${at}
+          WHERE run_id = ${runId} AND ended_at IS NULL AND status != 'paused'
+        `,
       );
     }),
     runEnded: Effect.fn("WorkflowStore.runEnded")(function* (runId, status, detail, result) {
@@ -619,6 +641,15 @@ export const make = Effect.gen(function* () {
       `.pipe(Effect.orDie);
       yield* PubSub.publish(changes, runId);
       return Number(rows[0]?.attempts ?? 1);
+    }),
+    stepCutOff: Effect.fn("WorkflowStore.stepCutOff")(function* (runId, name) {
+      yield* write(
+        runId,
+        sql`
+          UPDATE workflow_steps SET attempts = attempts - 1
+          WHERE run_id = ${runId} AND name = ${name} AND status = 'running' AND attempts > 0
+        `,
+      );
     }),
     stepEnded: Effect.fn("WorkflowStore.stepEnded")(function* (runId, name, status, detail) {
       const at = yield* now;
@@ -1116,23 +1147,25 @@ export const make = Effect.gen(function* () {
         status === undefined
           ? // Skipped runs are counted apart, so a trigger that skips most of what it brings does
             // not push the runs that did something out of the list.
+            // rowid breaks ties: of a burst of runs sharing one started_at, the newest are kept.
             sql<RunSummaryRow>`
               SELECT ${summaryColumns} FROM (
-                SELECT ${summaryColumns} FROM workflow_runs
-                WHERE NOT (status = 'skipped' AND parent_run_id IS NULL)
-                ORDER BY started_at DESC LIMIT 500
-              )
-              UNION ALL
-              SELECT ${summaryColumns} FROM (
-                SELECT ${summaryColumns} FROM workflow_runs
-                WHERE status = 'skipped' AND parent_run_id IS NULL
-                ORDER BY started_at DESC LIMIT 500
-              )
-              ORDER BY started_at DESC
+                SELECT * FROM (
+                  SELECT ${summaryColumns}, rowid AS start_order FROM workflow_runs
+                  WHERE NOT (status = 'skipped' AND parent_run_id IS NULL)
+                  ORDER BY started_at DESC, rowid DESC LIMIT 500
+                )
+                UNION ALL
+                SELECT * FROM (
+                  SELECT ${summaryColumns}, rowid AS start_order FROM workflow_runs
+                  WHERE status = 'skipped' AND parent_run_id IS NULL
+                  ORDER BY started_at DESC, rowid DESC LIMIT 500
+                )
+              ) ORDER BY started_at DESC, start_order DESC
             `
           : sql<RunSummaryRow>`
               SELECT ${summaryColumns} FROM workflow_runs WHERE status = ${status}
-              ORDER BY started_at DESC LIMIT 500
+              ORDER BY started_at DESC, rowid DESC LIMIT 500
             `
       ).pipe(Effect.orDie);
     }),

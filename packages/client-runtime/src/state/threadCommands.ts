@@ -51,6 +51,7 @@ import {
   dismissThreadUserInput,
   revertThreadCheckpoint,
   setThreadInteractionMode,
+  setThreadToolOverrides,
   setThreadRuntimeMode,
   setThreadGroup,
   pinThread,
@@ -419,6 +420,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     setGroup: createGuardedEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-group",
       execute: setThreadGroup,
+      scheduler,
+      concurrency,
+    }),
+    setToolOverrides: createGuardedEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-tool-overrides",
+      execute: setThreadToolOverrides,
       scheduler,
       concurrency,
     }),

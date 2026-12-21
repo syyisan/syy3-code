@@ -80,10 +80,11 @@ const withService = <A, E>(
     readonly directory?: string;
     readonly runStatus?: string;
     readonly removeFails?: boolean;
+    readonly failedRemoves?: number;
     readonly closedFirst?: boolean;
     readonly failedRecords?: number;
     readonly resolver?: Layer.Layer<SecretResolver.SecretResolver>;
-    readonly afterCreate?: Effect.Effect<void>;
+    readonly afterSet?: Effect.Effect<void>;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -91,6 +92,7 @@ const withService = <A, E>(
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
     let secretStatus = "pending";
     let failedRecords = options.failedRecords ?? 0;
+    let failedRemoves = options.failedRemoves ?? 0;
     const requestThreadId = options.threadId ?? threadId;
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
@@ -101,7 +103,10 @@ const withService = <A, E>(
         ServerSecretStore.ServerSecretStore.of({
           ...(options.directory === undefined ? {} : { directory: options.directory }),
           get: (name) => Effect.yieldNow.pipe(Effect.as(Option.fromNullishOr(stored.get(name)))),
-          set: (name, value) => Effect.sync(() => void stored.set(name, value)),
+          set: (name, value) =>
+            Effect.sync(() => void stored.set(name, value)).pipe(
+              Effect.andThen(options.afterSet ?? Effect.void),
+            ),
           create: (name, value) =>
             stored.has(name)
               ? Effect.fail(
@@ -116,9 +121,7 @@ const withService = <A, E>(
                     ),
                   } as never),
                 )
-              : Effect.sync(() => void stored.set(name, value)).pipe(
-                  Effect.andThen(options.afterCreate ?? Effect.void),
-                ),
+              : Effect.sync(() => void stored.set(name, value)),
           getOrCreateRandom: (name, bytes) =>
             Effect.sync(() => {
               const existing = stored.get(name);
@@ -128,7 +131,7 @@ const withService = <A, E>(
               return value;
             }),
           remove: (name) =>
-            options.removeFails
+            options.removeFails || failedRemoves-- > 0
               ? Effect.fail(
                   new ServerSecretStore.SecretStorePersistError({
                     resource: name,
@@ -338,6 +341,42 @@ it.effect("a save whose record failed can be saved again", () =>
         assert.equal(yield* service.consume({ ref, projectId }), "ghp_secret");
       }),
     { failedRecords: 1 },
+  ),
+);
+
+it.effect("a retry replaces a value that a failed save left behind", () =>
+  withService(
+    ({ service, stored }) =>
+      Effect.gen(function* () {
+        yield* service
+          .answer({ threadId, turnItemId, answer: { type: "save", secret: "mistyped" } })
+          .pipe(Effect.flip);
+        assert.equal(valuesOf(stored).length, 1);
+        yield* service.answer({
+          threadId,
+          turnItemId,
+          answer: { type: "save", secret: "ghp_secret" },
+        });
+        const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+        assert.equal(yield* service.consume({ ref, projectId }), "ghp_secret");
+      }),
+    { failedRecords: 1, failedRemoves: 1 },
+  ),
+);
+
+it.effect("declining deletes a value that a failed save left behind", () =>
+  withService(
+    ({ service, stored, dispatched }) =>
+      Effect.gen(function* () {
+        yield* service
+          .answer({ threadId, turnItemId, answer: { type: "save", secret: "ghp_secret" } })
+          .pipe(Effect.flip);
+        assert.equal(valuesOf(stored).length, 1);
+        yield* service.answer({ threadId, turnItemId, answer: { type: "decline" } });
+        assert.deepEqual(valuesOf(stored), []);
+        assert.include(dispatched[0] as object, { secretStatus: "declined" });
+      }),
+    { failedRecords: 1, failedRemoves: 1 },
   ),
 );
 
@@ -607,7 +646,7 @@ it.effect("a fields answer interrupted between two values keeps neither", () =>
           assert.deepEqual(valuesOf(stored), []);
         }),
       {
-        afterCreate: Deferred.succeed(firstStored, undefined).pipe(Effect.andThen(Effect.never)),
+        afterSet: Deferred.succeed(firstStored, undefined).pipe(Effect.andThen(Effect.never)),
         fields: [
           { name: "email", label: "Email" },
           { name: "password", label: "Password" },

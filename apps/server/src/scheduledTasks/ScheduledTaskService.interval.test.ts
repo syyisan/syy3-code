@@ -212,10 +212,10 @@ it.effect.each([
     saved: ONCE,
     edited: ONCE,
     pause: true,
-    expected: "2026-11-01T08:00:00.000Z",
+    expected: null,
   },
 ] as const)(
-  "a title save keeps the stored next run only while nothing else changed: $change",
+  "a title save keeps the stored next run and enabled state: $change",
   ({ saved, edited, pause, expected }) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
@@ -227,7 +227,7 @@ it.effect.each([
           return Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
             namedProjectsRoot: "/projects",
             isScratchProject: () =>
-              sql`UPDATE scheduled_tasks SET next_run_at = ${MOVED}, enabled = ${pause ? 0 : 1}`.pipe(
+              sql`UPDATE scheduled_tasks SET next_run_at = ${pause ? null : MOVED}, enabled = ${pause ? 0 : 1}`.pipe(
                 Effect.as(false),
                 Effect.orDie,
               ),
@@ -255,13 +255,50 @@ it.effect.each([
             title: "Renamed",
           }),
         );
-        expect(renamed.task.enabled).toBe(true);
+        expect(renamed.task.title).toBe("Renamed");
+        expect(renamed.task.enabled).toBe(!pause);
         expect(renamed.task.nextRunAt).toBe(expected);
       }).pipe(Effect.provide(layer));
     }).pipe(
       Effect.provideService(ServerActivation, Effect.never),
       Effect.provide(SqlitePersistence.layerMemory),
     ),
+);
+
+it.effect("resuming a task uses the schedule another client saved meanwhile", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+    const sql = yield* SqlClient.SqlClient;
+    let saveHourly = false;
+    // Resuming reads the webhook address, which stands in for a concurrent save at that point.
+    const origin = Layer.succeed(
+      ScheduledTaskService.ScheduledTaskWebhookOrigin,
+      Effect.suspend(() =>
+        saveHourly
+          ? sql`UPDATE scheduled_tasks SET schedule_json = '{"type":"interval","everyMs":3600000}'`.pipe(
+              Effect.orDie,
+            )
+          : Effect.void,
+      ).pipe(Effect.as({ relayHookBaseUrl: null })),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          enabled: false,
+          schedule: { type: "interval", everyMs: 60_000 },
+        }),
+      );
+      saveHourly = true;
+      const resumed = yield* service.setEnabled({ id: task.id, enabled: true });
+      expect(resumed.task.schedule).toEqual({ type: "interval", everyMs: 3_600_000 });
+      expect(resumed.task.nextRunAt).toBe("2026-11-01T08:00:00.000Z");
+    }).pipe(Effect.provide(serviceLayer.pipe(Layer.provide(origin))));
+  }).pipe(
+    Effect.provideService(ServerActivation, Effect.never),
+    Effect.provide(SqlitePersistence.layerMemory),
+  ),
 );
 
 it.effect("keeps a one-time run after a restart interrupts an earlier manual run", () =>

@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./databaseBackupNames": {
+      "types": "./src/databaseBackupNames.ts",
+      "import": "./src/databaseBackupNames.ts"
+    },
     "./databaseMigrationHistory": {
       "types": "./src/databaseMigrationHistory.ts",
       "import": "./src/databaseMigrationHistory.ts"
@@ -194,6 +198,10 @@
     "./serverSettings": {
       "types": "./src/serverSettings.ts",
       "import": "./src/serverSettings.ts"
+    },
+    "./agentTools": {
+      "types": "./src/agentTools.ts",
+      "import": "./src/agentTools.ts"
     },
     "./backgroundActivitySettings": {
       "types": "./src/backgroundActivitySettings.ts",

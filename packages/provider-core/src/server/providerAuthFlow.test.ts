@@ -477,6 +477,40 @@ it.effect("a failed method refresh keeps the last discovered methods", () =>
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect.each(["logout", "import"] as const)(
+  "a %s that outlives the controller does not reopen it",
+  (operation) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const blocked = Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+      );
+      const controller = yield* ProviderAuthFlow.make({
+        instanceId,
+        credentialBinding: { owner: "t3", key: "closed" },
+        methods: Effect.succeed([method]),
+        authenticate: () => Effect.void,
+        logout: blocked,
+      }).pipe(Effect.provideService(Scope.Scope, scope));
+      const running = yield* (
+        operation === "logout"
+          ? controller.logout!(Effect.void)
+          : controller.adoptCredentials!(blocked, Effect.void)
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      yield* Scope.close(scope, Exit.void);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(running);
+
+      assert.isTrue(yield* controller.isChangingCredentials!);
+      assert.strictEqual((yield* Effect.exit(controller.start("owner")))._tag, "Failure");
+      const access = yield* Effect.exit(controller.withAccess!(Effect.void));
+      assert.strictEqual(access._tag, "Failure");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("rebuilding a controller leaves sessions it admitted to their owners", () =>
   Effect.gen(function* () {
     const scope = yield* Scope.make();

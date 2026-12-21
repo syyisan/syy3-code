@@ -54,6 +54,7 @@ import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import {
+  withCheckoutReservation,
   withCheckpointRestoreReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
@@ -676,6 +677,7 @@ function makeLocalCommandHarness(input: {
   readonly worktreesDir?: string;
   readonly path?: Path.Path;
   readonly workspaceRoot?: string;
+  readonly trackedFolders?: ReadonlyArray<string>;
   readonly gitWorkflow?: GitWorkflow.GitWorkflowService["Service"];
   readonly fileSystem?: FileSystem.FileSystem;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
@@ -1749,6 +1751,7 @@ function makeLocalCommandHarness(input: {
           getById: () =>
             Effect.succeedSome({
               workspaceRoot: input.workspaceRoot ?? "/tmp/native-account-project",
+              trackedFolders: input.trackedFolders?.map((path) => ({ path })),
             } as never),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
@@ -1854,9 +1857,8 @@ function layerStartEffectWorker(
     ),
   );
   return EffectWorker.layerWithOptions({ maxAttempts: 2 }).pipe(
-    Layer.provideMerge(
-      Layer.merge(executor, EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
-    ),
+    Layer.provideMerge(executor),
+    Layer.provideMerge(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
   );
 }
 
@@ -3552,6 +3554,96 @@ effectIt.effect("leaves delegated children to their own runs when the parent sta
   }),
 );
 
+effectIt.effect.each(["within", "past"] as const)(
+  "checks a user's resent first message again once the session is open, %s its deadline",
+  (deadline) => {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "completed", turnStatus: "completed" },
+    });
+    const open = harness.open.getMockImplementation()!;
+    // Opening the session is slow enough to pass the resend deadline.
+    harness.open.mockImplementation(() =>
+      Effect.andThen(deadline === "past" ? TestClock.adjust("6 minutes") : Effect.void, open()),
+    );
+    return Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const run = harness.projection().runs.at(-1)!;
+      yield* enqueueStart(harness.projection(), {
+        type: "provider-turn.start",
+        runId: run.id,
+        userResend: true,
+      });
+      expect(yield* worker.drain()).toBe(1);
+      expect(harness.open).toHaveBeenCalledOnce();
+      if (deadline === "within") {
+        expect(harness.startRootRun).toHaveBeenCalledOnce();
+        expect(harness.projection().runs.at(-1)?.status).toBe("running");
+        return;
+      }
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      expect(harness.projection().runs.at(-1)).toMatchObject({
+        status: "queued",
+        queueHeld: true,
+      });
+      expect(harness.projection().attempts.at(-1)).toMatchObject({
+        status: "pending",
+        startedAt: null,
+      });
+    }).pipe(Effect.provide(layerStartEffectWorker(harness)));
+  },
+);
+
+effectIt.effect("holds a starting run without restoring a queued run cancelled meanwhile", () => {
+  const harness = makeLocalCommandHarness({
+    text: "Continue",
+    previousTurn: { runStatus: "completed", turnStatus: "completed" },
+  });
+  const projection = harness.projection();
+  const starting = projection.runs.at(-1)!;
+  const queued = {
+    ...starting,
+    id: RunId.make("queued-behind-held"),
+    ordinal: starting.ordinal + 1,
+    status: "queued" as const,
+    rootNodeId: null,
+    activeAttemptId: null,
+  };
+  harness.setProjection({ ...projection, runs: [...projection.runs, queued] });
+  const write = harness.writeIfRunCurrent.getMockImplementation()!;
+  harness.writeIfRunCurrent.mockImplementationOnce((input) =>
+    Effect.sync(() => {
+      expect(input.unchangedQueuedRuns).toEqual([queued]);
+      // The user cancels the queued run between the hold's read and its write.
+      const current = harness.projection();
+      harness.setProjection({
+        ...current,
+        runs: current.runs.map((run) =>
+          run.id === queued.id ? { ...run, status: "cancelled" as const } : run,
+        ),
+      });
+      return { committed: false, storedEvents: [] };
+    }),
+  );
+  harness.writeIfRunCurrent.mockImplementationOnce((input) => {
+    expect(input.unchangedQueuedRuns).toEqual([]);
+    return write(input);
+  });
+  return Effect.gen(function* () {
+    yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).holdStartingRun({
+      threadId: starting.threadId,
+      runId: starting.id,
+    });
+    expect(harness.writeIfRunCurrent).toHaveBeenCalledTimes(2);
+    const runs = harness.projection().runs;
+    expect(runs.find((run) => run.id === starting.id)).toMatchObject({
+      status: "queued",
+      queueHeld: true,
+    });
+    expect(runs.find((run) => run.id === queued.id)?.status).toBe("cancelled");
+  }).pipe(Effect.provide(harness.layer));
+});
+
 effectIt.effect("does not start another turn when abandoned-turn cleanup fails", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({
@@ -3784,6 +3876,47 @@ effectIt.effect.each([
       yield* Fiber.join(startup);
       expect(order).toEqual(["checkpoint files restored", "provider session opened"]);
     }).pipe(Effect.provide(Path.layer)),
+);
+
+effectIt.effect.each([
+  { checkout: "/tmp/native-account-project", holds: "the project folder" },
+  { checkout: "/tmp", holds: "the repository around the project folder" },
+  { checkout: "/elsewhere/api", holds: "a folder the project tracks" },
+])("does not start a project-root thread while $holds switches branches", ({ checkout }) =>
+  Effect.gen(function* () {
+    const order: Array<string> = [];
+    const releaseSwitch = yield* Deferred.make<void>();
+    const switching = yield* Deferred.make<void>();
+    const fileSystem = FileSystem.makeNoop({
+      exists: () => Effect.succeed(true),
+      realPath: (candidate) => Effect.succeed(candidate),
+    });
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      trackedFolders: ["/elsewhere/api"],
+      fileSystem,
+      failReadsAfterRunning: true,
+    });
+    const open = harness.open.getMockImplementation()!;
+    harness.open.mockImplementation(() =>
+      Effect.sync(() => order.push("provider session opened")).pipe(Effect.andThen(open())),
+    );
+    const branchSwitch = yield* withCheckoutReservation(
+      fileSystem,
+      yield* Path.Path,
+      checkout,
+      Deferred.succeed(switching, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseSwitch)),
+        Effect.andThen(Effect.sync(() => order.push("branch switched"))),
+      ),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(switching);
+    const startup = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.succeed(releaseSwitch, undefined);
+    yield* Fiber.join(branchSwitch);
+    yield* Fiber.join(startup);
+    expect(order).toEqual(["branch switched", "provider session opened"]);
+  }).pipe(Effect.provide(Path.layer)),
 );
 
 effectIt.effect("reads current startup state after waiting for the workspace lease", () =>

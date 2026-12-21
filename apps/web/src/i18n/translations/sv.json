@@ -13806,5 +13806,31 @@
   "56a3cb02e961194c": "Inga subagenter ännu",
   "1e9cf63de547c202": "Öppna panelerna för subagenter, pull requests och ändringar proaktivt",
   "449872dfc1f22692": "Öppna aktiva subagenter och länkade pull requests först. Annars öppnas Ändringar för redigeringar av minst 3 filer eller 50 rader.",
-  "da7a9bcc43e8bc8b": "proaktiv öppna automatiskt subagenter agenter diff pull request pr högerpanel agent slutförd"
+  "da7a9bcc43e8bc8b": "proaktiv öppna automatiskt subagenter agenter diff pull request pr högerpanel agent slutförd",
+  "efc4127b64404c03": "Trådens verktyg",
+  "724baefb1716842b": "MCP-servrar",
+  "82750bfcaef60d24": "På",
+  "9cdfedc994c0ca0f": "Standard ({state})",
+  "9dd3b942d946bb0e": "Inställning för {name}",
+  "88c13f63be5d0297": "Trådens verktyg",
+  "d8874e5448f2f7da": "Ändringarna gäller från och med nästa tur.",
+  "290ce02417cab111": "Läser in verktyg…",
+  "f86098ac09f86ab6": "Inga verktyg är tillgängliga för den här tråden.",
+  "52105deef609b50b": "Servernamn",
+  "1c051a3812c8e58f": "Serverkonfiguration (JSON)",
+  "e1119b705ebb40df": [
+    "Använd ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "sensitive: true"
+    },
+    " för hemligheter. Lämna en sparad hemlighet tom för att behålla dess värde."
+  ],
+  "6ccd5305dfbd28c8": "Kontrollera servernamnet och JSON-konfigurationen.",
+  "97a404bf39c56660": "Agenten i den här tråden kan inte använda de här MCP-servrarna.",
+  "459c68de81a9c09e": "Agenten i den här tråden kan inte stänga av färdigheter.",
+  "421e06dd252c6ea0": "Ange värdet för {names} igen. En sparad hemlighet behålls bara under samma namn när sensitive och valueRedacted är oförändrade.",
+  "293fe7c9a789337a": "Ändringar gäller när en agents nästa session startar.",
+  "cbb1dea26e476497": "model context protocol verktyg lägg till ta bort stdio http kommando url rubriker hemligheter agent"
 }

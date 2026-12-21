@@ -34,7 +34,13 @@ export const taskFoldersTestProjectId = ProjectId.make("project:task-folders");
 export interface TaskFoldersTestState {
   workspaceRoot: string;
   trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
-  thread: { worktreePath: string | null; branch: string | null } | null;
+  thread: {
+    worktreePath: string | null;
+    branch: string | null;
+    deletedAt?: OrchestrationV2ThreadShell["deletedAt"];
+  } | null;
+  /** Runs after each read of the thread, in the fiber that asked. */
+  onThreadRead?: Effect.Effect<void>;
   /** Runs after each read of an approval, in the fiber that asked. */
   onApprovalRead?: Effect.Effect<void>;
   /** Runs once the thread worktree query has returned its snapshot. */
@@ -172,9 +178,10 @@ export const layerTaskFoldersWithGit = (
                     ? null
                     : ({
                         projectId: taskFoldersTestProjectId,
+                        deletedAt: null,
                         ...state.thread,
                       } as OrchestrationV2ThreadShell),
-                ),
+                ).pipe(Effect.tap(() => state.onThreadRead ?? Effect.void)),
             }),
           ),
         ).pipe(

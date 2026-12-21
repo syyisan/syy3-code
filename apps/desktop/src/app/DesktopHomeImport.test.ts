@@ -8,10 +8,13 @@ import {
   LAST_SHARED_MIGRATION_ID,
   migrationManifest,
 } from "@t3tools/shared/databaseMigrationHistory";
+import * as Exit from "effect/Exit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const fsSpies = vi.hoisted(() => ({
-  failLink: false,
+  /** A file whose link count the file system does not report, as some drives do. */
+  noLinkCount: undefined as string | undefined,
+  renameSyncOverride: undefined as ((from: string) => void) | undefined,
   unlinkSyncOverride: undefined as
     | ((path: Parameters<typeof import("node:fs").unlinkSync>[0]) => void)
     | undefined,
@@ -27,11 +30,22 @@ const fsSpies = vi.hoisted(() => ({
 
 vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
+  const withoutLinkCount = <T extends { readonly nlink: number | bigint } | undefined>(
+    path: unknown,
+    stats: T,
+  ): T => {
+    if (stats === undefined || String(path) !== fsSpies.noLinkCount) return stats;
+    return Object.assign(stats, { nlink: typeof stats.nlink === "bigint" ? 0n : 0 });
+  };
   return {
     ...original,
-    linkSync: (...args: Parameters<typeof original.linkSync>) => {
-      if (fsSpies.failLink) throw new Error("link failed");
-      return original.linkSync(...args);
+    lstatSync: ((path: string, options?: object) =>
+      withoutLinkCount(path, original.lstatSync(path, options))) as typeof original.lstatSync,
+    statSync: ((path: string, options?: object) =>
+      withoutLinkCount(path, original.statSync(path, options))) as typeof original.statSync,
+    renameSync: (...args: Parameters<typeof original.renameSync>) => {
+      fsSpies.renameSyncOverride?.(String(args[0]));
+      return original.renameSync(...args);
     },
     unlinkSync: (path: Parameters<typeof original.unlinkSync>[0]) => {
       fsSpies.unlinkSyncOverride?.(path);
@@ -48,7 +62,16 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
-import { importHome, importHomeAtStartup } from "./DesktopHomeImport.ts";
+vi.mock("electron", () => ({ app: {} }));
+
+import {
+  importHome,
+  importHomeAtStartup,
+  sqliteFileUri,
+  startupImportHomes,
+  type HomeImportOutcome,
+} from "./DesktopHomeImport.ts";
+import { startAfterHomeImport } from "./DesktopHomeImportStart.ts";
 
 let root: string;
 let source: string;
@@ -64,7 +87,8 @@ beforeEach(() => {
 afterEach(() => {
   fsSpies.copyFileSyncOverride = undefined;
   fsSpies.unlinkSyncOverride = undefined;
-  fsSpies.failLink = false;
+  fsSpies.renameSyncOverride = undefined;
+  fsSpies.noLinkCount = undefined;
   vi.restoreAllMocks();
   for (const database of open.splice(0)) database.close();
   NodeFS.rmSync(root, { recursive: true, force: true });
@@ -172,6 +196,25 @@ const start = () =>
     now: "2026-11-28T00:00:00.000Z",
   });
 
+/** Runs startup as main.ts does. `server` is called in place of the app that starts the server. */
+function launch() {
+  const server = vi.fn<(outcome: HomeImportOutcome) => void>();
+  const showErrorBox = vi.fn<(title: string, detail: string) => void>();
+  const exit = vi.fn<(code: number) => void>();
+  let result: Exit.Exit<HomeImportOutcome>;
+  try {
+    result = Exit.succeed(start());
+  } catch (error) {
+    result = Exit.die(error);
+  }
+  startAfterHomeImport(result, startupImportHomes(root), {
+    start: server,
+    showErrorBox,
+    exit,
+  });
+  return { server, exit, detail: showErrorBox.mock.calls[0]?.[1] };
+}
+
 function writeHistory(file: string, history: ReadonlyArray<readonly [number, string]>) {
   NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
   using db = new NodeSqlite.DatabaseSync(file);
@@ -180,11 +223,12 @@ function writeHistory(file: string, history: ReadonlyArray<readonly [number, str
   for (const [id, name] of history) insert.run(id, name);
 }
 
-function leaveWalAfterServerExit(file: string) {
+function leaveWalAfterServerExit(
+  file: string,
+  sql = "CREATE TABLE projects (name TEXT); INSERT INTO projects VALUES ('from WAL');",
+) {
   const writer = database(file);
-  writer.exec(
-    "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE projects (name TEXT); INSERT INTO projects VALUES ('from WAL');",
-  );
+  writer.exec(`PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; ${sql}`);
   const wal = NodeFS.readFileSync(`${file}-wal`);
   const shm = NodeFS.readFileSync(`${file}-shm`);
   const original = NodeFS.readFileSync(file);
@@ -192,6 +236,29 @@ function leaveWalAfterServerExit(file: string) {
   NodeFS.writeFileSync(file, original);
   NodeFS.writeFileSync(`${file}-wal`, wal);
   NodeFS.writeFileSync(`${file}-shm`, shm);
+}
+
+/** Stops inside a transaction that already changed the file, so only the journal can undo it. */
+function leaveJournalAfterCrash(file: string) {
+  const writer = database(file);
+  writer.exec(`
+    PRAGMA journal_mode = DELETE;
+    CREATE TABLE projects (name TEXT);
+    INSERT INTO projects
+      WITH RECURSIVE rows(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM rows WHERE id < 400)
+      SELECT 'committed' || printf('%0500d', id) FROM rows;
+    PRAGMA cache_size = 5;
+    PRAGMA cache_spill = 5;
+    BEGIN IMMEDIATE;
+    UPDATE projects SET name = replace(name, 'committed', 'discarded');
+  `);
+  const journal = NodeFS.readFileSync(`${file}-journal`);
+  const halfWritten = NodeFS.readFileSync(file);
+  for (const connection of open.splice(0)) connection.close();
+  expect(journal.length).toBeGreaterThan(0);
+  expect(halfWritten.includes("discarded")).toBe(true);
+  NodeFS.writeFileSync(file, halfWritten);
+  NodeFS.writeFileSync(`${file}-journal`, journal);
 }
 
 function corruptUnrelatedTable(file: string) {
@@ -260,6 +327,95 @@ describe("DesktopHomeImport", () => {
     ]);
   });
 
+  it.each(["closed", "running"])(
+    "imports nothing from an empty database of a %s source, then retries once it is restored",
+    (state) => {
+      const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
+      write(sourceDb, "");
+      if (state === "running") {
+        write(`${sourceDb}-shm`, "");
+        runSourceServer();
+      }
+
+      expect(start).toThrow(/is empty/);
+      expect(NodeFS.existsSync(imported())).toBe(false);
+      expect(read(sourceDb)).toBe("");
+
+      for (const connection of open.splice(0)) connection.close();
+      NodeFS.rmSync(`${sourceDb}-shm`, { force: true });
+      writeHistory(sourceDb, release120rc4);
+      expect(start()).toMatchObject({ _tag: "Imported" });
+      expect(query("SELECT count(*) AS count FROM effect_sql_migrations")).toEqual([
+        { count: release120rc4.length },
+      ]);
+    },
+  );
+
+  it.each([
+    { state: "closed", older: release120rc4 },
+    { state: "running", older: release120rc4 },
+    { state: "closed", older: undefined },
+    { state: "closed", older: "not a database" },
+    { state: "closed", older: "SQLite format 3\0" },
+    { state: "closed", older: "schema page only" },
+  ])(
+    "names the older database only when it has data (source $state)",
+    ({ state, older: history }) => {
+      const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
+      const older = NodePath.join(source, "userdata", "state.sqlite");
+      write(sourceDb, "");
+      if (history === "schema page only") {
+        using db = new NodeSqlite.DatabaseSync(older);
+        db.exec("PRAGMA user_version = 1");
+      } else if (typeof history === "string") write(older, history);
+      else if (history) writeHistory(older, history);
+      else write(older, "");
+      if (state === "running") {
+        write(`${sourceDb}-shm`, "");
+        runSourceServer();
+      }
+
+      const { server, exit, detail } = launch();
+
+      expect(server).not.toHaveBeenCalled();
+      expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+      expect(detail).toContain(sourceDb);
+      expect(detail?.includes(older)).toBe(Array.isArray(history));
+      expect(NodeFS.existsSync(imported())).toBe(false);
+    },
+  );
+
+  it("says an older database stopped inside a transaction may hold data, without claiming it does", () => {
+    const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
+    const older = NodePath.join(source, "userdata", "state.sqlite");
+    write(sourceDb, "");
+    const writer = database(older);
+    writer.exec(`
+      PRAGMA journal_mode = DELETE;
+      PRAGMA user_version = 1;
+      PRAGMA cache_size = 5;
+      PRAGMA cache_spill = 5;
+      BEGIN IMMEDIATE;
+      CREATE TABLE projects (name TEXT);
+      INSERT INTO projects
+        WITH RECURSIVE rows(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM rows WHERE id < 400)
+        SELECT printf('%0500d', id) FROM rows;
+    `);
+    const journal = NodeFS.readFileSync(`${older}-journal`);
+    const halfWritten = NodeFS.readFileSync(older);
+    for (const connection of open.splice(0)) connection.close();
+    expect(journal.length).toBeGreaterThan(0);
+    NodeFS.writeFileSync(older, halfWritten);
+    NodeFS.writeFileSync(`${older}-journal`, journal);
+
+    const { server, detail } = launch();
+
+    expect(server).not.toHaveBeenCalled();
+    expect(detail).toContain(older);
+    expect(detail).toContain("may still contain data");
+    expect(detail).not.toContain("contains data from an older version");
+  });
+
   it("leaves an incompatible history and its attachments at the source while importing settings", () => {
     const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
     writeHistory(sourceDb, upstreamHistory);
@@ -296,7 +452,16 @@ describe("DesktopHomeImport", () => {
     expect(db.prepare("SELECT name FROM projects").get()?.name).toBe("from WAL");
   });
 
-  it("resumes after the backup link was created and keeps an existing backup", () => {
+  /** syy3code 1.2.0 linked the backup name first, so stopping there left one file with two names. */
+  const leaveBothNames = () => {
+    const file = imported("statev2.sqlite");
+    const backup = imported("statev2.sqlite.incompatible-2026-11-28");
+    writeHistory(file, upstreamHistory);
+    NodeFS.linkSync(file, backup);
+    return { file, backup };
+  };
+
+  it("moves the database under one name at a time and keeps an existing backup", () => {
     const file = imported("statev2.sqlite");
     writeHistory(file, upstreamHistory);
     const oldBackup = imported("statev2.sqlite.incompatible-2026-11-27");
@@ -305,17 +470,227 @@ describe("DesktopHomeImport", () => {
       if (path === file) throw new Error("interrupted before removing the original name");
     };
 
-    expect(start()._tag).toBe("NotNeeded");
-    expect(NodeFS.existsSync(file)).toBe(true);
-    const backups = backupFiles();
-    expect(backups).toHaveLength(2);
-    fsSpies.unlinkSyncOverride = undefined;
-    leaveWalAfterServerExit(file);
-
     expect(start()._tag).toBe("Recovered");
     expect(NodeFS.existsSync(file)).toBe(false);
-    expect(backupFiles()).toEqual(backups);
+    expect(backupFiles()).toHaveLength(2);
     expect(read(oldBackup)).toBe("earlier backup");
+  });
+
+  it("finishes a move that an earlier version left with two names", () => {
+    const { file, backup } = leaveBothNames();
+    leaveWalAfterServerExit(file);
+
+    expect(start()).toMatchObject({ _tag: "Recovered", backup });
+    expect(NodeFS.existsSync(file)).toBe(false);
+    using db = new NodeSqlite.DatabaseSync(backup, { readOnly: true });
+    expect(db.prepare("SELECT name FROM projects").get()?.name).toBe("from WAL");
+  });
+
+  it.each([
+    { kind: "write-ahead log", suffix: "-wal", leave: leaveWalAfterServerExit, row: "from WAL" },
+    {
+      kind: "rollback journal",
+      suffix: "-journal",
+      leave: leaveJournalAfterCrash,
+      row: "committed",
+    },
+  ])("starts no server while the backup has a $kind to apply", ({ suffix, leave, row }) => {
+    const { file, backup } = leaveBothNames();
+    leave(backup);
+    const files = [file, backup, backup + suffix];
+    const before = files.map((path) => NodeFS.readFileSync(path));
+    const listed = NodeFS.readdirSync(imported());
+
+    const { server, exit, detail } = launch();
+
+    expect(NodeFS.readdirSync(imported())).toEqual(listed);
+    expect(server).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(detail).toContain(`${file}\n${backup}`);
+    expect(detail).toContain("unsaved changes");
+    expect(files.map((path) => NodeFS.readFileSync(path))).toEqual(before);
+
+    // What the message asks for: both names and the log, moved together, keep the data.
+    const kept = NodePath.join(root, "kept");
+    NodeFS.mkdirSync(kept);
+    for (const path of NodeFS.readdirSync(imported()).filter((name) =>
+      name.startsWith("statev2"),
+    )) {
+      NodeFS.renameSync(imported(path), NodePath.join(kept, path));
+    }
+    expect(launch().server).toHaveBeenCalledExactlyOnceWith({ _tag: "NotNeeded" });
+    using db = new NodeSqlite.DatabaseSync(NodePath.join(kept, NodePath.basename(backup)));
+    expect(db.prepare("SELECT name FROM projects").get()?.name).toContain(row);
+    expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+  });
+
+  it.each([
+    {
+      reason: "the original name cannot be removed",
+      arrange: ({ file }: { file: string }) => {
+        fsSpies.unlinkSyncOverride = (path) => {
+          if (path === file) throw new Error("in use");
+        };
+      },
+    },
+    {
+      reason: "another server owns the folder",
+      arrange: () => {
+        database(imported("server-owner.sqlite")).exec(
+          "CREATE TABLE owner (id INTEGER); BEGIN EXCLUSIVE;",
+        );
+      },
+    },
+    {
+      reason: "the file has a third name",
+      arrange: ({ file }: { file: string }) => {
+        NodeFS.linkSync(file, NodePath.join(root, "third.sqlite"));
+      },
+    },
+    {
+      reason: "the backup name is in another folder",
+      arrange: ({ backup }: { backup: string }) => {
+        NodeFS.renameSync(backup, NodePath.join(root, "moved.sqlite"));
+      },
+    },
+  ])("starts no server while the database keeps two names because $reason", ({ arrange }) => {
+    const names = leaveBothNames();
+    arrange(names);
+
+    const { server, exit, detail } = launch();
+
+    expect(server).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(detail).toContain(names.file);
+  });
+
+  it("starts no server while a V1 database it would copy has another name elsewhere", () => {
+    const file = imported("state.sqlite");
+    writeHistory(file, release120rc4);
+    NodeFS.linkSync(file, NodePath.join(root, "elsewhere.sqlite"));
+    const listed = NodeFS.readdirSync(imported());
+
+    const { server, exit, detail } = launch();
+
+    expect(server).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(detail).toContain(file);
+    expect(NodeFS.readdirSync(imported())).toEqual(listed);
+  });
+
+  it("tells an unknown link count of a V1 database apart from another name", () => {
+    const file = imported("state.sqlite");
+    writeHistory(file, release120rc4);
+    fsSpies.noLinkCount = file;
+    const listed = NodeFS.readdirSync(imported());
+
+    const { server, exit, detail } = launch();
+
+    expect(server).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(detail).toContain(file);
+    expect(detail).toContain("does not report");
+    expect(detail).not.toContain("another name outside its folder");
+    expect(NodeFS.readdirSync(imported())).toEqual(listed);
+  });
+
+  it("starts with a usable database that the user hard linked", () => {
+    const file = imported("statev2.sqlite");
+    writeHistory(file, release120rc4);
+    NodeFS.linkSync(file, NodePath.join(root, "my-backup.sqlite"));
+
+    expect(launch().server).toHaveBeenCalledExactlyOnceWith({ _tag: "NotNeeded" });
+  });
+
+  it.each([
+    { kind: "an incompatible", history: upstreamHistory, starts: false },
+    { kind: "a usable", history: release120rc4, starts: true },
+  ])("does not call $kind V2 database with an unknown link count two names", (input) => {
+    const file = imported("statev2.sqlite");
+    writeHistory(file, input.history);
+    fsSpies.noLinkCount = file;
+
+    const { server, detail } = launch();
+
+    if (input.starts) {
+      expect(server).toHaveBeenCalledExactlyOnceWith({ _tag: "NotNeeded" });
+      return;
+    }
+    expect(server).not.toHaveBeenCalled();
+    expect(detail).toContain(file);
+    expect(detail).toContain("does not report");
+    expect(detail).not.toContain("another name outside its folder");
+    expect(NodeFS.existsSync(file)).toBe(true);
+    expect(backupFiles()).toEqual([]);
+  });
+
+  it("starts no server while a hard linked database shares its index with its other name", () => {
+    const file = imported("statev2.sqlite");
+    const other = NodePath.join(root, "other.sqlite");
+    writeHistory(file, upstreamHistory.slice(0, -1));
+    NodeFS.linkSync(file, other);
+    leaveWalAfterServerExit(
+      file,
+      "INSERT INTO effect_sql_migrations VALUES (1000, 'UpstreamSchema');",
+    );
+    NodeFS.rmSync(`${file}-shm`);
+    // A reader of the other name holds its own log and index; the index is linked to this name.
+    database(other).prepare("SELECT count(*) FROM effect_sql_migrations").get();
+    NodeFS.linkSync(`${other}-shm`, `${file}-shm`);
+    const wal = NodeFS.readFileSync(`${file}-wal`);
+
+    const { server, exit, detail } = launch();
+
+    expect(server).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(detail).toContain(file);
+    expect(NodeFS.readFileSync(`${file}-wal`)).toEqual(wal);
+  });
+
+  const sharedHistory = upstreamHistory.slice(0, -1);
+  it.each([
+    {
+      kind: "an upstream migration",
+      history: sharedHistory,
+      log: "INSERT INTO effect_sql_migrations VALUES (1000, 'UpstreamSchema');",
+      starts: false,
+    },
+    {
+      kind: "the removal of an upstream migration",
+      history: upstreamHistory,
+      log: "DELETE FROM effect_sql_migrations WHERE migration_id = 1000;",
+      starts: true,
+    },
+  ])(
+    "judges a hard linked database with $kind only in its write-ahead log",
+    ({ history, log, starts }) => {
+      const file = imported("statev2.sqlite");
+      writeHistory(file, history);
+      NodeFS.linkSync(file, NodePath.join(root, "my-backup.sqlite"));
+      leaveWalAfterServerExit(file, log);
+      NodeFS.rmSync(`${file}-shm`);
+      const files = [file, `${file}-wal`];
+      const before = files.map((path) => NodeFS.readFileSync(path));
+
+      const { server, exit } = launch();
+
+      if (starts) {
+        expect(server).toHaveBeenCalledExactlyOnceWith({ _tag: "NotNeeded" });
+      } else {
+        expect(server).not.toHaveBeenCalled();
+        expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+      }
+      expect(files.map((path) => NodeFS.readFileSync(path))).toEqual(before);
+      expect(NodeFS.statSync(file).nlink).toBe(2);
+    },
+  );
+
+  it("finishes the move when a reader left only an empty write-ahead log beside the backup", () => {
+    const { file, backup } = leaveBothNames();
+    write(`${backup}-wal`, "");
+
+    expect(start()).toMatchObject({ _tag: "Recovered", backup });
+    expect(NodeFS.existsSync(file)).toBe(false);
   });
 
   it("leaves the database alone while a server owns its folder", () => {
@@ -341,11 +716,13 @@ describe("DesktopHomeImport", () => {
     expect(NodeFS.existsSync(file)).toBe(true);
   });
 
-  it("keeps the database at its original path when creating the backup link fails", () => {
+  it("keeps the database at its original path when moving it fails", () => {
     const file = imported("statev2.sqlite");
     writeHistory(file, upstreamHistory);
     const before = NodeFS.readFileSync(file);
-    fsSpies.failLink = true;
+    fsSpies.renameSyncOverride = (from) => {
+      if (from === file) throw new Error("rename failed");
+    };
 
     expect(start()._tag).toBe("NotNeeded");
     expect(backupFiles()).toEqual([]);
@@ -825,5 +1202,60 @@ describe("DesktopHomeImport", () => {
       ),
     ).toBe(false);
     expect(read(NodePath.join(destination, "tools", "codex", "codex.exe"))).toBe("codex-bin");
+  });
+});
+
+describe("sqliteFileUri", () => {
+  it.each([
+    {
+      path: "\\\\server\\share\\home\\statev2 #1.sqlite",
+      uri: "file:////server/share/home/statev2%20%231.sqlite?immutable=1",
+    },
+    {
+      path: "\\\\?\\UNC\\server\\share\\statev2.sqlite",
+      uri: "file:////server/share/statev2.sqlite?immutable=1",
+    },
+    {
+      path: "C:\\Users\\me\\statev2.sqlite",
+      uri: "file:///C:/Users/me/statev2.sqlite?immutable=1",
+    },
+    {
+      path: "\\\\localhost\\share\\statev2.sqlite",
+      uri: "file:////localhost/share/statev2.sqlite?immutable=1",
+    },
+    {
+      path: "\\\\?\\UNC\\LocalHost\\share\\statev2.sqlite",
+      uri: "file:////LocalHost/share/statev2.sqlite?immutable=1",
+    },
+    {
+      path: "\\\\sérveur\\share\\statev2.sqlite",
+      uri: "file:////s%C3%A9rveur/share/statev2.sqlite?immutable=1",
+    },
+    {
+      path: "\\\\?\\C:\\Users\\me\\statev2.sqlite",
+      uri: "file:///C:/Users/me/statev2.sqlite?immutable=1",
+    },
+  ])("keeps the server of $path out of the URI authority on Windows", ({ path, uri }) => {
+    expect(sqliteFileUri(path, { immutable: "1" }, true)).toBe(uri);
+  });
+
+  // Windows would try to reach the server.
+  it.skipIf(NodePath.sep === "\\")("gives SQLite a UNC URI it parses", () => {
+    const uri = sqliteFileUri("\\\\server\\share\\statev2.sqlite", { mode: "ro" }, true);
+    // On Linux the path names nothing, so SQLite gets as far as trying to open it.
+    expect(() => new NodeSqlite.DatabaseSync(uri, { readOnly: true })).toThrow(
+      /unable to open database file/,
+    );
+  });
+
+  it("opens a local database through its URI", () => {
+    const file = NodePath.join(root, "a #1%.sqlite");
+    writeHistory(file, release120rc4);
+    using db = new NodeSqlite.DatabaseSync(sqliteFileUri(file, { immutable: "1" }), {
+      readOnly: true,
+    });
+    expect(db.prepare("SELECT count(*) AS count FROM effect_sql_migrations").get()?.count).toBe(
+      release120rc4.length,
+    );
   });
 });
