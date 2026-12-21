@@ -288,6 +288,18 @@ export interface ProviderSessionManagerV2Shape {
     readonly handoffProviderThread?: OrchestrationV2ProviderThread;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   /**
+   * Holds the session busy for the run's turn while `effect` runs, so a start still waiting on
+   * its checkpoint baseline is not released as idle.
+   */
+  readonly holdForTurnStart: <A, E, R>(
+    input: {
+      readonly providerSessionId: ProviderSessionId;
+      readonly providerThreadId: ProviderThreadId;
+      readonly runOrdinal: number;
+    },
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
+  /**
    * Releases the session unless, at the moment of removal, a turn is busy on it other than one
    * of `ownProviderThreadIds` from a run up to `throughRunOrdinal`. Checked atomically with turn
    * starts. Succeeds with whether it was released.
@@ -607,6 +619,7 @@ export const layerWithOptions = (
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
+      const releaseCleanups = yield* FiberSet.make();
       const nextSubscriberId = yield* Ref.make(0);
       const sessionOpen = yield* KeyedLock.make<ProviderSessionId>();
       const openGenerations = yield* Ref.make(0);
@@ -794,6 +807,12 @@ export const layerWithOptions = (
         Effect.Effect<void>
       >();
 
+      // Queued events can persist tool calls after the release-time scan, so sweep once the last subscriber drains.
+      const shareAfterDrain = (afterDrain: Effect.Effect<void>, subscriberCount: number) => {
+        let remaining = subscriberCount;
+        return Effect.suspend(() => (--remaining === 0 ? afterDrain : Effect.void));
+      };
+
       const publishToSubscribers = (
         subscribers: Ref.Ref<
           ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
@@ -823,10 +842,11 @@ export const layerWithOptions = (
           cause: detail,
         });
         const subscribers = yield* Ref.getAndSet(entry.eventSubscribers, new Map());
+        const cleanup = shareAfterDrain(afterDrain, subscribers.size);
         yield* Effect.forEach(
           subscribers.values(),
           (queue) => {
-            subscriberReleaseCleanup.set(queue, afterDrain);
+            subscriberReleaseCleanup.set(queue, cleanup);
             return Queue.offer(queue, {
               type: "failure",
               cause: cause ?? Cause.fail(error),
@@ -857,10 +877,11 @@ export const layerWithOptions = (
         afterDrain: Effect.Effect<void>,
       ) {
         const subscribers = yield* Ref.getAndSet(entry.eventSubscribers, new Map());
+        const cleanup = shareAfterDrain(afterDrain, subscribers.size);
         yield* Effect.forEach(
           subscribers.values(),
           (queue) => {
-            subscriberReleaseCleanup.set(queue, afterDrain);
+            subscriberReleaseCleanup.set(queue, cleanup);
             return Queue.end(queue);
           },
           { discard: true },
@@ -1682,7 +1703,6 @@ export const layerWithOptions = (
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
-                  // Queued events can persist tool calls after the release-time scan.
                   const afterDrain = Effect.forEach(
                     releasedProviderThreads,
                     (thread) =>
@@ -1950,11 +1970,16 @@ export const layerWithOptions = (
               return [undefined, current] as const;
             }
             const updated = new Map(current);
+            // Clearing the idle fiber keeps a pending idle release from removing the session
+            // while the attach yields; ensureThreadAttached schedules a fresh one when done.
             updated.set(sessionKey(input.providerSessionId), {
               ...entry,
               attachedThreadIds: new Set([...entry.attachedThreadIds, input.threadId]),
+              // A release already waiting to remove the session cannot be interrupted; this stops it.
+              idleGeneration: entry.idleGeneration + 1,
+              idleFiber: null,
             });
-            return [entry.runtime, updated] as const;
+            return [{ runtime: entry.runtime, idleFiber: entry.idleFiber }, updated] as const;
           }),
         );
 
@@ -2069,6 +2094,7 @@ export const layerWithOptions = (
           let attachedTo: ProviderAdapter.ProviderAdapterV2SessionRuntime | undefined;
           let preparedForCleanup: PreparedMcpCredential | undefined;
           let reservationDropped = false;
+          let idleFiberCleared = false;
           const dropReservation = () => {
             if (!reservationDropped && preparedForCleanup?.mcpCredentialId !== undefined) {
               reservationDropped = true;
@@ -2079,10 +2105,16 @@ export const layerWithOptions = (
           const attach = Effect.gen(function* () {
             const attached = yield* attachThread(input).pipe(
               // Record without interruption so cleanup undoes only this call's attachment.
-              Effect.tap((runtime) => Effect.sync(() => (attachedTo = runtime))),
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  attachedTo = result?.runtime;
+                  idleFiberCleared = result?.idleFiber != null;
+                }),
+              ),
               Effect.uninterruptible,
             );
             if (attached !== undefined) {
+              yield* cancelIdleFiber(attached.idleFiber);
               const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
@@ -2142,6 +2174,13 @@ export const layerWithOptions = (
                       }),
                     ),
                   ),
+            ),
+            Effect.ensuring(
+              Effect.suspend(() =>
+                idleFiberCleared
+                  ? scheduleIdleRelease(input.providerSessionId).pipe(Effect.ignore)
+                  : Effect.void,
+              ),
             ),
           );
           return threadAttachment
@@ -2685,7 +2724,7 @@ export const layerWithOptions = (
               Effect.suspend(() => {
                 const cleanup = subscriberReleaseCleanup.get(queue);
                 subscriberReleaseCleanup.delete(queue);
-                return cleanup === undefined ? Effect.void : Effect.forkDetach(cleanup);
+                return cleanup === undefined ? Effect.void : FiberSet.run(releaseCleanups, cleanup);
               }),
             ),
           );
@@ -3438,7 +3477,9 @@ export const layerWithOptions = (
                   providerInstanceId: existing.runtime.instanceId,
                 });
                 yield* touchActivity(input.providerSessionId);
-                return existing.exposedRuntime;
+                const live = (yield* Ref.get(sessions)).get(key);
+                if (live?.runtime === existing.runtime) return existing.exposedRuntime;
+                // Released before the attach could hold it: open a fresh session instead.
               }
 
               const adapter = yield* registry.get(input.modelSelection.instanceId).pipe(
@@ -3675,6 +3716,37 @@ export const layerWithOptions = (
           },
         ),
         release: releaseEntry,
+        holdForTurnStart: Effect.fn("ProviderSessionManager.holdForTurnStart")(function* <A, E, R>(
+          input: {
+            readonly providerSessionId: ProviderSessionId;
+            readonly providerThreadId: ProviderThreadId;
+            readonly runOrdinal: number;
+          },
+          effect: Effect.Effect<A, E, R>,
+        ): Effect.fn.Return<A, E, R> {
+          return yield* Effect.acquireUseRelease(
+            Effect.gen(function* () {
+              const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
+              if (entry === undefined) return null;
+              const marked = yield* markBusy(
+                input.providerSessionId,
+                busyTurnKey(input.providerThreadId, input.runOrdinal),
+                entry.runtime,
+              );
+              return marked ? entry.runtime : null;
+            }).pipe(Effect.orElseSucceed(() => null)),
+            () => effect,
+            (runtime) =>
+              runtime !== null
+                ? markIdle(
+                    input.providerSessionId,
+                    input.providerThreadId,
+                    input.runOrdinal,
+                    runtime,
+                  ).pipe(Effect.ignore)
+                : Effect.void,
+          );
+        }),
         releaseUnlessBusy: Effect.fn("ProviderSessionManager.releaseUnlessBusy")(function* (input) {
           const key = sessionKey(input.providerSessionId);
           const before = (yield* Ref.get(sessions)).get(key);
