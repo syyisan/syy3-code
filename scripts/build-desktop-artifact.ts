@@ -2889,23 +2889,23 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         // macOS 26 offers Messages/Mail codes in every text field unless opted out.
         NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
         NSLocalNetworkUsageDescription:
-          "M3 Code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
+          "syy3code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
         NSCalendarsUsageDescription:
-          "Commands you run in M3 Code may need access to your calendars.",
+          "Commands you run in syy3code may need access to your calendars.",
         NSCalendarsFullAccessUsageDescription:
-          "Commands you run in M3 Code may need to read and write your calendar events.",
+          "Commands you run in syy3code may need to read and write your calendar events.",
         NSCalendarsWriteOnlyAccessUsageDescription:
-          "Commands you run in M3 Code may need to add events to your calendars.",
+          "Commands you run in syy3code may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
-          "M3 Code captures the active window when you use the window capture shortcut.",
+          "syy3code captures the active window when you use the window capture shortcut.",
         NSCameraUsageDescription:
-          "M3 Code lets commands run by terminals and coding agents use the camera.",
+          "syy3code lets commands run by terminals and coding agents use the camera.",
         NSMicrophoneUsageDescription:
-          "M3 Code lets commands run by terminals and coding agents use the microphone.",
+          "syy3code lets commands run by terminals and coding agents use the microphone.",
         NSAppleEventsUsageDescription:
-          "M3 Code lets commands run by terminals and coding agents control other apps.",
+          "syy3code lets commands run by terminals and coding agents control other apps.",
         NSSpeechRecognitionUsageDescription:
-          "M3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
+          "syy3code transcribes your dictation on this Mac when you choose Apple Speech.",
         // macOS lists an app under Default web browser only when it opens web
         // pages as documents as well as http and https links (see protocols).
         CFBundleDocumentTypes: [
@@ -4454,7 +4454,7 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
     Flag.optional,
   ),
 }).pipe(
-  Command.withDescription("Build a desktop artifact for M3 Code."),
+  Command.withDescription("Build a desktop artifact for syy3code."),
   Command.withHandler((input) => Effect.flatMap(resolveBuildOptions(input), buildDesktopArtifact)),
 );
 

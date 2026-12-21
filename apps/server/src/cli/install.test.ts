@@ -187,7 +187,7 @@ it.layer(NodeServices.layer)("t3 install", (it) => {
       const windows = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         provide(effect.pipe(Effect.provideService(HostProcess.Platform, "win32")));
       const desktopShim =
-        '@echo off\r\nrem Written by M3 Code\r\n"C:\\M3 Code\\M3 Code.exe" "x" %*\r\n';
+        '@echo off\r\nrem Written by syy3code Beta\r\n"C:\\syy3code Beta\\syy3code Beta.exe" "x" %*\r\n';
       yield* fs.writeFileString(shim, desktopShim);
       const foreignShim = yield* windows(installCli()).pipe(Effect.flip);
       assert.include(foreignShim.message, `Another ${APP_CLI_COMMAND} is already at`);

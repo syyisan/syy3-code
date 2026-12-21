@@ -265,8 +265,8 @@ function resolveMacBundleInfoPlistStrings(executableName) {
     CFBundleExecutable: executableName,
     CFBundleIconFile: "icon.icns",
     NSScreenCaptureUsageDescription:
-      "M3 Code captures the active window when you use the snapshot shortcut.",
-    NSDocumentsFolderUsageDescription: "M3 Code reads project files you open in the desktop app.",
+      "syy3code captures the active window when you use the snapshot shortcut.",
+    NSDocumentsFolderUsageDescription: "syy3code reads project files you open in the desktop app.",
   };
 }
 

@@ -88,7 +88,18 @@ export interface ResolvedPeerLink {
 }
 
 /** What a link's session is called in the peer's Connections, before this environment's label. */
-export const LINK_CLIENT_NAME_PREFIX = "M3 Code · ";
+export const LINK_CLIENT_NAME_PREFIX = `${APP_NAME} · `;
+
+/** The prefix links made before the rename carry; their sessions keep the label they were given. */
+const LEGACY_LINK_CLIENT_NAME_PREFIX = "M3 Code · ";
+
+/** A session label without the prefix a link gave it, so a legacy link reads like a current one. */
+export const stripLinkClientNamePrefix = (label: string): string => {
+  const prefix = [LINK_CLIENT_NAME_PREFIX, LEGACY_LINK_CLIENT_NAME_PREFIX].find((candidate) =>
+    label.startsWith(candidate),
+  );
+  return prefix === undefined ? label : label.slice(prefix.length);
+};
 
 export const LINKED_ENVIRONMENTS_OFF =
   "Linked environments is off on this machine. Turn it on in Settings → Labs.";
@@ -209,7 +220,7 @@ const connectionCode = (cause: unknown) =>
     .map((error) => (Predicate.hasProperty(error, "code") ? error.code : undefined))
     .find(Predicate.isString);
 
-/** Why `origin` did not answer as M3 Code, short enough for a toast. Never echoes a body. */
+/** Why `origin` did not answer as syy3code, short enough for a toast. Never echoes a body. */
 const probeFailure = (
   origin: string,
   error: HttpClientError.HttpClientError | Schema.SchemaError | Cause.TimeoutError,
@@ -286,7 +297,7 @@ const make = Effect.gen(function* () {
       Effect.provideService(HttpClient.HttpClient, peerHttpClient),
     );
 
-  /** The environment answering at `origin`, or why nothing there answers as M3 Code. */
+  /** The environment answering at `origin`, or why nothing there answers as syy3code. */
   const probe = (origin: string) => {
     const timeout = probeTimeout(origin);
     return clientFor(origin).pipe(

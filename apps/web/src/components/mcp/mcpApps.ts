@@ -12,9 +12,9 @@ import { msg } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
 
 import { APP_BASE_NAME } from "~/branding";
-/** How the Connect step hands M3 Code's MCP URL to an app. Every `link` is https. */
+/** How the Connect step hands syy3code's MCP URL to an app. Every `link` is https. */
 export type McpAppHandoff =
-  /** Opens the app's add form with M3 Code filled in. */
+  /** Opens the app's add form with syy3code filled in. */
   | { readonly kind: "open"; readonly link: (mcpUrl: string) => string }
   /** Copies the URL, then opens the page it goes on. */
   | { readonly kind: "copy-url"; readonly link: string }
@@ -114,7 +114,7 @@ export const MCP_APPS: readonly McpApp[] = [
       msg("Choose Custom apps, then Add, and paste the URL."),
     ],
     docs: "https://support.google.com/gemini/answer/17209137",
-    // Gemini's sign-in and its tool schema checks do not work with M3 Code yet.
+    // Gemini's sign-in and its tool schema checks do not work with syy3code yet.
     hidden: true,
   },
   {

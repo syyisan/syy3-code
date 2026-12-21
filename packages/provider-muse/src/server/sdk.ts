@@ -1,6 +1,7 @@
 // @effect-diagnostics globalTimers:off
 // The SDK owns process shutdown; native deadlines cover initialize before an Effect resource exists.
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- FileSystem.realPath is Node's JS realpath; museCanonicalPath needs the native one.
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as NodeFSP from "node:fs/promises";
 
 import {
@@ -161,7 +162,7 @@ export function museServeArgs(
 
 export function museInitializeParams(readOnly = false) {
   return {
-    clientInfo: { name: "t3_code", title: "M3 Code", version: "1" },
+    clientInfo: { name: "t3_code", title: APP_NAME, version: "1" },
     capabilities: { requestedCapabilities: readOnly ? [] : ["sessionMcp"] },
   };
 }
