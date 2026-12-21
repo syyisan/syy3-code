@@ -1820,6 +1820,41 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     }),
   );
 
+  it.effect("startup offers no removal once it has cleared the only leftovers", () =>
+    Effect.gen(function* () {
+      const { installation, fs, path, baseDir } = yield* makeHarness();
+      const versions = path.join(installation.managedDirectory, "versions");
+      const id = "0b5a3c1e-7d2f-4c8a-9e6b-1f2d3c4b5a69";
+      yield* fs.makeDirectory(path.join(versions, `.remove-${id}`), { recursive: true });
+      const restarted = yield* makeHarness({ baseDir });
+      expect(yield* fs.readDirectory(versions)).toEqual([]);
+      expect((yield* restarted.installation.state).canRemove).toBe(false);
+    }),
+  );
+
+  it.effect("startup leaves an unnamed detached root while another platform is locked", () =>
+    Effect.gen(function* () {
+      const { installation, fs, path, baseDir } = yield* makeHarness();
+      const parent = path.dirname(installation.managedDirectory);
+      const platformName = path.basename(installation.managedDirectory);
+      const id = "0b5a3c1e-7d2f-4c8a-9e6b-1f2d3c4b5a69";
+      const otherLock = path.join(parent, "other-x64.lock");
+      yield* fs.makeDirectory(path.join(parent, `.remove-${id}`), { recursive: true });
+      yield* fs.makeDirectory(path.join(parent, `.remove-${platformName}-${id}`));
+      yield* fs.makeDirectory(otherLock);
+      yield* makeHarness({ baseDir });
+      expect((yield* fs.readDirectory(parent)).toSorted()).toEqual([
+        `.remove-${id}`,
+        "other-x64.lock",
+      ]);
+
+      // A lock that stopped being refreshed no longer defers the cleanup.
+      yield* fs.utimes(otherLock, 0, 0);
+      yield* makeHarness({ baseDir });
+      expect(yield* fs.readDirectory(parent)).toEqual(["other-x64.lock"]);
+    }),
+  );
+
   it.effect("startup deletes a root an earlier build detached without its platform", () =>
     Effect.gen(function* () {
       const { installation, fs, path, baseDir } = yield* makeHarness();

@@ -39,7 +39,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as EffectAcpErrors from "effect-acp/errors";
-import { lock } from "proper-lockfile";
+import { check, lock } from "proper-lockfile";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -68,6 +68,7 @@ const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const MAX_EXECUTABLE_BYTES = 512 * 1024 * 1024;
 const UPDATE_CHECK_INTERVAL = 60 * 60 * 1000;
 const FREE_SPACE_MARGIN = 256 * 1024 * 1024;
+const LOCK_STALE_MS = 30_000;
 const RECORD_MAX_BYTES = 8 * 1024;
 const PROBE_MAX_OUTPUT_BYTES = 16 * 1024;
 const RELEASE_RECORD = ".install-complete.json";
@@ -524,6 +525,20 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     ),
   );
 
+  const isAnotherPlatformLocked = Effect.gen(function* () {
+    const parent = path.dirname(managedDirectory);
+    const ownLock = `${path.basename(managedDirectory)}.lock`;
+    for (const entry of yield* listDirectory(parent)) {
+      if (!entry.endsWith(".lock") || entry === ownLock) continue;
+      const target = path.join(parent, entry.slice(0, -".lock".length));
+      const locked = yield* Effect.promise(() =>
+        check(target, { realpath: false, stale: LOCK_STALE_MS }).catch(() => true),
+      );
+      if (locked) return true;
+    }
+    return false;
+  });
+
   const hasInterruptedChanges = Effect.gen(function* () {
     if ((yield* listRemovedRoots).length > 0) return true;
     return (yield* listDirectory(versionsDirectory)).some(
@@ -562,7 +577,13 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
           if (REMOVED_RELEASE.test(entry)) yield* deleteRemoved(versionsDirectory, entry);
         }
       }
-      for (const entry of yield* listRemovedRoots) {
+      // List before checking locks: an owner stays locked while it can still restore its root.
+      const removedRoots = yield* listRemovedRoots;
+      const deferUnnamed =
+        removedRoots.some((entry) => REMOVED_RELEASE.test(entry)) &&
+        (yield* isAnotherPlatformLocked);
+      for (const entry of removedRoots) {
+        if (deferUnnamed && REMOVED_RELEASE.test(entry)) continue;
         yield* deleteRemoved(path.dirname(managedDirectory), entry);
       }
     },
@@ -589,7 +610,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
             try: () =>
               lock(managedDirectory, {
                 realpath: false,
-                stale: 30_000,
+                stale: LOCK_STALE_MS,
                 update: 10_000,
                 retries: { retries: 60, minTimeout: 25, maxTimeout: 150 },
                 onCompromised: (cause) => {
@@ -1233,7 +1254,10 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
 
   const pruneInactiveReleases = Effect.gen(function* () {
     if (!(yield* fs.exists(activePath)) && !(yield* hasInterruptedChanges)) return;
-    yield* withManagedLock("activate", pruneInactiveReleasesBody);
+    yield* withManagedLock("activate", pruneInactiveReleasesBody).pipe(Effect.ignore);
+    // The cleanup may have deleted the only things that were left to remove.
+    const canRemove = yield* holdsManagedRuntime;
+    yield* SubscriptionRef.update(state, (current) => ({ ...current, canRemove }));
   }).pipe(
     gate.withPermitsIfAvailable(1),
     Effect.ignore,
