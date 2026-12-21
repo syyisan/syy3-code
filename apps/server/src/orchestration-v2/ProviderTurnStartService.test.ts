@@ -1550,6 +1550,8 @@ function makeLocalCommandHarness(input: {
                     } as never)
                   : Effect.die("A local command must not open a native session."),
   );
+  const heldTurnStarts = new Set<string>();
+  const heldAtBaseline: string[] = [];
   const startRootRun = vi.fn<
     (
       input: RunExecutionService.RunExecutionServiceV2StartRootRunInput,
@@ -1779,7 +1781,12 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           open,
-          holdForTurnStart: (_input, effect) => effect,
+          holdForTurnStart: (held, effect) =>
+            Effect.acquireUseRelease(
+              Effect.sync(() => heldTurnStarts.add(held.providerThreadId)),
+              () => effect,
+              () => Effect.sync(() => heldTurnStarts.delete(held.providerThreadId)),
+            ),
           get: () =>
             Effect.succeed(
               input.previousTurn?.liveSession === false
@@ -1794,7 +1801,8 @@ function makeLocalCommandHarness(input: {
         Layer.mock(ProviderAuthService.ProviderAuthService)({ tryHandlePromptCommand }),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({
           startRootRun,
-          forkBaseline: () => Effect.succeed(Effect.void),
+          forkBaseline: () =>
+            Effect.succeed(Effect.sync(() => void heldAtBaseline.push(...heldTurnStarts))),
         }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({
           resolve: resolveRuntimePolicy,
@@ -1819,6 +1827,8 @@ function makeLocalCommandHarness(input: {
     setupDone,
     open,
     fallbackEnsureThread,
+    heldTurnStarts,
+    heldAtBaseline,
     writeIfRunCurrent,
     startRootRun,
     startTurn,
@@ -2882,6 +2892,23 @@ effectIt.effect("recovers an abandoned failed turn before continuing its native 
     expect(harness.startRootRun.mock.calls[0]?.[0].providerThread.nativeThreadRef?.nativeId).toBe(
       "existing-native-conversation",
     );
+  }),
+);
+
+effectIt.effect("holds the provider session while a turn waits on its checkpoint baseline", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "failed", turnStatus: "running" },
+    });
+    yield* harness.start;
+    const input = harness.startRootRun.mock.calls[0]![0];
+    expect(harness.heldTurnStarts.size).toBe(0);
+
+    yield* input.baseline!;
+
+    expect(harness.heldAtBaseline).toEqual([input.providerThread.id]);
+    expect(harness.heldTurnStarts.size).toBe(0);
   }),
 );
 
