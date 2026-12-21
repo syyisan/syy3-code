@@ -699,6 +699,28 @@ const browserCase = (id: string) =>
     .map((line) => decodeDeviceCase(line))
     .find((c) => c.id === id)!;
 
+it("drops the native tools T3 turns off, loaded or deferred", () => {
+  const base = buildBase(
+    {
+      ...template,
+      messages: template.messages.map((message) =>
+        typeof message.content === "string"
+          ? {
+              ...message,
+              content: message.content.replace("Monitor\n", "Monitor\nPushNotification\n"),
+            }
+          : message,
+      ),
+      tools: [...template.tools, { name: "PushNotification", input_schema: { type: "object" } }],
+    },
+    { model: "claude-sonnet-5-5", keepUserInstructions: false },
+  );
+  const names = [...base.nativeTools, ...base.deferred].map((tool) => tool.name);
+  assert.notInclude(names, "PushNotification");
+  assert.include(names, "Monitor");
+  assert.notInclude(base.system.map((block) => String(block.text)).join("\n"), "PushNotification");
+});
+
 it("rebuilds the template from this checkout and sends a child T3's task prompt", () => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
   const system = base.system.map((block) => String(block.text));

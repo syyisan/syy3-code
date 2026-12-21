@@ -129,6 +129,10 @@ const CASES: ReadonlyArray<readonly [markdown: string, html: string]> = [
     '<p dir="ltr"><a href="file:///C:/work/a.ts">file</a> and <a href="file:///C:/Users/me/.t3/shot.png" data-bare-drive-path="">C:\\Users\\me\\.t3\\shot.png</a> and *kept*</p>',
   ],
   [
+    "Open C:\\work\\a%20b.md or /tmp/a%20b.md",
+    '<p dir="ltr">Open <a href="file:///C:/work/a%2520b.md" data-bare-drive-path="">C:\\work\\a%20b.md</a> or <a href="/tmp/a%2520b.md">/tmp/a%20b.md</a></p>',
+  ],
+  [
     '```ts title="a.ts"\nconst a = 1;\n```',
     '<pre><code class="language-ts" data-code-meta="title=&#x22;a.ts&#x22;">const a = 1;\n</code></pre>',
   ],

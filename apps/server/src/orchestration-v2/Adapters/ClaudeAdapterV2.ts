@@ -2628,6 +2628,10 @@ const subagentDeviceInstructions: HookCallback = () =>
     },
   });
 
+// Claude Code's own notifier, which the model picks over T3's notify_user and which skips the
+// environment's notification settings.
+const CLAUDE_PUSH_NOTIFICATION_TOOL = "PushNotification";
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
@@ -2749,6 +2753,11 @@ export function makeClaudeQueryOptions(input: {
           },
         } as ClaudeSdkSettings);
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
+  // T3's MCP server is the only one passed here, and it always lists notify_user to Claude.
+  const disallowedTools =
+    input.mcpServers === undefined
+      ? input.disallowedTools
+      : Array.from(new Set([...(input.disallowedTools ?? []), CLAUDE_PUSH_NOTIFICATION_TOOL]));
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -2769,7 +2778,7 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(disallowedTools === undefined ? {} : { disallowedTools: [...disallowedTools] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }

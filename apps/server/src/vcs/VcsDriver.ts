@@ -1,5 +1,6 @@
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type * as Scope from "effect/Scope";
 
 import type {
   VcsError,
@@ -122,6 +123,13 @@ export interface VcsCheckpointOps {
   readonly restoreCheckpoint: (
     input: VcsRestoreCheckpointInput,
   ) => Effect.Effect<boolean, VcsError>;
+  /**
+   * Copies what is staged in the folder and its submodules for the scope's lifetime, and returns
+   * how to stage it again. Checkpoints record files only, and restoring one unstages everything.
+   */
+  readonly snapshotIndex: (
+    cwd: string,
+  ) => Effect.Effect<Effect.Effect<void, VcsError>, VcsError, Scope.Scope>;
   readonly diffCheckpoints: (input: VcsDiffCheckpointsInput) => Effect.Effect<string, VcsError>;
   readonly listAuthoredPaths: (
     input: VcsListAuthoredPathsInput,
