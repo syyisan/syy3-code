@@ -54,6 +54,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as InferenceServerRegistry from "../inference/InferenceServerRegistry.ts";
 import {
+  makeFindRemovedWorktree,
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
@@ -401,6 +402,7 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
     );
+    const findRemovedWorktree = yield* makeFindRemovedWorktree();
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
@@ -1008,13 +1010,10 @@ export const layer: Layer.Layer<
       // Compacting only rewrites the conversation. A worktree removed after its work landed stays
       // removed; the next message recreates it. Automatic compactions restore it as before, so
       // a finished thread never gets this error without anyone asking to compact.
-      const removedWorktree =
-        projection.thread.branch === null ? null : projection.thread.worktreePath;
       if (
         isCompactionCommandMessage(providerMessage) &&
         idleCompactionOf(providerMessage) === undefined &&
-        removedWorktree !== null &&
-        !(yield* fileSystem.exists(removedWorktree).pipe(Effect.orElseSucceed(() => true)))
+        Option.isSome(yield* findRemovedWorktree(projection.thread))
       ) {
         const now = yield* DateTime.now;
         yield* settleRunBeforeStart({
