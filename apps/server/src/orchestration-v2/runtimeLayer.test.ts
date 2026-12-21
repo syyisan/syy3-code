@@ -13170,7 +13170,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         runId: first.id,
         activeAttemptId: first.activeAttemptId!,
         expectedStatus: "starting",
-        unchangedRuns: [staleSecond],
+        unchangedQueuedRuns: [staleSecond],
         events: [
           {
             id: EventId.make(`${threadId}:stale-hold`),
@@ -13186,6 +13186,46 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.equal((yield* thread.runFor("second")).status, "cancelled");
       assert.equal((yield* thread.runFor("first")).status, "starting");
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect.each([0, 1] as const)(
+    "a run write guarded on a queue of %d refuses after another message is queued",
+    (queuedBefore) =>
+      Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make(`restart-resend-hold-added-${queuedBefore}`);
+        const thread = yield* queueTestThread(threadId);
+        yield* thread.send("first", "user", true);
+        if (queuedBefore === 1) yield* thread.send("second", "user", false);
+        const staleQueue = queuedBefore === 1 ? [yield* thread.runFor("second")] : [];
+        const first = yield* thread.runFor("first");
+        assert.equal(first.status, "starting");
+        // A later message is queued after the hold read the queue.
+        yield* thread.send("late", "user", false);
+        const late = yield* thread.runFor("late");
+        assert.equal(late.status, "queued");
+        const now = yield* DateTime.now;
+        const staleWrite = yield* eventSink.writeIfRunCurrent({
+          threadId,
+          runId: first.id,
+          activeAttemptId: first.activeAttemptId!,
+          expectedStatus: "starting",
+          unchangedQueuedRuns: staleQueue,
+          events: [
+            {
+              id: EventId.make(`${threadId}:stale-hold`),
+              type: "run.updated",
+              threadId,
+              runId: first.id,
+              occurredAt: now,
+              payload: { ...first, status: "queued", queueHeld: true },
+            },
+          ],
+        });
+        assert.isFalse(staleWrite.committed);
+        assert.equal((yield* thread.runFor("first")).status, "starting");
+        assert.notInclude(yield* thread.runFor("late"), { queueHeld: true });
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect.each([

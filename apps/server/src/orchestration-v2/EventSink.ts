@@ -152,8 +152,8 @@ export interface EventSinkV2Shape {
       readonly requestId: OrchestrationV2TurnItem["id"];
       readonly resultId: OrchestrationV2TurnItem["id"];
     };
-    /** Also refuse unless these runs of the thread are still exactly as read. */
-    readonly unchangedRuns?: ReadonlyArray<OrchestrationV2Run>;
+    /** Also refuse unless the thread's queued runs are still exactly these, with none added. */
+    readonly unchangedQueuedRuns?: ReadonlyArray<OrchestrationV2Run>;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects?: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
   }) => Effect.Effect<
@@ -600,15 +600,17 @@ const layerBase: Layer.Layer<
                 };
               }
             }
-            const unchangedRuns = input.unchangedRuns ?? [];
-            if (unchangedRuns.length > 0) {
+            const expectedQueue = input.unchangedQueuedRuns;
+            if (expectedQueue !== undefined) {
               const { runs } = yield* projectionStore.getThreadRecords(input.threadId, ["runs"], {
-                runIds: unchangedRuns.map((run) => run.id),
+                runStatuses: ["queued"],
               });
-              const changed = unchangedRuns.some((expected) => {
-                const current = runs.find((run) => run.id === expected.id);
-                return current === undefined || !isSameRun(current, expected);
-              });
+              const changed =
+                runs.length !== expectedQueue.length ||
+                expectedQueue.some((expected) => {
+                  const current = runs.find((run) => run.id === expected.id);
+                  return current === undefined || !isSameRun(current, expected);
+                });
               if (changed) {
                 return {
                   committed: false as const,

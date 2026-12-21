@@ -3613,7 +3613,7 @@ effectIt.effect("holds a starting run without restoring a queued run cancelled m
   const write = harness.writeIfRunCurrent.getMockImplementation()!;
   harness.writeIfRunCurrent.mockImplementationOnce((input) =>
     Effect.sync(() => {
-      expect(input.unchangedRuns).toEqual([queued]);
+      expect(input.unchangedQueuedRuns).toEqual([queued]);
       // The user cancels the queued run between the hold's read and its write.
       const current = harness.projection();
       harness.setProjection({
@@ -3626,7 +3626,7 @@ effectIt.effect("holds a starting run without restoring a queued run cancelled m
     }),
   );
   harness.writeIfRunCurrent.mockImplementationOnce((input) => {
-    expect(input.unchangedRuns).toEqual([]);
+    expect(input.unchangedQueuedRuns).toEqual([]);
     return write(input);
   });
   return Effect.gen(function* () {

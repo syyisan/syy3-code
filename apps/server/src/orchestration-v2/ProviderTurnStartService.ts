@@ -642,7 +642,7 @@ export const layer: Layer.Layer<
       "ProviderTurnStartService.holdStartingRun",
     )(
       function* ({ threadId, runId }) {
-        // Runs queued behind it are rewritten from this read, so a change to any of them retries.
+        // Runs queued behind it are rewritten from this read, so any change to the queue retries.
         for (let tries = 0; tries < HOLD_STARTING_RUN_TRIES; tries++) {
           const projection = yield* projectionStore.getTurnStartContext(threadId, runId);
           const run = projection.runs.find((candidate) => candidate.id === runId);
@@ -702,7 +702,7 @@ export const layer: Layer.Layer<
             runId,
             activeAttemptId: attempt.id,
             expectedStatus: "starting",
-            unchangedRuns: queuedRuns,
+            unchangedQueuedRuns: queuedRuns,
             events,
           });
           if (write.committed) return;
