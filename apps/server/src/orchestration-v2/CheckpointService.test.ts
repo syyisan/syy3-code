@@ -35,13 +35,11 @@ import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 
-const layerNoTrackedFolders = Layer.merge(
-  NodeServices.layer,
-  Layer.mock(WorkspaceFolders.WorkspaceFolders)({
-    forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
-    submodules: () => Effect.succeed([]),
-  }),
-);
+const layerEmptyWorkspaceFolders = Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+  forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
+  submodules: () => Effect.succeed([]),
+});
+const layerNoTrackedFolders = Layer.merge(NodeServices.layer, layerEmptyWorkspaceFolders);
 
 it.effect(
   "skips unsupported baseline and turn checkpoints without swallowing capture failures",
@@ -909,7 +907,7 @@ const layerRealGit = CheckpointService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       IdAllocator.layer,
-      layerNoTrackedFolders,
+      layerEmptyWorkspaceFolders,
       CheckpointStore.layer.pipe(Layer.provide(VcsDriverRegistry.layer)),
     ),
   ),
