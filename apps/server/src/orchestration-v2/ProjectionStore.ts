@@ -66,6 +66,7 @@ import type {
 import {
   IDLE_COMPACTION_TEXT,
   idleCompactionOf,
+  isKnownOrchestrationV2TurnItemType,
   isProviderNativeSubagentThread,
   isQueuedProviderThreadPlaceholder,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
@@ -82,8 +83,11 @@ import {
   OrchestrationV2RunAttemptJson as OrchestrationV2RunAttemptJsonSchema,
   OrchestrationV2RunJson as OrchestrationV2RunJsonSchema,
   OrchestrationV2RuntimeRequestJson as OrchestrationV2RuntimeRequestJsonSchema,
+  OrchestrationV2RemoteTaskChild,
+  OrchestrationV2SettledDelegation,
   OrchestrationV2SubagentJson as OrchestrationV2SubagentJsonSchema,
   OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema,
+  ORCHESTRATION_V2_TURN_ITEM_TYPES,
   orchestrationV2RunWorkStartedAt,
   RunId,
   MessageId,
@@ -751,6 +755,13 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  /**
+   * The thread's finished tasks without a child thread here, newest first, up to
+   * `SETTLED_DELEGATION_LIMIT`. Tasks of rolled-back runs and rows that do not decode are left out.
+   */
+  readonly listSettledDelegations: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2SettledDelegation>, ProjectionStoreV2Error>;
   /** The thread whose current guest share has this id. Scans thread rows; only redeem uses it. */
   readonly findGuestShareThreadId: (
     shareId: GuestShareId,
@@ -1411,6 +1422,20 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
     | "hasActionableProposedPlan"
   >;
 
+const SETTLED_SUBAGENT_STATUSES: ReadonlySet<OrchestrationV2Subagent["status"]> = new Set([
+  "completed",
+  "interrupted",
+  "failed",
+  "cancelled",
+]);
+
+/**
+ * About 1 KB each (65 KB in all once compressed), and SQLite opens each task's prompt and result
+ * to read its title. Older tasks appear once their history is loaded.
+ */
+export const SETTLED_DELEGATION_LIMIT = 500;
+const SETTLED_DELEGATION_TITLE_LENGTH = 200;
+
 type ShellThreadRow = {
   readonly fork_run_ids_json: string | null;
   readonly thread_id: string;
@@ -1445,6 +1470,7 @@ type ShellThreadRow = {
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
+  readonly has_settled_subagents: number;
 };
 
 type ShellRunRow = {
@@ -1603,6 +1629,16 @@ const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
 );
 const decodePullRequestThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(PullRequestThread),
+);
+
+const decodeSettledDelegationRow = Schema.decodeUnknownResult(
+  OrchestrationV2SettledDelegation.mapFields((fields) => ({
+    ...fields,
+    startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    updatedAt: Schema.DateTimeUtcFromString,
+    remoteChild: Schema.optional(Schema.fromJsonString(OrchestrationV2RemoteTaskChild)),
+  })),
 );
 
 const forkRunIdsJson = Schema.fromJsonString(Schema.Array(RunId));
@@ -2197,6 +2233,9 @@ export function threadShellFromProjection(
     hasActionableProposedPlan: projection.plans.some(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
     ),
+    ...(projection.subagents.some((subagent) => SETTLED_SUBAGENT_STATUSES.has(subagent.status))
+      ? { hasSettledSubagents: true }
+      : {}),
     pendingBackgroundTasks: [...pendingBackgroundTasks],
     providerInstanceHistory: providerInstanceHistoryForShell({
       threadId: projection.thread.id,
@@ -2328,6 +2367,7 @@ type ShellThreadState = {
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
+  readonly hasSettledSubagents: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
   readonly goal: OrchestrationV2ThreadShell["goal"];
@@ -2513,6 +2553,7 @@ function shellFromState(input: {
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
+    ...(input.state.hasSettledSubagents ? { hasSettledSubagents: true } : {}),
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
     providerInstanceHistory: input.state.providerInstanceHistory,
     goal: input.state.goal,
@@ -2573,6 +2614,64 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
       `(${DEFERRED_WORK_ITEM_TYPES.map((type) => `'${type}'`).join(", ")})`,
     );
+
+    /**
+     * The stored item types this build does not know, and the threads that hold them. T3 Code, or
+     * a newer build before a downgrade, wrote them. Reads leave those rows out in SQL, so counts,
+     * positions and pages agree; a broken row of a known type still fails. This build never writes
+     * such a row, so one scan of the type index serves the process.
+     */
+    let unknownTurnItems:
+      | { readonly types: ReadonlyArray<string>; readonly threadIds: ReadonlySet<string> }
+      | undefined;
+    const loadUnknownTurnItems = Effect.fn("ProjectionStore.loadUnknownTurnItems")(function* () {
+      const found = yield* sql<{ readonly thread_id: string; readonly type: string }>`
+        -- Seeks from one type of a thread to its next instead of walking every item.
+        WITH RECURSIVE present(thread_id, type) AS (
+          SELECT thread.thread_id, (
+            SELECT MIN(item.type) FROM orchestration_v2_projection_turn_items AS item
+              INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+            WHERE item.thread_id = thread.thread_id
+          ) FROM orchestration_v2_projection_threads AS thread
+          UNION ALL
+          SELECT present.thread_id, (
+            SELECT MIN(item.type) FROM orchestration_v2_projection_turn_items AS item
+              INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+            WHERE item.thread_id = present.thread_id AND item.type > present.type
+          ) FROM present WHERE present.type IS NOT NULL
+        )
+        SELECT thread_id, type FROM present
+        WHERE type IS NOT NULL
+          AND type NOT IN (SELECT value FROM json_each(${encodeIdList(ORCHESTRATION_V2_TURN_ITEM_TYPES)}))
+      `;
+      if (unknownTurnItems !== undefined) return unknownTurnItems;
+      const threadsByType = Map.groupBy(found, (row) => row.type);
+      unknownTurnItems = {
+        types: [...threadsByType.keys()],
+        threadIds: new Set(found.map((row) => row.thread_id)),
+      };
+      for (const [itemType, rows] of threadsByType) {
+        yield* Effect.logWarning(
+          "Skipping stored turn items of a type this version does not know",
+          {
+            itemType: itemType.slice(0, 64),
+            threadCount: rows.length,
+            threadIds: rows.slice(0, 20).map((row) => row.thread_id),
+          },
+        );
+      }
+      return unknownTurnItems;
+    });
+    const getUnknownTurnItems = Effect.suspend(() =>
+      unknownTurnItems === undefined ? loadUnknownTurnItems() : Effect.succeed(unknownTurnItems),
+    );
+    /** An `AND` term that keeps a thread's rows of known types; empty for a thread with no others. */
+    const knownTurnItemsOnly = (threadId: ThreadId, type = "type") =>
+      Effect.map(getUnknownTurnItems, ({ types, threadIds }) =>
+        threadIds.has(threadId)
+          ? sql`AND ${sql.literal(type)} NOT IN (SELECT value FROM json_each(${encodeIdList(types)}))`
+          : sql``,
+      );
 
     // Other node indexes also start with thread_id. Without this hint SQLite reads a thread's live
     // nodes through one of them and fetches every node of the thread to check its status. The
@@ -3683,6 +3782,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadId: ThreadId,
       window: ProjectionWindow,
     ) {
+      const knownItems = yield* knownTurnItemsOnly(threadId, "item.type");
       const eligible = sql`
                 WITH eligible AS NOT MATERIALIZED (
                   SELECT item.rowid AS item_rowid, item.payload_json, item.ordinal, item.turn_item_id,
@@ -3701,6 +3801,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       ORDER BY attempt_ordinal DESC LIMIT 1
                     )
                   WHERE item.thread_id = ${threadId}
+                    ${knownItems}
                     AND item.ordinal <= COALESCE(
                       (
                         SELECT ordinal
@@ -3853,6 +3954,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       // running run, which folds nothing. More of them than a whole turn may hold means the
       // window pages from inside the newest turn with the row limit, so the tail shrinks to
       // that limit. A turn of thousands of rows is then not walked to return the newest few.
+      const knownLiveItems = yield* knownTurnItemsOnly(threadId, "live_item.type");
       const tailWorkStart = sql<{
         readonly ordinal: number | null;
         readonly long_turn: number;
@@ -3885,6 +3987,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHERE live_item.run_id = (SELECT run_id FROM live_run)
                       AND +live_item.thread_id = ${threadId}
                       AND live_item.ordinal >= ${boundary.ordinal}
+                      ${knownLiveItems}
                       AND live_item.ordinal <= COALESCE(
                         (
                           SELECT ordinal FROM orchestration_v2_projection_turn_items
@@ -3980,7 +4083,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     AND ordinal >= ${workStart}
                 ), deferred_work AS (
                   SELECT run_id, segment, attempt_id, MIN(ordinal) AS first_ordinal,
-                    MAX(ordinal) AS last_ordinal, COUNT(*) AS item_count
+                    MAX(ordinal) AS last_ordinal, COUNT(*) AS item_count,
+                    -- The id of the greatest (ordinal, id), read past the padded ordinal.
+                    substr(MAX(printf('%019d', ordinal) || turn_item_id), 20) AS last_id
                   FROM work_segments WHERE can_defer = 1
                   GROUP BY run_id, segment, attempt_id HAVING COUNT(*) > ${THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT}
                 ), window_items AS NOT MATERIALIZED (
@@ -4035,8 +4140,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   SELECT latest.item_rowid, latest.ordinal, latest.turn_item_id
                   FROM (
                     SELECT rowid AS item_rowid, ordinal, turn_item_id
-                    FROM orchestration_v2_projection_turn_items
+                    FROM orchestration_v2_projection_turn_items AS item
                     WHERE thread_id = ${threadId}
+                      ${knownItems}
                       AND ${window.anchorItemId ?? null} IS NULL
                       AND ${window.requiredRunId ?? null} IS NULL
                     ORDER BY ordinal DESC, turn_item_id DESC
@@ -4047,8 +4153,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               `;
     });
 
-    const turnItemMatch = (threadId: ThreadId, filter: ProjectionRecordFilter | undefined) => sql`
-      ${threadColumn(filter?.turnItemNodeIds)} = ${threadId}
+    const turnItemMatch = (
+      threadId: ThreadId,
+      filter: ProjectionRecordFilter | undefined,
+      knownItems: Statement.Fragment,
+    ) => sql`
+      ${threadColumn(filter?.turnItemNodeIds)} = ${threadId} ${knownItems}
         ${filter?.turnItemRequestIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.requestId') IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRequestIds)}))`}
         ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
         ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
@@ -4257,6 +4367,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly work_last_ordinal?: number | null;
           readonly work_item_count?: number | null;
         };
+        const knownItems = yield* knownTurnItemsOnly(threadId);
         const boundedTurnItemRows: ReadonlyArray<WindowPayloadRow> =
           (fields !== undefined && !fields.includes("turnItems")) ||
           // A command read loads its items once its runs are known.
@@ -4279,11 +4390,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   filter?.turnItemStatuses === undefined &&
                   filter?.turnItemRunId === undefined &&
                   filter?.turnItemRunIds === undefined
-                    ? sql`WHERE ${turnItemMatch(threadId, filter)}`
+                    ? sql`WHERE ${turnItemMatch(threadId, filter, knownItems)}`
                     : // Matches on the type/status or run index and fetches only those payloads. Sorted, SQLite would walk the thread by ordinal instead.
                       sql`WHERE rowid IN (
                     SELECT rowid FROM orchestration_v2_projection_turn_items
-                    WHERE ${turnItemMatch(threadId, filter)}
+                    WHERE ${turnItemMatch(threadId, filter, knownItems)}
                   )`
                 }
                 ORDER BY ordinal ASC, turn_item_id ASC
@@ -4293,19 +4404,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 -- CROSS JOIN keeps the sorted IDs as the outer loop, so SQLite
                 -- skips sorting again once the payloads are attached. Carry the
                 -- rowid through selection to avoid a second string-key index lookup.
-                SELECT item.payload_json, tail.turn_item_id AS work_last_id,
+                SELECT item.payload_json, deferred.last_id AS work_last_id,
                   deferred.last_ordinal AS work_last_ordinal, deferred.item_count AS work_item_count
                 FROM retained
                 CROSS JOIN orchestration_v2_projection_turn_items AS item
                   ON item.rowid = retained.item_rowid
                 LEFT JOIN deferred_work deferred ON deferred.run_id = item.run_id
                   AND deferred.first_ordinal = item.ordinal
-                LEFT JOIN orchestration_v2_projection_turn_items tail
-                  ON tail.turn_item_id = (
-                    SELECT turn_item_id FROM orchestration_v2_projection_turn_items
-                    WHERE thread_id = item.thread_id AND ordinal = deferred.last_ordinal
-                    ORDER BY turn_item_id DESC LIMIT 1
-                  )
                 ORDER BY retained.ordinal ASC, retained.turn_item_id ASC
               `;
         // Decode items once for cohort ids and projection; repeated parsing duplicates retained tool output.
@@ -5259,6 +5364,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : yield* Effect.gen(function* () {
                 const historyAnchor = window.historyAnchor;
                 const anchorBelongsToSource = historyAnchor?.threadId === forkedFrom.threadId;
+                const knownItems = yield* knownTurnItemsOnly(forkedFrom.threadId, "item.type");
                 const rows = yield* sql<{ readonly turn_item_id: string }>`
                   WITH fork_run AS (
                     SELECT ordinal
@@ -5270,7 +5376,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     SELECT (
                       SELECT item.ordinal
                       FROM orchestration_v2_projection_turn_items AS item
-                      WHERE item.run_id = run.run_id
+                      WHERE item.run_id = run.run_id ${knownItems}
                       ORDER BY item.ordinal DESC
                       LIMIT 1
                     ) AS ordinal
@@ -5280,7 +5386,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND EXISTS (
                         SELECT 1
                         FROM orchestration_v2_projection_turn_items AS item
-                        WHERE item.run_id = run.run_id
+                        WHERE item.run_id = run.run_id ${knownItems}
                         LIMIT 1
                       )
                     ORDER BY run.ordinal DESC
@@ -5290,8 +5396,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       (SELECT ordinal FROM fork_boundary),
                       (
                         SELECT ordinal
-                        FROM orchestration_v2_projection_turn_items
-                        WHERE thread_id = ${forkedFrom.threadId}
+                        FROM orchestration_v2_projection_turn_items AS item
+                        WHERE thread_id = ${forkedFrom.threadId} ${knownItems}
                           AND run_id IS NULL
                           AND json_extract(payload_json, '$.historyOrigin') = 'v1_import'
                         ORDER BY ordinal DESC, turn_item_id DESC
@@ -5301,8 +5407,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     ) AS ordinal
                   )
                   SELECT turn_item_id
-                  FROM orchestration_v2_projection_turn_items
-                  WHERE thread_id = ${forkedFrom.threadId}
+                  FROM orchestration_v2_projection_turn_items AS item
+                  WHERE thread_id = ${forkedFrom.threadId} ${knownItems}
                     AND ordinal <= COALESCE(
                       (SELECT ordinal FROM effective_boundary),
                       -1
@@ -6001,6 +6107,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 Effect.suspend(() => table.decode(row.payload_json, row.entity_id)),
               );
               if (decoded._tag === "Success") continue;
+              if (
+                table.name === "turn_items" &&
+                (yield* sql<{ readonly type: string }>`
+                  SELECT type FROM orchestration_v2_projection_turn_items
+                  WHERE turn_item_id = ${row.entity_id}
+                `).some((item) => !isKnownOrchestrationV2TurnItemType(item.type))
+              )
+                continue;
               if (table.name === "provider_sessions") {
                 const bindings = yield* sql<{ readonly thread_id: string }>`
                   SELECT thread_id FROM orchestration_v2_projection_provider_session_bindings
@@ -6122,7 +6236,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT payload_json FROM orchestration_v2_projection_turn_items
               -- Look up one run's items by key, not by walking the thread's whole history in ordinal order.
               INDEXED BY orchestration_v2_projection_turn_items_run_ordinal_idx
-              WHERE thread_id = ${threadId} AND run_id = ${runId} ORDER BY ordinal ASC, turn_item_id ASC
+              WHERE thread_id = ${threadId} AND run_id = ${runId}
+                ${yield* knownTurnItemsOnly(threadId)}
+              ORDER BY ordinal ASC, turn_item_id ASC
             `.pipe(Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)));
             const providerSessions = yield* sql<PayloadRow>`
               SELECT sessions.payload_json FROM orchestration_v2_projection_provider_sessions AS sessions
@@ -6205,7 +6321,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           FROM orchestration_v2_projection_turn_items
             ${mode === "turn-start" && runIds !== undefined ? sql`INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx` : sql``}
           WHERE thread_id = ${threadId}
-            ${mode === "turn-start" ? sql`AND type IN ${sql.literal(HANDOFF_HISTORY_ITEM_TYPES_LIST)}` : sql``}
+            ${mode === "turn-start" ? sql`AND type IN ${sql.literal(HANDOFF_HISTORY_ITEM_TYPES_LIST)}` : yield* knownTurnItemsOnly(threadId)}
             ${runIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, runIds)}
           ORDER BY ${runIds === undefined ? sql`ordinal` : sql`+ordinal`} ASC, turn_item_id ASC
         `;
@@ -6290,6 +6406,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             return yield* new ProjectionStoreThreadNotFoundError({ threadId });
           }
           const thread = yield* decodeThreadPayload(threadRows[0].payload_json);
+          const knownItems = yield* knownTurnItemsOnly(threadId, "item.type");
           // One worker round trip and one SQLite snapshot; decisions still read after the prior commit.
           const queries = {
             runs: sql<PayloadRow>`
@@ -6475,7 +6592,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   OR provider_thread.provider_thread_id IN (
                     SELECT item.provider_thread_id
                     FROM orchestration_v2_projection_turn_items AS item
-                    WHERE item.thread_id = ${threadId}
+                    WHERE item.thread_id = ${threadId} ${knownItems}
                       AND item.status IN ('pending', 'running', 'waiting')
                   )
                   -- A native subagent's item names its own provider thread; the
@@ -6484,7 +6601,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     SELECT run.provider_thread_id
                     FROM orchestration_v2_projection_turn_items AS item
                     JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
-                    WHERE item.thread_id = ${threadId}
+                    WHERE item.thread_id = ${threadId} ${knownItems}
                       AND item.status IN ('pending', 'running', 'waiting')
                   )
                 )
@@ -6536,6 +6653,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             turnItems: sql<PayloadRow>`
               SELECT item.payload_json FROM orchestration_v2_projection_turn_items AS item
               WHERE item.thread_id = ${threadId}
+                ${knownItems}
                 AND item.status IN ('pending', 'running', 'waiting')
                 AND (
                   item.run_id IN (
@@ -7546,9 +7664,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
 
     const getTurnItem: ProjectionStoreV2Shape["getTurnItem"] = ({ threadId, itemId }) =>
-      sql<{ payload_json: string }>`SELECT payload_json
+      knownTurnItemsOnly(threadId).pipe(
+        Effect.flatMap(
+          (knownItems) => sql<{ payload_json: string }>`SELECT payload_json
         FROM orchestration_v2_projection_turn_items
-        WHERE turn_item_id = ${itemId} AND thread_id = ${threadId}`.pipe(
+        WHERE turn_item_id = ${itemId} AND thread_id = ${threadId} ${knownItems}`,
+        ),
         Effect.flatMap((rows) =>
           rows[0] === undefined
             ? Effect.succeed(null)
@@ -7896,7 +8017,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )`
             : sql``
         }
-        WHERE item.thread_id = ${threadId}
+        WHERE item.thread_id = ${threadId} ${yield* knownTurnItemsOnly(threadId, "item.type")}
         ORDER BY item.ordinal ASC, item.turn_item_id ASC`;
         const runStatuses = new Map(records.runs.map((run) => [String(run.id), run.status]));
         const items: Array<TimelineIndexItem> = rows.map((row) => ({
@@ -8078,7 +8199,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )`
             : sql``
         }
-        WHERE item.thread_id = ${threadId} ${where}
+        WHERE item.thread_id = ${threadId} ${yield* knownTurnItemsOnly(threadId, "item.type")} ${where}
         ORDER BY item.ordinal ASC, item.turn_item_id ASC ${limit}`;
       return rows.map((row): TimelineIndexItem => ({
         id: TurnItemId.make(row.turn_item_id),
@@ -8173,7 +8294,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
       type HiddenCandidate = {
         turn_item_id: string;
-        run_id: string;
+        run_id: string | null;
         node_id: string | null;
         type: OrchestrationV2TurnItem["type"];
         ordinal: number;
@@ -8182,7 +8303,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const candidateColumns = sql`item.turn_item_id, item.run_id, item.node_id, item.type,
         item.ordinal, CASE WHEN item.type = 'user_message'
           THEN json_extract(item.payload_json, '$.inputIntent') END AS input_intent`;
-      const [rolledBackRows, conversationRows] = yield* Effect.all([
+      const unknown = yield* getUnknownTurnItems;
+      const [rolledBackRows, conversationRows, unknownRows] = yield* Effect.all([
         rolledBack.length === 0
           ? Effect.succeed([])
           : sql<HiddenCandidate>`
@@ -8190,7 +8312,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               FROM json_each(${encodeIdList(rolledBack)}) AS wanted
               CROSS JOIN orchestration_v2_projection_turn_items AS item
                 INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
-                ON item.thread_id = ${threadId} AND item.run_id = wanted.value`,
+                ON item.thread_id = ${threadId} AND item.run_id = wanted.value
+                ${yield* knownTurnItemsOnly(threadId, "item.type")}`,
         // The conversation index holds the type and run of these rows, so only the matches are
         // fetched. Through the run index, every row of each such run would be.
         heldInput.length + steered.length === 0
@@ -8205,16 +8328,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     AND item.run_id IN (SELECT value FROM json_each(${encodeIdList(heldInput)})))
                   OR (item.type = 'run_interrupt_result'
                     AND item.run_id IN (SELECT value FROM json_each(${encodeIdList(steered)}))))`,
+        unknown.threadIds.has(threadId)
+          ? sql<HiddenCandidate>`
+              SELECT ${candidateColumns}
+              FROM orchestration_v2_projection_turn_items AS item
+                INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+              WHERE item.thread_id = ${threadId}
+                AND item.type IN (SELECT value FROM json_each(${encodeIdList(unknown.types)}))`
+          : Effect.succeed([]),
       ]);
-      const hidden = [...rolledBackRows, ...conversationRows].filter(
-        (row) =>
-          !isVisible({
-            type: row.type,
-            runId: RunId.make(row.run_id),
-            nodeId: row.node_id === null ? null : NodeId.make(row.node_id),
-            ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
-          }),
-      );
+      const hidden = [...rolledBackRows, ...conversationRows]
+        .filter(
+          (row) =>
+            !isVisible({
+              type: row.type,
+              runId: row.run_id === null ? null : RunId.make(row.run_id),
+              nodeId: row.node_id === null ? null : NodeId.make(row.node_id),
+              ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
+            }),
+        )
+        .concat(unknownRows);
       /** Counts the visible rows that sort before the given ordinal and item id. */
       const visibleBefore = Effect.fn("ProjectionStore.countVisibleTimelineRows")(function* (
         ordinal: number,
@@ -8851,10 +8984,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               WHERE turn_item_id = ${throughEntryId} AND thread_id = ${threadId}`,
           );
         if (from === undefined || target === undefined || target >= from) return null;
+        const knownItems = yield* knownTurnItemsOnly(threadId);
         const [between] = yield* sql<{ rows: number }>`
           SELECT COUNT(*) AS rows FROM (
             SELECT 1 FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${from}
+            WHERE thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${from} ${knownItems}
             LIMIT ${THREAD_HISTORY_DETACH_MIN_ROWS + 1}
           )`;
         if ((between?.rows ?? 0) <= THREAD_HISTORY_DETACH_MIN_ROWS) return null;
@@ -8863,7 +8997,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const rowPast = (rows: number) =>
           sql<{ id: string; ordinal: number }>`
             SELECT turn_item_id AS id, ordinal FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${from}
+            WHERE thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${from} ${knownItems}
             ORDER BY ordinal LIMIT 1 OFFSET ${rows}`.pipe(Effect.map((found) => found[0]));
         const lead = yield* rowPast(THREAD_HISTORY_DETACHED_LEAD_ROWS);
         const near = yield* rowPast(THREAD_HISTORY_DETACHED_TRAILING_ROWS);
@@ -8886,7 +9020,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ? []
             : yield* sql<{ rows: number }>`
                 SELECT COUNT(*) AS rows FROM orchestration_v2_projection_turn_items
-                WHERE thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${turn.ordinal}`;
+                WHERE thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${turn.ordinal}
+                  ${knownItems}`;
         const primary =
           turn !== undefined &&
           (reach === undefined || reach.rows * 2 >= THREAD_HISTORY_DETACHED_LEAD_ROWS)
@@ -9538,7 +9673,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE plan.thread_id = t.thread_id
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
-              ) AS has_actionable_proposed_plan
+              ) AS has_actionable_proposed_plan,
+              -- The index alone answers this. Asking for tasks without a child thread here would
+              -- open every task row of every listed thread, so getThreadFamily narrows it down.
+              EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_subagents settled_task
+                  INDEXED BY orchestration_v2_projection_subagents_settled_idx
+                WHERE settled_task.thread_id = t.thread_id
+                  AND settled_task.status IN ('completed', 'interrupted', 'failed', 'cancelled')
+              ) AS has_settled_subagents
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id
@@ -9635,6 +9778,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
           `;
 
+    /** Rows of unknown types in the count tables, whose triggers count every stored item. */
+    const selectUnknownItemCounts = Effect.fn("ProjectionStore.selectUnknownItemCounts")(function* (
+      threadIds: ReadonlyArray<ThreadId>,
+    ) {
+      const unknown = yield* getUnknownTurnItems;
+      const holding = threadIds.filter((threadId) => unknown.threadIds.has(threadId));
+      if (holding.length === 0) return [];
+      return yield* sql<{
+        readonly thread_id: string;
+        readonly run_id: string | null;
+        readonly run_status: string | null;
+        readonly item_count: number;
+      }>`
+        SELECT item.thread_id, item.run_id, run.status AS run_status, COUNT(*) AS item_count
+        FROM orchestration_v2_projection_turn_items AS item
+          INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+        LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+        WHERE item.thread_id IN (SELECT value FROM json_each(${encodeIdList(holding)}))
+          AND item.type IN (SELECT value FROM json_each(${encodeIdList(unknown.types)}))
+        GROUP BY item.thread_id, item.run_id
+      `;
+    });
+
     // Forks do not inherit undelivered queued input, including from cancelled runs
     // rolled back later. Checking the run first limits sparse-index seeks to those few runs.
     const selectShellRunItemCounts = (threadIds: ReadonlyArray<ThreadId>) =>
@@ -9678,7 +9844,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           END AS item_count
         FROM orchestration_v2_projection_turn_item_counts AS per_run
         WHERE per_run.run_key <> '' AND per_run.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
-      `;
+      `.pipe(
+        Effect.flatMap((rows) =>
+          Effect.map(selectUnknownItemCounts(threadIds), (unknown) => {
+            if (unknown.length === 0) return rows;
+            const counts = new Map(unknown.map((row) => [`${row.thread_id}:${row.run_id}`, row]));
+            return rows.map((row) => ({
+              ...row,
+              item_count:
+                row.item_count - (counts.get(`${row.thread_id}:${row.run_id}`)?.item_count ?? 0),
+            }));
+          }),
+        ),
+      );
 
     const selectShellItemCounts = (threadIds: ReadonlyArray<ThreadId>) =>
       sql<ShellItemCountRow>`
@@ -9715,7 +9893,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ), 0) AS runless_item_count
         FROM orchestration_v2_projection_thread_item_counts totals
         WHERE totals.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
-      `;
+      `.pipe(
+        Effect.flatMap((rows) =>
+          Effect.map(selectUnknownItemCounts(threadIds), (unknown) => {
+            if (unknown.length === 0) return rows;
+            const byThread = Map.groupBy(unknown, (row) => row.thread_id);
+            return rows.map((row) => {
+              const counts = byThread.get(row.thread_id) ?? [];
+              const runless = counts.find((count) => count.run_id === null)?.item_count ?? 0;
+              // The total already leaves out rolled back runs and items whose run is missing.
+              const inRuns = counts.reduce(
+                (sum, count) =>
+                  count.run_status === null || count.run_status === "rolled_back"
+                    ? sum
+                    : sum + count.item_count,
+                0,
+              );
+              return {
+                ...row,
+                item_count: row.item_count - runless - inRuns,
+                runless_item_count: row.runless_item_count - runless,
+              };
+            });
+          }),
+        ),
+      );
 
     const selectShellProviderThreadRows = (threadIds?: ReadonlyArray<ThreadId>) =>
       threadIds === undefined
@@ -10321,6 +10523,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               : DateTime.makeUnsafe(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
+          hasSettledSubagents: row.has_settled_subagents === 1,
           pendingBackgroundTasks,
           providerInstanceHistory: providerInstanceHistoryForShell({
             threadId: thread.id,
@@ -10870,6 +11073,47 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return Object.fromEntries(rows.map((row) => [row.thread_id, row.title]));
     }, Effect.mapError(shellSnapshotReadError));
 
+    const listSettledDelegations = Effect.fn("ProjectionStore.listSettledDelegations")(function* (
+      threadId: ThreadId,
+    ) {
+      const rows = yield* sql<{
+        readonly id: string;
+        readonly remote_child_json: string | null;
+      }>`
+        SELECT task.subagent_id AS id, task.run_id AS runId, task.parent_node_id AS parentNodeId,
+          task.origin, task.driver, task.provider_instance_id AS providerInstanceId,
+          substr(json_extract(task.payload_json, '$.title'), 1, ${SETTLED_DELEGATION_TITLE_LENGTH}) AS title,
+          json_extract(task.payload_json, '$.model') AS model,
+          task.status, task.started_at AS startedAt, task.completed_at AS completedAt,
+          task.updated_at AS updatedAt,
+          json_extract(task.payload_json, '$.remoteChild') AS remote_child_json
+        -- Pinned: this index is in the returned order, so payloads past the limit stay unread.
+        FROM orchestration_v2_projection_subagents task
+          INDEXED BY orchestration_v2_projection_subagents_thread_idx
+        LEFT JOIN orchestration_v2_projection_runs run ON run.run_id = task.run_id
+        WHERE task.thread_id = ${threadId}
+          AND task.child_thread_id IS NULL
+          AND task.status IN ('completed', 'interrupted', 'failed', 'cancelled')
+          AND run.status IS NOT 'rolled_back'
+        ORDER BY task.started_at DESC, task.subagent_id DESC
+        LIMIT ${SETTLED_DELEGATION_LIMIT}
+      `;
+      const delegations = rows.flatMap(({ remote_child_json, ...row }) => {
+        const decoded = decodeSettledDelegationRow({
+          ...row,
+          ...(remote_child_json === null ? {} : { remoteChild: remote_child_json }),
+        });
+        return Result.isSuccess(decoded) ? [decoded.success] : [];
+      });
+      if (delegations.length < rows.length) {
+        yield* Effect.logWarning("Skipped unreadable settled delegations", {
+          threadId,
+          count: rows.length - delegations.length,
+        });
+      }
+      return delegations;
+    }, Effect.mapError(shellSnapshotReadError));
+
     const findGuestShareThreadId = Effect.fn("ProjectionStore.findGuestShareThreadId")(function* (
       shareId: GuestShareId,
     ) {
@@ -11051,6 +11295,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
+      listSettledDelegations: readOnReader(listSettledDelegations),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),

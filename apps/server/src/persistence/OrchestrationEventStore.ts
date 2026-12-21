@@ -6,6 +6,7 @@ import {
   EventId,
   IsoDateTime,
   isKnownOrchestrationV2EventType,
+  isKnownOrchestrationV2TurnItemType,
   NonNegativeInt,
   OrchestrationV2DomainEventJson,
   OrchestrationV2StoredEvent,
@@ -19,7 +20,6 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as Effect from "effect/Effect";
-import { identity } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Option from "effect/Option";
@@ -56,7 +56,11 @@ export class OrchestrationEventStore extends Context.Service<
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, OrchestrationEventStoreError>;
 
-    /** Unknown event types fail unless skipUnknownEventTypes logs and drops them; only client replay may opt in. */
+    /**
+     * An event of an unknown type, or one that carries a turn item of an unknown type, fails
+     * unless skipUnknownEventTypes logs and drops it. Only client replay, the result of a command
+     * that already ran, and a projection replay may opt in.
+     */
     readonly readAgentEvents: (input?: {
       readonly afterSequence?: number;
       readonly throughSequence?: number;
@@ -101,7 +105,7 @@ export class OrchestrationEventStore extends Context.Service<
     /** Replay from a cursor below this misses pruned events; resync from a snapshot instead. */
     readonly prunedThroughSequence: Effect.Effect<number, OrchestrationEventStoreError>;
 
-    /** Unknown event types fail unless skipUnknownEventTypes logs and drops them; only client replay may opt in. */
+    /** skipUnknownEventTypes works as in readAgentEvents. */
     readonly readApplicationEvents: (input: {
       readonly afterSequence: number;
       readonly throughSequence: number;
@@ -263,18 +267,29 @@ function rowToApplicationStoredEvent(
 
 const isKnownProjectEventType = Schema.is(ProjectEventType);
 
-const keepKnownEventTypeRow = (row: ApplicationEventRow) =>
-  (
-    row.aggregate_kind === "project"
-      ? isKnownProjectEventType(row.event_type)
-      : isKnownOrchestrationV2EventType(row.event_type)
-  )
-    ? Effect.succeed(true)
-    : Effect.logWarning("Skipping an application event row with an unknown event type", {
-        aggregateKind: row.aggregate_kind,
-        sequence: row.sequence,
-        eventTypeLength: row.event_type.length,
-      }).pipe(Effect.as(false));
+const isKnownEventTypeRow = (row: ApplicationEventRow) =>
+  row.aggregate_kind === "project"
+    ? isKnownProjectEventType(row.event_type)
+    : isKnownOrchestrationV2EventType(row.event_type);
+
+const carriesUnknownTurnItem = (row: ApplicationEventRow) => {
+  if (row.aggregate_kind !== "thread" || row.event_type !== "turn-item.updated") return false;
+  try {
+    const payload: unknown = JSON.parse(row.payload_json);
+    return (
+      typeof payload === "object" &&
+      payload !== null &&
+      "type" in payload &&
+      typeof payload.type === "string" &&
+      !isKnownOrchestrationV2TurnItemType(payload.type)
+    );
+  } catch {
+    return false;
+  }
+};
+
+/** Skipped rows this process logged. Every reconnect replays them, so each is logged once. */
+const MAX_LOGGED_SKIPS = 4096;
 
 function inferActorKind(event: UnsequencedProjectEvent): typeof ActorKind.Type {
   if (event.commandId !== null && event.commandId.startsWith("provider:")) {
@@ -307,6 +322,44 @@ const makeEventStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const committedEvents = yield* PubSub.unbounded<ApplicationStoredEvent>();
   const promptHints = new Map<string, number>();
+  const loggedSkips = new Set<number>();
+  const logSkippedRow = (row: ApplicationEventRow) => {
+    if (loggedSkips.has(row.sequence) || loggedSkips.size >= MAX_LOGGED_SKIPS)
+      return Effect.undefined;
+    loggedSkips.add(row.sequence);
+    return Effect.logWarning(
+      isKnownEventTypeRow(row)
+        ? "Skipping an application event row with an unknown turn item type"
+        : "Skipping an application event row with an unknown event type",
+      {
+        aggregateKind: row.aggregate_kind,
+        sequence: row.sequence,
+        eventTypeLength: row.event_type.length,
+      },
+    ).pipe(Effect.as(undefined));
+  };
+  const decodeRows =
+    <A>(
+      decode: (row: ApplicationEventRow) => Effect.Effect<A, Schema.SchemaError>,
+      operation: string,
+      skipUnknown = false,
+    ) =>
+    <E>(rows: Stream.Stream<ApplicationEventRow, E>) =>
+      rows.pipe(
+        Stream.mapEffect((row) =>
+          skipUnknown && !isKnownEventTypeRow(row)
+            ? logSkippedRow(row)
+            : decode(row).pipe(
+                Effect.catch((error) =>
+                  // Checked only once a row fails, so a known row is parsed once.
+                  skipUnknown && carriesUnknownTurnItem(row)
+                    ? logSkippedRow(row)
+                    : Effect.fail(toPersistenceDecodeError(operation)(error)),
+                ),
+              ),
+        ),
+        Stream.filter((event) => event !== undefined),
+      );
   const restoredPayloadJson = sql`CASE
     WHEN orchestration_events.event_type IN ('subagent.updated', 'turn-item.updated')
       AND json_type(orchestration_events.payload_json, '$.promptSequence') = 'integer'
@@ -600,13 +653,10 @@ const makeEventStore = Effect.gen(function* () {
     ).pipe(
       // Query the next page on the reader while this one decodes.
       Stream.bufferArray({ capacity: 1 }),
-      input?.skipUnknownEventTypes === true ? Stream.filterEffect(keepKnownEventTypeRow) : identity,
-      Stream.mapEffect((row) =>
-        rowToV2StoredEvent(row).pipe(
-          Effect.mapError(
-            toPersistenceDecodeError("OrchestrationEventStore.readAgentEvents:decode"),
-          ),
-        ),
+      decodeRows(
+        rowToV2StoredEvent,
+        "OrchestrationEventStore.readAgentEvents:decode",
+        input?.skipUnknownEventTypes,
       ),
       Stream.withSpan("OrchestrationEventStore.readAgentEvents"),
     );
@@ -738,13 +788,10 @@ const makeEventStore = Effect.gen(function* () {
     ).pipe(
       // Query the next page on the reader while this one decodes.
       Stream.bufferArray({ capacity: 1 }),
-      input.skipUnknownEventTypes === true ? Stream.filterEffect(keepKnownEventTypeRow) : identity,
-      Stream.mapEffect((row) =>
-        rowToApplicationStoredEvent(row).pipe(
-          Effect.mapError(
-            toPersistenceDecodeError("OrchestrationEventStore.readApplicationEvents:decode"),
-          ),
-        ),
+      decodeRows(
+        rowToApplicationStoredEvent,
+        "OrchestrationEventStore.readApplicationEvents:decode",
+        input.skipUnknownEventTypes,
       ),
       Stream.withSpan("OrchestrationEventStore.readApplicationEvents"),
     );

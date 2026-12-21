@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 import {
   isOrchestrationV2WorkActive,
   type NodeId,
+  type OrchestrationV2SettledDelegation,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -493,10 +494,56 @@ export function filterNonRolledBackSubagentShells(
   });
 }
 
-/** Whether the thread keeps a settled delegated child that only a settled family read can prove gone. */
-export function hasSettledDelegatedChild(
+/**
+ * Adds the finished tasks a thread's family read summarized to the records its loaded history
+ * holds, so lists and counts include them. A loaded record wins over its summary. Added tasks have
+ * an empty prompt and no result. Returns `projection` itself when there is nothing to add.
+ */
+export function withSettledDelegations<P extends Pick<Projection, "runs" | "subagents">>(
+  projection: P | null,
+  threadId: ThreadId,
+  settledDelegations: ReadonlyArray<OrchestrationV2SettledDelegation>,
+): P | null {
+  if (projection === null || settledDelegations.length === 0) return projection;
+  const loaded = new Set(projection.subagents.map((subagent) => subagent.id));
+  const added = settledDelegations.flatMap((summary): Subagent[] =>
+    loaded.has(summary.id)
+      ? []
+      : [
+          {
+            ...summary,
+            threadId,
+            createdBy: "agent",
+            providerThreadId: null,
+            childThreadId: null,
+            nativeTaskRef: null,
+            prompt: "",
+            result: null,
+          },
+        ],
+  );
+  if (added.length === 0) return projection;
+  return {
+    ...projection,
+    subagents: copySorted(
+      [...added, ...projection.subagents],
+      (left, right) => orderKey(left) - orderKey(right),
+    ),
+  };
+}
+
+/**
+ * Whether the loaded thread's subagents need its family read: a settled delegated child that only
+ * the read can prove gone, or finished tasks the loaded history may not hold. Servers that do not
+ * send `hasSettledSubagents` leave only the first reason.
+ */
+export function threadSubagentsNeedFamily(
   projection: Pick<Projection, "runs" | "subagents"> | null | undefined,
+  shell: Pick<OrchestrationV2ThreadShell, "hasSettledSubagents"> | null,
 ): boolean {
+  if (projection == null) return false;
+  // The shell leaves some threads out (an archived one), so only their family can tell.
+  if (shell === null || shell.hasSettledSubagents === true) return true;
   return partitionProjectionSubagents(projection).eligible.some(
     (subagent) =>
       subagent.childThreadId !== null &&
