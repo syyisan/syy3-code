@@ -4088,7 +4088,7 @@ it.live.each([
         const added = yield* Effect.forkChild(addWeb);
         yield* Deferred.await(adding);
         const cancelled = yield* Effect.forkChild(tracker.cancel(launched.threadId));
-        yield* tracker.stream(launched.threadId).pipe(
+        yield* tracker.stream({ threadId: launched.threadId }).pipe(
           Stream.filter((snapshot) => snapshot?.phase === "cancelled"),
           Stream.runHead,
         );
@@ -4328,7 +4328,7 @@ it.effect("starts the agent of a new worktree thread only after its branch is re
         .pipe(Effect.orDie);
       const launched = yield* launches.launch(input);
       yield* Deferred.await(branchNameStarted);
-      yield* tracker.stream(launched.threadId).pipe(
+      yield* tracker.stream({ threadId: launched.threadId }).pipe(
         Stream.filter(
           (snapshot) =>
             snapshot?.stages.some(
@@ -4406,7 +4406,7 @@ it.effect("tells the thread when its worktree branch could not be renamed", () =
           workspace: { type: "worktree", baseRef: "main" },
         }),
       );
-      yield* tracker.stream(launched.threadId).pipe(
+      yield* tracker.stream({ threadId: launched.threadId }).pipe(
         Stream.filter((snapshot) => snapshot?.phase === "done"),
         Stream.runHead,
       );
@@ -4443,7 +4443,7 @@ it.effect("starts the agent on the temporary branch when branch naming hangs", (
       );
       yield* Deferred.await(branchNameStarted);
       yield* TestClock.adjust("20 seconds");
-      yield* tracker.stream(launched.threadId).pipe(
+      yield* tracker.stream({ threadId: launched.threadId }).pipe(
         Stream.filter((snapshot) => snapshot?.phase === "done"),
         Stream.runHead,
       );
@@ -4519,7 +4519,7 @@ it.effect("reports submodule downloads as their own setup step", () =>
       yield* line("Submodule path 'vendor/o'hare': checked out 'abc'");
       yield* progress.onSubmodulesFinished?.({ ok: true, detail: null }) ?? Effect.void;
       yield* Deferred.succeed(release, undefined);
-      yield* tracker.stream(launched.threadId).pipe(
+      yield* tracker.stream({ threadId: launched.threadId }).pipe(
         Stream.filter((snapshot) => snapshot?.phase !== "running"),
         Stream.runHead,
       );
@@ -4559,7 +4559,7 @@ it.effect.each([0, 1])("releases an async setup before its completion with exit 
           workspace: { type: "worktree", baseRef: "main" },
         }),
       );
-      yield* tracker.stream(launched.threadId).pipe(
+      yield* tracker.stream({ threadId: launched.threadId }).pipe(
         Stream.filter(
           (snapshot) =>
             snapshot?.stages.some((stage) => stage.id === "agent" && stage.status === "done") ===
@@ -4576,7 +4576,7 @@ it.effect.each([0, 1])("releases an async setup before its completion with exit 
         running.thread.worktreePath,
       );
       yield* Deferred.succeed(completion, { exitCode, durationMs: 1 });
-      yield* tracker.stream(launched.threadId).pipe(
+      yield* tracker.stream({ threadId: launched.threadId }).pipe(
         Stream.filter((snapshot) => snapshot?.phase === "done"),
         Stream.runHead,
       );
@@ -4631,7 +4631,7 @@ it.effect("shows an async setup as done while the agent still waits for its bran
         }),
       );
       yield* Deferred.await(branchNameStarted);
-      const snapshot = yield* tracker.stream(launched.threadId).pipe(
+      const snapshot = yield* tracker.stream({ threadId: launched.threadId }).pipe(
         Stream.filter(
           (current) =>
             current?.stages.some(
@@ -4681,7 +4681,7 @@ it.effect("rescans the worktree's skills once its setup script has finished", ()
           workspace: { type: "worktree", baseRef: "main" },
         }),
       );
-      yield* tracker.stream(launched.threadId).pipe(
+      yield* tracker.stream({ threadId: launched.threadId }).pipe(
         Stream.filter(
           (current) =>
             current?.stages.some(
@@ -4752,6 +4752,29 @@ it.effect("runs a person's worktree request in a plain folder with nothing to ch
       assert.deepEqual(
         yield* launches.resolveClientWorkspaceStrategy({ projectId, workspaceStrategy: chosen }),
         chosen,
+      );
+      // A client that has not read the Git status yet sends no base.
+      const baseless = { type: "worktree" } as const;
+      assert.deepEqual(
+        yield* launches.resolveClientWorkspaceStrategy({ projectId, workspaceStrategy: baseless }),
+        { type: "root" },
+      );
+      assert.instanceOf(
+        yield* launches
+          .resolveClientWorkspaceStrategy({
+            projectId: otherProjectId,
+            workspaceStrategy: baseless,
+          })
+          .pipe(Effect.flip),
+        ThreadLaunch.ThreadLaunchBaseRefRequiredError,
+      );
+      const selected = { ...baseless, repositories: [{ path: "/repo/api" }] };
+      assert.deepEqual(
+        yield* launches.resolveClientWorkspaceStrategy({
+          projectId,
+          workspaceStrategy: { ...selected, plainProjectBaseRef: "release" },
+        }),
+        { ...selected, baseRef: "release" },
       );
     }).pipe(Effect.provide(harness.layer));
   }),
