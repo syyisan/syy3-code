@@ -1,22 +1,30 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
-  type CommandId,
+  CommandId,
   EnvironmentId,
+  OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
   RunId,
   ThreadId,
   threadMoveMessageId,
 } from "@t3tools/contracts";
+import * as Digest from "effect/crypto/Digest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
-import { OrchestratorDispatchError } from "./Orchestrator.ts";
+import { OrchestratorDispatchError, OrchestratorProjectionError } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
@@ -58,6 +66,7 @@ const request = {
 
 const stores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(NodeCrypto.layer),
 );
 
 /** This environment's provider instances, which a test can take away. */
@@ -75,10 +84,12 @@ const layerProviders = (installed: Effect.Effect<ReadonlyArray<ProviderInstanceI
       ),
   });
 
-const layerFor = (
+/** The service alone, over stores a test can keep across restarts. */
+const layerService = (
   dispatched: Ref.Ref<ReadonlyArray<CommandId>>,
   rejectContinuation = false,
   installed = Effect.succeed<ReadonlyArray<ProviderInstanceId>>([modelSelection.instanceId]),
+  beforeLookup: Effect.Effect<void, OrchestratorProjectionError> = Effect.void,
 ) =>
   ThreadImportService.layer.pipe(
     Layer.provide(layerProviders(installed)),
@@ -87,7 +98,10 @@ const layerFor = (
         Effect.gen(function* () {
           const projections = yield* ProjectionStore.ProjectionStoreV2;
           return Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (threadId) => projections.getThreadShell(threadId).pipe(Effect.orDie),
+            getThreadShell: (threadId) =>
+              beforeLookup.pipe(
+                Effect.andThen(projections.getThreadShell(threadId).pipe(Effect.orDie)),
+              ),
             dispatch: (command) =>
               Ref.update(dispatched, (seen) => [...seen, command.commandId]).pipe(
                 Effect.andThen(
@@ -114,9 +128,12 @@ const layerFor = (
       ),
     ),
     Layer.provide(EventSink.layer),
-    Layer.provideMerge(stores),
+    Layer.provide(CommandReceiptStore.layer),
     Layer.provide(NodeCrypto.layer),
   );
+
+const layerFor = (...args: Parameters<typeof layerService>) =>
+  layerService(...args).pipe(Layer.provideMerge(stores));
 
 it.effect("an import writes the conversation as imported history, once", () =>
   Effect.gen(function* () {
@@ -187,7 +204,7 @@ it.effect("a continuation failure still confirms the imported thread", () =>
   }),
 );
 
-it.effect("an import for a provider this environment lacks writes nothing", () =>
+it.effect("a handoff refused for a missing provider stays refused; a new one lands", () =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
     const installed = yield* Ref.make<ReadonlyArray<ProviderInstanceId>>([]);
@@ -200,19 +217,200 @@ it.effect("an import for a provider this environment lacks writes nothing", () =
       const projections = yield* ProjectionStore.ProjectionStoreV2;
 
       const refused = yield* imports.importThread({ ...request, workspace }).pipe(Effect.flip);
-      assert.equal(refused._tag, "ThreadImportProviderMissingError");
+      assert.equal(refused._tag, "ThreadImportRefusedError");
       assert.equal(yield* Ref.get(prepared), 0);
       assert.equal((yield* Ref.get(dispatched)).length, 0);
       assert.deepEqual((yield* projections.getShellSnapshot()).threads, []);
 
       yield* Ref.set(installed, [modelSelection.instanceId]);
-      const first = yield* imports.importThread({ ...request, workspace });
+      // The source took its thread back on that refusal, so the same handoff can never land.
+      const late = yield* imports.importThread({ ...request, workspace }).pipe(Effect.flip);
+      assert.deepEqual(late, refused);
+      assert.equal(yield* Ref.get(prepared), 0);
+      assert.deepEqual((yield* projections.getShellSnapshot()).threads, []);
+
+      const movedAgain = {
+        ...request,
+        workspace,
+        source: { ...source, handoffId: "handoff-2" },
+      };
+      const first = yield* imports.importThread(movedAgain);
       assert.isTrue(first.created);
 
       // A retry of an import that landed still confirms it, or the source could never settle.
       yield* Ref.set(installed, []);
-      const retried = yield* imports.importThread({ ...request, workspace });
+      const retried = yield* imports.importThread(movedAgain);
       assert.deepEqual(retried, { ...first, created: false });
     }).pipe(Effect.provide(layerFor(dispatched, false, Ref.get(installed))));
   }),
+);
+
+it.effect("an unusable upload refuses only its own request, a failed checkout the handoff", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const lost = yield* imports
+        .importThread({
+          ...request,
+          workspace: Effect.fail(
+            new ThreadImportService.ThreadImportUploadError({ reason: "Upload it again." }),
+          ),
+        })
+        .pipe(Effect.flip);
+      assert.equal(lost._tag, "ThreadImportUploadError");
+      assert.isTrue((yield* imports.importThread({ ...request, workspace })).created);
+
+      const other = { ...request, source: { ...source, handoffId: "handoff-2" } };
+      const diverged = yield* imports
+        .importThread({
+          ...other,
+          workspace: Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "The branch diverged.",
+            }),
+          ),
+        })
+        .pipe(Effect.flip);
+      assert.equal(diverged._tag, "ThreadImportRefusedError");
+      const late = yield* imports.importThread({ ...other, workspace }).pipe(Effect.flip);
+      assert.equal(late.message, "The branch diverged.");
+    }).pipe(Effect.provide(layerFor(dispatched)));
+  }),
+);
+
+it.effect("a retry that cannot look up the thread makes no second checkout for it", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const readable = yield* Ref.make(true);
+    const prepared = yield* Ref.make(0);
+    const workspace = Ref.update(prepared, (count) => count + 1).pipe(
+      Effect.as({ worktreePath: "/worktree", branch: null, undo: Effect.void }),
+    );
+    const beforeLookup = Ref.get(readable).pipe(
+      Effect.flatMap((ok) =>
+        ok
+          ? Effect.void
+          : Effect.fail(
+              new OrchestratorProjectionError({ threadId: source.threadId, cause: "disk" }),
+            ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const first = yield* imports.importThread({ ...request, workspace });
+      yield* Ref.set(readable, false);
+      const failed = yield* imports.importThread({ ...request, workspace }).pipe(Effect.flip);
+      assert.equal(failed._tag, "ThreadImportWriteError");
+      assert.equal(yield* Ref.get(prepared), 1);
+
+      yield* Ref.set(readable, true);
+      const retried = yield* imports.importThread({ ...request, workspace });
+      assert.deepEqual(retried, { ...first, created: false });
+    }).pipe(Effect.provide(layerFor(dispatched, false, undefined, beforeLookup)));
+  }),
+);
+
+/** Where the service records a refusal of `source`'s handoff. */
+const refusalOfSource = Digest.Digest.pipe(
+  Effect.flatMap((crypto) =>
+    crypto.digest(
+      Digest.sha256,
+      new TextEncoder().encode(`${source.environmentId}\n${source.threadId}\n${source.handoffId}`),
+    ),
+  ),
+  Effect.orDie,
+  Effect.map((digest) => {
+    const threadId = ThreadId.make(`thread:import:${Hex.encode(digest).slice(0, 32)}`);
+    return { threadId, commandId: CommandId.make(`command:thread-import:${threadId}:refused`) };
+  }),
+);
+const diverged = Effect.fail(
+  new OrchestratorMcpFailure({ code: "invalid_request", message: "The branch diverged." }),
+);
+
+it.effect.each([
+  [
+    "a project command",
+    {
+      projectId: ProjectId.make("project:box"),
+      commandType: "project.create",
+      resultSequence: 0,
+      status: "accepted",
+      error: null,
+    },
+  ],
+  [
+    "another thread command",
+    {
+      commandType: "thread.turn.start",
+      resultSequence: 0,
+      status: "accepted",
+      error: null,
+    },
+  ],
+] as const)("a refusal whose id %s holds is not kept, so it refuses nothing for good", ([, held]) =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    yield* Effect.gen(function* () {
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const { threadId, commandId } = yield* refusalOfSource;
+      yield* receipts.insertIfAbsent(
+        "projectId" in held
+          ? { ...held, commandId, acceptedAt: yield* DateTime.now }
+          : { ...held, commandId, threadId, acceptedAt: yield* DateTime.now },
+      );
+      const imports = yield* ThreadImportService.ThreadImportService;
+
+      const failed = yield* imports
+        .importThread({ ...request, workspace: diverged })
+        .pipe(Effect.flip);
+      assert.equal(failed._tag, "ThreadImportWriteError");
+      assert.isTrue((yield* imports.importThread({ ...request, workspace })).created);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(CommandReceiptStore.layer, NodeCrypto.layer).pipe(
+          Layer.provideMerge(layerFor(dispatched)),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect("a refusal still holds for a late import after a restart", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-import-" });
+    // Each start opens the database file anew, as a restarted server does.
+    const started = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
+      Layer.provideMerge(SqlitePersistence.layerFromPath(path.join(directory, "state.sqlite"))),
+      Layer.provide(NodeCrypto.layer),
+      Layer.provide(NodeServices.layer),
+      Layer.fresh,
+    );
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    const importWith = (
+      input: Parameters<ThreadImportService.ThreadImportService["Service"]["importThread"]>[0],
+    ) =>
+      ThreadImportService.ThreadImportService.pipe(
+        Effect.flatMap((imports) => imports.importThread(input)),
+        Effect.provide(layerService(dispatched).pipe(Layer.provideMerge(started))),
+      );
+    const refused = yield* importWith({ ...request, workspace: diverged }).pipe(Effect.flip);
+    assert.equal(refused._tag, "ThreadImportRefusedError");
+
+    const late = yield* importWith({ ...request, workspace }).pipe(Effect.flip);
+    assert.equal(late._tag, "ThreadImportRefusedError");
+    assert.equal(late.message, "The branch diverged.");
+    const threads = yield* ProjectionStore.ProjectionStoreV2.pipe(
+      Effect.flatMap((projections) => projections.getShellSnapshot()),
+      Effect.provide(started),
+    );
+    assert.deepEqual(threads.threads, []);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

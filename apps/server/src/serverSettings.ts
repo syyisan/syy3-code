@@ -281,6 +281,17 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
+/** Applies an updater to one project's overrides without replacing concurrent changes. */
+function applyProjectSettingsOverridesUpdate(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  update: (current: ProjectSettingsOverrides | undefined) => ProjectSettingsOverrides,
+): ServerSettings {
+  return applyServerSettingsPatch(settings, {
+    projectSettingsOverrides: { [projectId]: update(settings.projectSettingsOverrides[projectId]) },
+  });
+}
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -293,13 +304,22 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** A `guard` that refuses the latest settings skips the write and returns them unchanged. */
     readonly updateSettings: (
       patch: ServerSettingsPatch,
+      guard?: (current: ServerSettings) => boolean,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    /** Updates one project's overrides on the latest settings so no other change is lost. */
+    readonly updateProjectSettingsOverrides: (
+      projectId: ProjectId,
+      update: (current: ProjectSettingsOverrides | undefined) => ProjectSettingsOverrides,
+      patch?: ProjectSettingsOverrides,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly withSettingsSnapshot: <A, E, R>(
@@ -340,14 +360,18 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    guard?: (current: ServerSettings) => boolean,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
-      Ref.get(currentSettingsRef).pipe(
-        Effect.flatMap(update),
-        Effect.flatMap(normalizeServerSettings),
-        Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
-        Effect.map(resolveTextGenerationProvider),
-      ),
+      Effect.gen(function* () {
+        const current = yield* Ref.get(currentSettingsRef);
+        if (guard && !guard(current)) return resolveTextGenerationProvider(current);
+        return yield* update(current).pipe(
+          Effect.flatMap(normalizeServerSettings),
+          Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
+          Effect.map(resolveTextGenerationProvider),
+        );
+      }),
     );
 
   return {
@@ -355,9 +379,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    updateSettings: (patch) =>
-      updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+    updateSettings: (patch, guard) =>
+      updateTestSettings(
+        (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        guard,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
@@ -366,6 +391,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           const patched = applyServerSettingsPatch(currentSettings, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),
+      ),
+    updateProjectSettingsOverrides: (projectId, update) =>
+      updateTestSettings((currentSettings) =>
+        Effect.succeed(applyProjectSettingsOverridesUpdate(currentSettings, projectId, update)),
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
@@ -1286,6 +1315,7 @@ const make = Effect.gen(function* () {
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    guard?: (current: ServerSettings) => boolean,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1296,6 +1326,11 @@ const make = Effect.gen(function* () {
             operation: "read-file",
             cause: parseFailure.value,
           });
+        }
+        if (guard) {
+          // Stored settings contain redaction markers in place of the credentials being compared.
+          const snapshot = yield* getMaterializedSettings;
+          if (!guard(snapshot)) return snapshot;
         }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
@@ -1521,11 +1556,14 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
-    updateSettings: (patch) =>
-      updateAndPersistSettings(patch, (current) =>
-        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
-        ),
+    updateSettings: (patch, guard) =>
+      updateAndPersistSettings(
+        patch,
+        (current) =>
+          ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+            Effect.as(applyServerSettingsPatch(current, patch)),
+          ),
+        guard,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>
@@ -1535,6 +1573,12 @@ const make = Effect.gen(function* () {
           const patched = applyServerSettingsPatch(current, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),
+      ),
+    updateProjectSettingsOverrides: (projectId, update, patch) =>
+      updateAndPersistSettings(
+        patch === undefined ? {} : { projectSettingsOverrides: { [projectId]: patch } },
+        (current) =>
+          Effect.succeed(applyProjectSettingsOverridesUpdate(current, projectId, update)),
       ),
     withSettingsSnapshot,
     get streamChanges() {

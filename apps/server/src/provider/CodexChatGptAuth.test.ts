@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off - Local mock OAuth server validates the browser callback boundary.
+import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as Context from "effect/Context";
 import * as Scope from "effect/Scope";
@@ -9,9 +10,11 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -24,6 +27,21 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
 import { makeCodexChatGptAuth } from "./CodexChatGptAuth.ts";
+
+const lease = vi.hoisted(() => ({ lose: undefined as (() => void) | undefined }));
+vi.mock("proper-lockfile", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("proper-lockfile")>();
+  return {
+    ...actual,
+    lock: (file: string, options: Parameters<typeof actual.lock>[1]) => {
+      lease.lose = () => {
+        NodeFS.rmSync(`${file}.lock`, { recursive: true });
+        options?.onCompromised?.(new Error("lease lost"));
+      };
+      return actual.lock(file, options);
+    },
+  };
+});
 
 const assertSameCallback = (actual: string | null, expected: string | null) => {
   const left = new URL(actual!);
@@ -76,6 +94,7 @@ const makeHarnessFor = Effect.fnUntraced(function* (
   let authorize: URL | undefined;
   let refreshes = 0;
   let revoked = false;
+  let onTokenRequest: (() => void) | undefined;
   let refreshError: string | undefined;
   let revocationStatus = 200;
   let codeError: string | undefined;
@@ -120,6 +139,7 @@ const makeHarnessFor = Effect.fnUntraced(function* (
               let text = "";
               for await (const chunk of request) text += chunk.toString();
               revocations.push(new URLSearchParams(text));
+              onTokenRequest?.();
               response.statusCode = revocationStatus;
               response.end();
               return;
@@ -138,6 +158,7 @@ const makeHarnessFor = Effect.fnUntraced(function* (
               exchanges.push(body);
               if (body.get("grant_type") === "refresh_token") {
                 refreshes++;
+                onTokenRequest?.();
                 if (transient) {
                   response.statusCode = 503;
                   response.end(JSON.stringify({ error: "temporarily_unavailable" }));
@@ -334,6 +355,16 @@ const makeHarnessFor = Effect.fnUntraced(function* (
         Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
         Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
       ),
+    /** The same saved sessions, behind the lock that servers sharing a secret store use. */
+    shareStore: (directory: string) =>
+      makeCodexChatGptAuth({
+        instanceId,
+        discoveryUrl: `${origin}/discovery`,
+        resource: `${origin}/v1`,
+      }).pipe(
+        Effect.provideService(ServerSecretStore.ServerSecretStore, { ...secrets, directory }),
+        Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
+      ),
     recreateAuth: makeCodexChatGptAuth({
       instanceId,
       discoveryUrl: `${origin}/discovery`,
@@ -371,6 +402,10 @@ const makeHarnessFor = Effect.fnUntraced(function* (
       codeError = value;
     },
     refreshes: () => refreshes,
+    /** Runs while a renewal or revocation is at the provider, as another server would. */
+    duringTokenRequest: (action: () => void) => {
+      onTokenRequest = action;
+    },
     setRevoked: () => {
       revoked = true;
     },
@@ -772,6 +807,81 @@ it.effect("clears revoked refresh credentials and does not replay them", () =>
       yield* h.auth.access.pipe(Effect.result);
       assert.strictEqual(h.refreshes(), 1);
       assert.isTrue(Option.isNone(yield* h.auth.read));
+    }),
+  ),
+);
+
+it.effect.each(["renewal", "rejected renewal", "sign-out"] as const)(
+  "a %s leaves a session that another server saved meanwhile",
+  (request) =>
+    provision(
+      Effect.gen(function* () {
+        const h = yield* makeHarness;
+        yield* h.signIn;
+        yield* h.phase("succeeded");
+        yield* h.seedExpired;
+        if (request === "rejected renewal") h.setRevoked();
+        h.duringTokenRequest(() => {
+          for (const [name, value] of h.bytes) {
+            const text = new TextDecoder().decode(value);
+            h.bytes.set(
+              name,
+              new TextEncoder().encode(
+                text.replace("initial-refresh", "refresh-from-other-server"),
+              ),
+            );
+          }
+        });
+
+        const error = yield* Effect.flip(
+          request === "sign-out"
+            ? h.auth.controller.logout(Effect.void)
+            : Effect.asVoid(h.auth.access),
+        );
+        assert.strictEqual(error._tag, "ProviderSetupError");
+        assert.strictEqual(
+          Option.getOrThrow(yield* h.auth.read).refreshToken,
+          "refresh-from-other-server",
+        );
+      }),
+    ),
+);
+
+it.effect("a renewal that loses its lease saves the new token and returns it", () =>
+  provision(
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      yield* h.signIn;
+      yield* h.phase("succeeded");
+      yield* h.seedExpired;
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const auth = yield* h.shareStore(directory);
+      h.duringTokenRequest(() => lease.lose!());
+
+      const renewed = yield* auth.access;
+      assert.notStrictEqual(renewed.refreshToken, "initial-refresh");
+      assert.deepStrictEqual(Option.getOrThrow(yield* auth.read), renewed);
+      assert.strictEqual(h.refreshes(), 1);
+    }),
+  ),
+);
+
+it.effect("a renewal that loses its lease and then fails briefly returns no token", () =>
+  provision(
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      yield* h.signIn;
+      yield* h.phase("succeeded");
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const auth = yield* h.shareStore(directory);
+      // Inside the renewal margin, a transient failure would otherwise serve the unexpired bearer.
+      yield* TestClock.adjust("58 minutes");
+      h.setTransient(true);
+      h.duringTokenRequest(() => lease.lose!());
+
+      const error = yield* Effect.flip(auth.access);
+      assert.strictEqual(error.operation, "credential-lock");
+      assert.strictEqual(h.refreshes(), 1);
     }),
   ),
 );

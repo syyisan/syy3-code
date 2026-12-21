@@ -7,7 +7,9 @@ import {
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
@@ -991,6 +993,55 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
             owner.sessionId,
           ]);
         }
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect("issues no pairing link to a caller whose revocation is already running", () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const revoking = yield* Deferred.make<void>();
+        const finishRevoking = yield* Deferred.make<void>();
+        const serverAuth = yield* EnvironmentAuth.make.pipe(
+          Effect.provideService(SessionStore.SessionStore, {
+            ...sessions,
+            revoke: (sessionId) =>
+              Deferred.succeed(revoking, undefined).pipe(
+                Effect.andThen(Deferred.await(finishRevoking)),
+                Effect.andThen(sessions.revoke(sessionId)),
+              ),
+          }),
+          Effect.provide(
+            Layer.merge(
+              ManagedPolicy.layerTest(),
+              ServerSecretStore.layer.pipe(Layer.provideMerge(layerServerConfig())),
+            ),
+          ),
+        );
+        const owner = yield* serverAuth.issueSession();
+        const caller = yield* serverAuth.issueSession();
+
+        const revocation = yield* serverAuth
+          .revokeClientSession(owner.sessionId, caller.sessionId)
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(revoking);
+        const minting = yield* serverAuth
+          .issuePairingCredential({ label: "late" }, caller.sessionId)
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.succeed(finishRevoking, undefined);
+
+        expect(yield* Fiber.join(revocation)).toBe(true);
+        expect((yield* Fiber.join(minting))._tag).toBe("Failure");
+        expect(yield* serverAuth.listPairingLinks()).toEqual([]);
+
+        const refused = yield* serverAuth
+          .createPairingLink({ callerSessionId: caller.sessionId })
+          .pipe(Effect.flip);
+        expect(refused).toMatchObject({
+          _tag: "ServerAuthInvalidCredentialError",
+          credentialFailureReason: "session_revoked",
+        });
+        yield* serverAuth.issuePairingCredential({ label: "kept" }, owner.sessionId);
+        expect((yield* serverAuth.listPairingLinks()).map((link) => link.label)).toEqual(["kept"]);
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 

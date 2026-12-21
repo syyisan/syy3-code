@@ -21,6 +21,7 @@ import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopState from "./DesktopState.ts";
+import type * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 
 export class DesktopLifecycleRelaunchError extends Schema.TaggedError<DesktopLifecycleRelaunchError>()(
@@ -56,11 +57,12 @@ export class DesktopLifecycle extends Context.Service<
     readonly relaunch: (
       reason: string,
     ) => Effect.Effect<void, never, DesktopLifecycleRuntimeServices>;
-    readonly register: Effect.Effect<
-      void,
-      never,
-      Scope.Scope | DesktopLifecycleRegistrationServices
-    >;
+    readonly register: (
+      updates: Pick<
+        DesktopUpdates.DesktopUpdates["Service"],
+        "isInstallActive" | "installStoppingSinceNanos"
+      >,
+    ) => Effect.Effect<void, never, Scope.Scope | DesktopLifecycleRegistrationServices>;
   }
 >()("@t3tools/desktop/app/DesktopLifecycle") {}
 
@@ -121,16 +123,14 @@ const startWaitingForShutdown = Effect.fn("desktop.lifecycle.startWaitingForShut
   quit.waitingSinceNanos = yield* Clock.monotonicTimeNanos;
 });
 
-// While a quit waits on shutdown, `quitting` makes activation open nothing. If
-// that shutdown stalls, a repeated Quit or SIGTERM is the user's only way out
-// short of SIGKILL.
+// While a quit or an update install waits on shutdown, `quitting` makes
+// activation open nothing. If that shutdown stalls, a repeated Quit or SIGTERM
+// is the user's only way out short of SIGKILL.
 const exitIfShutdownStalled = Effect.fn("desktop.lifecycle.exitIfShutdownStalled")(function* (
-  quit: QuitState,
+  waitingSinceNanos: bigint,
   source: string,
 ) {
-  const pendingMs = Number(
-    ((yield* Clock.monotonicTimeNanos) - quit.waitingSinceNanos) / 1_000_000n,
-  );
+  const pendingMs = Number(((yield* Clock.monotonicTimeNanos) - waitingSinceNanos) / 1_000_000n);
   if (pendingMs < Duration.toMillis(SHUTDOWN_STALL_THRESHOLD)) {
     yield* logLifecycleInfo("quit already in progress", { source, pendingMs });
     return;
@@ -140,12 +140,25 @@ const exitIfShutdownStalled = Effect.fn("desktop.lifecycle.exitIfShutdownStalled
   yield* electronApp.exit(0);
 });
 
+// A quit while an install still stops the backends would abort it, so it waits out the same
+// threshold. Once they have stopped, the installer owns the rest of the quit.
+const quitDuringInstall = Effect.fn("desktop.lifecycle.quitDuringInstall")(function* (
+  installStoppingSinceNanos: Effect.Effect<Option.Option<bigint>>,
+  source: string,
+) {
+  yield* logLifecycleInfo("quit requested while update install is active", { source });
+  const since = yield* installStoppingSinceNanos;
+  if (Option.isSome(since)) yield* exitIfShutdownStalled(since.value, source);
+});
+
 function handleBeforeQuit(
   event: Electron.Event,
   runEffect: <A, E>(
     effect: Effect.Effect<A, E, DesktopLifecycleRegistrationServices>,
   ) => Promise<A>,
   quit: QuitState,
+  isInstallActive: () => boolean,
+  installStoppingSinceNanos: Effect.Effect<Option.Option<bigint>>,
 ): void {
   if (quit.phase === "allowed") {
     void runEffect(
@@ -160,7 +173,11 @@ function handleBeforeQuit(
 
   event.preventDefault();
   if (quit.phase === "waiting") {
-    void runEffect(exitIfShutdownStalled(quit, "before-quit"));
+    void runEffect(exitIfShutdownStalled(quit.waitingSinceNanos, "before-quit"));
+    return;
+  }
+  if (isInstallActive()) {
+    void runEffect(quitDuringInstall(installStoppingSinceNanos, "before-quit"));
     return;
   }
   void runEffect(
@@ -195,9 +212,15 @@ function quitFromSignal(
     effect: Effect.Effect<A, E, DesktopLifecycleRegistrationServices>,
   ) => Promise<A>,
   quit: QuitState,
+  isInstallActive: () => boolean,
+  installStoppingSinceNanos: Effect.Effect<Option.Option<bigint>>,
 ): void {
   if (quit.phase === "waiting") {
-    void runEffect(exitIfShutdownStalled(quit, signal));
+    void runEffect(exitIfShutdownStalled(quit.waitingSinceNanos, signal));
+    return;
+  }
+  if (quit.phase === "running" && isInstallActive()) {
+    void runEffect(quitDuringInstall(installStoppingSinceNanos, signal));
     return;
   }
   void runEffect(
@@ -216,8 +239,7 @@ function quitFromSignal(
   );
 }
 
-/** @public */
-export const make = DesktopLifecycle.of({
+const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
   relaunch: Effect.fn("desktop.lifecycle.relaunch")(function* (reason) {
     const electronApp = yield* ElectronApp.ElectronApp;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -225,6 +247,7 @@ export const make = DesktopLifecycle.of({
     yield* logLifecycleInfo("desktop relaunch requested", { reason });
     yield* Effect.gen(function* () {
       yield* Effect.yieldNow;
+      if (quit.phase === "running") yield* startWaitingForShutdown(quit);
       yield* Ref.set(state.quitting, true);
       yield* requestDesktopShutdownAndWait();
       if (environment.isDevelopment) {
@@ -248,7 +271,7 @@ export const make = DesktopLifecycle.of({
       Effect.asVoid,
     );
   }),
-  register: Effect.gen(function* () {
+  register: Effect.fn("desktop.lifecycle.register")(function* (updates) {
     const desktopWindow = yield* DesktopWindow.DesktopWindow;
     const electronWindow = yield* ElectronWindow.ElectronWindow;
     const electronApp = yield* ElectronApp.ElectronApp;
@@ -256,7 +279,10 @@ export const make = DesktopLifecycle.of({
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const context = yield* Effect.context<DesktopLifecycleRegistrationServices>();
     const runEffect = Effect.runPromiseWith(context);
-    const quit: QuitState = { phase: "running", waitingSinceNanos: 0n };
+    // Linux only: elsewhere hold-to-quit has already hidden the windows, and a failed install would
+    // leave none visible.
+    const isInstallActive = () =>
+      environment.platform === "linux" && Effect.runSyncWith(context)(updates.isInstallActive);
     yield* electronTheme.onUpdated(() => {
       void runEffect(
         desktopWindow.syncAppearance.pipe(Effect.withSpan("desktop.lifecycle.themeUpdated")),
@@ -282,7 +308,7 @@ export const make = DesktopLifecycle.of({
       );
     });
     yield* electronApp.on("before-quit", (event: Electron.Event) => {
-      handleBeforeQuit(event, runEffect, quit);
+      handleBeforeQuit(event, runEffect, quit, isInstallActive, updates.installStoppingSinceNanos);
     });
     yield* electronApp.on("activate", () => {
       void runEffect(
@@ -335,10 +361,22 @@ export const make = DesktopLifecycle.of({
 
     if (environment.platform !== "win32") {
       yield* addScopedListener(process, "SIGINT", () => {
-        quitFromSignal("SIGINT", runEffect, quit);
+        quitFromSignal(
+          "SIGINT",
+          runEffect,
+          quit,
+          isInstallActive,
+          updates.installStoppingSinceNanos,
+        );
       });
       yield* addScopedListener(process, "SIGTERM", () => {
-        quitFromSignal("SIGTERM", runEffect, quit);
+        quitFromSignal(
+          "SIGTERM",
+          runEffect,
+          quit,
+          isInstallActive,
+          updates.installStoppingSinceNanos,
+        );
       });
     }
 
@@ -348,7 +386,9 @@ export const make = DesktopLifecycle.of({
         process.once("exit", () => stopZygotesBeforeExit(process.pid));
       });
     }
-  }).pipe(Effect.withSpan("desktop.lifecycle.register")),
+  }),
 });
 
-export const layer = Layer.succeed(DesktopLifecycle, make);
+export const layer = Layer.sync(DesktopLifecycle, () =>
+  make({ phase: "running", waitingSinceNanos: 0n }),
+);

@@ -243,10 +243,26 @@ const serveBox = (
   captured: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   projects: ReadonlyArray<Project> = [projectAt("project:box", boxRepo)],
   providerSelection: typeof modelSelection = modelSelection,
+  /** Runs before each write of an imported thread, which it can fail. */
+  beforeImportWrite: Effect.Effect<void, EventSink.EventSinkWriteError> = Effect.void,
 ) =>
   Effect.gen(function* () {
     const core = yield* Layer.mergeAll(
       ThreadImportService.layer.pipe(
+        Layer.provide(
+          Layer.effect(
+            EventSink.EventSinkV2,
+            EventSink.EventSinkV2.pipe(
+              Effect.map((sink) =>
+                EventSink.EventSinkV2.of({
+                  ...sink,
+                  write: (input) => beforeImportWrite.pipe(Effect.andThen(sink.write(input))),
+                }),
+              ),
+            ),
+          ),
+        ),
+        Layer.provide(CommandReceiptStore.layer),
         Layer.provide(layerProvider("box", captured, providerSelection)),
         Layer.provideMerge(
           layerOrchestration("box", boxRepo, captured, undefined, providerSelection),
@@ -317,6 +333,16 @@ const makeLaptop = (
   holdImportReply?: (call: number) => Effect.Effect<void>,
   laptopProjects: ReadonlyArray<Project> = [projectAt("project:laptop", laptopRepo)],
   taskFolder?: TaskFolder,
+  onImport?: {
+    /** Answers a refused import as another version of the box would. */
+    readonly answerRefusal?: (refusal: OrchestratorMcpFailure) => OrchestratorMcpFailure;
+    /** Fails the first two imports here and keeps them, still to reach the box. */
+    readonly delayed?: Array<Effect.Effect<unknown, OrchestratorMcpFailure>>;
+    /** Sends the imports after the delayed ones with an upload the box cannot use. */
+    readonly unusableUpload?: boolean;
+    /** Damages the first move's bundle before it is uploaded. */
+    readonly damageFirstBundle?: "junk" | "cut off" | "with another base";
+  },
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -332,7 +358,7 @@ const makeLaptop = (
       Layer.build,
     );
     const forwarding =
-      lostImportReplies === undefined && holdImportReply === undefined
+      lostImportReplies === undefined && holdImportReply === undefined && onImport === undefined
         ? PeerForwarding.layer
         : Layer.effect(
             PeerForwarding.PeerForwarding,
@@ -342,7 +368,23 @@ const makeLaptop = (
               return PeerForwarding.PeerForwarding.of({
                 ...peer,
                 call: (scope, tool, environmentId, input) => {
-                  const answered = peer.call(scope, tool, environmentId, input).pipe(
+                  const sent =
+                    tool.name === "t3_thread_import" &&
+                    onImport?.unusableUpload === true &&
+                    (onImport.delayed?.length ?? 2) >= 2 &&
+                    typeof input === "object" &&
+                    input !== null &&
+                    "bundle" in input &&
+                    typeof input.bundle === "object"
+                      ? {
+                          ...input,
+                          bundle: {
+                            ...input.bundle,
+                            attachmentId: "pending-00000000-0000-4000-8000-000000000000",
+                          },
+                        }
+                      : input;
+                  const answered = peer.call(scope, tool, environmentId, sent).pipe(
                     Effect.tap(() =>
                       tool.name === "t3_thread_import" && lostImportReplies !== undefined
                         ? Ref.getAndUpdate(lostImportReplies, (count) =>
@@ -361,7 +403,24 @@ const makeLaptop = (
                           )
                         : Effect.void,
                     ),
+                    Effect.mapError((failure) =>
+                      tool.name === "t3_thread_import"
+                        ? (onImport?.answerRefusal?.(failure) ?? failure)
+                        : failure,
+                    ),
                   );
+                  const delayed = onImport?.delayed;
+                  if (tool.name === "t3_thread_import" && delayed && delayed.length < 2) {
+                    return Effect.suspend(() => {
+                      delayed.push(answered);
+                      return Effect.fail(
+                        new OrchestratorMcpFailure({
+                          code: "orchestration_error",
+                          message: "The linked environment stopped answering.",
+                        }),
+                      );
+                    });
+                  }
                   return holdImportReply === undefined || tool.name !== "t3_thread_import"
                     ? answered
                     : Ref.getAndUpdate(importCalls, (count) => count + 1).pipe(
@@ -373,20 +432,55 @@ const makeLaptop = (
               });
             }),
           ).pipe(Layer.provide(PeerForwarding.layer));
+    const damage = onImport?.damageFirstBundle;
     const handoffGit =
-      pauseFirstPack === undefined
+      pauseFirstPack === undefined && damage === undefined
         ? HandoffGit.layer
         : Layer.effect(
             HandoffGit.HandoffGit,
             Effect.gen(function* () {
               const git = yield* HandoffGit.HandoffGit;
+              const fileSystem = yield* FileSystem.FileSystem;
               const first = yield* Ref.make(true);
+              // Names other commits as the base: the bundle still reads, but its base is nowhere.
+              const withOtherBase = (whole: Uint8Array) => {
+                const header = new TextDecoder("latin1").decode(whole.subarray(0, 4096));
+                const head = header.slice(0, header.indexOf("\n\n"));
+                if (!/^-[0-9a-f]{40}/m.test(head)) throw new Error("The bundle names no base.");
+                const other = head.replace(
+                  /^-([0-9a-f]{40})/gm,
+                  (_, oid: string) =>
+                    `-${[...oid].map((digit) => (15 - parseInt(digit, 16)).toString(16)).join("")}`,
+                );
+                const bytes = whole.slice();
+                bytes.set(new TextEncoder().encode(other));
+                return bytes;
+              };
+              const damaged = (packed: HandoffGit.HandoffPackage) =>
+                Effect.gen(function* () {
+                  const whole = yield* fileSystem.readFile(packed.bundlePath);
+                  const bytes =
+                    damage === "junk"
+                      ? new TextEncoder().encode("not a bundle\n")
+                      : damage === "with another base"
+                        ? withOtherBase(whole)
+                        : whole.subarray(0, packed.bundleBytes / 2);
+                  yield* fileSystem.writeFile(packed.bundlePath, bytes);
+                  return { ...packed, bundleBytes: bytes.byteLength };
+                }).pipe(Effect.orDie);
               return HandoffGit.HandoffGit.of({
                 ...git,
                 pack: (input) =>
                   Ref.getAndSet(first, false).pipe(
-                    Effect.flatMap((pause) => (pause ? pauseFirstPack : Effect.void)),
-                    Effect.andThen(git.pack(input)),
+                    Effect.flatMap((isFirst) =>
+                      (isFirst ? (pauseFirstPack ?? Effect.void) : Effect.void).pipe(
+                        Effect.andThen(
+                          isFirst && damage !== undefined
+                            ? git.pack(input).pipe(Effect.flatMap(damaged))
+                            : git.pack(input),
+                        ),
+                      ),
+                    ),
                   ),
               });
             }),
@@ -1256,53 +1350,365 @@ it.live.each(["branch diverged", "worktree unavailable"] as const)(
     ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live("a refused retry of a move whose import reply was lost releases the source thread", () =>
+const flakyThreads = (box: Effect.Success<ReturnType<typeof serveBox>>) =>
+  box.orchestrator
+    .getShellSnapshot()
+    .pipe(
+      Effect.map((snapshot) => snapshot.threads.filter((shell) => shell.title.includes("Flaky"))),
+    );
+
+it.live.each([
+  ["this box", undefined],
+  // Older boxes keep no record of a refusal, so it holds only for that moment.
+  [
+    "an older box",
+    ({ message }: OrchestratorMcpFailure) =>
+      new OrchestratorMcpFailure({ code: "thread_not_found", message }),
+  ],
+] as const)("an import that reaches %s after a later one was refused", ([, answerRefusal]) =>
   Effect.scoped(
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const { root, laptopRepo, boxRepo } = yield* makeRepos;
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-      const a = yield* makeLaptop(laptopRepo, turns);
+      const boxProject = projectAt("project:box", boxRepo);
+      const boxProjects = [boxProject];
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, boxProjects);
+      const delayed: Array<Effect.Effect<unknown, OrchestratorMcpFailure>> = [];
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { delayed, ...(answerRefusal === undefined ? {} : { answerRefusal }) },
+      );
       yield* linkTo(a.links, b, "full-access");
       yield* seedThread(a, laptopRepo);
-      // The box has its own commit on the branch, so it refuses every import.
       yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
       yield* fileSystem.writeFileString(path.join(laptopRepo, "app.ts"), "export const v = 2;\n");
       yield* git(laptopRepo, ["commit", "--quiet", "-am", "laptop fix"]);
-      yield* git(boxRepo, ["checkout", "--quiet", "-b", "fix/login"]);
-      yield* fileSystem.writeFileString(path.join(boxRepo, "box.ts"), "export const b = 1;\n");
-      yield* git(boxRepo, ["add", "."]);
-      yield* git(boxRepo, ["commit", "--quiet", "-m", "box fix"]);
-      yield* git(boxRepo, ["checkout", "--quiet", "main"]);
-      // What an earlier attempt whose import reply was lost leaves behind.
-      yield* a.orchestrator.dispatch({
-        type: "thread.handoff.update",
-        commandId: CommandId.make("command:handoff:fenced"),
-        threadId,
-        expected: null,
-        handoff: {
-          state: "departing",
-          handoffId: "fenced-move",
-          environmentId: box.environmentId,
-          label: "Box",
-          projectId: ProjectId.make("project:box"),
-          confirmingImport: true,
-        },
-      });
-
+      // The first imports look lost here but are still on their way.
+      yield* Effect.flip(
+        a.handoff.start({ threadId, environmentId: box.environmentId, projectId: boxProject.id }),
+      );
+      expect(delayed).toHaveLength(2);
+      // The box refuses the move for now.
+      if (answerRefusal === undefined) {
+        yield* git(boxRepo, ["checkout", "--quiet", "-b", "fix/login"]);
+        yield* fileSystem.writeFileString(path.join(boxRepo, "box.ts"), "export const b = 1;\n");
+        yield* git(boxRepo, ["add", "."]);
+        yield* git(boxRepo, ["commit", "--quiet", "-m", "box fix"]);
+        yield* git(boxRepo, ["checkout", "--quiet", "main"]);
+      } else {
+        boxProjects.length = 0;
+      }
       yield* a.handoff.settle(threadId);
+      const settled = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
 
-      const here = yield* a.orchestrator.getThreadProjection(threadId);
-      expect(here.thread.handoff).toMatchObject({ state: "failed" });
+      // The box could take them by the time they arrive.
+      if (answerRefusal === undefined) yield* git(boxRepo, ["branch", "-D", "fix/login"]);
+      else boxProjects.push(boxProject);
+      const late = yield* Effect.result(delayed[0]!);
+      if (answerRefusal === undefined) {
+        // Released here, so refused there.
+        expect(settled).toMatchObject({
+          state: "failed",
+          lastError: expect.stringMatching(
+            /lacks\. Reconcile the branches, then hand off again\.$/,
+          ),
+        });
+        expect(late._tag).toBe("Failure");
+        expect(yield* flakyThreads(b)).toEqual([]);
+      } else {
+        expect(settled).toMatchObject({ state: "departing", confirmingImport: true });
+        expect(late._tag).toBe("Success");
+        expect(yield* flakyThreads(b)).toHaveLength(1);
+        yield* a.handoff.settle(threadId);
+        expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff?.state).toBe(
+          "departed",
+        );
+      }
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("the user can take back a thread an older box will not say it refused for good", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const boxProjects = [projectAt("project:box", boxRepo)];
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, boxProjects);
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { delayed: [] },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* Effect.flip(
+        a.handoff.start({
+          threadId,
+          environmentId: box.environmentId,
+          projectId: ProjectId.make("project:box"),
+        }),
+      );
+      boxProjects.length = 0;
+      yield* a.handoff.settle(threadId);
+      const handoff = a.orchestrator
+        .getThreadProjection(threadId)
+        .pipe(Effect.map(({ thread }) => thread.handoff));
+      expect(yield* handoff).toMatchObject({ state: "departing", confirmingImport: true });
+      yield* a.handoff.cancel({ threadId });
+      expect(yield* handoff).toBeUndefined();
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+// Before this fork kept refusals, a laptop let go of the thread on any answer but this one.
+const anOlderLaptopLetsGo = (failure: OrchestratorMcpFailure) =>
+  failure.code !== "orchestration_error";
+
+it.live("an older laptop keeps a thread whose retried upload the box could not use", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const delayed: Array<Effect.Effect<unknown, OrchestratorMcpFailure>> = [];
+      const answers: Array<OrchestratorMcpFailure> = [];
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          delayed,
+          unusableUpload: true,
+          answerRefusal: (failure) => {
+            answers.push(failure);
+            return failure;
+          },
+        },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* Effect.flip(
+        a.handoff.start({
+          threadId,
+          environmentId: box.environmentId,
+          projectId: ProjectId.make("project:box"),
+        }),
+      );
+      expect(delayed).toHaveLength(2);
+      yield* a.handoff.settle(threadId);
+      expect(answers.length).toBeGreaterThan(0);
+      expect(answers.filter(anOlderLaptopLetsGo)).toEqual([]);
+
+      // The import it still holds to arrives after all.
+      expect((yield* Effect.result(delayed[0]!))._tag).toBe("Success");
+      expect(yield* flakyThreads(b)).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("an older laptop keeps a thread while the project there is missing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const boxProject = projectAt("project:box", boxRepo);
+      const boxProjects = [boxProject];
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, boxProjects);
+      const delayed: Array<Effect.Effect<unknown, OrchestratorMcpFailure>> = [];
+      const answers: Array<OrchestratorMcpFailure> = [];
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          delayed,
+          answerRefusal: (failure) => {
+            answers.push(failure);
+            return failure;
+          },
+        },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* Effect.flip(
+        a.handoff.start({ threadId, environmentId: box.environmentId, projectId: boxProject.id }),
+      );
+      expect(delayed).toHaveLength(2);
+      boxProjects.length = 0;
+      yield* a.handoff.settle(threadId);
+      expect(answers.length).toBeGreaterThan(0);
+      expect(answers.filter(anOlderLaptopLetsGo)).toEqual([]);
+
+      // The project is back when the import it still holds to arrives.
+      boxProjects.push(boxProject);
+      expect((yield* Effect.result(delayed[0]!))._tag).toBe("Success");
+      expect(yield* flakyThreads(b)).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live.each(["junk", "cut off", "with another base"] as const)(
+  "a move whose bundle arrived %s is sent again, not refused",
+  (damage) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        const a = yield* makeLaptop(
+          laptopRepo,
+          turns,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { damageFirstBundle: damage },
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedThread(a, laptopRepo);
+        // Enough work that half the bundle cuts its pack short.
+        yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
+        yield* fileSystem.writeFileString(
+          path.join(laptopRepo, "app.ts"),
+          `export const v = "${Array.from({ length: 4096 }, (_, i) => ((i * 2654435761) % 4294967296).toString(36)).join(" ")}";\n`,
+        );
+        yield* git(laptopRepo, ["commit", "--quiet", "-am", "laptop fix"]);
+        yield* Effect.flip(
+          a.handoff.start({
+            threadId,
+            environmentId: box.environmentId,
+            projectId: ProjectId.make("project:box"),
+          }),
+        );
+        const handoff = a.orchestrator
+          .getThreadProjection(threadId)
+          .pipe(Effect.map(({ thread }) => thread.handoff));
+        expect(yield* handoff).toMatchObject({ state: "departing", confirmingImport: true });
+
+        yield* a.handoff.settle(threadId);
+        expect((yield* handoff)?.state).toBe("departed");
+        expect(yield* flakyThreads(b)).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a move lands on its second try when the box could not write the thread at first", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const failures = yield* Ref.make(1);
+      const b = yield* serveBox(
+        boxRepo,
+        path.join(root, "box-state"),
+        turns,
+        undefined,
+        undefined,
+        Ref.getAndUpdate(failures, (count) => Math.max(0, count - 1)).pipe(
+          Effect.flatMap((count) =>
+            count > 0
+              ? Effect.fail(
+                  new EventSink.EventSinkWriteError({ eventCount: 1, cause: "disk full" }),
+                )
+              : Effect.void,
+          ),
+        ),
+      );
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
+      yield* fileSystem.writeFileString(path.join(laptopRepo, "app.ts"), "export const v = 2;\n");
+
+      const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      if (moved.state !== "departed") return yield* Effect.die("not departed");
+      const there = yield* idle(b.orchestrator, moved.threadId);
       expect(
-        (yield* b.orchestrator.getShellSnapshot()).threads.filter((shell) =>
-          shell.title.includes("Flaky"),
+        yield* fileSystem.readFileString(path.join(there.thread.worktreePath!, "app.ts")),
+      ).toBe("export const v = 2;\n");
+      // Once the thread is written, the upload is spent.
+      expect(
+        (yield* fileSystem.readDirectory(b.attachmentsDir)).filter((file) =>
+          file.startsWith("pending-"),
         ),
       ).toEqual([]);
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live.each(["the link was paired again", "the project there was removed"] as const)(
+  "a thread that landed keeps its source fenced when %s before the move is confirmed",
+  (change) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const boxProjects = [projectAt("project:box", boxRepo)];
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, boxProjects);
+        // The box imports the thread, but both replies to the first attempt are lost.
+        const a = yield* makeLaptop(laptopRepo, turns, undefined, yield* Ref.make(2));
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedThread(a, laptopRepo);
+        yield* Effect.flip(
+          a.handoff.start({
+            threadId,
+            environmentId: box.environmentId,
+            projectId: ProjectId.make("project:box"),
+          }),
+        );
+        expect(
+          (yield* b.orchestrator.getShellSnapshot()).threads.filter((shell) =>
+            shell.title.includes("Flaky"),
+          ),
+        ).toHaveLength(1);
+
+        if (change === "the link was paired again") yield* linkTo(a.links, b, "full-access");
+        else boxProjects.length = 0;
+        yield* a.handoff.settle(threadId);
+
+        // Released, both copies would take turns.
+        expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
+          state: "departing",
+          confirmingImport: true,
+        });
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a move a restart left on an archived thread settles once it is unarchived", () =>

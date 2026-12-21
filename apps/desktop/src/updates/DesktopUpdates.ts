@@ -12,6 +12,7 @@ import {
 import { findDeprecatedRelease, type DeprecatedRelease } from "@t3tools/shared/deprecationList";
 import { errorTag } from "@t3tools/shared/errorTag";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -224,6 +225,8 @@ export class DesktopUpdates extends Context.Service<
     readonly getState: Effect.Effect<DesktopUpdateState>;
     readonly isActionActive: Effect.Effect<boolean>;
     readonly isInstallActive: Effect.Effect<boolean>;
+    /** When the active install began to stop the backends; none once they have stopped. */
+    readonly installStoppingSinceNanos: Effect.Effect<Option.Option<bigint>>;
     readonly subscribe: Effect.Effect<
       {
         readonly latest: DesktopUpdateState;
@@ -427,6 +430,7 @@ export const make = Effect.gen(function* () {
 
   const appUpdateYmlConfigRef = yield* Ref.make<Option.Option<AppUpdateYmlConfig>>(Option.none());
   const activeUpdateActionRef = yield* Ref.make<Option.Option<UpdateAction>>(Option.none());
+  const installStoppingSinceNanosRef = yield* Ref.make<Option.Option<bigint>>(Option.none());
   const installRunningBackendsRef = yield* Ref.make<
     ReadonlyArray<DesktopBackendPool.DesktopBackendInstance>
   >([]);
@@ -480,18 +484,18 @@ export const make = Effect.gen(function* () {
     Effect.flatMap((state) => electronWindow.sendAll(IpcChannels.UPDATE_STATE_CHANNEL, state)),
   );
 
-  // Every state passes the deprecation list, so no path can offer or restore a deprecated release.
+  // Call with stateMutex held. Every state passes the deprecation list, so no path can offer or
+  // restore a deprecated release.
+  const commitState = (state: DesktopUpdateState) =>
+    Ref.get(deprecatedReleasesRef).pipe(
+      Effect.map((releases) => DeprecationList.applyDeprecationList(state, releases)),
+      Effect.flatMap((next) =>
+        Ref.set(updateStateRef, next).pipe(Effect.andThen(PubSub.publish(stateChanges, next))),
+      ),
+    );
+
   const setState = (state: DesktopUpdateState): Effect.Effect<void> =>
-    stateMutex
-      .withPermits(1)(
-        Ref.get(deprecatedReleasesRef).pipe(
-          Effect.map((releases) => DeprecationList.applyDeprecationList(state, releases)),
-          Effect.flatMap((next) =>
-            Ref.set(updateStateRef, next).pipe(Effect.andThen(PubSub.publish(stateChanges, next))),
-          ),
-        ),
-      )
-      .pipe(Effect.andThen(emitState));
+    stateMutex.withPermits(1)(commitState(state)).pipe(Effect.andThen(emitState));
 
   const updateState = (
     f: (state: DesktopUpdateState) => DesktopUpdateState,
@@ -1142,6 +1146,7 @@ export const make = Effect.gen(function* () {
           return { accepted: false, completed: false, failed: false };
         }
 
+        yield* Ref.set(installStoppingSinceNanosRef, Option.some(yield* Clock.monotonicTimeNanos));
         yield* Ref.set(desktopState.quitting, true);
         yield* Ref.set(installRunningBackendsRef, []);
 
@@ -1176,6 +1181,7 @@ export const make = Effect.gen(function* () {
             ],
             { concurrency: "unbounded" },
           );
+          yield* Ref.set(installStoppingSinceNanosRef, Option.none());
           yield* electronUpdater.quitAndInstall({
             isSilent: true,
             isForceRunAfter: true,
@@ -1248,10 +1254,35 @@ export const make = Effect.gen(function* () {
       (expectedVersion === undefined || retainedVersion === expectedVersion);
     // A cache cleaner can delete the archive; Squirrel.Mac would then fail every install attempt.
     if (retainsExpectedDownload && (yield* downloadedFileMissing)) {
+      // Another action may have replaced the download while the file was being looked up.
+      const cleared = yield* Effect.scoped(
+        admitAfterCheck(
+          Effect.gen(function* () {
+            const activeAction = yield* Ref.get(activeUpdateActionRef);
+            if (Option.isSome(activeAction)) {
+              return activeAction.value === "check"
+                ? ("wait-for-check" as const)
+                : ("refused" as const);
+            }
+            const current = yield* Ref.get(updateStateRef);
+            if (current.downloadedVersion !== retainedVersion) return "refused" as const;
+            yield* commitState(reduceDesktopUpdateStateOnDownloadLost(current));
+            return "admitted" as const;
+          }),
+        ),
+      );
+      if (cleared === "refused") {
+        return {
+          accepted: false,
+          completed: false,
+          failed: false,
+          state: yield* Ref.get(updateStateRef),
+        };
+      }
+      yield* emitState;
       yield* logUpdaterWarning("the downloaded update file is gone; downloading it again", {
         version: retainedVersion,
       });
-      yield* updateState(reduceDesktopUpdateStateOnDownloadLost);
       const download = yield* downloadAvailableUpdate("explicit", retainedVersion);
       if (!download.completed) {
         return {
@@ -1447,11 +1478,25 @@ export const make = Effect.gen(function* () {
     yield* decodeDownloadProgressInfo(raw).pipe(
       Effect.flatMap(
         Effect.fn("desktop.updates.applyDownloadProgress")(function* (progress) {
-          const state = yield* Ref.get(updateStateRef);
           const percent = Math.floor(progress.percent);
-          if (shouldBroadcastDownloadProgress(state, progress.percent) || state.message !== null) {
-            yield* setState(reduceDesktopUpdateStateOnDownloadProgress(state, progress.percent));
-          }
+          const outcome = yield* stateMutex.withPermits(1)(
+            Effect.gen(function* () {
+              const state = yield* Ref.get(updateStateRef);
+              if (state.status === "downloaded") return "ignored" as const;
+              if (
+                !shouldBroadcastDownloadProgress(state, progress.percent) &&
+                state.message === null
+              ) {
+                return "unchanged" as const;
+              }
+              yield* commitState(
+                reduceDesktopUpdateStateOnDownloadProgress(state, progress.percent),
+              );
+              return "updated" as const;
+            }),
+          );
+          if (outcome === "ignored") return;
+          if (outcome === "updated") yield* emitState;
           const milestone = percent - (percent % 10);
           const lastLoggedMilestone = yield* Ref.get(lastLoggedDownloadMilestoneRef);
           if (milestone > lastLoggedMilestone) {
@@ -1520,6 +1565,7 @@ export const make = Effect.gen(function* () {
     isInstallActive: activeUpdateAction.pipe(
       Effect.map((action) => Option.isSome(action) && action.value === "install"),
     ),
+    installStoppingSinceNanos: Ref.get(installStoppingSinceNanosRef),
     subscribe: stateMutex.withPermits(1)(
       Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(stateChanges);
@@ -1572,10 +1618,12 @@ export const make = Effect.gen(function* () {
           url: `http://localhost:${config.mockUpdateServerPort}`,
         } as ElectronUpdater.ElectronUpdaterFeedUrl);
       } else if (policy.feedUrl !== undefined) {
-        // The administrator's mirror replaces the GitHub feed baked into app-update.yml.
+        // The administrator's mirror replaces the GitHub feed baked into app-update.yml. Single
+        // range requests, as for GitHub: only those stop when a download is cancelled.
         yield* electronUpdater.setFeedURL({
           provider: "generic",
           url: policy.feedUrl,
+          useMultipleRangeRequest: false,
         } as ElectronUpdater.ElectronUpdaterFeedUrl);
       } else if (APP_UPDATE_FEED_URL !== undefined && Option.isSome(appUpdateYmlConfig)) {
         // Left to app-update.yml, electron-updater would accept an unsigned manifest.

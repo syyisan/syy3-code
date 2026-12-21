@@ -5,8 +5,12 @@ import { assert, describe, it } from "@effect/vitest";
 import { DESKTOP_UPDATE_RESTART_MARKER_FILE, DesktopUpdateStateSchema } from "@t3tools/contracts";
 import { APP_UPDATE_FEED_URL, APP_UPDATE_PUBLIC_KEYS } from "@t3tools/shared/appIdentity";
 import type { DeprecatedRelease } from "@t3tools/shared/deprecationList";
+import type { AppUpdater } from "electron-updater";
+import { createClient } from "electron-updater/out/providerFactory.js";
 import { computeReleaseNotes } from "electron-updater/out/providers/GitHubProvider.js";
+import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -520,8 +524,11 @@ describe("DesktopUpdates", () => {
           harness.emit("update-downloaded", { version: "1.2.4" });
           yield* flushCallbacks;
 
+          const requestedAt = yield* Clock.monotonicTimeNanos;
           const installFiber = yield* updates.install.pipe(Effect.forkScoped);
           yield* Deferred.await(installStarted);
+          yield* TestClock.adjust("10 seconds");
+          assert.deepEqual(yield* updates.installStoppingSinceNanos, Option.some(requestedAt));
           const checksBefore = harness.checkCount();
 
           const checkResult = yield* updates.check("manual");
@@ -531,6 +538,8 @@ describe("DesktopUpdates", () => {
           yield* Deferred.succeed(releaseInstall, undefined);
           const installResult = yield* Fiber.join(installFiber);
           assert.isTrue(installResult.accepted);
+          assert.isTrue(yield* updates.isInstallActive);
+          assert.deepEqual(yield* updates.installStoppingSinceNanos, Option.none());
         }),
       ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
     }),
@@ -999,6 +1008,89 @@ describe("DesktopUpdates", () => {
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
+
+  it.effect("keeps a downloaded update when its last progress event arrives late", () => {
+    const harness = makeHarness();
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* nextPublishedState(() => harness.emit("update-downloaded", { version: "1.2.4" }));
+        harness.emit("download-progress", { percent: 100 });
+        yield* flushCallbacks;
+
+        const state = yield* updates.getState;
+        assert.equal(state.status, "downloaded");
+        assert.isTrue((yield* updates.installPrepared("1.2.4")).accepted);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("keeps a replacement that finishes while the old download's file is looked up", () => {
+    const harness = makeHarness();
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* nextPublishedState(() =>
+          harness.emit("update-downloaded", { version: "1.2.4", downloadedFile: "/cache/old" }),
+        );
+        harness.deletedFiles.has = () => {
+          harness.emit("update-downloaded", { version: "1.2.5", downloadedFile: "/cache/new" });
+          return true;
+        };
+
+        const result = yield* updates.installPrepared("1.2.4");
+
+        assert.isFalse(result.accepted);
+        assert.equal(result.state.status, "downloaded");
+        assert.equal(result.state.downloadedVersion, "1.2.5");
+        assert.equal(harness.downloadCount(), 0);
+        assert.equal(harness.quitAndInstalls(), 0);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("waits out a background check before downloading a missing file again", () =>
+    Effect.gen(function* () {
+      const checkStarted = yield* Deferred.make<void>();
+      const releaseCheck = yield* Deferred.make<void>();
+      const harness: ReturnType<typeof makeHarness> = makeHarness({
+        checkForUpdates: Deferred.succeed(checkStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseCheck)),
+          Effect.andThen(Effect.sync(() => harness.emit("update-available", { version: "1.2.4" }))),
+        ),
+        downloadUpdate: Effect.sync(() => {
+          harness.deletedFiles.clear();
+          harness.emit("update-downloaded", { version: "1.2.4", downloadedFile: "/cache/update" });
+        }),
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* nextPublishedState(() =>
+            harness.emit("update-downloaded", {
+              version: "1.2.4",
+              downloadedFile: "/cache/update",
+            }),
+          );
+          const check = yield* updates.check("poll").pipe(Effect.forkScoped);
+          yield* Deferred.await(checkStarted);
+          harness.deletedFiles.add("/cache/update");
+          const install = yield* updates
+            .installPrepared("1.2.4")
+            .pipe(Effect.forkScoped({ startImmediately: true }));
+          yield* Deferred.succeed(releaseCheck, undefined);
+          yield* Fiber.join(check);
+
+          assert.isTrue((yield* Fiber.join(install)).accepted);
+          assert.equal(harness.downloadCount(), 1);
+          assert.equal(harness.quitAndInstalls(), 1);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    }),
+  );
 
   it.effect("requires fresh confirmation when cache recovery downloads another release", () => {
     const harness = makeHarness({
@@ -1816,8 +1908,19 @@ describe("DesktopUpdates under a managed policy", () => {
         yield* updates.configure;
         assert.equal((yield* updates.getState).status, "idle");
         assert.deepEqual(harness.feedUrls(), [
-          { provider: "generic", url: "https://updates.example.com/t3code" },
+          {
+            provider: "generic",
+            url: "https://updates.example.com/t3code",
+            useMultipleRangeRequest: false,
+          },
         ]);
+        // Built by electron-updater, as `autoUpdater.setFeedURL` does: a cancel stops only single ranges.
+        const provider = createClient(
+          harness.feedUrls()[0] as Parameters<typeof createClient>[0],
+          {} as AppUpdater,
+          { isUseMultipleRangeRequest: true } as ProviderRuntimeOptions,
+        );
+        assert.isFalse(provider.isUseMultipleRangeRequest);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
