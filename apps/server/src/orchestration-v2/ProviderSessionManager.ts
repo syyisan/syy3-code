@@ -1975,6 +1975,8 @@ export const layerWithOptions = (
             updated.set(sessionKey(input.providerSessionId), {
               ...entry,
               attachedThreadIds: new Set([...entry.attachedThreadIds, input.threadId]),
+              // A release already waiting to remove the session cannot be interrupted; this stops it.
+              idleGeneration: entry.idleGeneration + 1,
               idleFiber: null,
             });
             return [{ runtime: entry.runtime, idleFiber: entry.idleFiber }, updated] as const;

@@ -148,7 +148,7 @@ const layerFlakyReleaseEventSink = (flaky: FlakyReleaseWrites) =>
 const layerPausingAttachEventSink = (pause: {
   readonly armed: Ref.Ref<boolean>;
   readonly paused: Deferred.Deferred<void>;
-  readonly resume?: Deferred.Deferred<void>;
+  readonly resume?: Deferred.Deferred<void, EventSink.EventSinkWriteError>;
 }) =>
   Layer.effect(
     EventSink.EventSinkV2,
@@ -2397,7 +2397,7 @@ it.effect.each([
       const state = yield* Ref.make(emptyState);
       const armed = yield* Ref.make(false);
       const paused = yield* Deferred.make<void>();
-      const resume = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void, EventSink.EventSinkWriteError>();
       yield* Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -2431,6 +2431,123 @@ it.effect.each([
         yield* Deferred.succeed(resume, undefined);
         assert.strictEqual(yield* Fiber.join(opening), runtime);
         assert.isTrue(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 1_000, pauseAttachWrite: { armed, paused, resume } }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 keeps a session whose idle release waits while a second thread attaches",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const pause = {
+        paused: yield* Deferred.make<void>(),
+        resume: yield* Deferred.make<void>(),
+      };
+      const flaky: FlakyReleaseWrites = {
+        failing: yield* Ref.make<"none" | "session" | "session-and-requests">("none"),
+        failures: yield* Queue.unbounded<void>(),
+        pauseRequestWrites: pause,
+      };
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const first = ThreadId.make("thread-provider-session-manager-attach-release-a");
+        const second = ThreadId.make("thread-provider-session-manager-attach-release-b");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: first, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: second, now }),
+          ],
+        });
+        const runtime = yield* manager.open({
+          threadId: first,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const request = yield* makePendingRuntimeRequestEvents({
+          idAllocator,
+          threadId: first,
+          providerSessionId,
+          providerThread: makeProviderThread({
+            idAllocator,
+            threadId: first,
+            providerSessionId,
+            now,
+          }),
+          now,
+        });
+        const adapterEvents = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+        assert.isDefined(adapterEvents);
+        yield* Queue.offerAll(adapterEvents!, request.providerEvents);
+        // The paused write holds the permit the idle release needs to remove the session.
+        yield* Deferred.await(pause.paused);
+        yield* TestClock.adjust("1 second");
+        const opening = yield* manager
+          .open({ threadId: second, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.succeed(pause.resume, undefined);
+
+        assert.strictEqual(yield* Fiber.join(opening), runtime);
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        yield* TestClock.adjust("1 second");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(layerTest({ state, idleTimeoutMs: 1_000, flakyReleaseWrites: flaky })),
+      );
+    }),
+);
+
+it.effect.each(["failed", "interrupted"] as const)(
+  "ProviderSessionManagerV2 releases an idle session after a second thread's attach is %s",
+  (outcome) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const armed = yield* Ref.make(false);
+      const paused = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void, EventSink.EventSinkWriteError>();
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const first = ThreadId.make("thread-provider-session-manager-attach-undone-a");
+        const second = ThreadId.make("thread-provider-session-manager-attach-undone-b");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: first, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: second, now }),
+          ],
+        });
+        yield* manager.open({ threadId: first, providerSessionId, modelSelection, runtimePolicy });
+        yield* Ref.set(armed, true);
+        const opening = yield* manager
+          .open({ threadId: second, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(paused);
+        if (outcome === "failed") {
+          yield* Deferred.fail(resume, new EventSink.EventSinkWriteError({ eventCount: 1 }));
+          assert.isTrue(Exit.isFailure(yield* Fiber.await(opening)));
+        } else {
+          yield* Fiber.interrupt(opening);
+        }
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        yield* TestClock.adjust("1 second");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
       }).pipe(
         Effect.provide(
           layerTest({ state, idleTimeoutMs: 1_000, pauseAttachWrite: { armed, paused, resume } }),
