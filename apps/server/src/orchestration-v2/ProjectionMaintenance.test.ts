@@ -359,6 +359,55 @@ it.effect.each([
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a pass stopped between pages leaves no row without the prompt it borrows", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const eventStore = yield* EventStore.EventStoreV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:prune-interrupted");
+    yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
+    yield* sink.write({ events: subagentEvents(threadId, now, 0) });
+    // More than a page between the anchors and the rows that borrow from them.
+    for (let revision = 0; revision < 60; revision++) {
+      yield* sink.write({
+        events: [
+          itemEvent(threadId, now, itemSpecs[1], revision, `event:prune-interrupted:${revision}`),
+        ],
+      });
+    }
+    yield* sink.write({ events: subagentEvents(threadId, now, 0, "repeat") });
+    yield* sink.write({ events: [itemEvent(threadId, now, itemSpecs[2], 0)] });
+    yield* maintenance.pruneEventStore();
+    yield* TestClock.adjust("1 day");
+
+    // A restart after the first page's delete stops the pass before the second one.
+    let deletes = 0;
+    const stopAtSecondDelete: Statement.Transformer = (statement) => {
+      const [query] = statement.compile();
+      if (!query.startsWith("DELETE FROM orchestration_events")) return Effect.succeed(statement);
+      deletes += 1;
+      return deletes === 2 ? Effect.interrupt : Effect.succeed(statement);
+    };
+    const pass = yield* maintenance
+      .pruneEventStore()
+      .pipe(Effect.provideService(Statement.CurrentTransformer, stopAtSecondDelete), Effect.exit);
+    assert.isTrue(pass._tag === "Failure");
+    assert.equal(deletes, 2);
+
+    const remaining = yield* eventStore
+      .read({ threadId, eventType: "subagent.updated" })
+      .pipe(Stream.runCollect);
+    assert.isNotEmpty(Array.from(remaining));
+    for (const stored of remaining) {
+      assert.deepEqual(
+        stored.event.type === "subagent.updated" ? stored.event.payload.prompt : null,
+        "Review prompt A. ".repeat(40),
+      );
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("keeps an anchor that a row appended during the pass borrows from", () =>
   Effect.scoped(
     Effect.gen(function* () {
