@@ -385,6 +385,37 @@ describe("DesktopHomeImport", () => {
     },
   );
 
+  it("says an older database stopped inside a transaction may hold data, without claiming it does", () => {
+    const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
+    const older = NodePath.join(source, "userdata", "state.sqlite");
+    write(sourceDb, "");
+    const writer = database(older);
+    writer.exec(`
+      PRAGMA journal_mode = DELETE;
+      PRAGMA user_version = 1;
+      PRAGMA cache_size = 5;
+      PRAGMA cache_spill = 5;
+      BEGIN IMMEDIATE;
+      CREATE TABLE projects (name TEXT);
+      INSERT INTO projects
+        WITH RECURSIVE rows(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM rows WHERE id < 400)
+        SELECT printf('%0500d', id) FROM rows;
+    `);
+    const journal = NodeFS.readFileSync(`${older}-journal`);
+    const halfWritten = NodeFS.readFileSync(older);
+    for (const connection of open.splice(0)) connection.close();
+    expect(journal.length).toBeGreaterThan(0);
+    NodeFS.writeFileSync(older, halfWritten);
+    NodeFS.writeFileSync(`${older}-journal`, journal);
+
+    const { server, detail } = launch();
+
+    expect(server).not.toHaveBeenCalled();
+    expect(detail).toContain(older);
+    expect(detail).toContain("may still contain data");
+    expect(detail).not.toContain("contains data from an older version");
+  });
+
   it("leaves an incompatible history and its attachments at the source while importing settings", () => {
     const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
     writeHistory(sourceDb, upstreamHistory);
@@ -569,6 +600,51 @@ describe("DesktopHomeImport", () => {
     NodeFS.linkSync(file, NodePath.join(root, "my-backup.sqlite"));
 
     expect(launch().server).toHaveBeenCalledExactlyOnceWith({ _tag: "NotNeeded" });
+  });
+
+  it.each([
+    { kind: "an incompatible", history: upstreamHistory, starts: false },
+    { kind: "a usable", history: release120rc4, starts: true },
+  ])("does not call $kind V2 database with an unknown link count two names", (input) => {
+    const file = imported("statev2.sqlite");
+    writeHistory(file, input.history);
+    fsSpies.noLinkCount = file;
+
+    const { server, detail } = launch();
+
+    if (input.starts) {
+      expect(server).toHaveBeenCalledExactlyOnceWith({ _tag: "NotNeeded" });
+      return;
+    }
+    expect(server).not.toHaveBeenCalled();
+    expect(detail).toContain(file);
+    expect(detail).toContain("does not report");
+    expect(detail).not.toContain("another name outside its folder");
+    expect(NodeFS.existsSync(file)).toBe(true);
+    expect(backupFiles()).toEqual([]);
+  });
+
+  it("starts no server while a hard linked database shares its index with its other name", () => {
+    const file = imported("statev2.sqlite");
+    const other = NodePath.join(root, "other.sqlite");
+    writeHistory(file, upstreamHistory.slice(0, -1));
+    NodeFS.linkSync(file, other);
+    leaveWalAfterServerExit(
+      file,
+      "INSERT INTO effect_sql_migrations VALUES (1000, 'UpstreamSchema');",
+    );
+    NodeFS.rmSync(`${file}-shm`);
+    // A reader of the other name holds its own log and index; the index is linked to this name.
+    database(other).prepare("SELECT count(*) FROM effect_sql_migrations").get();
+    NodeFS.linkSync(`${other}-shm`, `${file}-shm`);
+    const wal = NodeFS.readFileSync(`${file}-wal`);
+
+    const { server, exit, detail } = launch();
+
+    expect(server).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(detail).toContain(file);
+    expect(NodeFS.readFileSync(`${file}-wal`)).toEqual(wal);
   });
 
   const sharedHistory = upstreamHistory.slice(0, -1);
@@ -1141,6 +1217,22 @@ describe("sqliteFileUri", () => {
     },
     {
       path: "C:\\Users\\me\\statev2.sqlite",
+      uri: "file:///C:/Users/me/statev2.sqlite?immutable=1",
+    },
+    {
+      path: "\\\\localhost\\share\\statev2.sqlite",
+      uri: "file:////localhost/share/statev2.sqlite?immutable=1",
+    },
+    {
+      path: "\\\\?\\UNC\\LocalHost\\share\\statev2.sqlite",
+      uri: "file:////LocalHost/share/statev2.sqlite?immutable=1",
+    },
+    {
+      path: "\\\\sérveur\\share\\statev2.sqlite",
+      uri: "file:////s%C3%A9rveur/share/statev2.sqlite?immutable=1",
+    },
+    {
+      path: "\\\\?\\C:\\Users\\me\\statev2.sqlite",
       uri: "file:///C:/Users/me/statev2.sqlite?immutable=1",
     },
   ])("keeps the server of $path out of the URI authority on Windows", ({ path, uri }) => {

@@ -62,12 +62,19 @@ function describeFailure(
     return {
       title: m(msg("Your database needs attention")),
       detail: [
-        m(
-          msg(
-            "The drive that holds {database} does not report whether the file also has another name. Another name could hold newer data, which the app would leave out when it converts this older database to the current format, so it does not start.",
-          ),
-          { database: error.database },
-        ),
+        error.database.endsWith("statev2.sqlite")
+          ? m(
+              msg(
+                "The drive that holds {database} does not report whether the file also has another name. The app cannot use this database as it is, and opening or moving it while another name may still use it could damage the data, so it does not start.",
+              ),
+              { database: error.database },
+            )
+          : m(
+              msg(
+                "The drive that holds {database} does not report whether the file also has another name. Another name could hold newer data, which the app would leave out when it converts this older database to the current format, so it does not start.",
+              ),
+              { database: error.database },
+            ),
         m(
           msg(
             "Make sure the folder {folder} is on a drive that reports this, such as your computer's internal drive, then open the app again.",
@@ -103,12 +110,19 @@ function describeFailure(
       ? m(msg("The database {database} is empty. Restore it and open the app again."), {
           database: error.database,
         })
-      : m(
-          msg(
-            "The database {database} is empty, but {older} next to it contains data from an older version. The app does not choose between them. Restore the empty database, or, to import the older data, close the app that uses these files and move the empty database to another folder. Then open the app again.",
-          ),
-          { database: error.database, older: error.olderDatabase },
-        );
+      : error.olderDataUnconfirmed === true
+        ? m(
+            msg(
+              "The database {database} is empty, and {older} next to it, from an older version, may still contain data: its last changes were not written into the file, so the app could not confirm what it holds. The app does not choose between them. Restore the empty database, or, to import the older data, close the app that uses these files and move the empty database to another folder. Then open the app again.",
+            ),
+            { database: error.database, older: error.olderDatabase },
+          )
+        : m(
+            msg(
+              "The database {database} is empty, but {older} next to it contains data from an older version. The app does not choose between them. Restore the empty database, or, to import the older data, close the app that uses these files and move the empty database to another folder. Then open the app again.",
+            ),
+            { database: error.database, older: error.olderDatabase },
+          );
   return { title: m(msg("Could not import your data")), detail: `${guidance}\n\n${reason}` };
 }
 

@@ -41,10 +41,17 @@ export type HomeImportOutcome =
   | ({ readonly _tag: "Imported" } & HomeImportReport)
   | { readonly _tag: "Recovered"; readonly source?: string; readonly backup: string };
 
-/** A source database with nothing in it. `olderDatabase` is a V1 database with data beside it. */
+/**
+ * A source database with nothing in it. `olderDatabase` is a V1 database beside it with data, or,
+ * when `olderDataUnconfirmed`, with a log of changes that may or may not hold data.
+ */
 export class EmptySourceDatabaseError extends Schema.TaggedError<EmptySourceDatabaseError>()(
   "EmptySourceDatabaseError",
-  { database: Schema.String, olderDatabase: Schema.optionalKey(Schema.String) },
+  {
+    database: Schema.String,
+    olderDatabase: Schema.optionalKey(Schema.String),
+    olderDataUnconfirmed: Schema.optionalKey(Schema.Boolean),
+  },
 ) {
   override get message(): string {
     return `The source database at ${this.database} is empty.`;
@@ -242,10 +249,11 @@ const SQLITE_MAGIC = Buffer.from("SQLite format 3\0");
 const WAL_HEADER_SIZE = 32n;
 
 /**
- * Page 1 holds only the schema, so a database with a table has a second page, in the file or in
- * its write-ahead log. Read from the header and sizes alone: opening it could change its log.
+ * Page 1 holds only the schema, so a database with a table has a second page. A non-empty log may
+ * hold uncommitted pages, in the file or in the log itself, so data there is only possible. Read
+ * from the header and sizes alone: opening it could change its log.
  */
-function hasSqliteData(file: string) {
+function olderSqliteData(file: string): "committed" | "possible" | undefined {
   try {
     using handle = {
       fd: NodeFS.openSync(file, "r"),
@@ -254,23 +262,27 @@ function hasSqliteData(file: string) {
       },
     };
     const header = Buffer.alloc(100);
-    if (NodeFS.readSync(handle.fd, header, 0, header.length, 0) !== header.length) return false;
-    if (!header.subarray(0, SQLITE_MAGIC.length).equals(SQLITE_MAGIC)) return false;
+    if (NodeFS.readSync(handle.fd, header, 0, header.length, 0) !== header.length) return;
+    if (!header.subarray(0, SQLITE_MAGIC.length).equals(SQLITE_MAGIC)) return;
     const stored = header.readUInt16BE(16);
     const pageSize = stored === 1 ? 65536 : stored;
-    if (pageSize < 512 || (pageSize & (pageSize - 1)) !== 0) return false;
+    if (pageSize < 512 || (pageSize & (pageSize - 1)) !== 0) return;
+    const journalSize = fileInfo(`${file}-journal`)?.size ?? 0n;
     const walSize = fileInfo(`${file}-wal`)?.size ?? 0n;
-    return NodeFS.fstatSync(handle.fd).size >= 2 * pageSize || walSize > WAL_HEADER_SIZE;
+    if (journalSize === 0n && NodeFS.fstatSync(handle.fd).size >= 2 * pageSize) return "committed";
+    return journalSize > 0n || walSize > WAL_HEADER_SIZE ? "possible" : undefined;
   } catch {
-    return false;
+    return;
   }
 }
 
 function emptyDatabaseError(database: string) {
   const older = NodePath.join(NodePath.dirname(database), "state.sqlite");
+  const data = older === database ? undefined : olderSqliteData(older);
   return new EmptySourceDatabaseError({
     database,
-    ...(older !== database && hasSqliteData(older) ? { olderDatabase: older } : {}),
+    ...(data === undefined ? {} : { olderDatabase: older }),
+    ...(data === "possible" ? { olderDataUnconfirmed: true } : {}),
   });
 }
 
@@ -379,7 +391,8 @@ const hasPendingWrites = (file: string) =>
 
 /**
  * SQLite rejects a URI authority other than `localhost`, so a UNC path (`\\server\share`) keeps its
- * server in the path: `file:////server/share/...`, which Windows reads as the same UNC path.
+ * server in the path: `file:////server/share/...`, which Windows reads as the same UNC path. The
+ * server comes from the path, because a URL drops `localhost` and punycodes other names.
  */
 export function sqliteFileUri(
   file: string,
@@ -388,9 +401,13 @@ export function sqliteFileUri(
 ) {
   const url = NodeURL.pathToFileURL(file, { windows });
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-  if (url.hostname === "") return url.href;
-  const server = encodeURIComponent(NodeURL.domainToUnicode(url.hostname));
-  return `file:////${server}${url.pathname}${url.search}`;
+  const uncServer = windows
+    ? /^(?:[\\/]{2}\?[\\/]UNC[\\/]|[\\/]{2})([^\\/]+)[\\/]/i.exec(file)?.[1]
+    : undefined;
+  // `\\?\C:\...` is a local path; `\\.\` names a device, which the URL keeps as its host.
+  const server = uncServer === undefined || uncServer === "?" ? url.hostname : uncServer;
+  if (server === "") return url.href;
+  return `file:////${encodeURIComponent(server)}${url.pathname}${url.search}`;
 }
 
 function checkRecoveryDatabase(file: string, { immutable = false } = {}) {
@@ -505,6 +522,12 @@ function requireSingleDatabaseName(stateDir: string) {
       if (info.nlink === 0n) throw new DatabaseNameCountUnknownError({ database });
       throw new DatabaseHasTwoNamesError({ database, backupHasPendingWrites: false });
     }
+    const refuse = () =>
+      info.nlink === 0n
+        ? new DatabaseNameCountUnknownError({ database })
+        : new DatabaseHasTwoNamesError({ database, backupHasPendingWrites: false });
+    // A log or index shared with another name shows that name's view, not this one's.
+    if (hasLinkedSidecar(database)) throw refuse();
     let rejected = true;
     try {
       // Committed rows in this name's log are part of the database the server would open. A
@@ -513,7 +536,7 @@ function requireSingleDatabaseName(stateDir: string) {
     } catch {
       // An unreadable database may be half-written through its other name.
     }
-    if (rejected) throw new DatabaseHasTwoNamesError({ database, backupHasPendingWrites: false });
+    if (rejected) throw refuse();
   } catch (cause) {
     if (isDatabaseHasTwoNamesError(cause) || isDatabaseNameCountUnknownError(cause)) throw cause;
     throw new DatabaseNamesUnknownError({ stateDir, cause });
