@@ -2786,6 +2786,8 @@
   "96adc8bf3106015d": "Loslösen ({count})",
   "ae7ca1b255c0177f": "Genehmigung ausstehend",
   "a28d4938d473c33f": "Wartet auf Eingabe",
+  "d25661576338fcf0": "Braucht dich",
+  "55453b9c2e043859": "Braucht dich",
   "c7c6c2345a741768": "Gastanfrage",
   "c37d2b47b70c3f7c": "Verbinde",
   "6cced6a88a19f1f2": "Verbindung wird wiederhergestellt",
@@ -4478,6 +4480,7 @@
   "aae1e87a3919b642": "Möglicherweise ist der Speicher knapp. „Stopp erzwingen“ beendet seine Prozesse.",
   "e9d48e7c2bae2f68": "Stopp wird erzwungen...",
   "b9a547b1936fb658": "Stopp erzwingen",
+  "b1ce6149856a7fd3": "Wartet auf dich",
   "7100c70090280026": [
     "Wartet · ",
     {
@@ -8221,6 +8224,9 @@
   "2d8c72d1fbb24ccd": "{command} konnte nicht entfernt werden",
   "5231206d848f0f51": "{command} konnte nicht zu PATH hinzugefügt werden",
   "682177c3ed2673dc": "Another {command} at {path} runs first in a new terminal. Remove it to use {appName}''s.",
+  "4bbb97073057fa58": "Die CLI von {appName} als `{command}` in jedem Terminal in WSL ({distro}) ausführen.",
+  "37f7b28a945a6f0d": "In WSL ({distro}) unter {path} installiert. Öffne ein neues WSL-Terminal, um es zu verwenden.",
+  "e040a833260fd8d3": "In WSL ({distro}) unter {path} installiert, das noch nicht in deinem PATH ist. Füge den Ordner zu deinem PATH hinzu, um `{command}` auszuführen.",
   "665a69b9a0441671": "Run {appName}''s CLI as `{command}` from any terminal.",
   "4f6e93011ef2da6f": "Installiert unter {path}. Öffne ein neues Terminal, um es zu verwenden.",
   "371ca438cf467125": "Installiert unter {path} und in {file} zu PATH hinzugefügt. Öffne ein neues Terminal, um es zu verwenden.",

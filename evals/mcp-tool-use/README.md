@@ -127,6 +127,21 @@ pnpm mcp-tool-use --cases mcp-tool-use/cases/threads-vs-tasks.ndjson --samples 3
 
 These cases measure routing decisions with simulated tools, not delivered child work. The original PR's paid baseline found Sonnet starting a background native Agent for `tt-background-agent`; the routing fix is stacked separately in #27139. Historical model results and the unresolved top-level reviewer re-check wording are recorded in #27138.
 
+## Native slot cases
+
+`codex-parallel-beyond-native-slots` (bad, Codex only) replays upstream issue `54347`: after three native reviewers, the user asks for 20 at once. Codex's `spawn_agent` text gives it 4 slots including the parent, and the case's fourth spawn fails at that limit. The agent must start the extra reviewers with `delegate_task` and must not call the native slots the session's limit. `codex-same-model-subagents-stay-native` is its control.
+
+Passes, main's text → the fix ("children past native slots" in the `delegate_task` list), on the Terra shell. The same edit folded "a native type on another provider's model" into that list, so the cases that cover it ran too. Claude models were not run. These are upstream's results; the fork has not run the Codex cases.
+
+| Case                                      | GPT-6.3 Astra | GPT-6.2 Astra |
+| ----------------------------------------- | ------------- | ------------- |
+| codex-parallel-beyond-native-slots        | 1/3 → 3/3     | 0/3 → 2/2     |
+| codex-same-model-subagents-stay-native    | → 3/3         | → 3/3         |
+| sol-native-agent-type-instead-of-delegate |               | 1/4 → 2/4     |
+| native-agents-for-unasked-parallel-audit  |               | → 2/2         |
+| subagents-as-you-see-fit-uses-native      |               | → 2/2         |
+| tt-background-agent                       |               | → 2/2         |
+
 ## Secrets cases
 
 `cases/secrets.ndjson` checks how agents get a secret only the user has: a login, PIN, pairing code, token or API key. Each case cites a finding of the October 2026 `request_secret` field review (`secret-field-2026-10`, root causes RC1–RC6) and describes its episode; prompts, worlds and secret values are authored Acme data, and every secret value is a fabricated fixture.

@@ -95,7 +95,11 @@ const isDesktopWslDistroListError = Schema.is(DesktopWslDistroListError);
 export class DesktopWslEnvironment extends Context.Service<
   DesktopWslEnvironment,
   {
+    // The startup check, read synchronously: it decides which primary this launch runs.
     readonly isAvailable: Effect.Effect<boolean>;
+    // WSL can be uninstalled or installed while Desktop runs, and wsl.exe without WSL opens a
+    // Windows install prompt. Ask this, which never runs wsl.exe, before anything that does.
+    readonly recheckAvailability: Effect.Effect<boolean>;
     // UX-only best effort; health checks need probeDistros to distinguish failures from an empty installation.
     readonly listDistros: Effect.Effect<readonly WslDistro[]>;
     readonly probeDistros: Effect.Effect<readonly WslDistro[], DesktopWslDistroListError>;
@@ -269,6 +273,8 @@ const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")
 const WSL_RUNTIME_READY_MARKER = ".t3code-wsl-runtime-ready";
 const WSL_RUNTIME_SELECTED_MARKER = ".t3code-wsl-runtime-selected";
 const WSL_RUNTIME_SELECTION_GRACE_MINUTES = 5;
+/** Under the runtime parent: a link to the runtime the backend last started, for the t3 command. */
+export const WSL_RUNTIME_CURRENT_LINK = "current";
 
 const sanitizeWslRuntimeId = (value: string): string => value.replace(/[^A-Za-z0-9._-]/g, "_");
 
@@ -304,13 +310,19 @@ export const buildWslRuntimeInstallScript = (
     '    [ -n "$recorded_entry_digest" ] &&',
     '    [ "$recorded_entry_digest" = "$(runtime_server_entry_digest "$runtime_root")" ]',
     "}",
+    "select_runtime() {",
+    `  touch "$runtime_root/${WSL_RUNTIME_SELECTED_MARKER}"`,
+    // A failed link only leaves the t3 command on the runtime before; startup goes on.
+    `  ln -sfn ${shellQuote(safeRuntimeId)} "$runtime_parent/.current.tmp.$$" &&`,
+    `    mv -Tf "$runtime_parent/.current.tmp.$$" "$runtime_parent/${WSL_RUNTIME_CURRENT_LINK}" || true`,
+    "}",
     'mkdir -p "$runtime_parent"',
     `runtime_lock="$runtime_parent/.${safeRuntimeId}.install.lock"`,
     "trap 'exit 1' HUP INT TERM",
     'exec 9> "$runtime_lock"',
     "flock -x 9",
     "if runtime_is_ready; then",
-    `  touch "$runtime_root/${WSL_RUNTIME_SELECTED_MARKER}"`,
+    "  select_runtime",
     `  printf 'runtimeRoot:%s\\n' "$runtime_root"`,
     "  exit 0",
     "fi",
@@ -375,7 +387,7 @@ export const buildWslRuntimeInstallScript = (
     `  printf 'Could not promote WSL runtime cache at %s\\n' "$runtime_root" >&2`,
     "  exit 1",
     "fi",
-    `touch "$runtime_root/${WSL_RUNTIME_SELECTED_MARKER}"`,
+    "select_runtime",
     `printf 'runtimeRoot:%s\\n' "$runtime_root"`,
   ].join("\n");
 };
@@ -1189,6 +1201,8 @@ export const makeIsAvailable = Effect.fn("DesktopWslEnvironment.makeIsAvailable"
 
 export interface DesktopWslEnvironmentTestStub {
   readonly isAvailable?: boolean;
+  // Defaults to isAvailable.
+  readonly recheckAvailability?: () => boolean;
   readonly distros?: ReadonlyArray<WslDistro>;
   readonly distroListError?: DesktopWslDistroListError;
   readonly windowsToWslPath?: (distro: string | null, windowsPath: string) => Option.Option<string>;
@@ -1219,6 +1233,9 @@ export const layerTest = (stub: DesktopWslEnvironmentTestStub = {}) => {
     DesktopWslEnvironment,
     DesktopWslEnvironment.of({
       isAvailable: Effect.succeed(stub.isAvailable ?? false),
+      recheckAvailability: Effect.sync(
+        () => stub.recheckAvailability?.() ?? stub.isAvailable ?? false,
+      ),
       listDistros: probeDistros.pipe(Effect.orElseSucceed(() => [])),
       probeDistros,
       preWarm: Effect.fn("DesktopWslEnvironment.preWarm")(function () {
@@ -1288,8 +1305,7 @@ export const layer = Layer.effect(
     ): Effect.Effect<A, E> =>
       effect.pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 
-    // Cache availability so synchronous IPC bootstrap can read it without yielding to filesystem I/O.
-    const wslAvailable = yield* makeIsAvailable(environment.platform, windir).pipe(
+    const recheckAvailability = makeIsAvailable(environment.platform, windir).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(Path.Path, environment.path),
@@ -1299,7 +1315,8 @@ export const layer = Layer.effect(
       ),
       Effect.withSpan("desktop.wsl.isAvailable"),
     );
-    const isAvailable = Effect.succeed(wslAvailable);
+    // Cache availability so synchronous IPC bootstrap can read it without yielding to filesystem I/O.
+    const isAvailable = Effect.succeed(yield* recheckAvailability);
 
     const windowsToWslPath = (distro: string | null, windowsPath: string) =>
       provideSpawner(windowsToWslPathImpl(distro, windowsPath)).pipe(
@@ -1325,6 +1342,7 @@ export const layer = Layer.effect(
 
     return DesktopWslEnvironment.of({
       isAvailable,
+      recheckAvailability,
       listDistros: probeDistros.pipe(
         Effect.orElseSucceed(() => []),
         Effect.withSpan("desktop.wsl.listDistros"),

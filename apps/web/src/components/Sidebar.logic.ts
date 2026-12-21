@@ -725,6 +725,7 @@ type ThreadStatusInput = Pick<
 > & {
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
+  source?: Pick<SidebarThreadSummary["source"], "pendingRuntimeRequest"> | undefined;
   blockedOnThreadWait?: boolean | undefined;
 };
 
@@ -986,6 +987,7 @@ export type SidebarThreadStatus =
   | "offline"
   | "approval"
   | "input"
+  | "action"
   | "request"
   | "preparing"
   | "working"
@@ -1005,6 +1007,7 @@ export function shouldRecedeSidebarThread(input: {
     input.isActive ||
     input.isSelected ||
     input.status === "input" ||
+    input.status === "action" ||
     input.status === "request"
   ) {
     return false;
@@ -1029,15 +1032,30 @@ type SidebarThreadStatusInput = Pick<
   | "connectionPhase"
   | "remoteWorking"
 > & {
-  readonly pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"];
+  readonly pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
+  readonly source?: Pick<SidebarThreadSummary["source"], "pendingRuntimeRequest"> | undefined;
 };
+
+/** Input with no question to answer: the agent waits on work only the user can finish. */
+function waitsOnlyOnUserAction(
+  thread: Pick<
+    SidebarThreadStatusInput,
+    "pendingSubagentRequest" | "source" | "pendingBackgroundTasks"
+  >,
+): boolean {
+  return (
+    thread.pendingSubagentRequest !== "user_input" &&
+    thread.source?.pendingRuntimeRequest?.kind !== "user_input" &&
+    (thread.pendingBackgroundTasks ?? []).some((task) => task.needsUserAction === true)
+  );
+}
 
 export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): SidebarThreadStatus {
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
     return "approval";
   }
   if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
-    return "input";
+    return waitsOnlyOnUserAction(thread) ? "action" : "input";
   }
   // A guest is waiting on the owner; the agent's own requests come first.
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
@@ -1087,6 +1105,7 @@ export function resolveWindowTitleThreadStatus(
     case "approval":
       return resolve(THREAD_STATUS_TEXT.approval);
     case "input":
+    case "action":
       return resolve(THREAD_STATUS_TEXT.input);
     case "preparing":
     case "working":
@@ -1109,6 +1128,7 @@ export function resolveSidebarFolderDot(
   const statuses = new Set(threads.map(resolveSidebarRowStatus));
   if (
     statuses.has("input") ||
+    statuses.has("action") ||
     statuses.has("approval") ||
     statuses.has("request") ||
     statuses.has("limited")
@@ -1320,7 +1340,7 @@ export function resolveThreadStatusPill(input: {
 
   if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
     return {
-      label: msg("Awaiting Input"),
+      label: waitsOnlyOnUserAction(thread) ? msg("Needs you") : msg("Awaiting Input"),
       colorClass: "text-indigo-600 dark:text-indigo-300/90",
       dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
       pulse: false,

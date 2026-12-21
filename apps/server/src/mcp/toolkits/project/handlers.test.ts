@@ -27,6 +27,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
@@ -71,6 +72,11 @@ const clientLaunchHarness = (input: {
   readonly refusedByCeiling?: true;
   /** A thread making the call, instead of a client. */
   readonly callerThread?: OrchestrationV2ThreadShell;
+  /** The launched thread's first run ends with this status as soon as something waits for it. */
+  readonly firstRunEnds?: "completed" | "failed";
+  readonly onDispatch?: (
+    command: Parameters<ThreadManagement.ThreadManagementServiceShape["dispatch"]>[0],
+  ) => Effect.Effect<void>;
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -136,6 +142,14 @@ const clientLaunchHarness = (input: {
       capabilities: new Set(["orchestration" as const]),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
+      waitForThread: ({ threadId, runId }) =>
+        Effect.succeed({
+          threadId,
+          run: { id: runId, status: input.firstRunEnds },
+          timedOut: false,
+        } as unknown as ThreadManagement.ThreadManagementWaitResult),
+      dispatch: (command) =>
+        (input.onDispatch?.(command) ?? Effect.void).pipe(Effect.as({} as never)),
       // A thread exists once a launch started it.
       getThreadShell: (threadId) => {
         if (input.callerThread?.id === threadId) return Effect.succeed(input.callerThread);
@@ -182,7 +196,16 @@ const clientLaunchHarness = (input: {
               title: launch.title,
               modelSelection: launch.modelSelection,
             },
-            runs: [],
+            runs:
+              input.firstRunEnds === undefined
+                ? []
+                : [
+                    {
+                      id: `run:${launch.threadId}`,
+                      userMessageId: launch.initialMessage?.messageId,
+                      status: "running",
+                    },
+                  ],
           },
           resumed: false,
         } as unknown as ThreadLaunch.ThreadLaunchResult);
@@ -691,6 +714,59 @@ it.effect("only a full-access client may pick the agent's own mode at launch", (
     expect(fullAccess.launched.map((launch) => launch.modelSelection.options)).toEqual([
       [{ id: "_t3/session-mode", value: "yolo" }],
     ]);
+  }),
+);
+
+it.effect("a launch wakes its caller when the first run ends only if it asked for that", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const woken = yield* Queue.unbounded<unknown>();
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched,
+      firstRunEnds: "failed",
+      onDispatch: (command) => Queue.offer(woken, command).pipe(Effect.asVoid),
+      callerThread: {
+        id: ThreadId.make("thread:bot"),
+        projectId: ProjectId.make("project:client-target"),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        activeRunId: "run:bot",
+        archivedAt: null,
+        deletedAt: null,
+      } as unknown as OrchestrationV2ThreadShell,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const launch = (title: string, notifyOnCompletion?: boolean) =>
+      toolkit
+        .handle("t3_thread_launch", {
+          projectId,
+          title,
+          modelSelection,
+          message: "Fix the bug",
+          ...(notifyOnCompletion === undefined ? {} : { notifyOnCompletion }),
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    yield* launch("Quiet");
+    yield* launch("Reports back", true);
+
+    expect(yield* Queue.take(woken)).toMatchObject({
+      type: "message.dispatch",
+      threadId: "thread:bot",
+      text: expect.stringContaining(`t3_thread_read threadId ${launched[1]?.threadId}`),
+      notification: { outcome: "failed" },
+      dispatchMode: { type: "queue_after_active" },
+    });
+    expect(yield* Queue.size(woken)).toBe(0);
   }),
 );
 

@@ -2786,6 +2786,8 @@
   "96adc8bf3106015d": "Désépingler ({count})",
   "ae7ca1b255c0177f": "Approbation en attente",
   "a28d4938d473c33f": "Réponse attendue",
+  "d25661576338fcf0": "Attend ton action",
+  "55453b9c2e043859": "Attend ton action",
   "c7c6c2345a741768": "Demande d’invité",
   "c37d2b47b70c3f7c": "Connexion",
   "6cced6a88a19f1f2": "Reconnexion",
@@ -4475,6 +4477,7 @@
   "aae1e87a3919b642": "Il manque peut-être de mémoire. Forcer l’arrêt tue ses processus.",
   "e9d48e7c2bae2f68": "Arrêt forcé...",
   "b9a547b1936fb658": "Forcer l’arrêt",
+  "b1ce6149856a7fd3": "En attente de toi",
   "7100c70090280026": [
     "En attente · ",
     {
@@ -8222,6 +8225,9 @@
   "2d8c72d1fbb24ccd": "Impossible de supprimer {command}",
   "5231206d848f0f51": "Impossible d’ajouter {command} au PATH",
   "682177c3ed2673dc": "Another {command} at {path} runs first in a new terminal. Remove it to use {appName}''s.",
+  "4bbb97073057fa58": "Exécutez la CLI de {appName} sous le nom `{command}` depuis n’importe quel terminal dans WSL ({distro}).",
+  "37f7b28a945a6f0d": "Installé dans WSL ({distro}) dans {path}. Ouvrez un nouveau terminal WSL pour l’utiliser.",
+  "e040a833260fd8d3": "Installé dans WSL ({distro}) dans {path}, qui n’est pas encore dans votre PATH. Ajoutez son dossier à votre PATH pour exécuter `{command}`.",
   "665a69b9a0441671": "Run {appName}''s CLI as `{command}` from any terminal.",
   "4f6e93011ef2da6f": "Installé dans {path}. Ouvrez un nouveau terminal pour l’utiliser.",
   "371ca438cf467125": "Installé dans {path} et ajouté au PATH dans {file}. Ouvrez un nouveau terminal pour l’utiliser.",

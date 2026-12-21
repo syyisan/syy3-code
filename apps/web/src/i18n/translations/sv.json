@@ -2786,6 +2786,8 @@
   "96adc8bf3106015d": "Lossa ({count})",
   "ae7ca1b255c0177f": "Väntar på godkännande",
   "a28d4938d473c33f": "Väntar på input",
+  "d25661576338fcf0": "Behöver dig",
+  "55453b9c2e043859": "Behöver dig",
   "c7c6c2345a741768": "Gästbegäran",
   "c37d2b47b70c3f7c": "Ansluter",
   "6cced6a88a19f1f2": "Återansluter",
@@ -4475,6 +4477,7 @@
   "aae1e87a3919b642": "Den kan ha ont om minne. Tvångsstopp dödar dess processer.",
   "e9d48e7c2bae2f68": "Tvångsstoppar...",
   "b9a547b1936fb658": "Tvångsstoppa",
+  "b1ce6149856a7fd3": "Väntar på dig",
   "7100c70090280026": [
     "Väntar · ",
     {
@@ -8227,6 +8230,9 @@
   "2d8c72d1fbb24ccd": "Kunde inte ta bort {command}",
   "5231206d848f0f51": "Kunde inte lägga till {command} i PATH",
   "682177c3ed2673dc": "Another {command} at {path} runs first in a new terminal. Remove it to use {appName}''s.",
+  "4bbb97073057fa58": "Kör CLI:n för {appName} som `{command}` från valfri terminal i WSL ({distro}).",
+  "37f7b28a945a6f0d": "Installerad i WSL ({distro}) i {path}. Öppna en ny WSL-terminal för att använda den.",
+  "e040a833260fd8d3": "Installerad i WSL ({distro}) i {path}, som inte finns i din PATH än. Lägg till mappen i din PATH för att köra `{command}`.",
   "665a69b9a0441671": "Run {appName}''s CLI as `{command}` from any terminal.",
   "4f6e93011ef2da6f": "Installerad i {path}. Öppna en ny terminal för att använda den.",
   "371ca438cf467125": "Installerad i {path} och tillagd i PATH i {file}. Öppna en ny terminal för att använda den.",
