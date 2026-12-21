@@ -641,6 +641,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   launchedFrom: Schema.optional(OrchestrationV2LaunchedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
+  /** Local branches from a previous move. The original child threads stay on the source. */
+  movedSubagentBranches: Schema.optional(Schema.Array(GitRefName)),
   lineage: OrchestrationV2AppThreadLineage,
   forkedFrom: Schema.NullOr(
     Schema.Union([
