@@ -311,6 +311,20 @@ describe("ProjectSetupScriptRunner", () => {
     }),
   );
 
+  it.effect("drops echoed script lines but keeps output that only ends like one", () =>
+    Effect.gen(function* () {
+      const { writes, outputLines, emit } = yield* setup({
+        shell: "/usr/bin/fish",
+        command: "if true\nmake\nend",
+      });
+      yield* emit({ ...event, type: "output", data: "\x1b[?2004h" });
+      yield* Queue.take(writes);
+      yield* emit({ ...event, type: "output", data: "~> make\r\n    end\r\n" });
+      yield* emit({ ...event, type: "output", data: "remake\r\nbackend\r\ndone\r\n" });
+      expect(yield* Queue.takeAll(outputLines)).toEqual(["remake", "backend", "done"]);
+    }),
+  );
+
   it.effect("keeps emoji whole when capping a long output line or partial-line buffer", () =>
     Effect.gen(function* () {
       const { outputLines, emit } = yield* setup();
