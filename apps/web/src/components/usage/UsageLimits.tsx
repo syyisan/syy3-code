@@ -168,7 +168,7 @@ function WindowBar({
             role="img"
             aria-label={summary}
             tabIndex={0}
-            className="relative h-6 cursor-default rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            className="relative h-6 cursor-default rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background forced-colors:border"
           />
         }
       >
@@ -177,7 +177,7 @@ function WindowBar({
           <div className="absolute inset-x-0 inset-y-1.5 rounded-full bg-muted" />
           {remaining > 0 ? (
             <div
-              className="absolute inset-y-1.5 left-0 rounded-full"
+              className="absolute inset-y-1.5 left-0 rounded-full forced-colors:bg-[Highlight]!"
               style={{ width: `${remaining}%`, backgroundColor: color }}
             />
           ) : null}
@@ -185,7 +185,7 @@ function WindowBar({
         {paceMark ? (
           <span
             aria-hidden
-            className="absolute inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-foreground"
+            className="absolute inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-foreground forced-colors:outline"
             style={paceMark.tick}
           />
         ) : null}
