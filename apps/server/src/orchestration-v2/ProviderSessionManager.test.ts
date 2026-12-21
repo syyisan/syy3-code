@@ -3065,7 +3065,7 @@ it.effect(
           runtimePolicy,
         });
         const consumers = yield* Effect.forEach(Array.from({ length: subscriberCount }), () =>
-          runtime.subscribeEvents!().pipe(
+          runtime.subscribeEvents!.pipe(
             Effect.flatMap((subscription) =>
               subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
             ),
