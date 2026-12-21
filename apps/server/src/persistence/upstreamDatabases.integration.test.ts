@@ -22,7 +22,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqlite from "node:sqlite";
 
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -290,8 +289,14 @@ const adopted = [
   "v0.1.14",
   "v0.1.15",
 ];
-// Upstream 130 leaves delegated threads out of the index, which this fork's search lists.
-const indexedByUpstream130 = new Set(["v0.1.14", "v0.1.15"]);
+
+const searchTriggers = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql<{ readonly name: string; readonly sql: string }>`
+    SELECT name, sql FROM sqlite_master
+    WHERE type = 'trigger' AND name LIKE 'orchestration_v2_message_%' ORDER BY name
+  `;
+});
 
 describe("databases upstream releases created", () => {
   it.effect.each(adopted)("%s opens, lists, reads, searches and continues", (version) =>
@@ -317,11 +322,13 @@ describe("databases upstream releases created", () => {
         assert.isFalse(yield* hasPendingMigrations());
         assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
         assert.deepEqual(yield* sql`PRAGMA foreign_key_check`, []);
-        const expectedColumns = yield* runMigrations().pipe(
-          Effect.andThen(columns),
+        const expected = yield* runMigrations().pipe(
+          Effect.andThen(Effect.all({ columns, searchTriggers })),
           Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
         );
-        assert.includeMembers(yield* columns, expectedColumns);
+        assert.includeMembers(yield* columns, expected.columns);
+        // Upstream 130 added thread triggers that empty the indexes of threads search lists here.
+        assert.deepEqual(yield* searchTriggers, expected.searchTriggers);
 
         assert.deepEqual(yield* sql`SELECT enabled, run_count FROM scheduled_tasks`, [
           { enabled: 1, run_count: 3 },
@@ -341,20 +348,18 @@ describe("databases upstream releases created", () => {
 
         assert.deepEqual(yield* found("灯台"), [threadId]);
         assert.deepEqual(yield* found("人々"), [threadId]);
-        const everyLighthouse = ["thread:archived", "thread:delegated", "thread:main"];
-        assert.deepEqual(
-          yield* found("lighthouse"),
-          indexedByUpstream130.has(version) ? [threadId] : everyLighthouse.slice(1),
-        );
-        // The triggers upstream 130 left behind still index a thread that leaves the archive.
+        // Upstream 130 indexed neither a delegated nor an archived thread.
+        assert.deepEqual(yield* found("lighthouse"), ["thread:delegated", threadId]);
         yield* orchestrator.dispatch({
           type: "thread.unarchive",
           commandId: CommandId.make("unarchive"),
           threadId: ThreadId.make("thread:archived"),
         });
-        assert.deepEqual(yield* found("archived"), [ThreadId.make("thread:archived")]);
-        yield* rebuildMessageSearch(sql);
-        assert.deepEqual(yield* found("lighthouse"), everyLighthouse);
+        assert.deepEqual(yield* found("lighthouse"), [
+          "thread:archived",
+          "thread:delegated",
+          threadId,
+        ]);
 
         yield* orchestrator.dispatch({
           type: "message.dispatch",

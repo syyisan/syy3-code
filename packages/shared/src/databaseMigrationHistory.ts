@@ -136,6 +136,7 @@ export const migrationManifest = [
   [156, "ThreadMessageCjkSearch"],
   [157, "ActiveShellIndexDelegatedFrom"],
   [158, "LiveWindowReadIndexes"],
+  [159, "RebuildAdoptedMessageSearch"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -154,7 +155,7 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // Only indexes on workflow_run_references for a key/url lookup this fork has no query for.
   [125, "WorkflowRunReferenceLookup"],
   // Rebuilt the message search index without archived, deleted, delegated and workflow-step threads,
-  // and added two thread triggers that keep it so. This fork's search filters most of those itself.
+  // and added two thread triggers that keep it so. Migration 159 drops them and rebuilds the index.
   [130, "CleanMessageSearchIndex"],
   // Only a workflow_run_result_previews table, whose rows go with their run.
   [131, "WorkflowRunResultPreviews"],
