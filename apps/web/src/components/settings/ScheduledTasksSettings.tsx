@@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
+import { isServerConfigPending } from "@t3tools/client-runtime/state/shared-settings";
 import { AsyncResult } from "effect/reactivity";
 import {
   ChevronDownIcon,
@@ -99,7 +100,6 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { EnvironmentRow, useEnvironmentTransportLabel } from "./EnvironmentRow";
 import { SettingsGroup } from "./SettingsGroup";
 import { settingsScopeEnvironmentLabel, settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
-import { isConfigPending } from "./scopedSettings";
 import {
   WEBHOOK_SIGNATURE_DEFAULTS,
   changeDraftProject,
@@ -550,7 +550,7 @@ function ScheduledTaskEnvironmentList({
     return {
       environment,
       connected: index >= 0,
-      pending: isConfigPending(environment),
+      pending: isServerConfigPending(environment),
       timeZone: data?.timeZone,
       tasks: data?.tasks.filter((task) =>
         matchesScheduledTaskScope(scope, environment.environmentId, task.projectId),
@@ -718,7 +718,7 @@ function ScheduledTaskEnvironmentSection({
         />
       }
     >
-      {isConfigPending(environment) ? (
+      {isServerConfigPending(environment) ? (
         <ScheduledTaskRowsSkeleton />
       ) : !connected ? (
         <SettingsRow

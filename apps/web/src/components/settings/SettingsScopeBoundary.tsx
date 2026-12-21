@@ -2,12 +2,11 @@ import { useLocation } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 
-import { Spinner } from "../ui/spinner";
 import { useEnvironments } from "../../state/environments";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
 import { SETTINGS_DEVICE_ONLY_PATHS } from "./SettingsScopeSentence";
-import { SettingsPageContainer } from "./settingsLayout";
+import { SettingsLoadingNotice, SettingsPageContainer } from "./settingsLayout";
 import {
   getSettingsSearchTargetScope,
   getThreadAutoSettlementSearchAvailability,
@@ -97,10 +96,7 @@ export function SettingsScopeBoundary({
   if (scope.kind === "environment" && configPending) {
     return (
       <SettingsPageContainer>
-        <p role="status" className="inline-flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner size="sm" tone="muted" aria-hidden />
-          <T>Loading…</T>
-        </p>
+        <SettingsLoadingNotice />
       </SettingsPageContainer>
     );
   }
