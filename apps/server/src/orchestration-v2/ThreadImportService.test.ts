@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -13,8 +14,10 @@ import {
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -379,6 +382,16 @@ it.effect.each([
 
 it.effect("a refusal still holds for a late import after a restart", () =>
   Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-import-" });
+    // Each start opens the database file anew, as a restarted server does.
+    const started = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
+      Layer.provideMerge(SqlitePersistence.layerFromPath(path.join(directory, "state.sqlite"))),
+      Layer.provide(NodeCrypto.layer),
+      Layer.provide(NodeServices.layer),
+      Layer.fresh,
+    );
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
     const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
     const importWith = (
@@ -386,7 +399,7 @@ it.effect("a refusal still holds for a late import after a restart", () =>
     ) =>
       ThreadImportService.ThreadImportService.pipe(
         Effect.flatMap((imports) => imports.importThread(input)),
-        Effect.provide(Layer.fresh(layerService(dispatched))),
+        Effect.provide(layerService(dispatched).pipe(Layer.provideMerge(started))),
       );
     const refused = yield* importWith({ ...request, workspace: diverged }).pipe(Effect.flip);
     assert.equal(refused._tag, "ThreadImportRefusedError");
@@ -394,7 +407,10 @@ it.effect("a refusal still holds for a late import after a restart", () =>
     const late = yield* importWith({ ...request, workspace }).pipe(Effect.flip);
     assert.equal(late._tag, "ThreadImportRefusedError");
     assert.equal(late.message, "The branch diverged.");
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    assert.deepEqual((yield* projections.getShellSnapshot()).threads, []);
-  }).pipe(Effect.provide(stores)),
+    const threads = yield* ProjectionStore.ProjectionStoreV2.pipe(
+      Effect.flatMap((projections) => projections.getShellSnapshot()),
+      Effect.provide(started),
+    );
+    assert.deepEqual(threads.threads, []);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
