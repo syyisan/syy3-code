@@ -234,10 +234,6 @@ it.effect("fails instead of reusing an ordinal when the run's range is full", ()
       WHERE thread_id = ${threadId}`;
     assert.equal(rows[0]?.count, 3);
   }).pipe(
-    Effect.provide(
-      TurnItemPositionStore.layerWithRunWidth(4).pipe(
-        Layer.provideMerge(SqlitePersistence.layerMemory),
-      ),
-    ),
+    Effect.provide(layerTest.pipe(Layer.provide(Layer.succeed(TurnItemPositionStore.RunWidth, 4)))),
   ),
 );
