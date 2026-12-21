@@ -226,6 +226,8 @@ export class WorkflowStore extends Context.Service<
       kind: WorkflowStep["kind"],
       cutOffIsNoTry?: boolean,
     ) => Effect.Effect<number>;
+    /** Forgets the step's earlier tries, so its next start counts as its first. */
+    readonly stepTriesReset: (runId: string, name: string) => Effect.Effect<void>;
     readonly stepEnded: (
       runId: string,
       name: string,
@@ -661,6 +663,16 @@ export const make = Effect.gen(function* () {
       `.pipe(Effect.orDie);
       yield* PubSub.publish(changes, runId);
       return Number(rows[0]?.attempts ?? 1);
+    }),
+    stepTriesReset: Effect.fn("WorkflowStore.stepTriesReset")(function* (runId, name) {
+      // Not left running: `stepStarted` can take that for a try cut off, and count no new one.
+      yield* write(
+        runId,
+        sql`
+          UPDATE workflow_steps SET attempts = 0, status = 'failed'
+          WHERE run_id = ${runId} AND name = ${name}
+        `,
+      );
     }),
     stepEnded: Effect.fn("WorkflowStore.stepEnded")(function* (runId, name, status, detail) {
       const at = yield* now;
