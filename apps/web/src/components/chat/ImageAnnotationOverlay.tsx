@@ -6,6 +6,7 @@ import {
   type StrokeGeometry,
 } from "~/lib/annotationStroke";
 import type { PreviewAnnotationPoint, PreviewAnnotationRect } from "@t3tools/contracts";
+import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
 import { useGT } from "gt-react";
 import { EraserIcon, MoveUpRightIcon, PencilIcon, TypeIcon, Undo2Icon } from "lucide-react";
 import { use, useEffect, useEffectEvent, useRef, useState, type PointerEvent } from "react";
@@ -368,7 +369,9 @@ export function ImageAnnotationOverlay({
     const targetTag = isElementOfAnyWindow(event.target) ? event.target.tagName : null;
     if (targetTag === "INPUT") return;
     const mod = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
-    if (mod && !event.shiftKey && event.key.toLowerCase() === "z") {
+    // On Dvorak the physical Z key types ";", which must not undo.
+    const isUndoKey = event.key !== ";" && resolveEventKeys(event).has("z");
+    if (mod && !event.shiftKey && isUndoKey) {
       event.preventDefault();
       undo();
       return;
