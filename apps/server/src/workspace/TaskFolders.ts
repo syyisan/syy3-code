@@ -20,7 +20,12 @@ import {
   type WorktreeLayoutCommandKind,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
-import { isNetworkPath, isSameOrInsideProjectPath, isWslSharePath } from "@t3tools/shared/path";
+import {
+  isNetworkPath,
+  isSameOrInsideProjectPath,
+  isWslSharePath,
+  normalizePathForGuard,
+} from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { flattenTemporaryWorktreeBranchName, isTemporaryWorktreeBranch } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -890,16 +895,19 @@ const make = Effect.gen(function* () {
       return empty && (yield* removeEmptyDirectory(target));
     });
 
+  /** One key per checkout: on Windows, Git and the record can differ in letter case. */
+  const checkoutKey = (target: string) => normalizePathForGuard(path, target, hostPlatform);
+
   /**
    * Whether `removeLinks` would leave nothing: only links and folders of links are inside.
-   * `checkouts` are passed over, for a caller that looks at those on their own.
+   * `checkouts`, as `checkoutKey`s, are passed over, for a caller that looks at those on their own.
    */
   const holdsOnlyLinks: (
     target: string,
     checkouts?: ReadonlySet<string>,
   ) => Effect.Effect<boolean, PlatformError.PlatformError> = Effect.fnUntraced(
     function* (target, checkouts) {
-      if (checkouts?.has(target)) return true;
+      if (checkouts?.has(checkoutKey(target))) return true;
       if (Option.isSome(yield* fileSystem.readLink(target).pipe(Effect.option))) return true;
       if (!(yield* exists(target))) return true;
       if ((yield* fileSystem.stat(target)).type !== "Directory") return false;
@@ -914,7 +922,7 @@ const make = Effect.gen(function* () {
   const readCheckoutWork = Effect.fnUntraced(function* (
     { worktreePath, repositoryPath }: TaskFolderCheckout,
     deleteBranch: string | undefined,
-    /** Checkouts looked at on their own, which Git reports as this one's untracked folders. */
+    /** `checkoutKey`s of checkouts looked at on their own, which Git reports as changes here. */
     nested: ReadonlySet<string>,
   ) {
     const operation = "TaskFolders.checkoutWork";
@@ -940,11 +948,13 @@ const make = Effect.gen(function* () {
       if (record === "") continue;
       const file = record.slice(3);
       const target = path.resolve(worktreePath, file);
-      if (nested.has(target)) continue;
-      const holdsNested = [...nested].some((checkout) => isWithinRoot(path, checkout, target));
+      // A staged gitlink is a change to this checkout's own index, which the nested one lacks.
+      const holdsNested =
+        /^[ ?!]/.test(record) &&
+        [...nested].some((checkout) => isWithinRoot(path, checkout, checkoutKey(target)));
       if (holdsNested && (yield* holdsOnlyLinks(target, nested))) continue;
       if (!record.startsWith("!!")) changed += 1;
-      else if (!/(^|\/)node_modules\/?$/.test(file)) ignored ??= file;
+      else if (!/(^|\/)node_modules(\/|$)/.test(file)) ignored ??= file;
     }
     if (changed > 0)
       return `has uncommitted changes (${changed} ${changed === 1 ? "file" : "files"})`;
@@ -1098,12 +1108,16 @@ const make = Effect.gen(function* () {
     let work: { readonly path: string; readonly reason: string } | null = null;
     const findWork = Effect.gen(function* () {
       if (input.keepLocalWork !== true) return;
-      const checkoutPaths = new Set(checkouts.map((checkout) => checkout.worktreePath));
+      const checkoutPaths = new Set(
+        checkouts.map((checkout) => checkoutKey(checkout.worktreePath)),
+      );
       for (const checkout of checkouts) {
         const reason = yield* checkoutWorkBeside(
           checkout,
           branchToDelete(checkout.repositoryPath),
-          new Set([...checkoutPaths].filter((other) => other !== checkout.worktreePath)),
+          new Set(
+            [...checkoutPaths].filter((other) => other !== checkoutKey(checkout.worktreePath)),
+          ),
         );
         if (reason !== null) {
           work = { path: checkout.worktreePath, reason };

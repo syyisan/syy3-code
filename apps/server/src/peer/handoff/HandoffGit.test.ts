@@ -1830,7 +1830,9 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         );
         assert.equal(failed._tag, "HandoffGitStepError");
         assert.equal(yield* fileSystem.readFileString(edited), "theirs\n");
-        assert.include(yield* sh(box, ["worktree", "list", "--porcelain"]), worktree);
+        // Git lists the resolved path with forward slashes, on Windows too.
+        const listed = (yield* fileSystem.realPath(worktree)).replaceAll("\\", "/");
+        assert.include(yield* sh(box, ["worktree", "list", "--porcelain"]), `worktree ${listed}`);
         assert.equal(yield* sh(box, ["branch", "--list", "fix/login"]), "");
       }),
     ),

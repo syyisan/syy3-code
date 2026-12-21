@@ -2344,6 +2344,14 @@ const localWork = [
   { name: "a new file", expected: /uncommitted changes \(1 file\)/, change: ["new"] },
   { name: "an ignored file", expected: /files Git ignores \(\.env\)/, change: ["ignored"] },
   { name: "installed packages", expected: null, change: ["packages"] },
+  {
+    name: "installed packages Git ignores one by one",
+    expected: null,
+    change: ["packages"],
+    ignore: "node_modules/*\n!node_modules/.keep\n",
+  },
+  { name: "too many files to list", expected: /too many changed files/, change: ["many"] },
+  { name: "a broken Git link", expected: /could not be checked/, change: ["broken"] },
   { name: "a commit", expected: /commits that are on no other branch/, change: ["commit"] },
 ] as const;
 
@@ -2353,7 +2361,10 @@ it.live.each(localWork)("sees whether removing a checkout with $name loses work"
     const { fileSystem, path, run, repository, tmp } = yield* fixture;
     const taskFolders = yield* TaskFolders.TaskFolders;
     const shop = yield* repository("shop");
-    yield* fileSystem.writeFileString(path.join(shop, ".gitignore"), "node_modules\n.env\n");
+    yield* fileSystem.writeFileString(
+      path.join(shop, ".gitignore"),
+      "ignore" in testCase ? testCase.ignore : "node_modules\n.env\n",
+    );
     yield* run(shop, "add", ".");
     yield* run(shop, "commit", "-m", "ignore");
     const worktreePath = path.join(tmp, "checkout");
@@ -2364,9 +2375,20 @@ it.live.each(localWork)("sees whether removing a checkout with $name loses work"
       if (change === "new") yield* write("notes.md");
       if (change === "ignored") yield* write(".env");
       if (change === "packages") {
-        yield* fileSystem.makeDirectory(path.join(worktreePath, "node_modules"));
-        yield* write("node_modules/index.js");
+        yield* fileSystem.makeDirectory(path.join(worktreePath, "node_modules/lib"), {
+          recursive: true,
+        });
+        yield* write("node_modules/lib/index.js");
       }
+      if (change === "many") {
+        // Past the 64 KiB of status output that is read.
+        yield* Effect.forEach(
+          Array.from({ length: 700 }, (_, index) => `${index}`.padStart(100, "n")),
+          write,
+          { discard: true },
+        );
+      }
+      if (change === "broken") yield* write(".git");
       if (change === "commit") {
         yield* run(worktreePath, "commit", "--allow-empty", "-m", "work");
       }
@@ -2389,7 +2411,7 @@ it.live.each(localWork)("sees whether removing a checkout with $name loses work"
 it.live("removes an untouched folder of nested checkouts, and none of one that holds work", () => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   return Effect.gen(function* () {
-    const { fileSystem, path, repository } = yield* fixture;
+    const { fileSystem, path, run, repository } = yield* fixture;
     const taskFolders = yield* TaskFolders.TaskFolders;
     const shop = yield* repository("shop");
     // Untracked in the project's own repository, one of them below a plain folder.
@@ -2432,5 +2454,97 @@ it.live("removes an untouched folder of nested checkouts, and none of one that h
         assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "README.md")));
       }
     }
+
+    // A gitlink staged in the project's checkout is that checkout's change, not the nested one's.
+    const { taskFolder, branch } = yield* create("feature/staged");
+    yield* run(taskFolder.projectPath, "add", "packages/web");
+    const result = yield* remove(taskFolder.root, branch);
+    assert.deepEqual(result.removed, []);
+    assert.match(result.kept[0]?.reason ?? "", /uncommitted changes \(1 file\)/);
+    assert.include(
+      yield* run(taskFolder.projectPath, "diff", "--cached", "--name-only"),
+      "packages/web",
+    );
   }).pipe(Effect.provide(layerFor(state)), Effect.scoped);
 });
+
+it.live("removes an untouched folder whose record spells a checkout in another case", () => {
+  const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
+  // The service runs as on Windows. Git stays native.
+  const layerOnWindows = Layer.fresh(layerTaskFoldersWithGit(state)).pipe(
+    Layer.provide(Layer.succeed(HostProcess.Platform, "win32")),
+    Layer.provideMerge(layerFor(state)),
+  );
+  return Effect.gen(function* () {
+    const { fileSystem, path, repository } = yield* fixture;
+    const taskFolders = yield* TaskFolders.TaskFolders;
+    const store = yield* TaskFolderStore.TaskFolderStore;
+    const shop = yield* repository("shop");
+    const web = yield* repository("shop/packages/web");
+    state.workspaceRoot = shop;
+    state.trackedFolders = tracked(web);
+    const plan = yield* taskFolders.plan({ projectId });
+    const { taskFolder, branch } = yield* taskFolders.create({
+      plan: plan!,
+      branch: "feature/case",
+      projectStart: { refName: "main", baseRefName: "main" },
+      startFromOrigin: false,
+      projectCommands: "permitted",
+    });
+    const respelled = path.join(taskFolder.projectPath, "packages", "WEB");
+    // A file system that tells case apart needs the second spelling made.
+    if (!(yield* fileSystem.exists(respelled))) yield* fileSystem.symlink("web", respelled);
+    yield* store.put({
+      ...taskFolder,
+      repositories: taskFolder.repositories.map((entry) => ({
+        ...entry,
+        worktreePath: respelled,
+      })),
+    });
+
+    const { kept } = yield* taskFolders.remove({
+      root: taskFolder.root,
+      force: true,
+      forget: true,
+      projectCommands: "permitted",
+      deleteBranch: branch,
+      keepLocalWork: true,
+    });
+    assert.deepEqual(kept, []);
+    assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+  }).pipe(Effect.provide(layerOnWindows), Effect.scoped);
+});
+
+it.live("keeps a checkout edited while its removal waits for a layout command's turn", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, project, ran, writeLayout, createFor } = yield* layoutProject;
+      yield* writeLayout("create", "remove");
+      state.workspaceRoot = project;
+      yield* approveLayoutCommands;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const worktreePath = (yield* createFor("pending"))!.worktree.path;
+      const { root } = (yield* taskFolders.find(worktreePath))!;
+      const edited = path.join(worktreePath, "README.md");
+
+      const { removed, kept } = yield* yield* afterWaitingItsTurn(
+        state,
+        createFor("holding"),
+        taskFolders.remove({
+          root,
+          force: true,
+          forget: true,
+          projectCommands: "permitted",
+          deleteBranch: "pending",
+          keepLocalWork: true,
+        }),
+        fileSystem.writeFileString(edited, "work"),
+      );
+
+      assert.deepEqual(removed, []);
+      assert.match(kept[0]?.reason ?? "", /uncommitted changes/);
+      assert.equal(yield* fileSystem.readFileString(edited), "work");
+      assert.isFalse(yield* ran("remove"));
+    }),
+  ),
+);
