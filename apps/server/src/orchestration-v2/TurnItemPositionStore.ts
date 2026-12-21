@@ -41,44 +41,48 @@ export class TurnItemPositionStoreV2 extends Context.Service<
   TurnItemPositionStoreV2Shape
 >()("t3/orchestration-v2/TurnItemPositionStore/TurnItemPositionStoreV2") {}
 
-export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlClient> = Layer.effect(
-  TurnItemPositionStoreV2,
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
+// Each run owns `runWidth` ordinals; tests pass a narrow width to fill a range.
+export const layerWithRunWidth = (
+  runWidth: number,
+): Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlClient> =>
+  Layer.effect(
+    TurnItemPositionStoreV2,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
 
-    const allocate: TurnItemPositionStoreV2Shape["allocate"] =
-      /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-      Effect.fnUntraced(
-        function* ({
-          threadId,
-          turnItemId,
-          runId,
-          runOrdinal: suppliedRunOrdinal,
-          placement = "append",
-          keepExisting = false,
-          moveToEnd = false,
-        }) {
-          const existing = yield* sql<{ readonly ordinal: number }>`
+      const allocate: TurnItemPositionStoreV2Shape["allocate"] =
+        /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
+        Effect.fnUntraced(
+          function* ({
+            threadId,
+            turnItemId,
+            runId,
+            runOrdinal: suppliedRunOrdinal,
+            placement = "append",
+            keepExisting = false,
+            moveToEnd = false,
+          }) {
+            const existing = yield* sql<{ readonly ordinal: number }>`
           SELECT ordinal
           FROM orchestration_v2_turn_item_positions
           WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
           LIMIT 1
         `;
-          const runRows =
-            runId === null || suppliedRunOrdinal !== undefined
-              ? []
-              : yield* sql<{ readonly ordinal: number }>`
+            const runRows =
+              runId === null || suppliedRunOrdinal !== undefined
+                ? []
+                : yield* sql<{ readonly ordinal: number }>`
                 SELECT ordinal
                 FROM orchestration_v2_projection_runs
                 WHERE thread_id = ${threadId} AND run_id = ${runId}
                 LIMIT 1
               `;
-          const runOrdinal = suppliedRunOrdinal ?? runRows[0]?.ordinal ?? null;
-          const lowerBound = runOrdinal === null ? 0 : runOrdinal * 1_000_000;
-          const upperBound = runOrdinal === null ? 999_999 : lowerBound + 999_999;
-          // A stored item can lack a position row, such as one of a type only another build knows.
-          // Its ordinal is taken all the same.
-          const lastStored = sql`(
+            const runOrdinal = suppliedRunOrdinal ?? runRows[0]?.ordinal ?? null;
+            const lowerBound = runOrdinal === null ? 0 : runOrdinal * runWidth;
+            const upperBound = lowerBound + runWidth - 1;
+            // A stored item can lack a position row, such as one of a type only another build knows.
+            // Its ordinal is taken all the same.
+            const lastStored = sql`(
               SELECT ordinal FROM orchestration_v2_projection_turn_items
                 INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
               WHERE thread_id = ${threadId}
@@ -88,9 +92,9 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
               ORDER BY ordinal DESC
               LIMIT 1
             )`;
-          const afterLast = sql`MAX(COALESCE(MAX(ordinal), ${lowerBound}), COALESCE(${lastStored}, ${lowerBound})) + 1`;
-          // The first ordinal above `floor` that no other row holds, or NULL when the range is full.
-          const freeAbove = (floor: Fragment) => sql`(
+            const afterLast = sql`MAX(COALESCE(MAX(ordinal), ${lowerBound}), COALESCE(${lastStored}, ${lowerBound})) + 1`;
+            // The first ordinal above `floor` that no other row holds, or NULL when the range is full.
+            const freeAbove = (floor: Fragment) => sql`(
               WITH taken(ordinal) AS (
                 SELECT ordinal FROM orchestration_v2_turn_item_positions
                 WHERE thread_id = ${threadId} AND turn_item_id <> ${turnItemId}
@@ -110,42 +114,52 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
               ORDER BY candidate
               LIMIT 1
             )`;
-          const lastPosition = sql`COALESCE((
+            const lastPosition = sql`COALESCE((
               SELECT MAX(ordinal) FROM orchestration_v2_turn_item_positions
               WHERE thread_id = ${threadId} AND turn_item_id <> ${turnItemId}
                 AND ordinal >= ${lowerBound} AND ordinal <= ${upperBound}
             ), ${lowerBound})`;
-          // Past the range is the next run's, so fall back to a gap: after the latest item we know,
-          // or else anywhere in the range.
-          const append = sql`CASE WHEN ${afterLast} <= ${upperBound} THEN ${afterLast}
-              ELSE COALESCE(${freeAbove(lastPosition)}, ${freeAbove(sql`${lowerBound}`)}) END`;
-          const nextPosition =
-            placement === "run_start"
-              ? sql`CASE WHEN COALESCE(MIN(ordinal), ${upperBound}) > ${lowerBound}
+            // Past the range is the next run's, so fall back to a gap: after the latest item we know,
+            // or else anywhere in the range.
+            const append = (
+              whenFull: Fragment = sql`COALESCE(${freeAbove(lastPosition)}, ${freeAbove(sql`${lowerBound}`)})`,
+            ) =>
+              sql`CASE WHEN ${afterLast} <= ${upperBound} THEN ${afterLast} ELSE ${whenFull} END`;
+            const nextPosition = (whenFull?: Fragment) =>
+              placement === "run_start"
+                ? sql`CASE WHEN COALESCE(MIN(ordinal), ${upperBound}) > ${lowerBound}
                   AND NOT EXISTS (
                     SELECT 1 FROM orchestration_v2_projection_turn_items
                       INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
                     WHERE thread_id = ${threadId} AND ordinal = ${lowerBound}
                       AND turn_item_id <> ${turnItemId}
-                  ) THEN ${lowerBound} ELSE ${append} END`
-              : append;
-          const current = existing[0]?.ordinal;
-          if (current !== undefined) {
-            // A steer that missed its turn starts the next run; it moves into that run's range.
-            if (
-              !moveToEnd &&
-              (keepExisting ||
-                runOrdinal === null ||
-                (current >= lowerBound && current <= upperBound))
-            ) {
-              return current;
-            }
-            yield* sql`
+                  ) THEN ${lowerBound} ELSE ${append(whenFull)} END`
+                : append(whenFull);
+            const current = existing[0]?.ordinal;
+            if (current !== undefined) {
+              // A steer that missed its turn starts the next run; it moves into that run's range.
+              if (
+                !moveToEnd &&
+                (keepExisting ||
+                  runOrdinal === null ||
+                  (current >= lowerBound && current <= upperBound))
+              ) {
+                return current;
+              }
+              // Moving to the end never moves an item back: with no room after the latest item
+              // we know, it stays where it is.
+              const whenFull =
+                current >= lowerBound && current <= upperBound
+                  ? sql`CASE WHEN ${lastPosition} > ${current}
+                    THEN COALESCE(${freeAbove(lastPosition)}, ${current})
+                    ELSE ${current} END`
+                  : undefined;
+              yield* sql`
             UPDATE orchestration_v2_turn_item_positions
             SET ordinal = (
               SELECT CASE
                 WHEN MAX(ordinal) = ${current} AND COALESCE(${lastStored}, -1) < ${current} THEN ${current}
-                ELSE ${nextPosition}
+                ELSE ${nextPosition(whenFull)}
               END
               FROM orchestration_v2_turn_item_positions
               WHERE thread_id = ${threadId}
@@ -154,60 +168,64 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
             )
             WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
           `;
-          } else {
-            yield* sql`
+            } else {
+              yield* sql`
             INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
             SELECT
               ${threadId},
               ${turnItemId},
-              ${nextPosition}
+              ${nextPosition()}
             FROM orchestration_v2_turn_item_positions
             WHERE thread_id = ${threadId}
               AND ordinal >= ${lowerBound}
               AND ordinal <= ${upperBound}
             ON CONFLICT(thread_id, turn_item_id) DO NOTHING
           `;
-          }
-          const rows = yield* sql<{ readonly ordinal: number }>`
+            }
+            const rows = yield* sql<{ readonly ordinal: number }>`
           SELECT ordinal
           FROM orchestration_v2_turn_item_positions
           WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
           LIMIT 1
         `;
-          const ordinal = rows[0]?.ordinal;
-          if (ordinal === undefined) {
-            return yield* new TurnItemPositionStoreError({
-              threadId,
-              turnItemId,
-              cause: "Position allocation returned no row.",
-            });
-          }
-          return ordinal;
-        },
-        (effect, { threadId, turnItemId }) =>
-          effect.pipe(
-            Effect.mapError((cause) =>
-              isTurnItemPositionStoreError(cause)
-                ? cause
-                : new TurnItemPositionStoreError({ threadId, turnItemId, cause }),
+            const ordinal = rows[0]?.ordinal;
+            if (ordinal === undefined) {
+              return yield* new TurnItemPositionStoreError({
+                threadId,
+                turnItemId,
+                cause: "Position allocation returned no row.",
+              });
+            }
+            return ordinal;
+          },
+          (effect, { threadId, turnItemId }) =>
+            effect.pipe(
+              Effect.mapError((cause) =>
+                isTurnItemPositionStoreError(cause)
+                  ? cause
+                  : new TurnItemPositionStoreError({ threadId, turnItemId, cause }),
+              ),
             ),
-          ),
-      );
+        );
 
-    return TurnItemPositionStoreV2.of({
-      allocate,
-      // Per-event normalization shares the enclosing orchestration span.
-      normalize: Effect.fnUntraced(function* (item, runOrdinal, moveToEnd = false) {
-        return yield* allocate({
-          threadId: item.threadId,
-          turnItemId: item.id,
-          runId: item.runId,
-          // Queued steers keep their submission order until their run starts (see Orchestrator).
-          keepExisting: item.status === "pending",
-          moveToEnd,
-          ...(runOrdinal === undefined ? {} : { runOrdinal }),
-        }).pipe(Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })));
-      }),
-    });
-  }),
-);
+      return TurnItemPositionStoreV2.of({
+        allocate,
+        // Per-event normalization shares the enclosing orchestration span.
+        normalize: Effect.fnUntraced(function* (item, runOrdinal, moveToEnd = false) {
+          return yield* allocate({
+            threadId: item.threadId,
+            turnItemId: item.id,
+            runId: item.runId,
+            // Queued steers keep their submission order until their run starts (see Orchestrator).
+            keepExisting: item.status === "pending",
+            moveToEnd,
+            ...(runOrdinal === undefined ? {} : { runOrdinal }),
+          }).pipe(
+            Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })),
+          );
+        }),
+      });
+    }),
+  );
+
+export const layer = layerWithRunWidth(1_000_000);
