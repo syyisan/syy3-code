@@ -147,23 +147,24 @@ export const layer: Layer.Layer<
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
 
-    const isDanglingGitFile = Effect.fnUntraced(function* (file: string, directory: string) {
-      if ((yield* fileSystem.lstat(file)).type !== "File") return false;
-      const gitDir = /^gitdir: (.+?)\r?\n?$/.exec(yield* fileSystem.readFileString(file))?.[1];
-      return gitDir !== undefined && !(yield* fileSystem.exists(path.resolve(directory, gitDir)));
-    });
-
     // A submodule's repository goes with the lost checkout; a .git file still naming it would fail
-    // every git status and add in the new one. `to` is where the folder at `from` will be.
-    const removeDanglingGitFiles = Effect.fnUntraced(function* (from: string, to: string) {
-      const pending = [{ from, to }];
-      for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-        for (const name of yield* fileSystem.readDirectory(next.from)) {
-          const source = path.join(next.from, name);
-          if (name === ".git") {
-            if (yield* isDanglingGitFile(source, next.to)) yield* fileSystem.remove(source);
-          } else if ((yield* fileSystem.lstat(source)).type === "Directory") {
-            pending.push({ from: source, to: path.join(next.to, name) });
+    // every git status and add in the new one.
+    const removeDanglingGitFiles = Effect.fnUntraced(function* (moved: ReadonlyArray<string>) {
+      const pending = [...moved];
+      for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+        const { type } = yield* fileSystem.lstat(entry);
+        if (path.basename(entry) !== ".git") {
+          if (type !== "Directory") continue;
+          for (const name of yield* fileSystem.readDirectory(entry)) {
+            pending.push(path.join(entry, name));
+          }
+        } else if (type === "File") {
+          const gitDir = /^gitdir: (.+?)\r?\n?$/.exec(yield* fileSystem.readFileString(entry))?.[1];
+          if (
+            gitDir !== undefined &&
+            !(yield* fileSystem.exists(path.resolve(path.dirname(entry), gitDir)))
+          ) {
+            yield* fileSystem.remove(entry);
           }
         }
       }
@@ -173,30 +174,36 @@ export const layer: Layer.Layer<
     // leaving the rest in `from`, where a folder meets anything else: ignored files may be lost.
     const moveMissingEntries = Effect.fn("orchestrationV2.checkpointRollback.moveMissingEntries")(
       function* (from: string, to: string) {
-        yield* removeDanglingGitFiles(from, to);
+        const moved: string[] = [];
         const blocked: string[] = [];
-        const pending = [{ from, to }];
-        for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-          for (const name of yield* fileSystem.readDirectory(next.from)) {
-            const source = path.join(next.from, name);
-            const target = path.join(next.to, name);
-            // Not exists, which follows links and so calls a broken one missing.
-            const existing = yield* fileSystem.lstat(target).pipe(
-              Effect.map((info) => info.type),
-              Effect.catchIf(
-                (error) => error.reason._tag === "NotFound",
-                () => Effect.succeed(null),
-              ),
-            );
-            if (existing === null) {
-              yield* fileSystem.rename(source, target);
-              continue;
+        yield* Effect.gen(function* () {
+          const pending = [{ from, to }];
+          for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+            for (const name of yield* fileSystem.readDirectory(next.from)) {
+              const source = path.join(next.from, name);
+              const target = path.join(next.to, name);
+              // Not exists, which follows links and so calls a broken one missing.
+              const existing = yield* fileSystem.lstat(target).pipe(
+                Effect.map((info) => info.type),
+                Effect.catchIf(
+                  (error) => error.reason._tag === "NotFound",
+                  () => Effect.succeed(null),
+                ),
+              );
+              if (existing === null) {
+                yield* fileSystem.rename(source, target);
+                moved.push(target);
+                continue;
+              }
+              const isFolder = (yield* fileSystem.lstat(source)).type === "Directory";
+              if (isFolder && existing === "Directory") pending.push({ from: source, to: target });
+              else if (isFolder || existing === "Directory") blocked.push(target);
             }
-            const isFolder = (yield* fileSystem.lstat(source)).type === "Directory";
-            if (isFolder && existing === "Directory") pending.push({ from: source, to: target });
-            else if (isFolder || existing === "Directory") blocked.push(target);
           }
-        }
+        }).pipe(
+          // Only once everything moved can a repository that came along be told from a lost one.
+          Effect.onExit(() => removeDanglingGitFiles(moved)),
+        );
         if (blocked.length > 0) {
           return yield* Effect.fail(
             `The checkout has a different kind of entry at ${blocked.join(", ")}.`,

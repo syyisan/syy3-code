@@ -967,3 +967,36 @@ it.effect("puts back what was staged when a file rewind fails partway", () =>
     assert.isFalse(leftovers.some((entry) => entry.startsWith("t3code-rewind-index-")));
   }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
+
+it.effect("leaves no pre-rewind snapshot behind when Git cannot read the index", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-rewind-" }));
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const git = (args: ReadonlyArray<string>) =>
+      driver.execute({ operation: "test", cwd, args }).pipe(Effect.map((result) => result.stdout));
+    yield* git(["init"]);
+    yield* git(["config", "user.email", "test@test.com"]);
+    yield* git(["config", "user.name", "Test"]);
+    yield* git(["commit", "--allow-empty", "-m", "initial"]);
+    const ref = CheckpointRef.make("refs/t3/checkpoints/unreadable/1");
+    yield* git(["update-ref", ref, "HEAD"]);
+    yield* fs.writeFileString(path.join(cwd, ".git", "index"), "not an index");
+
+    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+    const scope = { id: CheckpointScopeId.make("checkpoint-scope:rewind:unreadable"), cwd };
+    const result = yield* Effect.result(
+      checkpoints.restore({
+        targets: [{ scope, checkpoint: { ordinalWithinScope: 1, ref, status: "ready" } }],
+        scopes: [scope],
+      }),
+    );
+
+    assert.strictEqual(result._tag, "Failure");
+    assert.strictEqual(
+      (yield* git(["for-each-ref", "--format=%(refname)", "refs/t3"])).trim(),
+      ref,
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);

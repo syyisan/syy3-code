@@ -3096,17 +3096,116 @@ it.live("retries a briefly locked index when putting it back", () =>
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-it.effect("rewinds without a copy of an index Git cannot read", () =>
+it.effect.each(["copy", "update-index", "submodule", "unreadable index"])(
+  "refuses to go on without a copy of what is staged after a failure of %s",
+  (failing) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const process = yield* VcsProcess.VcsProcess;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          copyFile: (from, to) =>
+            failing === "copy"
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "Unknown",
+                    module: "FileSystem",
+                    method: "copyFile",
+                    pathOrDescriptor: from,
+                  }),
+                )
+              : fs.copyFile(from, to),
+        }),
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: (input) =>
+            input.args.includes(failing)
+              ? Effect.fail(
+                  new VcsProcessTimeoutError({
+                    operation: input.operation,
+                    command: "git",
+                    cwd: input.cwd,
+                    timeoutMs: 1,
+                  }),
+                )
+              : process.run(input),
+        }),
+      );
+      yield* makeCheckpointFixture(driver, cwd);
+      if (failing === "unreadable index") {
+        yield* fs.writeFileString(path.join(cwd, ".git", "index"), "not an index");
+      }
+      const result = yield* Effect.result(driver.checkpoints.snapshotIndex(cwd));
+      assert.equal(result._tag, "Failure");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.live("copies an index that was briefly busy", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    let copies = 0;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        copyFile: (from, to) =>
+          Effect.suspend(() =>
+            copies++ === 0
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "Busy",
+                    module: "FileSystem",
+                    method: "copyFile",
+                    pathOrDescriptor: from,
+                  }),
+                )
+              : fs.copyFile(from, to),
+          ),
+      }),
+    );
+    yield* makeCheckpointFixture(driver, cwd);
+    yield* yield* driver.checkpoints.snapshotIndex(cwd);
+    assert.equal(copies, 2);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("copies nested checkouts .gitmodules does not name, skipping an unreadable index", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const cwd = yield* fs.makeTempDirectoryScoped();
     const driver = yield* GitVcsDriver.makeVcsDriverShape();
-    yield* makeCheckpointFixture(driver, cwd);
-    const index = path.join(cwd, ".git", "index");
-    yield* fs.writeFileString(index, "not an index");
-    yield* yield* driver.checkpoints.snapshotIndex(cwd);
-    assert.equal(yield* fs.readFileString(index), "not an index");
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    for (const name of ["broken", "embedded"]) {
+      yield* git(["init", name]);
+      yield* git([
+        "-C",
+        name,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@test.com",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial",
+      ]);
+      yield* git(["add", name]);
+    }
+    const file = path.join(cwd, "embedded", "staged.txt");
+    yield* fs.writeFileString(file, "staged\n");
+    yield* git(["-C", "embedded", "add", "staged.txt"]);
+    const broken = path.join(cwd, "broken", ".git", "index");
+    yield* fs.writeFileString(broken, "not an index");
+
+    const restoreIndex = yield* driver.checkpoints.snapshotIndex(cwd);
+    yield* git(["-C", "embedded", "reset", "--quiet"]);
+    yield* restoreIndex;
+
+    assert.equal((yield* git(["-C", "embedded", "show", ":staged.txt"])).stdout, "staged\n");
+    assert.equal(yield* fs.readFileString(broken), "not an index");
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 

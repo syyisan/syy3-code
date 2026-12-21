@@ -2905,18 +2905,45 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           });
           const backup = path.join(directory, "index");
           const { mtime } = yield* fileSystem.stat(indexPath);
-          yield* fileSystem.copyFile(indexPath, backup);
+          yield* fileSystem.copyFile(indexPath, backup).pipe(retryIndexPublish);
           return { indexPath, backup, mtime };
         }).pipe(Effect.mapError(failed("Could not save the Git index")));
         if (saved === null) return Effect.void;
         const { indexPath, backup, mtime } = saved;
         // A split index only points at its sharedindex base, which a restore may expire.
-        yield* execute({
+        const unreadable = yield* execute({
           operation,
           cwd: folder,
           args: ["-c", "core.splitIndex=false", "update-index", "--no-split-index"],
           env: { GIT_INDEX_FILE: backup },
-        });
+        }).pipe(
+          Effect.as(null),
+          Effect.catchIf(Schema.is(VcsProcessExitError), (error) =>
+            // A restore needs the root's index, so only a submodule can go on without one.
+            folder === cwd
+              ? Effect.fail(error)
+              : execute({
+                  operation,
+                  cwd: folder,
+                  args: ["ls-files", "--cached", "-z", "--", ":(exclude,top)*"],
+                  env: { GIT_OPTIONAL_LOCKS: "0" },
+                  allowNonZeroExit: true,
+                  maxOutputBytes: 1,
+                  outputMode: "truncate",
+                }).pipe(
+                  Effect.flatMap((probe) =>
+                    probe.exitCode === 0 ? Effect.fail(error) : Effect.succeed(error),
+                  ),
+                ),
+          ),
+        );
+        if (unreadable !== null) {
+          yield* Effect.logWarning("Rewinding without a copy of a submodule's unreadable index", {
+            cwd: folder,
+            cause: unreadable,
+          });
+          return null;
+        }
         // Git's racy-clean check distrusts entries as new as the index, so keep its time.
         const seconds = Option.match(mtime, {
           onNone: () => 0,
@@ -2932,22 +2959,37 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           () => fileSystem.remove(`${indexPath}.lock`, { force: true }).pipe(Effect.ignore),
         ).pipe(Effect.mapError(failed("Could not put the Git index back")));
       });
+      // git submodule foreach fails for good on a gitlink .gitmodules does not name. The restore
+      // then leaves submodules alone; copying every checkout below covers it either way.
+      const nestedCheckouts = (folder: string) =>
+        listSubmodules(folder).pipe(
+          Effect.catchIf(Schema.is(VcsProcessExitError), () =>
+            execute({
+              operation,
+              cwd: folder,
+              args: ["ls-files", "--stage", "-z"],
+              env: { GIT_OPTIONAL_LOCKS: "0" },
+              maxOutputBytes: Number.POSITIVE_INFINITY,
+            }).pipe(
+              Effect.flatMap((listed) =>
+                Effect.filter(
+                  listed.stdout
+                    .split("\0")
+                    .filter((entry) => entry.startsWith("160000 "))
+                    .map((entry) => path.join(folder, entry.slice(entry.indexOf("\t") + 1))),
+                  (checkout) => fileSystem.exists(path.join(checkout, ".git")),
+                ).pipe(Effect.mapError(failed("Could not list nested checkouts"))),
+              ),
+            ),
+          ),
+        );
       const restores: Array<Effect.Effect<void, VcsError>> = [];
       const pending = [cwd];
       for (let folder = pending.pop(); folder !== undefined; folder = pending.pop()) {
-        // An index Git cannot read has nothing to put back, and must not stop the rewind.
-        const skipped = (cause: VcsError) =>
-          Effect.logWarning("Rewinding without a copy of what is staged", { cwd: folder, cause });
-        restores.push(
-          yield* snapshot(folder).pipe(
-            Effect.catch((cause) => skipped(cause).pipe(Effect.as(Effect.void))),
-          ),
-        );
-        pending.push(
-          ...(yield* listSubmodules(folder).pipe(
-            Effect.catch((cause) => skipped(cause).pipe(Effect.as([]))),
-          )),
-        );
+        const restore = yield* snapshot(folder);
+        if (restore === null) continue;
+        restores.push(restore);
+        pending.push(...(yield* nestedCheckouts(folder)));
       }
       return Effect.gen(function* () {
         const failures = (yield* Effect.forEach(restores, Effect.result)).filter(Result.isFailure);
