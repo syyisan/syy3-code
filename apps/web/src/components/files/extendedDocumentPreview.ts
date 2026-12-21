@@ -11,6 +11,7 @@ import {
   notebookPlainText,
   notebookStreamText,
 } from "@t3tools/shared/notebookOutput";
+import { rtfDropDownChoices } from "@t3tools/shared/rtfFormField";
 
 import { type OfficeWorkerResult, type NotebookCell } from "./officePreviewProtocol";
 import { isPreviewError, PreviewError } from "./previewFailure";
@@ -732,7 +733,9 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   };
   let run = "";
   let fallback = 0;
-  const hidden = () => state.skip || state.deleted || state.hiddenText;
+  const hidden = (run = state) => run.skip || run.deleted || run.hiddenText;
+  const dropDownChoice = rtfDropDownChoices(source);
+  let shownEntry: number | undefined;
   const encoded = new Uint8Array(bytes.byteLength);
   let encodedLength = 0;
   const decodeBytes = () => {
@@ -863,6 +866,13 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         } catch {
           // An unknown font code page leaves the font on its \fcharset.
         }
+      } else if (word === "fldinst") {
+        state.skip = true;
+        const field = stack.at(-1);
+        if (field && !hidden(field)) shownEntry = dropDownChoice(i);
+      } else if (word === "ffl" && i === shownEntry) {
+        // A drop-down form field with no cached result shows the entry its instruction picks.
+        state.skip = false;
       } else if (
         [
           "colortbl",
@@ -870,7 +880,6 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           "info",
           "pict",
           "object",
-          "fldinst",
           "header",
           "headerl",
           "headerr",

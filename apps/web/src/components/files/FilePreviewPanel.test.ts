@@ -303,6 +303,30 @@ Third}`;
     expect(result.pages[0]!.html).toBe(`<p>A${"\tB".repeat(tabs.length)}</p>`);
   });
 
+  it("shows the chosen entry of an RTF drop-down form field that caches no result", () => {
+    const field = (form: string, result: string) =>
+      String.raw`{\field{\*\fldinst { FORMDROPDOWN {\*\formfield{\fftype2${form}}}}}{\fldrslt ${result}}}`;
+    const html = (source: string) => {
+      const result = openRtf(bytes(String.raw`{\rtf1\ansi ${source}\par}`));
+      if (result.type !== "document") throw new Error("Expected document");
+      return result.pages[0]!.html;
+    };
+    expect(
+      html(
+        [
+          `Colour ${field(String.raw`\ffhaslistbox1\ffres1{\*\ffl Red}{\*\ffl Gr\'fcn}`, "{}")}`,
+          `size ${field(String.raw`\ffres25\ffdefres1{\*\ffl Small}{\*\ffl Large}`, "")}`,
+          `cached ${field(String.raw`\ffres0{\*\ffl Old}{\*\ffl New}`, String.raw`{\b New}`)}`,
+          `hidden {\\v${field(String.raw`\ffres0{\*\ffl secret}`, "")}}end`,
+        ].join(", "),
+      ),
+    ).toBe("<p>Colour Grün, size Large, cached <strong>New</strong>, hidden end<br></p>");
+    // A damaged length in the cached result is reported, as it is outside a drop-down field.
+    expect(() => html(field(String.raw`\ffres0{\*\ffl Red}`, String.raw`\bin-6 `))).toThrow(
+      expect.objectContaining({ code: "rtf-binary-data" }),
+    );
+  });
+
   it("decodes declared rich text code pages for raw bytes and escaped byte runs", () => {
     const input = new TextEncoder().encode(
       String.raw`{\rtf1\ansi\ansicpg1251 A \'c0\par\ansicpg932\'82\'a0}`,

@@ -679,6 +679,10 @@
       "types": "./src/markdownClipboard.ts",
       "import": "./src/markdownClipboard.ts"
     },
+    "./rtfFormField": {
+      "types": "./src/rtfFormField.ts",
+      "import": "./src/rtfFormField.ts"
+    },
     "./scriptNumber": {
       "types": "./src/scriptNumber.ts",
       "import": "./src/scriptNumber.ts"
