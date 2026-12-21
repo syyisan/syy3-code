@@ -1075,11 +1075,16 @@ export const layer = Layer.effect(
           )
       `;
 
-    // Recover a first binding before releasing a launch, under bindThread's conditions: the
-    // queued snapshot predates the mode chosen at dispatch, so read the current mode and project.
+    // Recover a first binding a launch never made, under bindThread's conditions. Only the
+    // persisted window knows the launch still owes it: a new_thread dispatch never does, and one
+    // that bound clears it, so a later unbind or mode change is not undone.
     const recoveredWebhookThread = sql`
       CASE WHEN last_run_status = 'running' AND thread_id IS NULL AND thread_mode != 'new_thread'
-        AND last_run_webhook_delivery_id IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM scheduled_task_webhook_pending p
+          WHERE p.delivery_id = scheduled_tasks.last_run_webhook_delivery_id
+            AND json_extract(p.task_json, '$.owesThreadBinding') = 1
+        )
       THEN (
         SELECT t.thread_id FROM orchestration_command_receipts r
         JOIN orchestration_v2_projection_threads t ON t.thread_id = r.aggregate_id
@@ -1214,13 +1219,23 @@ export const layer = Layer.effect(
     // A thread deleted before the binding landed already ran its task cleanup, so apply that
     // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
     const bindThread = Effect.fn("ScheduledTaskService.bindThread")(
-      function* (task: ScheduledTask, threadId: ThreadId) {
-        yield* sql`
+      function* (task: ScheduledTask, threadId: ThreadId, webhookDeliveryId?: string) {
+        const bind = sql`
           UPDATE scheduled_tasks SET thread_id = ${threadId}
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
             AND project_id = ${task.projectId}
             AND thread_id IS NULL AND thread_mode != 'new_thread'
         `;
+        // Together, so a restart cannot find the window still owing a binding that was made.
+        yield* webhookDeliveryId === undefined
+          ? bind
+          : sql.withTransaction(
+              bind.pipe(
+                Effect.andThen(sql`UPDATE scheduled_task_webhook_pending
+                  SET task_json = json_remove(task_json, '$.owesThreadBinding')
+                  WHERE delivery_id = ${webhookDeliveryId}`),
+              ),
+            );
         const shell = yield* threadManagement.getThreadShell(threadId);
         if (shell === null || shell.deletedAt != null) yield* deleteForThread(threadId);
       },
@@ -1600,6 +1615,8 @@ export const layer = Layer.effect(
           replay === undefined
             ? active.threadId === null
             : dispatchThreadId === ThreadId.make(commandId);
+        // The persisted window remembers that this launch binds its first thread until it has.
+        const owesBinding = launches && scheduledTaskThreadMode(active) !== "new_thread";
         const nextRunAtIso = nextRunAfterRun(
           { ...active, lastRunAt: startedAtIso },
           startedAt,
@@ -1628,7 +1645,10 @@ export const layer = Layer.effect(
                       );
                       // Recovery must distinguish this delivery from other windows waiting on the same task.
                       const pending =
-                        yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running'
+                        yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running',
+                          task_json = CASE WHEN ${owesBinding ? 1 : 0} = 1
+                            THEN json_set(task_json, '$.owesThreadBinding', 1)
+                            ELSE task_json END
                         WHERE delivery_id = ${webhook.deliveryId} RETURNING delivery_id`;
                       persistedWebhook = pending.length > 0;
                       return consumed;
@@ -1714,7 +1734,9 @@ export const layer = Layer.effect(
                 .pipe(
                   Effect.map((launched) => launched.threadId),
                   Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                    threadMode === "new_thread"
+                      ? Effect.void
+                      : bindThread(active, threadId, webhook?.deliveryId),
                   ),
                 ),
             )
@@ -1740,6 +1762,10 @@ export const layer = Layer.effect(
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value : null;
+        // A launch whose reply was lost skipped its binding; nothing could have unbound it since.
+        if (webhook !== undefined && receipt !== undefined && owesBinding) {
+          yield* bindThread(active, receipt.aggregate_id, webhook.deliveryId);
+        }
         // One transaction, so an edit cannot land between reading the stored next run and
         // writing it back. The origin is read first: it reads files, and the transaction holds
         // SQLite's writer lock. The thread is read last, as close to the release as it gets.
@@ -1748,12 +1774,6 @@ export const layer = Layer.effect(
         const record = Effect.gen(function* () {
           // The task has given up this retry, so the thread may resume the run again.
           if (releaseLimit && handBack !== undefined) yield* releaseConsumedLimit(handBack);
-          // Completion replaces the running marker needed to recover a missing first binding.
-          if (webhook !== undefined && runSucceeded && launches && threadMode !== "new_thread") {
-            yield* sql`UPDATE scheduled_tasks SET thread_id = ${recoveredWebhookThread}
-              WHERE task_id = ${task.id} AND thread_id IS NULL
-                AND last_run_webhook_delivery_id = ${webhook.deliveryId}`;
-          }
           const [row] = yield* getRows(task.id);
           const current = row === undefined ? null : yield* decodeRow(row, origin);
           const scheduleSource = current ?? task;

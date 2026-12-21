@@ -177,6 +177,7 @@ const withService = <A, E>(
     readonly sql?: SqlClient.SqlClient;
     readonly workers?: Map<string, Effect.Effect<void>>;
     readonly policy?: ManagedPolicyDocument;
+    readonly getThreadShell?: ThreadManagementService.ThreadManagementService["Service"]["getThreadShell"];
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -241,7 +242,9 @@ const withService = <A, E>(
         namedProjectsRoot: "/projects",
         isScratchProject: () => Effect.succeed(false),
       }),
-      Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+      Layer.mock(ThreadManagementService.ThreadManagementService)(
+        options.getThreadShell === undefined ? {} : { getThreadShell: options.getThreadShell },
+      ),
       Layer.mock(SecretRequests.SecretRequests)({
         consume: ({ ref }) => {
           const value = secretsByRef.get(ref);
@@ -1984,12 +1987,114 @@ it.effect.each([{ edit: "title" }, { edit: "interval" }] as const)(
               thread_id: string | null;
               pending_outcome_schedule_stamp: string | null;
             }>`SELECT thread_id, pending_outcome_schedule_stamp FROM scheduled_tasks`;
-            // Any edit leaves the first binding; only the trigger change lets a usage limit of
-            // the old delivery replace the new schedule's next run.
+            // Any edit leaves the first binding. A trigger change clears the stamp, so a usage
+            // limit of the old delivery cannot replace the new schedule's next run.
             assert.deepEqual(row, {
               thread_id: "thread-1",
               pending_outcome_schedule_stamp: edit === "title" ? "valid" : null,
             });
+          }),
+        { sql, workers: restartedWorkers },
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a restart does not bind a new_thread launch to a task switched to continue", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const schedule = {
+      type: "webhook",
+      dedupe: { replayKey: "{{body}}", coalesceKey: "{{body}}", coalesceWindowSeconds: 10 },
+    };
+    const workers = new Map<string, Effect.Effect<void>>();
+    const gate = yield* Deferred.make<void>();
+    yield* withService(
+      ({ service, launches }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(
+            yield* webhookTaskInput({ schedule, threadMode: "new_thread" }),
+          );
+          yield* service.triggerWebhook(requestFor(task));
+          yield* TestClock.adjust("10 seconds");
+          yield* workers.get("webhook-coalescing")!;
+          yield* recordAcceptedLaunch(sql, yield* Queue.take(launches));
+          yield* TestClock.adjust("1 second");
+          yield* service.upsert(yield* webhookTaskInput({ schedule, threadMode: "continue" }));
+        }),
+      { sql, workers, gate },
+    );
+    const restartedWorkers = new Map<string, Effect.Effect<void>>();
+    yield* withService(
+      () =>
+        Effect.gen(function* () {
+          yield* drainPendingDispatch(restartedWorkers);
+          // The delivery was sent to a thread of its own, so the next one starts another.
+          assert.deepEqual(yield* sql`SELECT thread_id, thread_mode FROM scheduled_tasks`, [
+            { thread_id: null, thread_mode: "continue" },
+          ]);
+        }),
+      { sql, workers: restartedWorkers },
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([{ restart: false }, { restart: true }])(
+  "a thread unbound after the first binding stays unbound (restart: $restart)",
+  ({ restart }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const schedule = {
+        type: "webhook",
+        dedupe: { replayKey: "{{body}}", coalesceKey: "{{body}}", coalesceWindowSeconds: 10 },
+      };
+      const workers = new Map<string, Effect.Effect<void>>();
+      const reached = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* withService(
+        ({ service, launches }) =>
+          Effect.gen(function* () {
+            const { task } = yield* service.upsert(
+              yield* webhookTaskInput({ schedule, threadMode: "continue" }),
+            );
+            yield* service.triggerWebhook(requestFor(task));
+            yield* TestClock.adjust("10 seconds");
+            const worker = yield* workers.get("webhook-coalescing")!.pipe(Effect.forkChild);
+            // bindThread has bound the launch's thread and now reads its shell.
+            yield* Deferred.await(reached);
+            yield* recordAcceptedLaunch(sql, yield* Queue.take(launches));
+            assert.deepEqual(yield* sql`SELECT thread_id FROM scheduled_tasks`, [
+              { thread_id: "thread-1" },
+            ]);
+            yield* TestClock.adjust("1 second");
+            yield* service.upsert(
+              yield* webhookTaskInput({ schedule, threadMode: "continue", unbindThread: true }),
+            );
+            if (restart) return;
+            yield* Deferred.succeed(release, undefined);
+            yield* Fiber.join(worker);
+            assert.deepEqual(yield* sql`SELECT thread_id FROM scheduled_tasks`, [
+              { thread_id: null },
+            ]);
+          }),
+        {
+          sql,
+          workers,
+          getThreadShell: () =>
+            Deferred.succeed(reached, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as({ deletedAt: null } as never),
+            ),
+        },
+      );
+      if (!restart) return;
+      const restartedWorkers = new Map<string, Effect.Effect<void>>();
+      yield* withService(
+        () =>
+          Effect.gen(function* () {
+            yield* drainPendingDispatch(restartedWorkers);
+            assert.deepEqual(yield* sql`SELECT thread_id FROM scheduled_tasks`, [
+              { thread_id: null },
+            ]);
           }),
         { sql, workers: restartedWorkers },
       );
