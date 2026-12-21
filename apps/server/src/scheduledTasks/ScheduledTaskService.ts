@@ -2104,9 +2104,12 @@ export const layer = Layer.effect(
                 claim === null &&
                 Option.isSome(startedAt) &&
                 isMissedFixedTimeRun(task.schedule, startedAt.value, now);
+              // T3 Code checked the gate before this run; sending it again would skip that check.
+              const gated = trigger === "scheduled" && row.gate_script !== null;
               if (
                 task.enabled &&
                 trigger !== undefined &&
+                !gated &&
                 !landed &&
                 !missed &&
                 task.lastRunAt !== null &&
