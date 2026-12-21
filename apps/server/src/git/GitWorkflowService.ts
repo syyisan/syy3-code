@@ -484,7 +484,7 @@ export const make = Effect.gen(function* () {
           "GitWorkflowService.autoPullDefaultBranch",
           cwd,
           Effect.gen(function* () {
-            const local = yield* git.statusDetailsLocal(cwd);
+            const local = yield* git.statusDetailsLocal(cwd, { fullStatCheck: true });
             if (
               !local.isRepo ||
               local.branch !== expectedBranch ||
