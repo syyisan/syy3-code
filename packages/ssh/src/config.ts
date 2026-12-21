@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Predicate from "effect/Predicate";
 
 import { SshHostDiscoveryError } from "./errors.ts";
 
@@ -109,8 +110,14 @@ function hasGlobWildcard(value: string): boolean {
   return value.includes("*") || value.includes("?");
 }
 
+// A symlink loop (ELOOP, mapped to BadResource) resolves nowhere, like a dangling link.
 function isMissingOrUnreadable(error: PlatformError.PlatformError): boolean {
-  return error.reason._tag === "NotFound" || error.reason._tag === "PermissionDenied";
+  const { reason } = error;
+  return (
+    reason._tag === "NotFound" ||
+    reason._tag === "PermissionDenied" ||
+    (Predicate.hasProperty(reason.cause, "code") && reason.cause.code === "ELOOP")
+  );
 }
 
 const existsIfReadable = (fs: FileSystem.FileSystem, path: string) =>
