@@ -1,13 +1,15 @@
+import { useAtomMount } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { pullRequestEnvironment } from "~/state/pullRequests";
-import { useEnvironmentQuery } from "~/state/query";
 
 import { pullRequestPanelReference } from "./usePullRequestDetail";
 
 const INTENT_DELAY_MS = 150;
+const EMPTY_PREFETCH_ATOM = Atom.make(undefined);
 
 interface PullRequestIntentTarget {
   readonly environmentId: EnvironmentId;
@@ -20,7 +22,7 @@ interface PullRequestIntentTarget {
 /**
  * Reads the detail and activity a row's panel will ask for once the pointer or focus rests on it,
  * so the click paints from them. Passing over rows asks the host nothing, and leaving a row stops
- * reading it.
+ * reading it. Mounts the atoms without subscribing, so an answer does not re-render the page.
  */
 export function usePullRequestIntentPrefetch(
   isListed: (target: PullRequestIntentTarget) => boolean,
@@ -34,17 +36,17 @@ export function usePullRequestIntentPrefetch(
     target === null || !listed
       ? null
       : pullRequestPanelReference({ ...target, host: target.host.toLowerCase() });
-  useEnvironmentQuery(
+  useAtomMount(
     target === null || reference === null
-      ? null
+      ? EMPTY_PREFETCH_ATOM
       : pullRequestEnvironment.detail({
           environmentId: target.environmentId,
           input: { ...reference, allowStale: false },
         }),
   );
-  useEnvironmentQuery(
+  useAtomMount(
     target === null || reference === null
-      ? null
+      ? EMPTY_PREFETCH_ATOM
       : pullRequestEnvironment.activity({ environmentId: target.environmentId, input: reference }),
   );
   return useStableCallback((next: PullRequestIntentTarget | null) => {
