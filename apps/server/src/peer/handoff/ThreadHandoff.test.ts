@@ -1529,6 +1529,53 @@ it.live("an older laptop keeps a thread whose retried upload the box could not u
   ).pipe(Effect.provide(layerTestHost)),
 );
 
+it.live("an older laptop keeps a thread while the project there is missing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const boxProject = projectAt("project:box", boxRepo);
+      const boxProjects = [boxProject];
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, boxProjects);
+      const delayed: Array<Effect.Effect<unknown, OrchestratorMcpFailure>> = [];
+      const answers: Array<OrchestratorMcpFailure> = [];
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          delayed,
+          answerRefusal: (failure) => {
+            answers.push(failure);
+            return failure;
+          },
+        },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* Effect.flip(
+        a.handoff.start({ threadId, environmentId: box.environmentId, projectId: boxProject.id }),
+      );
+      expect(delayed).toHaveLength(2);
+      boxProjects.length = 0;
+      yield* a.handoff.settle(threadId);
+      expect(answers.length).toBeGreaterThan(0);
+      expect(answers.filter(anOlderLaptopLetsGo)).toEqual([]);
+
+      // The project is back when the import it still holds to arrives.
+      boxProjects.push(boxProject);
+      expect((yield* Effect.result(delayed[0]!))._tag).toBe("Success");
+      expect(yield* flakyThreads(b)).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
 it.live.each(["junk", "cut off", "with another base"] as const)(
   "a move whose bundle arrived %s is sent again, not refused",
   (damage) =>

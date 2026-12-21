@@ -617,97 +617,106 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "capability_denied",
             message: "Only a linked environment moving a thread here can import one.",
           });
-        if (input.messages.some((message) => Option.isNone(DateTime.make(message.createdAt))))
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "Every message needs a createdAt that is a date.",
-          });
-        const projects = yield* access;
-        const project = yield* projects
-          .getById(input.projectId)
-          .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
-        if (project === undefined)
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "The project was not found.",
-          });
-        if (input.worktreePath !== undefined && input.bundle !== undefined)
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "A bundle lands in a new worktree; omit worktreePath.",
-          });
-        const worktreePath =
-          input.worktreePath === undefined
-            ? undefined
-            : yield* projectWorktreePath(project.workspaceRoot, input.worktreePath);
-        const cwd = worktreePath ?? project.workspaceRoot;
-        const registry = yield* ProviderRegistry.ProviderRegistry;
-        const { instanceId, options } = input.modelSelection;
-        let providers = yield* registry.getProviders;
-        const workspaceSnapshot = providers
-          .find((candidate) => candidate.instanceId === instanceId)
-          ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
-        if (runtimeMode !== "full-access" && options?.length && workspaceSnapshot === undefined) {
-          const scanCwd = yield* projects.workspaceScanDirectory(cwd);
-          providers = yield* registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd });
-        }
-        const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
-          (candidate) => candidate.instanceId === instanceId,
-        );
-        yield* refuseAgentModePick({
-          callerRuntimeMode: runtimeMode,
-          picked: input.modelSelection.options,
-          descriptors: providerOptionDescriptors(provider),
-          held: undefined,
-        });
-        // A mode this provider does not offer steps down, so the thread shows what it runs in.
-        const offeredMode = yield* resolveRuntimeMode(runtimeMode, undefined, {
-          modelSelection: input.modelSelection,
-          supportedRuntimeModes: provider?.supportedRuntimeModes,
-        });
-        const imports = yield* ThreadImportService.ThreadImportService;
-        const handoffs = yield* HandoffImport.HandoffImport;
-        const bundle = input.bundle;
-        const workspace =
-          bundle === undefined
-            ? undefined
-            : handoffs.applyBundle({
-                projectId: input.projectId,
-                repoRoot: project.workspaceRoot,
-                handoffId: input.source.handoffId,
-                fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
-                bundle,
-                uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-              });
-        // A moved thread keeps its group only where Thread groups is on.
-        const { group, ...moved } = input;
-        return yield* imports
-          .importThread({
-            ...moved,
-            ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
-            ...(worktreePath === undefined ? {} : { worktreePath }),
-            runtimeMode: offeredMode,
-            interactionMode,
-            linkOrigin,
-            ...(workspace === undefined ? {} : { workspace }),
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  // Older senders let go of the thread on any other code, so only a refusal kept
-                  // for this handoff may use one; a later import could still land after the rest.
-                  code:
-                    error._tag === "ThreadImportRefusedError"
-                      ? "thread_not_found"
-                      : "orchestration_error",
-                  message:
-                    error._tag === "ThreadImportRefusedError"
-                      ? HandoffImport.refusedForGood(error.reason)
-                      : error.message,
-                }),
-            ),
+        return yield* Effect.gen(function* () {
+          if (input.messages.some((message) => Option.isNone(DateTime.make(message.createdAt))))
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Every message needs a createdAt that is a date.",
+            });
+          const projects = yield* access;
+          const project = yield* projects
+            .getById(input.projectId)
+            .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
+          if (project === undefined)
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "The project was not found.",
+            });
+          if (input.worktreePath !== undefined && input.bundle !== undefined)
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "A bundle lands in a new worktree; omit worktreePath.",
+            });
+          const worktreePath =
+            input.worktreePath === undefined
+              ? undefined
+              : yield* projectWorktreePath(project.workspaceRoot, input.worktreePath);
+          const cwd = worktreePath ?? project.workspaceRoot;
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const { instanceId, options } = input.modelSelection;
+          let providers = yield* registry.getProviders;
+          const workspaceSnapshot = providers
+            .find((candidate) => candidate.instanceId === instanceId)
+            ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+          if (runtimeMode !== "full-access" && options?.length && workspaceSnapshot === undefined) {
+            const scanCwd = yield* projects.workspaceScanDirectory(cwd);
+            providers = yield* registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd });
+          }
+          const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
+            (candidate) => candidate.instanceId === instanceId,
           );
+          yield* refuseAgentModePick({
+            callerRuntimeMode: runtimeMode,
+            picked: input.modelSelection.options,
+            descriptors: providerOptionDescriptors(provider),
+            held: undefined,
+          });
+          // A mode this provider does not offer steps down, so the thread shows what it runs in.
+          const offeredMode = yield* resolveRuntimeMode(runtimeMode, undefined, {
+            modelSelection: input.modelSelection,
+            supportedRuntimeModes: provider?.supportedRuntimeModes,
+          });
+          const imports = yield* ThreadImportService.ThreadImportService;
+          const handoffs = yield* HandoffImport.HandoffImport;
+          const bundle = input.bundle;
+          const workspace =
+            bundle === undefined
+              ? undefined
+              : handoffs.applyBundle({
+                  projectId: input.projectId,
+                  repoRoot: project.workspaceRoot,
+                  handoffId: input.source.handoffId,
+                  fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+                  bundle,
+                  uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
+                });
+          // A moved thread keeps its group only where Thread groups is on.
+          const { group, ...moved } = input;
+          return yield* imports
+            .importThread({
+              ...moved,
+              ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
+              ...(worktreePath === undefined ? {} : { worktreePath }),
+              runtimeMode: offeredMode,
+              interactionMode,
+              linkOrigin,
+              ...(workspace === undefined ? {} : { workspace }),
+            })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({
+                    code:
+                      error._tag === "ThreadImportRefusedError"
+                        ? "thread_not_found"
+                        : "orchestration_error",
+                    message:
+                      error._tag === "ThreadImportRefusedError"
+                        ? HandoffImport.refusedForGood(error.reason)
+                        : error.message,
+                  }),
+              ),
+            );
+        }).pipe(
+          // Older senders let go of the thread on any code but this one. Only a refusal kept for
+          // this handoff may use another: what is missing now (the project, say) may be back
+          // before an earlier request of this move arrives.
+          Effect.mapError((error) =>
+            HandoffImport.reasonRefusedForGood(error) === null
+              ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message })
+              : error,
+          ),
+        );
       }),
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
