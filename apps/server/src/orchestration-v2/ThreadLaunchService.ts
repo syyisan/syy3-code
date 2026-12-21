@@ -28,6 +28,7 @@ import {
   TaskFolderError,
   TextGenerationError,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -301,6 +302,8 @@ export class ThreadLaunchService extends Context.Service<
 
 const isThreadLaunchError = Schema.is(ThreadLaunchError);
 
+const isTaskFolderError = Schema.is(TaskFolderError);
+
 function failureDetail(error: unknown): string {
   if (isThreadLaunchError(error)) {
     const cause = error.cause;
@@ -424,6 +427,55 @@ const make = Effect.gen(function* () {
     },
     Effect.catchCause((cause) =>
       Effect.logWarning("Could not record the branch rename failure", { cause }),
+    ),
+  );
+
+  const recordWorktreeKept = Effect.fn("ThreadLaunchService.recordWorktreeKept")(
+    function* (input: {
+      readonly commandId: CommandId;
+      readonly threadId: ThreadId;
+      readonly runId: RunId | null;
+      readonly error: unknown;
+    }) {
+      const { error } = input;
+      const reason = isTaskFolderError(error)
+        ? error.detail
+        : error instanceof Error
+          ? error.message
+          : String(error);
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: yield* ids.allocate.event({ threadId: input.threadId }),
+            type: "turn-item.updated",
+            threadId: input.threadId,
+            ...(input.runId === null ? {} : { runId: input.runId }),
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`turn-item:${input.commandId}:worktree-kept`),
+              threadId: input.threadId,
+              runId: input.runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "completed",
+              title: "Worktree kept",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "system_notice",
+              message: `Setup was cancelled, but the worktree stays with this thread: ${reason}`,
+            },
+          },
+        ],
+      });
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not record that a cancelled setup kept its worktree", { cause }),
     ),
   );
 
@@ -1276,6 +1328,21 @@ const make = Effect.gen(function* () {
             const removedPath = createdWorktreePath;
             const removedBranch = createdBranch;
             const removedTaskFolder = createdTaskFolder;
+            // The user can open the worktree once the thread names it. Before that, what differs is
+            // a checkout that did not finish.
+            const keepLocalWork = workspaceRecorded;
+            const refuseLocalWork = Effect.gen(function* () {
+              if (!keepLocalWork || removedTaskFolder !== null) return;
+              const work = yield* taskFolders.checkoutWork(
+                { worktreePath: removedPath, repositoryPath: project.workspaceRoot },
+                removedBranch ?? undefined,
+              );
+              if (work !== null)
+                return yield* new TaskFolderError({
+                  operation: "remove",
+                  detail: `${removedPath} ${work}.`,
+                });
+            });
             const remove = Effect.suspend(
               (): Effect.Effect<void, GitCommandError | TaskFolderError> =>
                 removedTaskFolder === null
@@ -1306,6 +1373,7 @@ const make = Effect.gen(function* () {
                         projectCommands: projectCommandsNow,
                         deleteBranch: removedBranch ?? undefined,
                         deleteBranchIn: launchRepositories,
+                        keepLocalWork,
                       })
                       .pipe(
                         Effect.flatMap(({ kept }) =>
@@ -1314,7 +1382,7 @@ const make = Effect.gen(function* () {
                             : Effect.fail(
                                 new TaskFolderError({
                                   operation: "remove",
-                                  detail: `Kept ${kept.map((entry) => entry.path).join(", ")}.`,
+                                  detail: `${kept.map((entry) => `${entry.path} ${entry.reason}`).join("; ")}.`,
                                 }),
                               ),
                         ),
@@ -1324,6 +1392,7 @@ const make = Effect.gen(function* () {
               // An explicit launch can bind a repository inside a task folder during setup.
               if (yield* worktreeIsShared(removedTaskFolder ?? removedPath, threadId)) return;
               // Keep the binding if removal fails so a retry can find the checkout.
+              yield* refuseLocalWork;
               yield* remove;
               yield* threads
                 .dispatch({
@@ -1347,7 +1416,18 @@ const make = Effect.gen(function* () {
                   threadId,
                   path: removedPath,
                   cause: removeCause,
-                }),
+                }).pipe(
+                  Effect.andThen(
+                    workspaceRecorded
+                      ? recordWorktreeKept({
+                          commandId: input.commandId,
+                          threadId,
+                          runId,
+                          error: Cause.squash(removeCause),
+                        })
+                      : Effect.void,
+                  ),
+                ),
               ),
             );
           }
