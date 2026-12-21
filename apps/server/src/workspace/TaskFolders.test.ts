@@ -2388,7 +2388,11 @@ it.live.each(localWork)("sees whether removing a checkout with $name loses work"
           { discard: true },
         );
       }
-      if (change === "broken") yield* write(".git");
+      if (change === "broken") {
+        // Git hides this file on Windows, where a hidden file cannot be overwritten.
+        yield* fileSystem.remove(path.join(worktreePath, ".git"));
+        yield* write(".git");
+      }
       if (change === "commit") {
         yield* run(worktreePath, "commit", "--allow-empty", "-m", "work");
       }
