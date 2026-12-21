@@ -266,3 +266,15 @@ it("keeps inline and prose drive paths as written on a host that cannot open the
     "Open app.ts · C:/work · L42, a.md and app.ts · work/src.",
   ]);
 });
+
+// A long run of closing brackets made the Markdown parser take quadratic time, which held the
+// server while it indexed a message for Find in thread.
+it.each(["user", "assistant"] as const)(
+  "indexes %s text holding a long run of closing brackets",
+  (role) => {
+    const text = `Before ${"]".repeat(60_000)} [label](https://example.com) After`;
+    expect(searchableMessageSegments({ role, text, streaming: false })?.join("")).toContain(
+      "Before ]",
+    );
+  },
+);

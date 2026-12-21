@@ -32,6 +32,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#306 セッションの再開とターンの処理の不具合](upstream-ledger/306.md)
 - [#307 再起動後の続行、待機の解除、スレッド整理の競合](upstream-ledger/307.md)
 - [#308 予約タスクとワークフローの実行の抜けとずれ](upstream-ledger/308.md)
+- [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
 - [#410 Node.js の 2026 年 12 月の脆弱性](upstream-ledger/syy3-410.md)
 
 ## 台帳の書き方
