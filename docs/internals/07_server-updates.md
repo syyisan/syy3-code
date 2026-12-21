@@ -81,7 +81,9 @@ backend.
   it so slow providers never delay readiness or the launcher's commit boundary.
 - Resend a user's unaccepted first message only after a planned restart. A server cannot tell a
   plain quit from a restart by its signal, so the updater's restart marker and the launcher's
-  pending update decide. A restart without either leaves the message held for review.
+  pending update decide. A restart without either leaves the message held for review. A WSL
+  backend reads neither, since both live under the Windows home, so its message is held too.
+  The worker checks the limits again on each send, because its own retries also reach the provider.
 - Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.
 - Never auto-continue a turn that is archived, settled, snoozed, user-stopped, or waiting on a
   blocking user action (approval, question, or secret).
