@@ -9,7 +9,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import type * as PlatformError from "effect/PlatformError";
+import * as PlatformError from "effect/PlatformError";
 import { Command } from "effect/cli";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -25,9 +25,10 @@ const makeHome = Effect.gen(function* () {
   const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-guard-" });
   const paths = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
   yield* fs.makeDirectory(NodePath.join(baseDir, "runtime"), { recursive: true });
+  const statePath = NodePath.join(baseDir, "runtime", "service-state.json");
   const record = (id: string, status: ServiceUpdateRecord["status"]) =>
     fs.writeFileString(
-      NodePath.join(baseDir, "runtime", "service-state.json"),
+      statePath,
       JSON.stringify({
         protocol: SERVICE_LAUNCHER_PROTOCOL,
         activeVersion: status === "committed" ? "1.1.0" : "1.0.0",
@@ -49,7 +50,7 @@ const makeHome = Effect.gen(function* () {
       peers: yield* sql`SELECT environment_id FROM peer_environment_links`,
     };
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: paths.dbPath, readonly: true })));
-  return { fs, baseDir, paths, record, rows };
+  return { fs, baseDir, statePath, paths, record, rows };
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))(
@@ -114,7 +115,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
     it.effect("does not report success for a change an update started during", () =>
       Effect.scoped(
         Effect.gen(function* () {
-          const { paths, record } = yield* makeHome;
+          const { fs, statePath, paths, record } = yield* makeHome;
           const change = (during: Effect.Effect<void, PlatformError.PlatformError>) =>
             during.pipe(Effect.as("changed"), outsideServiceUpdate(paths.serverRuntimeStatePath));
 
@@ -126,8 +127,76 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
             assert.propertyVal(failed, "_tag", "ServiceUpdateStartedError");
             yield* record("first", "committed");
           }
+          for (const during of [
+            record("first", "pending"),
+            fs.writeFileString(statePath, JSON.stringify({ activeVersion: "1.1.0" })),
+            fs.remove(statePath),
+          ]) {
+            const failed = yield* change(during).pipe(Effect.flip);
+            assert.propertyVal(failed, "_tag", "ServiceUpdateStartedError");
+            yield* record("first", "committed");
+          }
         }),
       ),
     );
   },
+);
+
+it.live("waits out a briefly unreadable service state, and refuses one that stays unreadable", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { fs, statePath, paths, record } = yield* makeHome;
+      let changes = 0;
+      const change = (failures: number) => {
+        let left = failures;
+        return Effect.sync(() => ++changes).pipe(
+          outsideServiceUpdate(paths.serverRuntimeStatePath),
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readFileString: (path, encoding) =>
+              Effect.suspend(() =>
+                left-- > 0
+                  ? Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "Busy",
+                        module: "FileSystem",
+                        method: "readFileString",
+                        pathOrDescriptor: path,
+                      }),
+                    )
+                  : fs.readFileString(path, encoding),
+              ),
+          }),
+        );
+      };
+
+      yield* record("trial", "pending");
+      assert.propertyVal(
+        yield* change(2).pipe(Effect.flip),
+        "_tag",
+        "ServiceUpdateInProgressError",
+      );
+      yield* record("trial", "committed");
+      assert.propertyVal(
+        yield* change(Infinity).pipe(Effect.flip),
+        "_tag",
+        "ServiceStateUnreadableError",
+      );
+      for (const contents of ["{", "null", '{"update":{"status":"pending"}}']) {
+        yield* fs.writeFileString(statePath, contents);
+        assert.deepInclude(yield* change(0).pipe(Effect.flip), {
+          _tag: "ServiceStateUnreadableError",
+          changeMade: false,
+        });
+      }
+      assert.equal(changes, 0);
+
+      yield* record("trial", "committed");
+      assert.equal(yield* change(2), 1);
+      const corrupted = yield* fs
+        .writeFileString(statePath, "{")
+        .pipe(outsideServiceUpdate(paths.serverRuntimeStatePath), Effect.flip);
+      assert.deepInclude(corrupted, { _tag: "ServiceStateUnreadableError", changeMade: true });
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
 );

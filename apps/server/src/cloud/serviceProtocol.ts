@@ -303,21 +303,28 @@ export function parseLegacyServiceState(value: string) {
 }
 
 export function serviceStateHasPendingUpdate(value: string): boolean {
-  return serviceStateUpdateOf(value)?.pending === true;
-}
-
-/** The recorded update, read without the full decode so a state from another version still counts. */
-export function serviceStateUpdateOf(
-  value: string,
-): { readonly id: unknown; readonly pending: boolean } | undefined {
   try {
     const parsed: unknown = JSON.parse(value);
-    return isRecord(parsed) && isRecord(parsed.update)
-      ? { id: parsed.update.id, pending: parsed.update.status === "pending" }
-      : undefined;
+    return isRecord(parsed) && isRecord(parsed.update) && parsed.update.status === "pending";
   } catch {
-    return undefined;
+    return false;
   }
+}
+
+/**
+ * The recorded update, or undefined when the state records none. Skips the full decode so a state
+ * another version wrote still counts, and throws on contents that cannot tell.
+ */
+export function serviceStateUpdateOf(
+  value: string,
+): { readonly id: string; readonly pending: boolean } | undefined {
+  const parsed: unknown = JSON.parse(value);
+  if (!isRecord(parsed)) throw new Error("Service state is not an object.");
+  if (parsed.update === undefined) return undefined;
+  if (!isRecord(parsed.update) || typeof parsed.update.id !== "string") {
+    throw new Error("Service state has an invalid update record.");
+  }
+  return { id: parsed.update.id, pending: parsed.update.status === "pending" };
 }
 
 export function serviceStateActiveVersion(value: string): string | undefined {

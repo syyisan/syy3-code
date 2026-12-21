@@ -7,7 +7,7 @@ import * as Option from "effect/Option";
 import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 
 import * as BootService from "../cloud/bootService.ts";
-import { outsideServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
+import { outsideServiceUpdate, refuseDuringServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
 import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
@@ -158,6 +158,7 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
       databasePath,
       Math.max(0, status.databaseBytes - status.reclaimableBytes),
     );
+    yield* refuseDuringServiceUpdate(paths.serverRuntimeStatePath);
     const service = yield* BootService.BootService;
     yield* Console.log("\nReclaiming database space. Each step is shown as it starts.");
     const startedAt = yield* Clock.monotonicTimeNanos;
@@ -168,23 +169,23 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
         ),
       );
     // Report the repair before restarting, which can fail independently.
-    yield* service
-      .withStopped(
-        lockServerHome(paths).pipe(
-          Effect.andThen(maintenance.compact(databasePath, status, reportStep)),
-          Effect.tap((result) =>
-            Clock.monotonicTimeNanos.pipe(
-              Effect.flatMap((now) =>
-                Console.log(
-                  `Done in ${formatElapsed(now - startedAt)}: ${formatBytes(result.beforeBytes)} -> ${formatBytes(result.afterBytes)}, ${result.deletedEventCount} superseded events removed.`,
-                ),
+    yield* service.withStopped(
+      lockServerHome(paths).pipe(
+        Effect.andThen(maintenance.compact(databasePath, status, reportStep)),
+        Effect.scoped,
+        // Inside the stop: an update can begin until the launcher exits, and again once it restarts.
+        outsideServiceUpdate(paths.serverRuntimeStatePath),
+        Effect.tap((result) =>
+          Clock.monotonicTimeNanos.pipe(
+            Effect.flatMap((now) =>
+              Console.log(
+                `Done in ${formatElapsed(now - startedAt)}: ${formatBytes(result.beforeBytes)} -> ${formatBytes(result.afterBytes)}, ${result.deletedEventCount} superseded events removed.`,
               ),
             ),
           ),
-          Effect.scoped,
         ),
-      )
-      .pipe(outsideServiceUpdate(paths.serverRuntimeStatePath));
+      ),
+    );
   }
   if (selected.includes("legacy")) {
     // Only pre-0.1.0 servers use this file; removal refuses while they hold it open.
