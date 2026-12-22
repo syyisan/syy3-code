@@ -57,7 +57,7 @@ function parseCpuList(list: string): ReadonlySet<number> | null {
 
 // os.cpus() compacts online CPUs, so its indices are not CPU ids; /proc/stat lines are keyed.
 function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
-  const cpu = { idle: 0, total: 0, count: 0 };
+  const cpu = { idle: 0, total: 0, count: 0, ids: "" };
   for (const [, id, fields] of stat.matchAll(/^cpu(\d+) (.+)$/gm)) {
     if (!allowed.has(Number(id))) continue;
     const counters = (fields ?? "").trim().split(/\s+/).map(Number);
@@ -67,6 +67,7 @@ function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
     cpu.idle += idle;
     cpu.total += idle + at(0) + at(1) + at(2) + at(5) + at(6) + at(7);
     cpu.count++;
+    cpu.ids += `${id},`;
   }
   return cpu.count > 0 ? cpu : null;
 }
@@ -80,7 +81,7 @@ function readCpu() {
     }),
     { idle: 0, total: 0 },
   );
-  return { ...cpu, count: cpus.length };
+  return { ...cpu, count: cpus.length, ids: "" };
 }
 
 interface CpuLimit {
@@ -107,6 +108,7 @@ function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): nu
     after === null ||
     after.at - before.at > CPU_SAMPLE_MAX_AGE_MS ||
     before.count !== after.count ||
+    before.ids !== after.ids ||
     after.total <= before.total ||
     after.idle < before.idle
   ) {
@@ -932,6 +934,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const lastSampledAt = yield* Ref.make<number | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
+  const lastSnapshotCpu = yield* Ref.make<CpuReading | null>(null);
   const lastAgentCpu = yield* Ref.make<{
     readonly at: number;
     readonly usage: ReadonlyMap<string, number>;
@@ -1523,9 +1526,15 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   const sample = Effect.fn("HostResources.sample")(function* () {
     const cgroup = yield* serverCgroup;
-    const previousCpu = yield* readServerCpu(cgroup);
-    yield* Effect.sleep("200 millis");
-    const cpu = yield* readServerCpu(cgroup);
+    const lastCpu = yield* Ref.get(lastSnapshotCpu);
+    let cpu = yield* readServerCpu(cgroup);
+    let previousCpu = lastCpu ?? cpu;
+    // Averaging since the last snapshot counts the bursts a 200 ms look would miss.
+    if (lastCpu?.quota !== cpu.quota || cpuIdleBetween(lastCpu, cpu) === null) {
+      previousCpu = cpu;
+      yield* Effect.sleep("200 millis");
+      cpu = yield* readServerCpu(cgroup);
+    }
     const elapsedMicros = (cpu.at - previousCpu.at) * 1000;
     const totalDelta = cpu.total - previousCpu.total;
     const idleDelta = cpu.idle - previousCpu.idle;
@@ -1591,6 +1600,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       );
     }
     const { disk, disks } = yield* sampleDisks;
+    yield* Ref.set(lastSnapshotCpu, cpu);
     return {
       sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
       cpuUtilization,
