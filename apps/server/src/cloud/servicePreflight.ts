@@ -4,6 +4,7 @@ import {
   planUpstreamAdoption,
   reconciledV2PreviewHistory,
   skippedV2Migrations,
+  unknownV2Migrations,
 } from "@t3tools/shared/databaseMigrationHistory";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -127,7 +128,14 @@ export function runServicePreflight(input: {
   }
 
   const incompatible =
-    reconciled === null ? ["an unexpected V2 preview history"] : skippedV2Migrations(history);
+    reconciled === null
+      ? ["an unexpected V2 preview history"]
+      : [
+          ...skippedV2Migrations(history),
+          ...unknownV2Migrations(history).map(
+            ({ id, name }) => `${id}_${name} (unknown to this build)`,
+          ),
+        ];
   if (incompatible.length > 0) {
     return {
       status: "blocked",

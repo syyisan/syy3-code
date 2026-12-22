@@ -316,6 +316,13 @@ export function reconciledV2PreviewHistory(
 
 export const FIRST_V2_MIGRATION_ID = 55;
 
+/** V2 rows at ids this build has no migration for, so another build wrote that schema. */
+export function unknownV2Migrations(history: ReadonlyArray<MigrationRow>) {
+  const known = new Set<number>(migrationManifest.map(([id]) => id));
+  const head = Math.max(...known);
+  return history.filter(({ id }) => id >= FIRST_V2_MIGRATION_ID && id <= head && !known.has(id));
+}
+
 export function skippedV2Migrations(
   recorded: ReadonlyArray<MigrationRow>,
   throughId?: number,
@@ -345,8 +352,11 @@ export function startupMigrationHistoryProblem(
     throughId === undefined ? adoptedUpstreamHistory(reconciled, migrationManifest) : reconciled;
   const skipped = skippedV2Migrations(history, throughId);
   if (skipped.length > 0) return { _tag: "SkippedMigrations", history, skipped } as const;
-  // A newer build's schema is unsafe to write, even when nothing this build knows is skipped.
+  if (throughId !== undefined) return undefined;
+  // Another build's schema is unsafe to write, even when nothing this build knows is skipped.
+  const unknown = unknownV2Migrations(history);
+  if (unknown.length > 0) return { _tag: "UnknownMigrations", unknown } as const;
   const head = Math.max(...migrationManifest.map(([id]) => id));
-  const newer = throughId === undefined ? history.filter(({ id }) => id > head) : [];
+  const newer = history.filter(({ id }) => id > head);
   return newer.length === 0 ? undefined : ({ _tag: "NewerMigrations", head, newer } as const);
 }

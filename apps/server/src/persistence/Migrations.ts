@@ -431,6 +431,13 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
       message: "Cannot upgrade V2 preview with unexpected later migrations.",
     });
   }
+  if (problem._tag === "UnknownMigrations") {
+    const unknown = problem.unknown.map(({ id, name }) => `${id}_${name}`).join(", ");
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: `This ${APP_NAME} build does not know database migrations ${unknown}. Another build recorded them at ids this build has no migration for. Start the build that wrote the database, or report this migration history so an upgrade path can be added.`,
+    });
+  }
   if (problem._tag === "NewerMigrations") {
     const newer = problem.newer.map(({ id, name }) => `${id}_${name}`).join(", ");
     return yield* new Migrator.MigrationError({
