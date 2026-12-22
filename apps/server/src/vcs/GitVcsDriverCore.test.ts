@@ -6326,7 +6326,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             if (
               ChildProcess.isStandardCommand(command) &&
               command.args[0] === "config" &&
-              !command.args.includes("status.showUntrackedFiles")
+              !command.args.some(
+                (arg) => typeof arg === "string" && /status\\?\.showuntrackedfiles/i.test(arg),
+              )
             ) {
               if (!(yield* Ref.getAndSet(renameClaimed, true))) {
                 yield* git(cwd, ["branch", "-m", "t3/temporary", "feature/named"]).pipe(
@@ -6724,6 +6726,154 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             name.startsWith("index."),
           ),
           [],
+        );
+      }),
+    );
+
+    it.effect("refreshes the index again only after it changes or a read turns slow", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const reading = yield* Deferred.make<void>();
+        // Weaker stat checks always refresh, and a machine's Git config can set them.
+        yield* git(cwd, ["config", "core.trustctime", "true"]);
+        yield* git(cwd, ["config", "core.checkStat", "default"]);
+        let refreshes = 0;
+        let stalledStatus = false;
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+          if (command.args.includes("--refresh")) refreshes++;
+          if (stalledStatus && command.args.includes("status")) {
+            return Deferred.succeed(reading, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.andThen(delegate.spawn(command)),
+            );
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+
+        yield* driver.statusDetailsLocal(cwd);
+        yield* TestClock.adjust("1 second");
+        yield* driver.statusDetailsLocal(cwd);
+        assert.strictEqual(refreshes, 1);
+
+        yield* writeTextFile(cwd, "README.md", "staged\n");
+        yield* git(cwd, ["add", "README.md"]);
+        yield* driver.statusDetailsLocal(cwd);
+        assert.strictEqual(refreshes, 2);
+
+        // A slow clean filter can re-hash a touched file on every read until a refresh saves it,
+        // even past the status timeout.
+        yield* TestClock.adjust("1 second");
+        stalledStatus = true;
+        const fiber = yield* driver.statusDetailsLocal(cwd).pipe(Effect.exit, Effect.forkScoped);
+        yield* Deferred.await(reading);
+        yield* TestClock.adjust("1 minute");
+        assert.isTrue(Exit.isFailure(yield* Fiber.join(fiber)));
+        stalledStatus = false;
+        assert.strictEqual(refreshes, 2);
+        yield* driver.statusDetailsLocal(cwd);
+        assert.strictEqual(refreshes, 3);
+      }),
+    );
+
+    it.effect("keeps saving index stats when Git does not trust ctime", () =>
+      // Git reads an explicitly empty value as false.
+      Effect.forEach(
+        ["false", ""],
+        (trustCtime) =>
+          Effect.gen(function* () {
+            const cwd = yield* makeTmpDir();
+            yield* initRepoWithCommit(cwd);
+            const driver = yield* GitVcsDriver.GitVcsDriver;
+            const fileSystem = yield* FileSystem.FileSystem;
+            const file = (yield* Path.Path).join(cwd, "tracked.txt");
+            yield* git(cwd, ["config", "core.trustctime", trustCtime]);
+            yield* git(cwd, ["config", "core.checkStat", "default"]);
+            yield* writeTextFile(cwd, "tracked.txt", "original\n");
+            yield* fileSystem.utimes(file, 1_600_000_000, 1_600_000_000);
+            yield* git(cwd, ["add", "tracked.txt"]);
+            yield* git(cwd, ["commit", "-m", "add tracked file"]);
+            yield* driver.statusDetailsLocal(cwd);
+            yield* TestClock.adjust("1 second");
+            yield* fileSystem.utimes(file, 1_600_000_100, 1_600_000_100);
+            yield* driver.statusDetailsLocal(cwd);
+
+            // Same size and the committed mtime: only the stats the last refresh saved tell it apart.
+            NodeFS.writeFileSync(file, "modified\n");
+            yield* fileSystem.utimes(file, 1_600_000_000, 1_600_000_000);
+            const status = yield* driver.statusDetailsLocal(cwd);
+
+            assert.deepStrictEqual(
+              status.workingTree.files.map(({ path, insertions, deletions }) => ({
+                path,
+                insertions,
+                deletions,
+              })),
+              [{ path: "tracked.txt", insertions: 1, deletions: 1 }],
+            );
+          }),
+        { discard: true },
+      ),
+    );
+
+    it.effect(
+      "does not report a touched but unchanged binary file when skipping index refresh",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const file = (yield* Path.Path).join(cwd, "blob.bin");
+          NodeFS.writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03]));
+          yield* fileSystem.utimes(file, 1_600_000_000, 1_600_000_000);
+          yield* git(cwd, ["add", "blob.bin"]);
+          yield* git(cwd, ["commit", "-m", "add binary file"]);
+
+          yield* driver.statusDetailsLocal(cwd);
+          yield* TestClock.adjust("1 second");
+          yield* fileSystem.utimes(file, 1_600_000_100, 1_600_000_100);
+          const status = yield* driver.statusDetailsLocal(cwd);
+
+          assert.isFalse(status.hasWorkingTreeChanges);
+          assert.deepStrictEqual(status.workingTree.files, []);
+        }),
+    );
+
+    it.effect("keeps refreshing within the same whole second to avoid ctime ambiguity", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const file = (yield* Path.Path).join(cwd, "tracked.txt");
+        yield* git(cwd, ["config", "core.trustctime", "true"]);
+        yield* git(cwd, ["config", "core.checkStat", "default"]);
+        yield* writeTextFile(cwd, "tracked.txt", "original\n");
+        yield* fileSystem.utimes(file, 1_600_000_000, 1_600_000_000);
+        yield* git(cwd, ["add", "tracked.txt"]);
+        yield* git(cwd, ["commit", "-m", "add tracked file"]);
+
+        yield* driver.statusDetailsLocal(cwd);
+        yield* fileSystem.utimes(file, 1_600_000_100, 1_600_000_100);
+        yield* driver.statusDetailsLocal(cwd);
+
+        NodeFS.writeFileSync(file, "modified\n");
+        yield* fileSystem.utimes(file, 1_600_000_000, 1_600_000_000);
+        const status = yield* driver.statusDetailsLocal(cwd);
+
+        assert.deepStrictEqual(
+          status.workingTree.files.map(({ path, insertions, deletions }) => ({
+            path,
+            insertions,
+            deletions,
+          })),
+          [{ path: "tracked.txt", insertions: 1, deletions: 1 }],
         );
       }),
     );
@@ -12416,6 +12566,42 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect.each(["docs", "docs/", "./docs", ".", ""])(
+      "refuses a conflicted file selected through the folder %j",
+      (selected) =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* (yield* FileSystem.FileSystem).makeDirectory((yield* Path.Path).join(cwd, "docs"));
+          yield* writeTextFile(cwd, "docs/guide.md", "base\n");
+          yield* git(cwd, ["add", "docs"]);
+          yield* git(cwd, ["commit", "-m", "Add guide"]);
+          yield* writeTextFile(cwd, "docs/guide.md", "stashed\n");
+          yield* git(cwd, ["stash"]);
+          yield* writeTextFile(cwd, "docs/guide.md", "committed\n");
+          yield* git(cwd, ["commit", "-am", "Change guide"]);
+          yield* driver.execute({
+            operation: "test.stashPop",
+            cwd,
+            args: ["stash", "pop"],
+            allowNonZeroExit: true,
+          });
+          const unmerged = yield* git(cwd, ["ls-files", "--unmerged"]);
+          assert.notEqual(unmerged, "");
+
+          const refused = yield* driver
+            .commit(cwd, "Commit docs", "", { stage: { filePaths: [selected] } })
+            .pipe(Effect.flip);
+
+          assert.equal(
+            refused.detail,
+            "Cannot commit with unresolved merge conflicts in docs/guide.md. Resolve them, then commit.",
+          );
+          assert.equal(yield* git(cwd, ["ls-files", "--unmerged"]), unmerged);
+        }),
+    );
+
     it.effect("keeps other files conflicted through a selected-file commit", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -12437,6 +12623,15 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         });
         assert.equal(pop.exitCode, 1);
         const unmerged = yield* git(cwd, ["ls-files", "--unmerged"]);
+
+        const conflicted = yield* driver
+          .commit(cwd, "Commit README", "", { stage: { filePaths: ["README.md"] } })
+          .pipe(Effect.flip);
+        assert.equal(
+          conflicted.detail,
+          "Cannot commit with unresolved merge conflicts in README.md. Resolve them, then commit.",
+        );
+        assert.equal(yield* git(cwd, ["ls-files", "--unmerged"]), unmerged);
 
         // A selected file staged and then reverted has nothing to commit despite the conflict.
         const unchangedHead = yield* git(cwd, ["rev-parse", "HEAD"]);
@@ -12483,6 +12678,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           all.detail,
           "Cannot commit with unresolved merge conflicts in README.md. Resolve them, then commit.",
         );
+
+        yield* writeTextFile(cwd, "README.md", "resolved version\n");
+        yield* driver.commit(cwd, "Resolve", "", { stage: { filePaths: ["README.md"] } });
+        assert.equal(yield* git(cwd, ["show", "HEAD:README.md"]), "resolved version");
       }),
     );
 
@@ -12764,6 +12963,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               truncate &&
               command.args.includes("--name-only") &&
               command.args.includes("-z") &&
+              !command.args.includes("--diff-filter=U") &&
               command.args.includes("--cached") === (truncate === "staged")
             ) {
               const padding = new Uint8Array(16 * 1024 * 1024 + 1).fill(0x20);

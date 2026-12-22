@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { t3CodeOrchestrationSections } from "@t3tools/provider-core/server/orchestrationInstructions";
 
 import { chatMessages, fromChatCompletion, piParameters, piSystemPrompt } from "./pi.ts";
 import { normalizeToolName } from "./run.ts";
@@ -102,7 +102,7 @@ it("puts this checkout's T3 section into Pi's prompt and grades Pi's tools by th
   });
   assert.equal(
     system,
-    `Pi.\n\n<cwd>\n/home/user/app\n</cwd>\n\n<t3_code_orchestration>\n${T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim()}\n</t3_code_orchestration>`,
+    `Pi.\n\n<cwd>\n/home/user/app\n</cwd>\n\n<t3_code_orchestration>\n${t3CodeOrchestrationSections(false).join("\n\n")}\n</t3_code_orchestration>`,
   );
   assert.deepStrictEqual(piParameters({}), { type: "object", properties: {} });
   assert.deepStrictEqual(

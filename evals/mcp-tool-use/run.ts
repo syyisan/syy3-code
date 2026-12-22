@@ -794,14 +794,18 @@ export const buildBase = (
   if (systemTexts.filter((value) => value.includes(RUNTIME_MARKER)).length !== 1 || !deferredList) {
     throw new Error(`The template needs one ${RUNTIME_MARKER} block and a deferred tool list.`);
   }
-  const nativeDeferred = deferredList.split("\n").filter((name) => name && !isT3Name(name));
+  const { model } = options;
+  // Native tools T3 turns off for a thread with its MCP server, deferred or loaded.
+  const disallowed = new Set(claudeQueryOptions(model).disallowedTools);
+  const nativeDeferred = deferredList
+    .split("\n")
+    .filter((name) => name && !isT3Name(name) && !disallowed.has(name));
   const names = [
     ...nativeDeferred,
     ...t3.filter((tool) => !alwaysLoaded.has(tool.name)).map((tool) => tool.name),
   ]
     .toSorted()
     .join("\n");
-  const { model } = options;
   const append = options.nativeSubagent
     ? ""
     : forArm(t3SystemAppend(model, options.deviceAccess, options.browserAccess), options.arm);
@@ -845,7 +849,7 @@ export const buildBase = (
       date: /Today's date is ([\d-]+)/.exec(reminders.join("\n"))?.[1],
     },
     nativeTools: [
-      ...template.tools.filter((tool) => !isT3Name(tool.name)),
+      ...template.tools.filter((tool) => !isT3Name(tool.name) && !disallowed.has(tool.name)),
       ...t3.filter((tool) => alwaysLoaded.has(tool.name)),
     ],
     /** Tools ToolSearch loads: T3 tools from source, and native tools the template only names. */

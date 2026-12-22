@@ -102,6 +102,41 @@ describe("UsageLimitsPooled ChatGPT usage card", () => {
   });
 });
 
+describe("UsageLimitsPooled forced colors", () => {
+  it("styles the bar fill and pace mark with system colors", async () => {
+    const provider: ServerProvider = {
+      ...managedChatGpt("work", "Work"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "weekly",
+            label: "Weekly",
+            kind: "weekly",
+            usedPercent: 20,
+            windowDurationMins: 10080,
+            resetsAt: "2026-10-30T16:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        { entry: { target: { label: "Desk" } }, serverConfig: { providers: [provider] } },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+    await expect.element(screen.getByText("80%", { exact: true }).first()).toBeVisible();
+    expect(document.querySelector('[class*="forced-colors:bg-[Highlight]"]')).not.toBeNull();
+    expect(
+      document.querySelector('span[aria-hidden][class*="forced-colors:outline"]'),
+    ).not.toBeNull();
+  });
+});
+
 describe("UsageLimitsPooled next refill", () => {
   it("skips elapsed resets while waiting for refreshed account data", async () => {
     function account(instanceId: string, usedPercent: number, resetsAt: string): ServerProvider {

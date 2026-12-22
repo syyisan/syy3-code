@@ -18,6 +18,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -32,6 +33,7 @@ import * as LaunchedChild from "../../process/launchedChild.ts";
 import {
   ClaudeAgentSdkQueryRunner,
   type ClaudeAgentSdkQueryOpenInput,
+  ClaudeAgentSdkQueryRunnerError,
   layerQueryRunner,
   makeClaudeDescendantPoll,
   spawnClaudeProcessGroup,
@@ -126,50 +128,117 @@ it.effect.each([
   ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("finds a subagent's launch call under the instance's own CLAUDE_CONFIG_DIR", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const configDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-claude-subagent-config-",
-      });
-      const subagentsDir = path.join(
-        yield* writeClaudeSession(configDir),
-        FORK_SESSION_ID,
-        "subagents",
-      );
-      yield* fileSystem.makeDirectory(subagentsDir, { recursive: true });
-      yield* fileSystem.writeFileString(
-        path.join(subagentsDir, "agent-a1.jsonl"),
-        JSON.stringify({
-          ...sessionEntry("bbbbbbbb-0000-4000-8000-000000000001", null, {
-            role: "user",
-            content: "launch brief",
+/** Counts the bytes the server receives from its child processes. */
+const countReceivedBytes = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const received = { bytes: 0 };
+  const layer = Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make((command) =>
+      spawner.spawn(command).pipe(
+        Effect.map((handle) =>
+          ChildProcessSpawner.makeHandle({
+            ...handle,
+            stdout: handle.stdout.pipe(
+              Stream.tap((chunk) =>
+                Effect.sync(() => {
+                  received.bytes += chunk.byteLength;
+                }),
+              ),
+            ),
           }),
+        ),
+      ),
+    ),
+  );
+  return { received, layer };
+});
+
+const writeClaudeSubagent = Effect.fnUntraced(function* (
+  configDir: string,
+  messages: ReadonlyArray<{ readonly role: "user" | "assistant" } & Record<string, unknown>>,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const projectDir = yield* writeClaudeSession(configDir);
+  const subagentsDir = path.join(projectDir, FORK_SESSION_ID, "subagents");
+  yield* fileSystem.makeDirectory(subagentsDir, { recursive: true });
+  const uuid = (index: number) => `bbbbbbbb-0000-4000-8000-${String(index).padStart(12, "0")}`;
+  yield* fileSystem.writeFileString(
+    path.join(subagentsDir, "agent-a1.jsonl"),
+    messages
+      .map((message, index) =>
+        JSON.stringify({
+          ...sessionEntry(uuid(index + 1), index === 0 ? null : uuid(index), message),
+          type: message.role,
           isSidechain: true,
           agentId: "a1",
         }),
-      );
-      // Current CLIs record the launch call only in this sidecar, not in the transcript.
-      yield* fileSystem.writeFileString(
-        path.join(subagentsDir, "agent-a1.meta.json"),
-        JSON.stringify({ agentType: "general-purpose", toolUseId: "toolu_launch" }),
-      );
+      )
+      .join("\n"),
+  );
+  // Current CLIs record the launch call only in this sidecar, not in the transcript.
+  yield* fileSystem.writeFileString(
+    path.join(subagentsDir, "agent-a1.meta.json"),
+    JSON.stringify({ agentType: "general-purpose", toolUseId: "toolu_launch" }),
+  );
+});
 
-      const runner = yield* ClaudeAgentSdkQueryRunner;
-      const toolUseId = yield* runner.subagentLaunchToolUseId({
+it.effect.each([
+  { home: "the instance's own", sharesServerHome: false },
+  { home: "the server's", sharesServerHome: true },
+])(
+  "receives a bounded amount of a long subagent history under $home CLAUDE_CONFIG_DIR",
+  ({ sharesServerHome }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const configDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-claude-subagent-config-",
+      });
+      const long = "x".repeat(5 * 1024 * 1024);
+      yield* writeClaudeSubagent(configDir, [
+        { role: "user", content: long },
+        { role: "assistant", model: "claude-first", content: [{ type: "text", text: long }] },
+        { role: "user", content: "continue" },
+        { role: "assistant", model: "claude-last", content: [{ type: "text", text: "done" }] },
+        { role: "assistant", content: [{ type: "text", text: "no model" }] },
+        { role: "user", content: "thanks" },
+      ]);
+      const inProcessRead = vi.spyOn(ClaudeSdk, "getSubagentMessages");
+      yield* Effect.addFinalizer(() => Effect.sync(() => inProcessRead.mockRestore()));
+      const { received, layer } = yield* countReceivedBytes;
+      const environment = { ...process.env, CLAUDE_CONFIG_DIR: configDir };
+      const input = {
         sessionId: FORK_SESSION_ID,
         agentId: "a1",
         dir: "/repo",
-        environment: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+        environment,
         threadId: ThreadId.make("thread-subagent-config-dir"),
         providerSessionId: ProviderSessionId.make("session-subagent-config-dir"),
-      });
+      };
+      const lookups = Effect.gen(function* () {
+        const runner = yield* ClaudeAgentSdkQueryRunner;
+        return {
+          launch: yield* runner.subagentLaunchToolUseId(input),
+          model: yield* runner.subagentModel(input),
+          unknownLaunch: yield* runner.subagentLaunchToolUseId({ ...input, agentId: "a2" }),
+          unknownModel: yield* runner.subagentModel({ ...input, agentId: "a2" }),
+        };
+      }).pipe(Effect.provide(forkRunnerLayer.pipe(Layer.provide(layer))));
+      const found = yield* sharesServerHome
+        ? lookups.pipe(Effect.provideService(HostProcess.Environment, environment))
+        : lookups;
 
-      assert.equal(toolUseId, "toolu_launch");
-    }).pipe(Effect.provide(forkRunnerLayer)),
-  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      assert.deepEqual(found, {
+        launch: "toolu_launch",
+        model: "claude-last",
+        unknownLaunch: null,
+        unknownModel: null,
+      });
+      assert.equal(inProcessRead.mock.calls.length, 0);
+      assert.isAbove(received.bytes, 0);
+      assert.isBelow(received.bytes, 1024);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("forked Claude sessions keep their compaction chain", () =>
@@ -315,6 +384,194 @@ it.effect("resumes a session whose history exceeds the status-probe output limit
     assert.equal(querySpy.mock.calls.length, 1);
     assert.equal(querySpy.mock.calls[0]?.[0].options?.resume, FORK_SESSION_ID);
   }).pipe(Effect.provide(Layer.merge(realQueryRunner, NodeServices.layer))),
+);
+
+it.effect.each([
+  {
+    case: "an interrupted reply",
+    ending: [
+      { role: "assistant", content: [{ type: "text", text: "partial" }] },
+      { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] },
+    ],
+    pinned: undefined,
+    resumesAt: 5,
+    rerunsInterruptedTurn: true,
+  },
+  {
+    case: "a finished reply",
+    ending: [{ role: "assistant", content: [{ type: "text", text: "done" }] }],
+    pinned: undefined,
+    resumesAt: undefined,
+    rerunsInterruptedTurn: true,
+  },
+  {
+    case: "a failed request",
+    ending: [{ role: "assistant", model: "<synthetic>", content: "API Error: 429" }],
+    pinned: undefined,
+    resumesAt: undefined,
+    rerunsInterruptedTurn: false,
+  },
+  {
+    case: "a failed request after the pinned message",
+    ending: [{ role: "assistant", model: "<synthetic>", content: "API Error: 429" }],
+    pinned: 2,
+    resumesAt: 2,
+    rerunsInterruptedTurn: true,
+  },
+  {
+    case: "a pinned message missing from the history",
+    ending: [{ role: "assistant", model: "<synthetic>", content: "API Error: 429" }],
+    pinned: 99,
+    resumesAt: 99,
+    rerunsInterruptedTurn: true,
+  },
+])("receives a bounded amount of a long history that ends on $case", (testCase) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-claude-bounded-history-",
+    });
+    const uuid = (index: number) => `aaaaaaaa-0000-4000-8000-${String(index).padStart(12, "0")}`;
+    const text = "x".repeat(512 * 1024);
+    const messages = [
+      { role: "user", content: text },
+      { role: "assistant", content: [{ type: "text", text }] },
+      { role: "user", content: text },
+      { role: "assistant", content: [{ type: "text", text }] },
+      ...testCase.ending,
+    ];
+    yield* writeClaudeSession(
+      configDir,
+      messages.map((message, index) => ({
+        ...sessionEntry(uuid(index + 1), index === 0 ? null : uuid(index), message),
+        type: message.role,
+      })),
+    );
+    const querySpy = vi
+      .spyOn(ClaudeSdk, "query")
+      .mockImplementation(() => ({ close: vi.fn() }) as unknown as ClaudeSdk.Query);
+    yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+
+    const { received, layer } = yield* countReceivedBytes;
+    const { mcpServers: _mcpServers, ...options } = resumedMcpQueryInput.options;
+    yield* Effect.gen(function* () {
+      const runner = yield* ClaudeAgentSdkQueryRunner;
+      const session = yield* runner.open({
+        ...resumedMcpQueryInput,
+        resume: true,
+        options: {
+          ...options,
+          ...(testCase.pinned === undefined ? {} : { resumeSessionAt: uuid(testCase.pinned) }),
+          cwd: "/repo",
+          env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+        },
+      });
+      yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+    }).pipe(Effect.provide(forkRunnerLayer.pipe(Layer.provide(layer))));
+
+    const opened = querySpy.mock.calls[0]?.[0].options;
+    assert.equal(
+      opened?.resumeSessionAt,
+      testCase.resumesAt === undefined ? undefined : uuid(testCase.resumesAt),
+    );
+    assert.equal(
+      opened?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN,
+      testCase.rerunsInterruptedTurn ? "1" : undefined,
+    );
+    assert.isAbove(received.bytes, 0);
+    assert.isBelow(received.bytes, 1024);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const openResumed = (environment: NodeJS.ProcessEnv, resumeSessionAt?: string) =>
+  Effect.gen(function* () {
+    const { mcpServers: _mcpServers, ...options } = resumedMcpQueryInput.options;
+    const runner = yield* ClaudeAgentSdkQueryRunner;
+    const session = yield* runner.open({
+      ...resumedMcpQueryInput,
+      resume: true,
+      options: {
+        ...options,
+        ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
+        cwd: "/repo",
+        env: environment,
+      },
+    });
+    yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+  });
+
+it.effect.each([
+  {
+    case: "exits with an error",
+    script: "process.stderr.write('history is unreadable'); process.exitCode = 3",
+    cause: "history is unreadable",
+  },
+  {
+    case: "exits with an error and says nothing",
+    script: "process.exitCode = 3",
+    cause: "Claude history worker exited with code 3.",
+  },
+  {
+    case: "is cut off mid-answer",
+    script: `process.stdout.write('{"endsOnFailedRequest":')`,
+    cause: undefined,
+  },
+  {
+    case: "answers with another shape",
+    script: "process.stdout.write('[]')",
+    cause: undefined,
+  },
+])("does not open a resumed session when the history worker $case", (testCase) =>
+  Effect.gen(function* () {
+    const querySpy = vi
+      .spyOn(ClaudeSdk, "query")
+      .mockImplementation(() => ({ close: vi.fn() }) as unknown as ClaudeSdk.Query);
+    yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const brokenWorker = Layer.succeed(
+      ChildProcessSpawner.ChildProcessSpawner,
+      ChildProcessSpawner.make(() =>
+        spawner.spawn(ChildProcess.make(process.execPath, ["-e", testCase.script])),
+      ),
+    );
+
+    const error = yield* openResumed(process.env).pipe(
+      Effect.provide(forkRunnerLayer.pipe(Layer.provide(brokenWorker))),
+      Effect.flip,
+    );
+
+    assert.instanceOf(error, ClaudeAgentSdkQueryRunnerError);
+    assert.equal(error.method, "getResumePoint");
+    if (testCase.cause !== undefined) assert.equal(error.cause, testCase.cause);
+    assert.equal(querySpy.mock.calls.length, 0);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect.each([
+  { case: "with no pinned message", pinned: undefined },
+  { case: "at the pinned message", pinned: "aaaaaaaa-0000-4000-8000-000000000001" },
+])("resumes a session whose history is empty $case", ({ pinned }) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-claude-empty-history-",
+    });
+    yield* writeClaudeSession(configDir, []);
+    const querySpy = vi
+      .spyOn(ClaudeSdk, "query")
+      .mockImplementation(() => ({ close: vi.fn() }) as unknown as ClaudeSdk.Query);
+    yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+
+    yield* openResumed({ ...process.env, CLAUDE_CONFIG_DIR: configDir }, pinned).pipe(
+      Effect.provide(forkRunnerLayer),
+    );
+
+    assert.equal(querySpy.mock.calls.length, 1);
+    const opened = querySpy.mock.calls[0]?.[0].options;
+    assert.equal(opened?.resume, FORK_SESSION_ID);
+    assert.equal(opened?.resumeSessionAt, pinned);
+    assert.equal(opened?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN, "1");
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("reopens a stalled MCP registration before delivering the resumed prompt", () =>

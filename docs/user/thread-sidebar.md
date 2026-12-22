@@ -82,6 +82,13 @@ in a new thread's model picker to add or remove them. A regular click returns to
 single model. Choose a base branch and send. Each selection starts a separate thread
 and worktree while you stay in the new thread composer. This requires a Git project.
 
+### Cancel a worktree's setup
+
+Cancelling while a new worktree is being set up removes the worktree and its branch. If it already
+holds work, such as an edited file, a commit, or an ignored file like `.env`, the thread keeps the
+worktree and a note in the thread says why. Files a setup script wrote count too, except
+`node_modules`.
+
 ## Move a thread on the same machine
 
 Choose **Move to project…** from an idle thread's menu or the command palette. The thread keeps its conversation and link. The next message runs in the destination project folder. Files stay in the folder where you left them.
@@ -512,5 +519,6 @@ thread back early.
 
 A snoozed thread keeps working and stays hidden until its wake time, even while
 its agent wakes itself for background work. It comes back early for an approval,
-a new question, a failed run, or a message or answer you send. You can snooze an existing
+a new question, background work that starts waiting on you (such as a sign-in only you can
+finish), a failed run, or a message or answer you send. You can snooze an existing
 question and answer when the thread wakes; the question stays unanswered.

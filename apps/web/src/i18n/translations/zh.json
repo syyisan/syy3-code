@@ -2790,6 +2790,8 @@
   "96adc8bf3106015d": "取消置顶（{count}）",
   "ae7ca1b255c0177f": "待批准",
   "a28d4938d473c33f": "待输入",
+  "d25661576338fcf0": "需要你",
+  "55453b9c2e043859": "需要你",
   "c7c6c2345a741768": "访客请求",
   "c37d2b47b70c3f7c": "正在连接",
   "6cced6a88a19f1f2": "正在重新连接",
@@ -4479,6 +4481,7 @@
   "aae1e87a3919b642": "它可能内存不足。强制停止会结束它的进程。",
   "e9d48e7c2bae2f68": "正在强制停止…",
   "b9a547b1936fb658": "强制停止",
+  "b1ce6149856a7fd3": "等待你操作",
   "7100c70090280026": [
     "等待中 · ",
     {
@@ -8237,6 +8240,9 @@
   "2d8c72d1fbb24ccd": "无法移除 {command}",
   "5231206d848f0f51": "无法将 {command} 添加到 PATH",
   "682177c3ed2673dc": "Another {command} at {path} runs first in a new terminal. Remove it to use {appName}''s.",
+  "4bbb97073057fa58": "在 WSL ({distro}) 的任意终端通过 `{command}` 运行 {appName} 的 CLI。",
+  "37f7b28a945a6f0d": "已安装在 WSL ({distro}) 的 {path}。打开新的 WSL 终端即可使用。",
+  "e040a833260fd8d3": "已安装在 WSL ({distro}) 的 {path}，但它尚未在你的 PATH 中。请将其所在文件夹添加到 PATH 以运行 `{command}`。",
   "665a69b9a0441671": "Run {appName}''s CLI as `{command}` from any terminal.",
   "4f6e93011ef2da6f": "已安装在 {path}。打开新终端即可使用。",
   "371ca438cf467125": "已安装在 {path}，并已在 {file} 中添加到 PATH。打开新终端即可使用。",

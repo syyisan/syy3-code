@@ -11,7 +11,7 @@ import {
   type WebhookNotificationEvent,
   type WebhookNotificationLevel,
 } from "@t3tools/contracts";
-import { subagentAwaitsUser } from "@t3tools/shared/agentAwareness";
+import { subagentUserWait } from "@t3tools/shared/agentAwareness";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -330,7 +330,8 @@ const make = Effect.gen(function* () {
     const request = yield* projections.getRuntimeRequest(thread.id, milestone.requestId);
     if (
       request?.status !== "pending" ||
-      !subagentAwaitsUser({
+      // The id tells this request from a background wait marked on the same thread.
+      subagentUserWait({
         ...thread,
         pendingRuntimeRequest: {
           id: request.id,
@@ -338,7 +339,7 @@ const make = Effect.gen(function* () {
           createdAt: request.createdAt,
           blocking: true,
         },
-      })
+      })?.id !== request.id
     ) {
       return null;
     }

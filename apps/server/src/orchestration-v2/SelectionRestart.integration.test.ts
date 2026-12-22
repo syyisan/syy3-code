@@ -931,6 +931,7 @@ const accountSwitchModes = [
   "selection-command",
   "pooled",
   "separate-home",
+  "separate-home-compacted",
   "active-separate-home",
 ] as const;
 
@@ -940,7 +941,7 @@ it.live.each(accountSwitchModes)(
     Effect.gen(function* () {
       const name = `shared-home-${mode}`;
       const active = mode === "active" || mode === "active-separate-home";
-      const separateHome = mode === "separate-home" || mode === "active-separate-home";
+      const separateHome = mode.includes("separate-home");
       const cwd = yield* checkpointWorkspace(name);
       const threadId = ThreadId.make(`thread:${name}`);
       const targetId = ProviderInstanceId.make("codex-shadow-account");
@@ -1081,6 +1082,49 @@ it.live.each(accountSwitchModes)(
           assert.lengthOf(second.contextTransfers, 1);
           assert.isEmpty(resumes);
           assert.notEqual(messages[1], "second");
+          if (active) return;
+          const secondRun = second.runs.at(-1)!;
+          if (mode === "separate-home-compacted") {
+            const eventSink = yield* EventSink.EventSinkV2;
+            const now = yield* DateTime.now;
+            yield* eventSink.write({
+              events: [
+                {
+                  id: EventId.make(`event:${name}:compaction`),
+                  type: "turn-item.updated",
+                  threadId,
+                  runId: secondRun.id,
+                  occurredAt: now,
+                  payload: {
+                    id: TurnItemId.make(`${name}:compaction`),
+                    threadId,
+                    runId: secondRun.id,
+                    nodeId: secondRun.rootNodeId,
+                    providerThreadId: targetThread.id,
+                    providerTurnId: null,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: 1_000,
+                    status: "completed",
+                    title: null,
+                    startedAt: now,
+                    completedAt: now,
+                    updatedAt: now,
+                    type: "compaction",
+                    driver,
+                  },
+                },
+              ],
+            });
+          }
+          const back = yield* dispatch("back", selection);
+          if (mode === "separate-home-compacted") {
+            // The old session still holds what the other account compacted away.
+            assert.notEqual(back.thread.activeProviderThreadId, originalThread.id);
+            assert.equal(back.contextHandoffs.at(-1)?.strategy, "full_thread_summary");
+          } else {
+            assert.equal(back.thread.activeProviderThreadId, originalThread.id);
+          }
           return;
         }
         assert.equal(targetThread.id, originalThread.id);

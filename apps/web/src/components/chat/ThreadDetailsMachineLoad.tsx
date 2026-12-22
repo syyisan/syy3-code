@@ -54,9 +54,6 @@ function DiskTooltip({
   const gt = useGT();
   const primaryFree = formatBytes(storage.primary.freeBytes);
   const primaryTotal = formatBytes(storage.primary.totalBytes);
-  const totalUsed = formatBytes(storage.usedAllBytes);
-  const totalCapacity = formatBytes(storage.totalAllBytes);
-  const totalFree = formatBytes(storage.freeAllBytes);
   const diskCount = storage.disks.length;
   const hasWarning = diskPressure === "severe" || diskPressure === "elevated";
   const warningFreeBytes =
@@ -75,7 +72,10 @@ function DiskTooltip({
 
   let summaryHeadline: string;
   let summaryDetail: string;
-  if (diskCount > 1) {
+  if (diskCount > 1 && storage.combined !== null) {
+    const totalUsed = formatBytes(storage.combined.usedBytes);
+    const totalCapacity = formatBytes(storage.combined.totalBytes);
+    const totalFree = formatBytes(storage.combined.freeBytes);
     summaryHeadline = gt(
       "{free} free across {count, plural, one {{count} disk} other {{count} disks}}",
       { free: totalFree, count: diskCount },
@@ -83,15 +83,15 @@ function DiskTooltip({
     summaryDetail = gt("{used} / {total} used ({percent}%)", {
       used: totalUsed,
       total: totalCapacity,
-      percent: storage.allUsedPercent,
+      percent: storage.combined.usedPercent,
     });
   } else if (singleDiskMatchesGauge) {
     summaryHeadline = gt("{free} free of {total}", {
-      free: totalFree,
-      total: totalCapacity,
+      free: primaryFree,
+      total: primaryTotal,
     });
     summaryDetail = gt("{percent}% used · 1 disk · {name}", {
-      percent: storage.allUsedPercent,
+      percent: storage.primary.usedPercent,
       name: storage.disks[0]!.displayName,
     });
   } else {

@@ -115,3 +115,125 @@ it.effect("treats the ordinals of stored items without a position as taken", () 
     assert.equal(yield* allocate("item:first", 1, { moveToEnd: true }), 1_000_006);
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("does not allocate into the next run when the range's last ordinal is taken", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const threadId = ThreadId.make("thread:full-range");
+    const store = (id: string, ordinal: number) =>
+      sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        VALUES (${id}, ${threadId}, ${ordinal}, 'feedback_request', 'completed',
+          '2026-01-01T00:00:00.000Z', '{}')`;
+    const allocate = (id: string, options: { readonly moveToEnd?: boolean } = {}) =>
+      positions.allocate({
+        threadId,
+        turnItemId: TurnItemId.make(id),
+        runId: RunId.make("run:1"),
+        runOrdinal: 1,
+        ...options,
+      });
+    yield* store("stored:last", 1_999_999);
+    yield* store("stored:next-run", 2_000_000);
+    assert.equal(yield* allocate("item:first"), 1_000_001);
+    assert.equal(yield* allocate("item:second"), 1_000_002);
+    assert.equal(yield* allocate("item:first", { moveToEnd: true }), 1_000_003);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("fills an earlier gap when nothing is free above the run's latest item", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const threadId = ThreadId.make("thread:full-top");
+    const store = (id: string, ordinal: number) =>
+      sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        VALUES (${id}, ${threadId}, ${ordinal}, 'feedback_request', 'completed',
+          '2026-01-01T00:00:00.000Z', '{}')`;
+    const allocate = (id: string) =>
+      positions.allocate({
+        threadId,
+        turnItemId: TurnItemId.make(id),
+        runId: RunId.make("run:1"),
+        runOrdinal: 1,
+      });
+    yield* store("stored:high", 1_999_997);
+    assert.equal(yield* allocate("item:high"), 1_999_998);
+    yield* store("stored:last", 1_999_999);
+    assert.equal(yield* allocate("item:after-high"), 1_000_001);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps the only item of a run in place when it moves to the end", () =>
+  Effect.gen(function* () {
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const input = {
+      threadId: ThreadId.make("thread:only-item"),
+      turnItemId: TurnItemId.make("item:only"),
+      runId: RunId.make("run:1"),
+      runOrdinal: 1,
+    };
+    assert.equal(yield* positions.allocate({ ...input, placement: "run_start" }), 1_000_000);
+    assert.equal(yield* positions.allocate({ ...input, moveToEnd: true }), 1_000_000);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("does not move an item back when nothing is free after the range's last item", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const threadId = ThreadId.make("thread:full-tail");
+    const allocate = (id: string, options: { readonly moveToEnd?: boolean } = {}) =>
+      positions.allocate({
+        threadId,
+        turnItemId: TurnItemId.make(id),
+        runId: RunId.make("run:1"),
+        runOrdinal: 1,
+        ...options,
+      });
+    yield* sql`INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+      VALUES (${threadId}, 'item:earlier', 1000003), (${threadId}, 'item:moving', 1000005)`;
+    yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+      VALUES ('stored:last', ${threadId}, 1999999, 'feedback_request', 'completed',
+        '2026-01-01T00:00:00.000Z', '{}')`;
+    assert.equal(yield* allocate("item:moving", { moveToEnd: true }), 1_000_005);
+    yield* sql`DELETE FROM orchestration_v2_turn_item_positions
+      WHERE thread_id = ${threadId} AND turn_item_id = 'item:earlier'`;
+    assert.equal(yield* allocate("item:moving", { moveToEnd: true }), 1_000_005);
+    // A later item we know still moves it past that item.
+    yield* sql`INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+      VALUES (${threadId}, 'item:later', 1000008)`;
+    assert.equal(yield* allocate("item:moving", { moveToEnd: true }), 1_000_009);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("fails instead of reusing an ordinal when the run's range is full", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const threadId = ThreadId.make("thread:no-room");
+    const allocate = (id: string) =>
+      positions.allocate({
+        threadId,
+        turnItemId: TurnItemId.make(id),
+        runId: RunId.make("run:1"),
+        runOrdinal: 1,
+      });
+    // Run 1 owns 4..7; only `run_start` takes the first slot.
+    assert.equal(yield* allocate("item:1"), 5);
+    assert.equal(yield* allocate("item:2"), 6);
+    assert.equal(yield* allocate("item:3"), 7);
+    const error = yield* Effect.flip(allocate("item:4"));
+    assert.equal(error._tag, "TurnItemPositionStoreError");
+    assert.equal(error.turnItemId, "item:4");
+    const rows = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM orchestration_v2_turn_item_positions
+      WHERE thread_id = ${threadId}`;
+    assert.equal(rows[0]?.count, 3);
+  }).pipe(
+    Effect.provide(layerTest.pipe(Layer.provide(Layer.succeed(TurnItemPositionStore.RunWidth, 4)))),
+  ),
+);

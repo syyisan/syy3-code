@@ -297,13 +297,79 @@ it.effect("continues whole-word searches after a filtered grep page", () =>
   ).pipe(Effect.provide(testLayer)),
 );
 
+it.live("keeps leading file filters in case-insensitive regex searches", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-regex-filters-" });
+    yield* fileSystem.makeDirectory(path.join(cwd, "src"));
+    yield* fileSystem.makeDirectory(path.join(cwd, "other"));
+    yield* fileSystem.writeFileString(path.join(cwd, "src/app.ts"), "HELLO\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "src/api.ts"), "fetch('/API/Users')\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "other/app.ts"), "HELLO\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "other/app.js"), "HELLO\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "other/crlf.txt"), "tail;\r\n");
+
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
+    const search = (query: string) =>
+      searchIndex.searchContents({
+        query,
+        limit: 10,
+        caseSensitive: false,
+        wholeWord: false,
+        useRegex: true,
+      });
+    const paths = (query: string) =>
+      search(query).pipe(
+        Effect.map((result) => result.matches.map((match) => match.path).toSorted()),
+      );
+
+    expect(yield* paths("src/ hello")).toEqual(["src/app.ts"]);
+    expect(yield* paths("!other/ hello")).toEqual(["src/app.ts"]);
+    expect(yield* paths("*.js hel+o")).toEqual(["other/app.js"]);
+    expect(yield* paths("Api/uSERS")).toEqual(["src/api.ts"]);
+    expect(yield* paths("src/ api/users")).toEqual(["src/api.ts"]);
+    expect(yield* paths("/api/")).toEqual(["src/api.ts"]);
+    expect(yield* paths("tail;$")).toEqual(["other/crlf.txt"]);
+    expect(yield* paths("other/ tail;$")).toEqual(["other/crlf.txt"]);
+    expect(yield* paths("tail;.$")).toEqual([]);
+    const caseSensitive = yield* searchIndex.searchContents({
+      query: "tail;$",
+      limit: 10,
+      caseSensitive: true,
+      wholeWord: false,
+      useRegex: true,
+    });
+    expect(caseSensitive.matches.map((match) => match.path)).toEqual(["other/crlf.txt"]);
+    const invalid = yield* search("a.b(");
+    expect(invalid.regexFallbackError).toBeDefined();
+    expect(invalid.regexFallbackError).not.toContain("(?R");
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
 it.live("answers content searches with git grep while a slow content index builds", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const vcsProcess = yield* VcsProcess.VcsProcess;
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-content-warmup-" });
-    yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
+    const repoRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-content-warmup-" });
+    yield* vcsProcess.run({
+      operation: "test.gitInit",
+      command: "git",
+      args: ["init"],
+      cwd: repoRoot,
+    });
+    // User git config must not change git grep's records or make it refuse --untracked.
+    for (const setting of ["grep.column", "grep.fullName", "submodule.recurse"]) {
+      yield* vcsProcess.run({
+        operation: "test.gitConfig",
+        command: "git",
+        args: ["config", setting, "true"],
+        cwd: repoRoot,
+      });
+    }
+    const cwd = path.join(repoRoot, "project");
+    yield* fileSystem.makeDirectory(cwd);
     yield* fileSystem.writeFileString(path.join(cwd, ".gitignore"), "ignored.txt\n");
     yield* fileSystem.makeDirectory(path.join(cwd, "src"));
     yield* fileSystem.writeFileString(
@@ -315,6 +381,38 @@ it.live("answers content searches with git grep while a slow content index build
     yield* fileSystem.writeFileString(path.join(cwd, ".ignore"), "out/\n");
     yield* fileSystem.makeDirectory(path.join(cwd, "out/deep"), { recursive: true });
     yield* fileSystem.writeFileString(path.join(cwd, "out/deep/g.txt"), "needle\n");
+    // Git grep reads a file whole, so it must not be given one over fff's 10 MiB cap: untracked,
+    // or tracked with a small blob behind a clean filter.
+    const oversized = Buffer.alloc(10 * 1024 * 1024 + 64, " ");
+    oversized.write("needle kiwi\n");
+    const git = (...args: ReadonlyArray<string>) =>
+      vcsProcess.run({ operation: "test.git", command: "git", args, cwd });
+    yield* fileSystem.writeFile(path.join(cwd, "oversized.txt"), oversized);
+    yield* fileSystem.writeFileString(path.join(cwd, "small.txt"), "kiwi\n");
+    yield* git("config", "filter.pointer.clean", "git hash-object --stdin");
+    yield* fileSystem.writeFileString(
+      path.join(repoRoot, ".git/info/attributes"),
+      "*.bin filter=pointer\n",
+    );
+    yield* fileSystem.writeFile(path.join(cwd, "filtered.bin"), oversized);
+    yield* git("add", "filtered.bin");
+    // ls-files does not list what a submodule holds, so git grep must not go into one.
+    const submodule = path.join(cwd, "module");
+    yield* fileSystem.makeDirectory(submodule);
+    yield* fileSystem.writeFile(path.join(submodule, "oversized.txt"), oversized);
+    for (const args of [
+      ["init"],
+      ["add", "."],
+      ["-c", "user.name=T3", "-c", "user.email=t3@example.invalid", "commit", "-m", "module"],
+    ]) {
+      yield* vcsProcess.run({ operation: "test.git", command: "git", args, cwd: submodule });
+    }
+    yield* vcsProcess.run({
+      operation: "test.git",
+      command: "git",
+      args: ["submodule", "add", "./project/module", "project/module"],
+      cwd: repoRoot,
+    });
 
     let isWarmupComplete = false;
     const grep = vi.fn(async () => ({
@@ -377,6 +475,9 @@ it.live("answers content searches with git grep while a slow content index build
       truncated: false,
     });
     expect((yield* search({ caseSensitive: true, wholeWord: true })).matches).toEqual([]);
+    expect((yield* search({ query: "kiwi" })).matches.map((match) => match.path)).toEqual([
+      "small.txt",
+    ]);
     expect((yield* search({ query: "a.b" })).matches.map((match) => match.matchRanges)).toEqual([
       [{ start: 8, end: 11 }],
     ]);
@@ -385,6 +486,10 @@ it.live("answers content searches with git grep while a slow content index build
         (match) => match.matchRanges,
       ),
     ).toEqual([[{ start: 6, end: 12 }], [{ start: 0, end: 7 }]]);
+    expect(
+      (yield* search({ query: "1;$", useRegex: true })).matches.map((match) => match.matchRanges),
+    ).toEqual([[{ start: 15, end: 17 }]]);
+    expect((yield* search({ query: "1;.$", useRegex: true })).matches).toEqual([]);
     expect(
       (yield* search({ query: "[a-z]e", useRegex: true })).matches.map(
         (match) => match.matchRanges,
@@ -404,6 +509,7 @@ it.live("answers content searches with git grep while a slow content index build
     const invalid = yield* search({ query: "a.b(", useRegex: true });
     expect(invalid.matches).toEqual([]);
     expect(invalid.regexFallbackError).toBeDefined();
+    expect(invalid.regexFallbackError).not.toContain("(*ANYCRLF)");
     expect(yield* search({ limit: 1 })).toMatchObject({ truncated: true });
     expect(grep).not.toHaveBeenCalled();
 
@@ -465,6 +571,18 @@ it.live("answers content searches with git grep while a slow content index build
       ],
       truncated: true,
     });
+
+    // More oversized files than fit on git's command line: git would read the rest whole, so the
+    // search waits for the index instead.
+    yield* fileSystem.makeDirectory(path.join(cwd, "many"));
+    for (let index = 0; index < 150; index += 1) {
+      yield* fileSystem.link(
+        path.join(cwd, "oversized.txt"),
+        path.join(cwd, `many/${String(index).padEnd(120, "x")}.txt`),
+      );
+    }
+    expect((yield* Effect.flip(search({})))._tag).toBe("WorkspaceSearchIndexScanTimedOut");
+    yield* fileSystem.remove(path.join(cwd, "many"), { recursive: true });
 
     isWarmupComplete = true;
     yield* search({});

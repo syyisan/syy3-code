@@ -1045,6 +1045,68 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
+    it.effect("issues no MCP session when the approver's revocation is already running", () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        let beforeRevoke: Effect.Effect<void> = Effect.void;
+        const serverAuth = yield* EnvironmentAuth.make.pipe(
+          Effect.provideService(SessionStore.SessionStore, {
+            ...sessions,
+            revoke: (sessionId) =>
+              Effect.suspend(() => beforeRevoke).pipe(Effect.andThen(sessions.revoke(sessionId))),
+          }),
+          Effect.provide(
+            Layer.merge(
+              ManagedPolicy.layerTest(),
+              ServerSecretStore.layer.pipe(Layer.provideMerge(layerServerConfig())),
+            ),
+          ),
+        );
+        const owner = yield* serverAuth.issueSession();
+        const approvedAtRevocationCount = yield* serverAuth.otherSessionRevocationCount;
+        // The two cases take the lock in different places; each also uses its own way to revoke.
+        const cases = [
+          { count: {}, revoke: serverAuth.revokeSession },
+          {
+            count: { approvedAtRevocationCount },
+            revoke: (sessionId: typeof owner.sessionId) =>
+              serverAuth.revokeClientSession(owner.sessionId, sessionId),
+          },
+        ];
+        for (const { count, revoke } of cases) {
+          const approver = yield* serverAuth.issueSession();
+          const revoking = yield* Deferred.make<void>();
+          const finishRevoking = yield* Deferred.make<void>();
+          beforeRevoke = Deferred.succeed(revoking, undefined).pipe(
+            Effect.andThen(Deferred.await(finishRevoking)),
+          );
+
+          const revocation = yield* revoke(approver.sessionId).pipe(Effect.forkChild);
+          yield* Deferred.await(revoking);
+          const issuing = yield* serverAuth
+            .issueMcpClientSession({
+              label: "late",
+              access: "approval-required",
+              peerLink: false,
+              client: { deviceType: "desktop" },
+              approverSessionId: approver.sessionId,
+              ...count,
+            })
+            .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+          yield* Deferred.succeed(finishRevoking, undefined);
+
+          expect(yield* Fiber.join(revocation)).toBe(true);
+          expect(yield* Fiber.join(issuing)).toMatchObject({
+            _tag: "ServerAuthInvalidCredentialError",
+            credentialFailureReason: "session_revoked",
+          });
+          expect((yield* serverAuth.listSessions()).map((session) => session.sessionId)).toEqual([
+            owner.sessionId,
+          ]);
+        }
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
     it.effect("accepts cookie sessions on socket upgrades only from the app's own origins", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
