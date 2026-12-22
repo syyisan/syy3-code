@@ -15,11 +15,12 @@ import * as Cache from "effect/Cache";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Argument, Command } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
@@ -130,7 +131,7 @@ const readBaseline = Effect.fn("upstreamDatabase.readBaseline")(function* (root:
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = path.join(root, FIXTURES);
-  let newest: (Baseline & { readonly head: number; readonly time: number }) | undefined;
+  const databases: Array<Baseline & { readonly head: number }> = [];
   for (const name of yield* fs.readDirectory(directory)) {
     if (!name.endsWith(".sql")) continue;
     const text = yield* fs.readFileString(path.join(directory, name));
@@ -143,21 +144,20 @@ const readBaseline = Effect.fn("upstreamDatabase.readBaseline")(function* (root:
       });
     }
     const [, tag, commit] = header as unknown as [string, string, string];
+    databases.push({ tag, commit, head: Math.max(...ids.map((match) => Number(match[1]))) });
+  }
+  // Older databases come from release tags, which fetching main without tags can leave out.
+  const head = Math.max(...databases.map((database) => database.head));
+  let newest: (Baseline & { readonly time: number }) | undefined;
+  for (const { tag, commit } of databases.filter((database) => database.head === head)) {
     const found = yield* git(root, ["show", "-s", "--format=%ct", `${commit}^{commit}`]);
     if (found.exitCode !== 0) {
       return yield* new UpstreamDatabaseCheckError({
         detail: `${tag} のコミット ${commit} がありません。先に上流の main を git fetch --no-tags で取得してください`,
       });
     }
-    const head = Math.max(...ids.map((match) => Number(match[1])));
     const time = Number(found.stdout);
-    if (
-      newest === undefined ||
-      head > newest.head ||
-      (head === newest.head && time > newest.time)
-    ) {
-      newest = { tag, commit, head, time };
-    }
+    if (newest === undefined || time > newest.time) newest = { tag, commit, time };
   }
   if (newest === undefined) {
     return yield* new UpstreamDatabaseCheckError({ detail: `${FIXTURES} に DB がありません` });
@@ -410,11 +410,17 @@ const command = Command.make(
     ref: Argument.String("ref").pipe(
       Argument.withDescription("調べる上流のコミット。先に取得しておく（例: FETCH_HEAD）。"),
     ),
+    root: Flag.String("root").pipe(
+      Flag.withDescription("調べるリポジトリ。省略すると、このスクリプトのあるリポジトリ。"),
+      Flag.optional,
+    ),
   },
   Effect.fn("upstreamDatabase.command")(
-    function* ({ ref }) {
+    function* ({ ref, root: given }) {
       const path = yield* Path.Path;
-      const root = yield* path.fromFileUrl(new URL("..", import.meta.url));
+      const root = Option.isSome(given)
+        ? given.value
+        : yield* path.fromFileUrl(new URL("..", import.meta.url));
       const report = yield* checkUpstreamDatabase({ root, ref });
       yield* Console.log(report.text);
       if (report.changes > 0) return yield* new UpstreamDatabaseChangedError(report);

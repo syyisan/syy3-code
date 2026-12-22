@@ -206,9 +206,51 @@ describe("checkUpstreamDatabase", () => {
     }).pipe(Effect.scoped, provide),
   );
 
-  it.effect("fails when the ref is older than the baseline", () =>
+  it.effect("needs no commit but the newest database's", () =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
       const { root, ref } = yield* checkChange(known, known);
+      yield* fs.writeFileString(
+        `${root}/${FIXTURES}/v0.sql`,
+        `-- The empty database upstream T3 Code v0 (0123456789) creates.\nINSERT INTO "effect_sql_migrations" VALUES (1, '2026-01-01 00:00:00', 'OrchestrationEvents');`,
+      );
+      assert.equal((yield* checkUpstreamDatabase({ root, ref })).changes, 0);
+    }).pipe(Effect.scoped, provide),
+  );
+
+  it.effect("exits with 0, 2, and 1 for no change, a change, and a failed check", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const script = yield* path.fromFileUrl(
+        new URL("./check-upstream-database.ts", import.meta.url),
+      );
+      const { root, ref, baseline } = yield* checkChange(known, {
+        ...known,
+        events: [...known.events, "thread.new"],
+      });
+      const run = (commit: string) =>
+        spawner.exitCode(
+          ChildProcess.make(process.execPath, [script, "--root", root, commit], {
+            stdout: "ignore",
+            stderr: "ignore",
+          }),
+        );
+      const codes = yield* Effect.forEach([baseline, ref, "missing"], run, { concurrency: 3 });
+      assert.deepEqual(codes.map(Number), [0, 2, 1]);
+    }).pipe(Effect.scoped, provide),
+  );
+
+  it.effect("fails when the ref is not after the baseline", () =>
+    Effect.gen(function* () {
+      const { root, ref, baseline } = yield* checkChange(known, known);
+      // The database now says it comes from the later commit.
+      const fs = yield* FileSystem.FileSystem;
+      const fixture = `${root}/${FIXTURES}/v1.sql`;
+      const sql = yield* fs.readFileString(fixture);
+      yield* fs.writeFileString(fixture, sql.replace(baseline.slice(0, 10), ref.slice(0, 10)));
+      const older = yield* Effect.flip(checkUpstreamDatabase({ root, ref: baseline }));
+      assert.include(older.message, "より後の上流ではありません");
       const error = yield* Effect.flip(checkUpstreamDatabase({ root, ref: `${ref}~1^{tree}` }));
       assert.include(error.message, "確かめられませんでした");
       const orphan = (yield* (yield* ChildProcessSpawner.ChildProcessSpawner).string(
