@@ -587,6 +587,7 @@ export function layerWithRegistry<Error>(
               layerContinuationRequests,
               layerThreadManagementProvided,
               IdAllocator.layer,
+              layerEffectOutboxProvided,
             ),
           ),
         )
