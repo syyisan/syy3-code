@@ -3247,10 +3247,16 @@ const acpStores = Layer.mergeAll(
 
 const seedAcpThread = Effect.fn(function* (
   sessionId: string,
-  state: { readonly imported: boolean; readonly ran: boolean; readonly nativeId?: string },
+  state: {
+    readonly imported: boolean;
+    readonly ran: boolean;
+    readonly nativeId?: string;
+    readonly archived?: boolean;
+    readonly updatedAt?: string;
+  },
 ) {
   const sink = yield* EventSink.EventSinkV2;
-  const now = DateTime.makeUnsafe("2026-10-23T00:00:00.000Z");
+  const now = DateTime.makeUnsafe(state.updatedAt ?? "2026-10-23T00:00:00.000Z");
   const threadId = acpThreadId(sessionId);
   const thread: OrchestrationV2AppThread = {
     createdBy: "user",
@@ -3270,7 +3276,7 @@ const seedAcpThread = Effect.fn(function* (
     forkedFrom: null,
     createdAt: now,
     updatedAt: now,
-    archivedAt: null,
+    archivedAt: state.archived ? now : null,
     deletedAt: null,
     settledOverride: null,
     settledAt: null,
@@ -3347,10 +3353,21 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
     const pending = yield* seedAcpThread("pending", { imported: false, ran: false });
     const complete = yield* seedAcpThread("complete", { imported: true, ran: false });
     const ran = yield* seedAcpThread("ran", { imported: false, ran: true });
+    const archived = yield* seedAcpThread("archived", {
+      imported: false,
+      ran: false,
+      archived: true,
+    });
     const owned = yield* seedAcpThread("existing-t3-thread", {
       imported: false,
       ran: true,
       nativeId: "owned-session",
+    });
+    yield* seedAcpThread("a-stale-owner", {
+      imported: false,
+      ran: false,
+      nativeId: "owned-session",
+      updatedAt: "2026-10-22T00:00:00.000Z",
     });
     const repaired: Array<ThreadId> = [];
     const deleted: Array<string> = [];
@@ -3372,7 +3389,9 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
       acpSessionManagement: {
         listSessions: () =>
           Effect.succeed({
-            sessions: ["new", "pending", "complete", "ran", "owned-session"].map(session),
+            sessions: ["new", "pending", "complete", "ran", "archived", "owned-session"].map(
+              session,
+            ),
             nextCursor: null,
             canLoad: true,
             canResume: true,
@@ -3418,6 +3437,15 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
         withSessionMutation: (effect) => effect,
       }),
       Layer.mock(ThreadManagement.ThreadManagementService)({
+        getShellSnapshot: (options) =>
+          projections
+            .getShellSnapshot(options)
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new Orchestrator.OrchestratorProjectionError({ threadId: pending, cause }),
+              ),
+            ),
         getThreadShell: (threadId) =>
           projections
             .getThreadShell(threadId)
@@ -3472,6 +3500,7 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
         ["pending", pending, true],
         ["complete", complete, undefined],
         ["ran", ran, undefined],
+        ["archived", archived, true],
         ["owned-session", owned, undefined],
       ],
     );
