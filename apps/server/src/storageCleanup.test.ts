@@ -5168,6 +5168,12 @@ describe("storage cleanup reports and local file policies", () => {
           yield* cleanupFixture();
         const changed = { outcome: "kept", reason: "Repository or branch changed" };
         yield* command(worktree, ["switch", "--orphan", "other"]);
+        expect((yield* service.runNow).entries[0]).toMatchObject({
+          outcome: "kept",
+          reason: "Branch ref is missing",
+        });
+        // An unborn HEAD is not followed, so a born branch has to record "other" for the next check.
+        yield* command(worktree, ["switch", "-c", "other", "feature"]);
         expect((yield* service.runNow).entries[0]).toMatchObject(changed);
         yield* command(worktree, ["tag", "feature", "feature"]);
         // Newer Git refuses to create a tag named HEAD, but still reads one.
