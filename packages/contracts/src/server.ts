@@ -641,6 +641,14 @@ export const ServerFeatureFlags = Schema.Struct({
 });
 export type ServerFeatureFlags = typeof ServerFeatureFlags.Type;
 
+/** Settings this version has no place for, copied out of settings.json before a save drops them. */
+export const UnsupportedSettingsCopy = Schema.Struct({
+  path: TrimmedNonEmptyString,
+  /** Top-level names only: the values can be secrets. */
+  settings: Schema.Array(Schema.String),
+});
+export type UnsupportedSettingsCopy = typeof UnsupportedSettingsCopy.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
@@ -671,6 +679,8 @@ export const ServerConfig = Schema.Struct({
     otlpLogsEnabled: Schema.Boolean,
   }),
   settings: ServerSettings,
+  /** Copies still on disk; absent when there are none. */
+  unsupportedSettings: Schema.optionalKey(Schema.Array(UnsupportedSettingsCopy)),
   /** Present when an administrator's policy file manages this environment. */
   managedPolicy: Schema.optionalKey(ManagedPolicySummary),
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),

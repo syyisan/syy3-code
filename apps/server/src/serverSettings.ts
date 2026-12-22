@@ -57,6 +57,7 @@ import {
   isModelSelectionProviderEnabled,
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import { copyUnsupportedSettings, droppedSettings } from "./unsupportedSettings.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
@@ -546,6 +547,24 @@ function readMcpServerSnippets(file: unknown): unknown {
   });
 }
 
+const encodePersistedServerSettingsExit = Schema.encodeUnknownExit(PersistedServerSettings);
+
+/** What a save would silently remove from a file this server can read. */
+function unsupportedFileSettings(raw: string): Readonly<Record<string, unknown>> | undefined {
+  const parsed = decodeSettingsFileJsonExit(raw);
+  if (Exit.isFailure(parsed)) return undefined;
+  const stored = readMcpServerSnippets(readInstanceBinaryPaths(parsed.value));
+  const decoded = decodePersistedServerSettingsExit(stored);
+  if (Exit.isFailure(decoded)) return undefined;
+  const kept = encodePersistedServerSettingsExit(decoded.value);
+  if (Exit.isFailure(kept)) return undefined;
+  const dropped = droppedSettings(stored, kept.value);
+  if (!Predicate.isObject(dropped)) return undefined;
+  // Retired keys whose values move into current settings on load.
+  const { providers: _providers, bitbucket: _bitbucket, github: _github, ...rest } = dropped;
+  return Object.keys(rest).length === 0 ? undefined : rest;
+}
+
 const formatSchemaIssue = SchemaIssue.makeFormatterStandardSchemaV1();
 
 /** Where a file was rejected, never why: the issue's own message quotes the value, which may be a secret. */
@@ -952,8 +971,19 @@ const make = Effect.gen(function* () {
     return Exit.isSuccess(parsed) ? parsed.value : undefined;
   });
 
+  const keepUnsupportedSettings = Effect.fnUntraced(
+    function* (raw: string) {
+      const dropped = unsupportedFileSettings(raw);
+      if (dropped !== undefined) yield* copyUnsupportedSettings(settingsPath, dropped);
+    },
+    Effect.provideService(FileSystem.FileSystem, fs),
+    Effect.provideService(Path.Path, pathService),
+  );
+
   const writeSettingsAtomically = Effect.fnUntraced(
     function* (settings: ServerSettings) {
+      // Fails the save when the copy fails, because the save would lose what it could not copy.
+      if (yield* readConfigExists) yield* keepUnsupportedSettings(yield* readRawConfig);
       const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
       const sparseSettingsJson = yield* encodeServerSettingsJson(
         managed.keepStored === undefined
@@ -1040,6 +1070,12 @@ const make = Effect.gen(function* () {
         legacyProviders = file.legacy.providers;
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
       }
+      // Before any save, so the first client to connect already hears about it.
+      yield* keepUnsupportedSettings(rawConfig).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("failed to copy settings this version does not support", { cause }),
+        ),
+      );
       const parsedFile = decodeSettingsFileJsonExit(rawConfig);
       settings =
         file.failure === undefined

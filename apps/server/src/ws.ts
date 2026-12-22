@@ -204,6 +204,7 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import { listUnsupportedSettings } from "./unsupportedSettings.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -1894,6 +1895,7 @@ export const layerWsRpc = (
           auth,
           scratchWorkspaceRoot,
           lastEventLoopStall,
+          unsupportedSettings,
         } = yield* Effect.all(
           {
             keybindingsConfig: options.omitKeybindings
@@ -1905,6 +1907,10 @@ export const layerWsRpc = (
             auth: serverAuth.getDescriptor(),
             scratchWorkspaceRoot: managedFolders.scratchRoot,
             lastEventLoopStall: eventLoopMonitor.latestNoticeableStall,
+            unsupportedSettings: listUnsupportedSettings(config.settingsPath).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            ),
           },
           { concurrency: "unbounded" },
         );
@@ -1968,6 +1974,7 @@ export const layerWsRpc = (
             otlpLogsEnabled: false,
           },
           settings,
+          ...(unsupportedSettings.length === 0 ? {} : { unsupportedSettings }),
           ...(serverSettings.managedPolicy === undefined
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
