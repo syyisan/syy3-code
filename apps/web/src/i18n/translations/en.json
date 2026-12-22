@@ -3167,6 +3167,7 @@
   "3de7871831b4938e": "Unpin thread \"this thread\"?",
   "08f5b642746eebbe": "Unpin thread \"{title}\"?",
   "bc574b901d06687c": "This will move the thread out of your pinned section.",
+  "9a78ddf9b76db9b0": "Failed to undo snooze",
   "b4f6775203e9d0bc": "Thread deleted, but navigation failed",
   "2e48bc42b04612ab": "Failed to undo archive",
   "241a9d368c292ddb": "This thread is the only one linked to this worktree:",
