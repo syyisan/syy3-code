@@ -4834,7 +4834,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           runGitStdout("GitVcsDriver.commit.mergeHead", cwd, [
             "rev-parse",
             ...heads.flatMap((head) => ["--git-path", head]),
-          ]).pipe(Effect.map((stdout) => stdout.replace(/\n$/, "")));
+          ]).pipe(Effect.map((stdout) => stdout.replace(/\r?\n$/, "")));
         const headPaths = (yield* readOperationPaths(
           inProgressHeads.map(({ head }) => head),
         )).split("\n");
@@ -4966,7 +4966,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             runGitStdout("GitVcsDriver.prepareCommitContext.gitPaths", cwd, [
               "rev-parse",
               ...names.flatMap((name) => ["--git-path", name]),
-            ]).pipe(Effect.map((stdout) => stdout.replace(/\n$/, "")));
+            ]).pipe(Effect.map((stdout) => stdout.replace(/\r?\n$/, "")));
           const gitPaths = (yield* readGitPaths(["index", "objects"])).split("\n");
           // Git prints literal newlines in metadata paths, so fall back to reading each path alone.
           const [indexValue = "", objectsValue = ""] =

@@ -54,8 +54,8 @@ export function collapseBinaryFormatPatches(output: string): string {
     } else if (inHeader && line.startsWith("--- ") && lines[index + 1]?.startsWith("+++ ")) {
       const oldPath = patchPathToken(line.slice(4));
       const newPath = patchPathToken(lines[index + 1]!.slice(4));
-      const path = newPath === "/dev/null" ? oldPath : newPath;
-      if (isBinaryFormat(path.replace(/^"|"$/g, ""))) {
+      // A rename can drop the binary extension, and its hunks still hold the old contents.
+      if ([oldPath, newPath].some((path) => isBinaryFormat(path.replace(/^"|"$/g, "")))) {
         kept ??= lines.slice(0, index);
         kept.push(`Binary files ${oldPath} and ${newPath} differ`);
         skipping = true;

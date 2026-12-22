@@ -64,6 +64,32 @@ describe("collapseBinaryFormatPatches", () => {
     );
   });
 
+  it.each([
+    ["scan.pdf", "scan.txt"],
+    ["scan.txt", "scan.pdf"],
+  ])("collapses a changed rename from %s to %s", (from, to) => {
+    const header = [
+      `diff --git a/${from} b/${to}`,
+      "similarity index 90%",
+      `rename from ${from}`,
+      `rename to ${to}`,
+      "index 1111111..2222222 100644",
+    ];
+    const patch = [
+      ...header,
+      `--- a/${from}`,
+      `+++ b/${to}`,
+      "@@ -1 +1 @@",
+      "-%PDF-1.4",
+      "+%PDF-1.5",
+      "",
+    ].join("\n");
+
+    expect(collapseBinaryFormatPatches(patch)).toBe(
+      [...header, `Binary files a/${from} and b/${to} differ`, ""].join("\n"),
+    );
+  });
+
   it("keeps a truncation marker last", () => {
     const patch = [
       "diff --git a/scan.pdf b/scan.pdf",

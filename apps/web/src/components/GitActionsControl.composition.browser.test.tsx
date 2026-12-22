@@ -15,6 +15,7 @@ import { act, render } from "../../test/render";
 import { GitActionsControl, PublishRepositoryDialog } from "./GitActionsControl";
 
 const publish = vi.hoisted(() => ({ run: vi.fn() }));
+const editor = vi.hoisted(() => ({ open: vi.fn() }));
 const commit = vi.hoisted(() => ({
   status: undefined as VcsStatusResult | undefined,
   run: vi.fn(),
@@ -24,6 +25,11 @@ vi.mock("~/state/session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/state/session")>()),
   readEnvironmentScope: () => true,
   useEnvironmentScope: () => true,
+}));
+
+vi.mock("~/editorPreferences", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/editorPreferences")>()),
+  useOpenInPreferredEditor: () => editor.open,
 }));
 
 vi.mock("~/state/query", () => ({
@@ -213,4 +219,42 @@ it("includes or excludes a file from its row while editing the commit selection"
   await expect.element(row).not.toHaveAttribute("aria-description");
   await row.click();
   await expect.element(checkbox).toBeChecked();
+});
+
+it("opens a changed file by its exact name in the editor", async () => {
+  const files = ["report.txt:12", "report.txt:0", "report.txt:12-34", "~/foo.txt"];
+  commit.status = {
+    isRepo: true,
+    hasPrimaryRemote: false,
+    isDefaultRef: true,
+    refName: "main",
+    hasWorkingTreeChanges: true,
+    workingTree: {
+      rootPath: "/repo",
+      files: files.map((path) => ({ path, insertions: 1, deletions: 0 })),
+      insertions: files.length,
+      deletions: 0,
+    },
+    hasUpstream: false,
+    aheadCount: 0,
+    behindCount: 0,
+    pr: null,
+  };
+  editor.open.mockReset();
+  editor.open.mockResolvedValue(AsyncResult.success("vscode"));
+  await using _screen = await render(
+    <GitActionsControl
+      threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}
+      target={{ key: "repo", cwd: "/repo", name: "Repo" }}
+      showChanges={false}
+    />,
+  );
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+  for (const path of files) {
+    await page.getByRole("button", { name: `Open ${path} in editor`, exact: true }).click();
+  }
+  expect(editor.open.mock.calls).toEqual(
+    files.map((path) => [`/repo/${path}`, { exactPath: true }]),
+  );
 });
