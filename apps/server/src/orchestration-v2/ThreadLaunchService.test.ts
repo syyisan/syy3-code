@@ -5186,3 +5186,98 @@ it.effect("replays an accepted send after the project disables the instance", ()
     }
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
+
+it.live(
+  "a worktree child of a thread at the root of a plain folder with more than 8 repositories gets a checkout",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const tmp = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-launch-child-many-repos-" }),
+      );
+      const umbrella = path.join(tmp, "umbrella");
+      const repositories = Array.from({ length: 9 }, (_, index) =>
+        path.join(umbrella, `repo${index + 1}`),
+      );
+      for (const repository of repositories) {
+        yield* fs.makeDirectory(repository, { recursive: true });
+        for (const args of [
+          ["init", "-b", "main"],
+          ["config", "user.email", "launch@example.test"],
+          ["config", "user.name", "Launch"],
+          ["commit", "--allow-empty", "-m", "initial"],
+        ]) {
+          yield* git.execute({ operation: "launch-test", cwd: repository, args });
+        }
+      }
+      const state: TaskFoldersTestState = {
+        workspaceRoot: umbrella,
+        trackedFolders: repositories.map((repository) => ({
+          path: repository,
+          name: path.basename(repository),
+        })),
+        thread: null,
+      };
+      const layerGit = GitVcsDriver.layer.pipe(
+        Layer.provideMerge(ServerConfig.layerTest(umbrella, { prefix: "t3-launch-many-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(
+        Layer.provide(layerGit),
+        Layer.orDie,
+      );
+
+      yield* Effect.gen(function* () {
+        const harness = makeHarness({
+          taskFolders: Layer.succeed(TaskFolders.TaskFolders, yield* TaskFolders.TaskFolders),
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          // delegate_task has no way to name repositories, so a parent at the project root
+          // must still get a worktree child that holds some of them.
+          const exit = yield* Effect.exit(
+            launches.childWorktreeRepositories({ projectId, parentWorktreePath: null }),
+          );
+          assert.isTrue(Exit.isSuccess(exit), String(exit));
+          assert.deepStrictEqual(
+            Exit.isSuccess(exit) ? exit.value?.map((repository) => repository.path) : null,
+            repositories,
+          );
+          // The launch's own cap counts a repository without commits, so the child still
+          // has to name the 8 that can get a checkout.
+          yield* fs.remove(repositories[0]!, { recursive: true });
+          const unborn = path.join(umbrella, "unborn");
+          yield* fs.makeDirectory(unborn);
+          yield* git.execute({ operation: "launch-test", cwd: unborn, args: ["init"] });
+          state.trackedFolders = [...repositories.slice(1), unborn].map((repository) => ({
+            path: repository,
+            name: path.basename(repository),
+          }));
+          assert.deepStrictEqual(
+            yield* launches.childWorktreeRepositories({ projectId, parentWorktreePath: null }),
+            repositories.slice(1).map((repository) => ({ path: repository })),
+          );
+          // A layout command chooses its own checkouts from an empty selection.
+          yield* fs.writeFileString(
+            path.join(umbrella, "t3.json"),
+            JSON.stringify({ worktreeLayout: { create: "true" } }),
+          );
+          assert.isUndefined(
+            yield* launches.childWorktreeRepositories({ projectId, parentWorktreePath: null }),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(layerTaskFolders));
+    }).pipe(
+      Effect.provide(
+        GitVcsDriver.layer.pipe(
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-launch-child-many-repos-" }),
+          ),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+      Effect.scoped,
+    ),
+);
