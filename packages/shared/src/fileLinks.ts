@@ -1,6 +1,8 @@
 import {
   fileBasename,
   isAbsolutePath,
+  isHostPath,
+  isNetworkPath,
   isPosixAbsolutePath,
   isWindowsAbsolutePath,
   stripSlashPrefixedWindowsDrive,
@@ -8,7 +10,8 @@ import {
 
 const POSITION_SUFFIX_CAPTURE_PATTERN = /:(\d+)(?::(\d+)|-(\d+))?$/;
 
-const POSITION_HASH_PATTERN = /^#L(\d+)(?:C(\d+)|-L?(\d+))?$/i;
+// GitHub's selection anchors may carry columns on both ends: `#L12C5-L14C2`.
+const POSITION_HASH_PATTERN = /^#L(\d+)(?:C(\d+))?(?:-L?(\d+)(?:C\d+)?)?$/i;
 
 /**
  * Keeps paths percent-encoded to avoid double decoding. `localhost` and `localHostname` (the
@@ -106,23 +109,65 @@ function inferHomeFromCwd(cwd: string): string | undefined {
   return undefined;
 }
 
+/** `~/rest` under the home folder `cwd` sits in, or undefined when `cwd` names none. */
+export function expandHomePath(path: string, cwd: string): string | undefined {
+  const home = inferHomeFromCwd(cwd);
+  if (!home) return undefined;
+  return joinPath(home, path.slice(2), isWindowsPathStyle(home) ? "\\" : "/");
+}
+
 export function resolvePathLinkTarget(rawPath: string, cwd: string): string {
   const position = splitFilePathPosition(rawPath);
   const { path } = position;
 
   let resolvedPath = path;
   if (path.startsWith("~/") || (isWindowsPathStyle(cwd) && path.startsWith("~\\"))) {
-    const home = inferHomeFromCwd(cwd);
-    if (home) {
-      const separator: "/" | "\\" = isWindowsPathStyle(home) ? "\\" : "/";
-      resolvedPath = joinPath(home, path.slice(2), separator);
-    }
+    resolvedPath = expandHomePath(path, cwd) ?? path;
   } else if (!isAbsolutePath(path)) {
     const separator: "/" | "\\" = isWindowsPathStyle(cwd) ? "\\" : "/";
     resolvedPath = joinPath(cwd, path.replace(/^(?:\.\/)+/, ""), separator);
   }
 
   return formatFilePathPosition({ ...position, path: resolvedPath });
+}
+
+// A UNC or device share, a drive, or `/`: the part of a folder `..` cannot climb out of.
+const LINK_BASE_ROOT_PATTERN =
+  /^(?:[\\/]{2}(?:[?.][\\/](?:UNC[\\/])?)?[^\\/]+[\\/][^\\/]+(?:[\\/]+|$)|[A-Za-z]:[\\/]+|\/)/i;
+
+/**
+ * Resolves a Markdown link's path against the folder it is read from. Links resolve like URLs, so
+ * a relative target's `.` and `..` collapse textually. Absolute and `~` targets are returned as
+ * written, and terminal paths use `resolvePathLinkTarget`: there a symlinked `link/..` must reach
+ * the filesystem to name the file the author meant.
+ */
+export function resolveMarkdownLinkPath(path: string, baseDir: string): string {
+  if (isHostPath(path)) return path;
+  const isWindows = isWindowsAbsolutePath(baseDir);
+  const separator = isWindows ? "\\" : "/";
+  const joined = joinPath(baseDir, path.replace(/^(?:\.\/)+/, ""), separator);
+  const root = LINK_BASE_ROOT_PATTERN.exec(baseDir)?.[0];
+  if (root === undefined) return joined;
+
+  const separators = isWindows ? /[\\/]+/ : /\/+/;
+  const targetSegments = path.split(separators);
+  if (!targetSegments.some((segment) => segment === "." || segment === "..")) return joined;
+
+  const segments = baseDir
+    .slice(root.length)
+    .split(separators)
+    .filter((segment) => segment !== "" && segment !== ".");
+  for (const segment of targetSegments) {
+    if (segment === "" || segment === ".") continue;
+    if (segment !== "..") segments.push(segment);
+    // Above the root, or past a `..` the folder itself carries, there is nothing to collapse.
+    else if (segments.length === 0 || segments.at(-1) === "..") return joined;
+    else segments.pop();
+  }
+  const trailing = segments.length > 0 && targetSegments.at(-1) === "" ? separator : "";
+  const resolved = `${root.replace(/[\\/]+$/, "")}${separator}${segments.join(separator)}${trailing}`;
+  // On POSIX `\` is a file name character, so `../\host\share` at `/` would read as a network path.
+  return isNetworkPath(resolved) === isNetworkPath(baseDir) ? resolved : joined;
 }
 
 function fileLinkPathKey(path: string): string {

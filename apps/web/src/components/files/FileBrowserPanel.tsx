@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { m } from "~/i18n/messages";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -178,7 +179,7 @@ export default function FileBrowserPanel({
   environmentId,
   cwd,
   projectName,
-  selectedPath,
+  selectedPath: requestedPath,
   selectedPathRevealId,
   onOpenFile,
   onOpenFilePreview,
@@ -187,8 +188,10 @@ export default function FileBrowserPanel({
   hostFolder = false,
   answersPanelFind = false,
 }: FileBrowserPanelProps) {
-  const panelPath = (relativePath: string) =>
-    hostFolder ? joinHostPath(cwd, relativePath) : relativePath;
+  const selectedPath =
+    requestedPath && !hostFolder ? projectEntryPath(requestedPath) : requestedPath;
+  const hostEntryPath = (path: string) => joinHostPath(cwd, path);
+  const panelPath = hostFolder ? hostEntryPath : projectPanelPath;
   const gt = useGT();
   const messages = useMessages();
   const { resolvedTheme } = useTheme();
@@ -240,7 +243,9 @@ export default function FileBrowserPanel({
         return;
       }
       const relativePath = item.path.replace(/\/$/, "");
-      const mention = serializeComposerFileLink(panelPath(relativePath));
+      const mention = serializeComposerFileLink(
+        hostFolder ? hostEntryPath(relativePath) : relativePath,
+      );
       const pointer = contextMenuPointerRef.current;
       const pointerIsFresh = pointer !== null && performance.now() - pointer.at < 1000;
       const anchorRect = context.anchorElement.getBoundingClientRect();
@@ -332,7 +337,7 @@ export default function FileBrowserPanel({
   const loadingDirectoriesRef = useRef(loadingDirectories);
   const revalidateDirectory = useStableCallback(revalidate);
   const dragMention = createFileTreeDragMentionController(
-    hostFolder ? { mentionPath: (path: string) => joinHostPath(cwd, path) } : {},
+    hostFolder ? { mentionPath: hostEntryPath } : {},
   );
   const { model } = useFileTree({
     composition: {

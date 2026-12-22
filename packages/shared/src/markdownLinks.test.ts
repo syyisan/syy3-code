@@ -34,6 +34,12 @@ describe("inlineCodeFilePathCandidate", () => {
     ["allocator.cc:217", "allocator.cc:217"],
     ["src/http.ts:42-64", "src/http.ts:42-64"],
     ["http.ts:42-64", "http.ts:42-64"],
+    ["src/a.ts#section", null],
+    ["C#/a.cs#L10", null],
+    ["src/a.ts#L10-L20-extra", null],
+    ["src/a.ts#L12C5-L14C2", "src/a.ts#L12C5-L14C2"],
+    [String.raw`C:\My Files\a.ts#L10`, String.raw`C:\My Files\a.ts#L10`],
+    [String.raw`C:\My Files\a.ts#section`, null],
     ["origin/main", null],
     ["z-ai/glm-5.3", null],
     ["share/man/ls.1", "share/man/ls.1"],
@@ -136,7 +142,6 @@ describe("parseMarkdownFileLink", () => {
 
   it.each([
     "https://example.com/docs",
-    "/chat/settings#L3",
     "TODO:12",
     "patches",
     "me@example.com",
@@ -197,6 +202,13 @@ describe("parseMarkdownFileLink", () => {
     expect(parseMarkdownFileLink("/srv/app/Makefile")).toEqual({ path: "/srv/app/Makefile" });
   });
 
+  it.each(["\u200C/home/user/reports/cases.zip", "%E2%80%8C/home/user/reports/cases.zip"])(
+    "ignores a stray zero-width prefix before an absolute path in %s",
+    (href) => {
+      expect(resolveMarkdownFileLinkTarget(href, "/repo")).toBe("/home/user/reports/cases.zip");
+    },
+  );
+
   it("reads line ranges and opens them at their first line", () => {
     expect(parseMarkdownFileLink("/repo/src/http.ts:42-64")).toEqual({
       path: "/repo/src/http.ts",
@@ -249,6 +261,12 @@ describe("extractMarkdownLinkHrefs", () => {
     ["[".repeat(32_000), []],
     ["[a](<foo)bar> invalid [b](ok)", ["<foo", "ok"]],
     ["[[[nested](src/main.ts) [unfinished", ["src/main.ts"]],
+    ["[a\n# heading\nb](src/a.ts) [a.ts](lib/a.ts)", ["lib/a.ts"]],
+    ["[a\n===\nb](src/a.ts) [a.ts](lib/a.ts)", ["lib/a.ts"]],
+    ["> [a\n> ---\n> b](src/a.ts) [a.ts](lib/a.ts)", ["lib/a.ts"]],
+    ["[a\n***\nb](src/a.ts) [a.ts](lib/a.ts)", ["lib/a.ts"]],
+    ["[a\nb](src/a.ts)\n===\n\n- [c](lib/a.ts)", ["src/a.ts", "lib/a.ts"]],
+    ["# [a](src/a.ts)\n#[b](lib/a.ts)", ["src/a.ts", "lib/a.ts"]],
     ["See [the [docs] guide](docs/guide.md) and [[1]](src/a.ts)", ["docs/guide.md", "src/a.ts"]],
     ["[a [b](x) [c \\[d](y) [e\\]](z)", ["x", "y", "z"]],
     ["[a [b]\n\nc](src/a.ts) [outer [inner]()](src/b.ts)", []],
@@ -296,6 +314,18 @@ describe("resolveMarkdownFileLinkTarget", () => {
 
   it("keeps a backslash in a relative link that already names a file", () => {
     expect(resolveMarkdownFileLinkTarget("./foo%5Cbar.ts", "/repo")).toBe("/repo/foo\\bar.ts");
+  });
+
+  it("collapses ../ in a relative link against the markdown file's folder", () => {
+    expect(
+      resolveMarkdownFileLinkTarget("../operations/a.md:12", "/repo", "/repo/docs/internals"),
+    ).toBe("/repo/docs/operations/a.md:12");
+  });
+
+  it("keeps an absolute link's ../ for the filesystem to resolve", () => {
+    expect(
+      resolveMarkdownFileLinkTarget("/tmp/artifacts/link/../only.txt", "/repo", "/repo/docs"),
+    ).toBe("/tmp/artifacts/link/../only.txt");
   });
 
   it("does not treat filename line references as external schemes", () => {
@@ -357,8 +387,44 @@ describe("absoluteFilePathMatches", () => {
   it.each([
     ["see C:\\Users\\me\\clip.mp4 now", "C:\\Users\\me\\clip.mp4"],
     ["see C:/Users/me/clip.mp4 now", "C:/Users/me/clip.mp4"],
-  ])("finds the Windows drive path in %s", (text, path) => {
+    [`see “/tmp/dir/file.ts” now`, "/tmp/dir/file.ts"],
+    [`see ‘/tmp/dir/file.ts’ now`, "/tmp/dir/file.ts"],
+    [`see «/tmp/dir/file.ts» now`, "/tmp/dir/file.ts"],
+    [`see „/tmp/dir/file.ts” now`, "/tmp/dir/file.ts"],
+    [`see ‚/tmp/dir/file.ts‘ now`, "/tmp/dir/file.ts"],
+    [`see ‛/tmp/dir/file.ts’ now`, "/tmp/dir/file.ts"],
+    ["see /tmp/dir/file.ts… and more", "/tmp/dir/file.ts"],
+  ])("finds the bare path in %s", (text, path) => {
     expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual([path]);
+  });
+
+  it("ends a path at a dash that runs into the next word", () => {
+    for (const [text, path] of [
+      ["see /tmp/dir/file.ts—the handler", "/tmp/dir/file.ts"],
+      ["see /tmp/dir/file.ts:12–that one", "/tmp/dir/file.ts:12"],
+      ["see /tmp/dir/file.ts—", "/tmp/dir/file.ts"],
+      ["see /tmp/draft—final.md now", "/tmp/draft—final.md"],
+      ["see /tmp/draft—final.md—the latest", "/tmp/draft—final.md"],
+      ["see /tmp/a—b/file.ts now", "/tmp/a—b/file.ts"],
+      ["see /tmp/v1.2—old/file.ts now", "/tmp/v1.2—old/file.ts"],
+      ["see /tmp/a.md—b.md now", "/tmp/a.md—b.md"],
+      ["see /tmp/notes.2024—draft.md now", "/tmp/notes.2024—draft.md"],
+      ["see /tmp/a.md—b.md:12 now", "/tmp/a.md—b.md:12"],
+      ["see (/tmp/draft—final.md) now", "/tmp/draft—final.md"],
+      ["see C:\\work\\a.ts—the handler", "C:\\work\\a.ts"],
+    ]) {
+      expect(absoluteFilePathMatches(text!).map((match) => match.path)).toEqual([path]);
+    }
+  });
+
+  it.each([
+    ["see /repo/src/http.ts#L42 now", ["/repo/src/http.ts#L42"]],
+    ["see /repo/src/http.ts#L42C7-L64 now", ["/repo/src/http.ts#L42C7-L64"]],
+    ["see /repo/src/http.ts now", []],
+    ["See /repo/scripts/deploy:42 now", ["/repo/scripts/deploy:42"]],
+    ["See /repo/scripts/deploy#L42 now", ["/repo/scripts/deploy#L42"]],
+  ])("takes a line anchor as a file position outside known roots in %s", (text, paths) => {
+    expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual(paths);
   });
 
   it("skips drive paths on a host that cannot open them", () => {

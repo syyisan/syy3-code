@@ -938,9 +938,9 @@ export default function DiffPanel({
       filePath: repositoryFile?.insideThreadFolder === false ? repositoryFile.path : filePath,
       activeCwd: repositoryFile?.insideThreadFolder === false ? repositoryFile.cwd : activeCwd,
       repositoryRoot: repositoryFile ? undefined : diffPathRepositoryRoot,
-      openInEditor: (targetPath) => {
+      openInEditor: (targetPath, options) => {
         void (async () => {
-          const result = await openInPreferredEditor(targetPath);
+          const result = await openInPreferredEditor(targetPath, options);
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             console.warn("Failed to open diff file in editor.", {
               operation: "open-diff-file",

@@ -15,6 +15,11 @@ export function fileHeaderMimeType(bytes: Uint8Array): string | undefined {
   if (/\bpython[\d.]*\b/.test(interpreter)) return "text/x-python";
   if (/\b(?:node|nodejs)\b/.test(interpreter)) return "text/javascript";
   if (/\bruby\b/.test(interpreter)) return "text/x-ruby";
-  if (/\b(?:sh|bash|zsh|fish)\b/.test(interpreter)) return "text/x-shellscript";
+  if (
+    /\b(?:sh|bash|zsh|fish)\b|(?:[/\s]|^#!)(?:ash|dash|ksh(?:88|93)?|mksh)(?=\s|$)/.test(
+      interpreter,
+    )
+  )
+    return "text/x-shellscript";
   return undefined;
 }

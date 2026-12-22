@@ -17,7 +17,7 @@ export function StartTruncatedPath({ path, className }: { path: string; classNam
       >
         <bdi>{path}</bdi>
       </TooltipTrigger>
-      <TooltipPopup side="top" variant="code">
+      <TooltipPopup side="top" variant="path">
         {path}
       </TooltipPopup>
     </Tooltip>

@@ -938,6 +938,19 @@ it("links complete absolute paths in prose and skips shortened ones", () => {
   expect(links("Served at /index.html; GET /api/users.json; see /tmp/x.md:3.")).toEqual([
     "/tmp/x.md:3",
   ]);
+  expect(
+    links(
+      "See /Users/me/app/foo.ts#L10-L20. and /Users/me/app/Makefile#L10 or /tmp/a.ts#L4C2 /tmp/b.ts#L4C2-L6C1",
+    ),
+  ).toEqual([
+    "/Users/me/app/foo.ts#L10-L20",
+    "/Users/me/app/Makefile#L10",
+    "/tmp/a.ts#L4C2",
+    "/tmp/b.ts#L4C2-L6C1",
+  ]);
+  expect(
+    links("/Users/me/a.ts#intro /Users/me/#L10 /tmp/a#b.ts#L1 /tmp/a?b.ts#L1 /tmp/a.ts#L0"),
+  ).toEqual([]);
   expect(links("已保存到 /tmp/report.md。然后打开 /Users/me/app.ts:42，再刷新")).toEqual([
     "/tmp/report.md",
     "/Users/me/app.ts:42",
@@ -955,6 +968,23 @@ it("links complete absolute paths in prose and skips shortened ones", () => {
   ]);
   expect(links(`[notes](${path}) and \`${path}\``)).toEqual([path]);
   expect(links(`\`\`\`\n${path}\n\`\`\``)).toEqual([]);
+});
+
+it.each([
+  ["/tmp/plan.v2（中文）.md:12，说明", "/tmp/plan.v2（中文）.md:12", "，说明"],
+  ["/tmp/plan（附（中文））.md", "/tmp/plan（附（中文））.md", ""],
+  ["/tmp/plan.md（已更新）", "/tmp/plan.md", "（已更新）"],
+  ["/tmp/plan.md（未闭合.md:12", "/tmp/plan.md", "（未闭合.md:12"],
+  ["/tmp/plan（中文）.md—the latest", "/tmp/plan（中文）.md", "—the latest"],
+  ["/tmp/plan（中文）.v2（草稿）.md:3，说明", "/tmp/plan（中文）.v2（草稿）.md:3", "，说明"],
+] as const)("links the file and leaves ordinary prose for %s", (source, url, suffix) => {
+  const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
+  const root = processor.runSync(processor.parse(source), source) as Root;
+  const paragraph = root.children[0];
+  if (paragraph?.type !== "paragraph") throw new Error("Expected a paragraph");
+  const [first, ...rest] = paragraph.children;
+  expect(first).toMatchObject({ type: "link", url });
+  expect(rest).toEqual(suffix ? [expect.objectContaining({ type: "text", value: suffix })] : []);
 });
 
 it("links each of two absolute paths joined by punctuation without a space", () => {

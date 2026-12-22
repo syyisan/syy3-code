@@ -1951,7 +1951,7 @@ function ImportCandidateRow({
             />
           ) : null}
         </TooltipTrigger>
-        <TooltipPopup variant="code">{candidate.path}</TooltipPopup>
+        <TooltipPopup variant="path">{candidate.path}</TooltipPopup>
       </Tooltip>
       <ImportRowMeta
         sources={nested ? null : candidate.sources}

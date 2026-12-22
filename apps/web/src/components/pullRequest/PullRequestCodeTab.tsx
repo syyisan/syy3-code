@@ -135,7 +135,7 @@ import {
 } from "../ui/menu";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPath, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   getReviewPositionAnchor,
   InlineReviewThreads,
@@ -1969,7 +1969,9 @@ function PullRequestCodeTab({
                           <p className="truncate px-3 text-xs text-muted-foreground">{path}</p>
                         }
                       />
-                      <TooltipPopup side="top">{path}</TooltipPopup>
+                      <TooltipPopup side="top">
+                        <TooltipPath>{path}</TooltipPath>
+                      </TooltipPopup>
                     </Tooltip>
                     <div className="mt-1 space-y-2">
                       {threads.map((thread) => (

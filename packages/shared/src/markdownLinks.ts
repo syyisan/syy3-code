@@ -1,5 +1,6 @@
 import type { mediaKindFromPath } from "./mediaPreview.ts";
 import {
+  isHostPath,
   isNetworkPath,
   isWindowsAbsolutePath,
   isWindowsDrivePath,
@@ -10,6 +11,7 @@ import {
   type FilePathPosition,
   formatFilePathPosition,
   parseFileUrlHref,
+  resolveMarkdownLinkPath,
   resolvePathLinkTarget,
   splitFilePathPosition,
 } from "./fileLinks.ts";
@@ -36,6 +38,10 @@ const EXTERNAL_SCHEME_PATTERN = /^([A-Za-z][A-Za-z0-9+.-]*):(.*)$/;
 
 const POSITION_SUFFIX_PATTERN = /:\d+(?::\d+|-\d+)?$/;
 
+const HASH_POSITION_PATTERN = /#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i;
+
+const INLINE_CODE_POSITION_PATTERN = /(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/i;
+
 const POSITION_ONLY_PATTERN = /^\d+(?::\d+|-\d+)?$/;
 
 const INLINE_CODE_WHITESPACE_PATTERN = /\s/;
@@ -51,7 +57,7 @@ const SPACED_PATH_BODY_PATTERN =
 function isSpacedAbsoluteFilePath(text: string): boolean {
   const root = SPACED_ABSOLUTE_PATH_ROOT_PATTERN.exec(text)?.[0];
   if (root === undefined) return false;
-  const body = text.slice(root.length).replace(POSITION_SUFFIX_PATTERN, "");
+  const body = text.slice(root.length).replace(INLINE_CODE_POSITION_PATTERN, "");
   if (!SPACED_PATH_BODY_PATTERN.test(body)) return false;
   const firstSpace = body.indexOf(" ");
   const foldersBeforeSpace = body.slice(0, firstSpace).split(PATH_SEPARATOR_PATTERN).slice(0, -1);
@@ -215,9 +221,12 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
   }
 
   const candidate = isWindowsAbsolutePath(trimmed) ? trimmed : trimmed.replaceAll("\\", "/");
-  const hasPosition = POSITION_SUFFIX_PATTERN.test(candidate);
+  const position = INLINE_CODE_POSITION_PATTERN.exec(candidate)?.[0];
+  const hasPosition = position !== undefined;
+  const withoutPosition = candidate.replace(INLINE_CODE_POSITION_PATTERN, "");
+  // Resolvers split at the first `#`, so a `#L` anchor only works on a path without another `#`.
+  if (position?.startsWith("#") && withoutPosition.includes("#")) return null;
   if (!hasPosition && !PATH_SEPARATOR_PATTERN.test(candidate)) return null;
-  const withoutPosition = candidate.replace(POSITION_SUFFIX_PATTERN, "");
   if (ELIDED_PATH_SEGMENT_PATTERN.test(withoutPosition)) return null;
   if (ROOT_ONLY_PATH_PATTERN.test(withoutPosition)) return null;
 
@@ -390,17 +399,18 @@ export function isRelativeFilePath(path: string): boolean {
   );
 }
 
-function looksLikePosixFilesystemPath(path: string): boolean {
+function looksLikePosixFilesystemPath(path: string, hasLinePosition: boolean): boolean {
   if (!path.startsWith("/")) return false;
   if (POSIX_FILE_ROOT_PREFIXES.some((prefix) => path.startsWith(prefix))) return true;
   if (POSITION_SUFFIX_PATTERN.test(path)) return true;
   const basename = path.slice(path.lastIndexOf("/") + 1);
+  if (hasLinePosition && basename.length > 0) return true;
   return EXTENSIONLESS_FILE_NAMES.has(basename) || FILE_EXTENSION_PATTERN.test(basename);
 }
 
-function looksLikeFilePath(path: string, authoredPath: string): boolean {
+function looksLikeFilePath(path: string, authoredPath: string, hasLinePosition: boolean): boolean {
   if (isWindowsAbsolutePath(path) || RELATIVE_PATH_PREFIX_PATTERN.test(path)) return true;
-  if (path.startsWith("/")) return looksLikePosixFilesystemPath(authoredPath);
+  if (path.startsWith("/")) return looksLikePosixFilesystemPath(authoredPath, hasLinePosition);
   if (EXTENSIONLESS_FILE_NAMES.has(path) || DOTFILE_NAME_PATTERN.test(path)) return true;
   return RELATIVE_FILE_PATH_PATTERN.test(authoredPath) || RELATIVE_FILE_NAME_PATTERN.test(path);
 }
@@ -437,6 +447,11 @@ export function parseMarkdownSandboxFileLink(href: string): FilePathPosition | n
   return ELIDED_PATH_SEGMENT_PATTERN.test(position.path) ? null : position;
 }
 
+// Models sometimes emit a zero-width character before an absolute path. Only a single `/` or a
+// drive root may follow, so `//host` shares and every other destination keep their spelling.
+const STRAY_INVISIBLE_ABSOLUTE_PATH_PREFIX =
+  /^[\u200B-\u200D\u2060\uFEFF]+(?=\/(?![\\/])|[A-Za-z]:[\\/])/;
+
 export function parseMarkdownFileLink(href: string): FilePathPosition | null {
   const normalized = normalizeMarkdownLinkDestination(href);
   if (normalized.length === 0 || normalized.startsWith("#") || normalized.startsWith("//")) {
@@ -449,7 +464,9 @@ export function parseMarkdownFileLink(href: string): FilePathPosition | null {
   const source =
     (normalized.toLowerCase().startsWith("file:") ? parseFileUrlHref(normalized) : null) ??
     splitMarkdownLinkSearchAndHash(normalized);
-  const path = stripSlashPrefixedWindowsDrive(safeDecodeURIComponent(source.path.trim()));
+  const path = stripSlashPrefixedWindowsDrive(
+    safeDecodeURIComponent(source.path.trim()).replace(STRAY_INVISIBLE_ABSOLUTE_PATH_PREFIX, ""),
+  );
   const hash = safeDecodeURIComponent(source.hash.trim());
   if (path.length === 0 || hasExternalScheme(path)) return null;
 
@@ -462,7 +479,8 @@ export function parseMarkdownFileLink(href: string): FilePathPosition | null {
 
 function parseFilePathLink(path: string, hash: string): FilePathPosition | null {
   const position = splitFilePathPosition(path, hash);
-  return !ELIDED_PATH_SEGMENT_PATTERN.test(position.path) && looksLikeFilePath(position.path, path)
+  return !ELIDED_PATH_SEGMENT_PATTERN.test(position.path) &&
+    looksLikeFilePath(position.path, path, position.line !== undefined)
     ? position
     : null;
 }
@@ -571,21 +589,27 @@ function markdownLinkDestinationScanner(markdown: string) {
 }
 
 // Labels may nest balanced brackets (`[the [docs] guide](...)`), and the composer escapes them
-// (`[\[id\].tsx](...)`), so `\[` and `\]` never count. A blank line ends the paragraph and its labels.
+// (`[\[id\].tsx](...)`), so `\[` and `\]` never count. A blank line, heading or rule ends the
+// paragraph and its labels.
+const LINK_LABEL_TOKEN = new RegExp(
+  String.raw`[[\]\\]|\n[ \t\r]*\n|(?<![^\n])(?:[ \t]{0,3}>)*[ \t]{0,3}(?:#{1,6}(?=[ \t\r\n]|$)|(?:=+|-+|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})[ \t\r]*(?=\n|$))`,
+  "g",
+);
+
 function visitLinkTails(
   markdown: string,
   visit: (href: string, start: number, end: number) => void,
 ) {
   const scanDestination = markdownLinkDestinationScanner(markdown);
-  const bracket = /[[\]\\]|\n[ \t\r]*\n/g;
+  const bracket = new RegExp(LINK_LABEL_TOKEN);
   let openBrackets = 0;
   for (let match = bracket.exec(markdown); match; match = bracket.exec(markdown)) {
     if (match[0] === "\\") {
       bracket.lastIndex = match.index + 2;
-    } else if (match[0].startsWith("\n")) {
-      openBrackets = 0;
     } else if (match[0] === "[") {
       openBrackets += 1;
+    } else if (match[0] !== "]") {
+      openBrackets = 0;
     } else if (openBrackets > 0) {
       openBrackets -= 1;
       const destination = scanDestination(match.index + 1);
@@ -650,7 +674,8 @@ function resolveParsedFileLinkTarget(
       : pathWithPosition;
   }
   if (!baseDir) return null;
-  return resolvePathLinkTarget(pathWithPosition, baseDir);
+  if (isHostPath(target.path)) return resolvePathLinkTarget(pathWithPosition, baseDir);
+  return formatFilePathPosition({ ...target, path: resolveMarkdownLinkPath(target.path, baseDir) });
 }
 
 export function isWindowsDrivePathHref(href: string): boolean {
@@ -667,12 +692,14 @@ export function scriptPunctuationAfterAscii(text: string): number {
   return index > 0 && SCRIPT_PUNCTUATION.test(text.charAt(index)) ? index : -1;
 }
 
+// Curly quotes and guillemets wrap a path in prose like straight quotes do, as German writes ‚…‘.
+const TYPOGRAPHIC_QUOTES = `“”‘’‚‛«»„‟‹›`;
 const PATH_SEPARATOR = `[,;]|${SCRIPT_PUNCTUATION.source}`;
 // A separator right before a root starts the next path, so `/a.md,/b.md` is two paths.
 const pathFrom = (root: string, nextRoot: string) =>
-  `${root}(?:(?!(?:${PATH_SEPARATOR})(?:${nextRoot}))[^\\s<>"'\`])+`;
+  `${root}(?:(?!(?:${PATH_SEPARATOR})(?:${nextRoot}))[^\\s<>"'${TYPOGRAPHIC_QUOTES}\`])+`;
 const bareAbsolutePath = (path: string) =>
-  new RegExp(`(^|[\\s(["']|${PATH_SEPARATOR})(${path})`, "gu");
+  new RegExp(`(^|[\\s(["'${TYPOGRAPHIC_QUOTES}]|${PATH_SEPARATOR})(${path})`, "gu");
 const DRIVE_ROOT = "[A-Za-z]:[\\\\/]";
 const POSIX_PATH = pathFrom("\\/", "\\/");
 const BARE_ABSOLUTE_PATH = bareAbsolutePath(POSIX_PATH);
@@ -683,6 +710,86 @@ const BARE_ABSOLUTE_OR_DRIVE_PATH = bareAbsolutePath(
 
 // Bare prose paths need a filesystem root or a position, so `/api/users.json` stays a route,
 // and a file-shaped last segment.
+function bareFilePath(source: string): string | null {
+  let parentheses = 0;
+  let brackets = 0;
+  for (const character of source) {
+    if (character === "(") parentheses += 1;
+    if (character === ")") parentheses -= 1;
+    if (character === "[") brackets += 1;
+    if (character === "]") brackets -= 1;
+  }
+  let end = source.length;
+  while (end > 0) {
+    const character = source[end - 1]!;
+    if (character === ")" && parentheses < 0) parentheses += 1;
+    else if (character === "]" && brackets < 0) brackets += 1;
+    else if (!".,;!?:…".includes(character) && !SCRIPT_PUNCTUATION.test(character)) break;
+    end -= 1;
+  }
+  const path = source.slice(0, end);
+  // Trimming `/tmp/a/....` to `/tmp/a/` would hide its elided segment.
+  if (path.endsWith("/") && source.startsWith("...", end)) return null;
+  const drive = isWindowsDrivePath(path);
+  const hashPosition = HASH_POSITION_PATTERN.exec(path)?.[0];
+  const position = hashPosition ?? POSITION_SUFFIX_PATTERN.exec(path)?.[0];
+  if (!drive && !position && !POSIX_FILE_ROOT_PREFIXES.some((prefix) => path.startsWith(prefix)))
+    return null;
+  // Prose ends a path at whitespace, so `/Users/me/Library/Application Support/...` must not link.
+  const filePath = position ? path.slice(0, -position.length) : path;
+  const basename = filePath.slice(nameStart(filePath, drive));
+  if (
+    basename.length === 0 ||
+    (!position && !FILE_EXTENSION_PATTERN.test(basename) && !EXTENSIONLESS_FILE_NAMES.has(basename))
+  )
+    return null;
+  if (hashPosition && /[?#]/.test(filePath)) return null;
+  const parsed = parseMarkdownFileLink(path);
+  if (!parsed || (hashPosition && parsed.line === undefined)) return null;
+  return path;
+}
+
+// A drive path separates with `\` as well as `/`.
+const nameStart = (path: string, drive: boolean) =>
+  Math.max(path.lastIndexOf("/"), drive ? path.lastIndexOf("\\") : -1) + 1;
+
+// Full-width punctuation ends a path, except a balanced `（…）` group followed by an extension,
+// which is part of the name (`plan（中文）.md`). A group after the last extension is prose.
+function throughFullWidthGroups(candidate: string, cut: number): string {
+  let end = cut;
+  while (candidate[end] === "（") {
+    let depth = 0;
+    let close = -1;
+    for (let i = end; close === -1 && i < candidate.length; i += 1) {
+      const character = candidate[i];
+      if (character === "/" || character === "\\") break;
+      if (character === "（") depth += 1;
+      if (character === "）" && --depth === 0) close = i;
+    }
+    if (close === -1 || !/^\.[a-z0-9_-]/i.test(candidate.slice(close + 1))) break;
+    const next = candidate.slice(close + 1).search(SCRIPT_PUNCTUATION);
+    end = next === -1 ? candidate.length : close + 1 + next;
+  }
+  return candidate.slice(0, end);
+}
+
+// A file name may hold a dash (`a.md—b.md`), so only a candidate that is not a file
+// ends where prose runs a dash into the next word (`/src/a.ts—the handler`), at the
+// last dash that leaves a file (`/tmp/draft—final.md—the latest`). Only the last few
+// dashes and the first one are tried so a long run of dashes stays linear.
+function bareFilePathBeforeDash(source: string): string | null {
+  const start = nameStart(source, isWindowsDrivePath(source));
+  let path = bareFilePath(source);
+  if (path === null) {
+    const dashes = [...source.slice(start).matchAll(/[\u2013\u2014]/gu)];
+    const tries = dashes.length > 8 ? [dashes[0]!, ...dashes.slice(-8)] : dashes;
+    for (let i = tries.length - 1; path === null && i >= 0; i -= 1) {
+      path = bareFilePath(source.slice(0, start + tries[i]!.index));
+    }
+  }
+  return path;
+}
+
 /** Bare absolute file paths in prose. Drive paths (`C:\x`) count unless the host cannot open
  * them (`windowsDrivePaths: false`). Callers pass Markdown source text, where `\.` is still a
  * separator and not an escape. */
@@ -693,47 +800,13 @@ export function absoluteFilePathMatches(
   const paths: Array<{ index: number; path: string }> = [];
   const pattern = windowsDrivePaths === false ? BARE_ABSOLUTE_PATH : BARE_ABSOLUTE_OR_DRIVE_PATH;
   for (const match of text.matchAll(pattern)) {
-    const cut = scriptPunctuationAfterAscii(match[2]!);
-    const source = cut > 0 ? match[2]!.slice(0, cut) : match[2]!;
-    let parentheses = 0;
-    let brackets = 0;
-    for (const character of source) {
-      if (character === "(") parentheses += 1;
-      if (character === ")") parentheses -= 1;
-      if (character === "[") brackets += 1;
-      if (character === "]") brackets -= 1;
-    }
-    let end = source.length;
-    while (end > 0) {
-      const character = source[end - 1]!;
-      if (character === ")" && parentheses < 0) parentheses += 1;
-      else if (character === "]" && brackets < 0) brackets += 1;
-      else if (!".,;!?:".includes(character) && !SCRIPT_PUNCTUATION.test(character)) break;
-      end -= 1;
-    }
-    const path = source.slice(0, end);
-    // Trimming `/tmp/a/....` to `/tmp/a/` would hide its elided segment.
-    if (path.endsWith("/") && source.startsWith("...", end)) continue;
-    const drive = isWindowsDrivePath(path);
-    if (
-      !drive &&
-      !POSIX_FILE_ROOT_PREFIXES.some((prefix) => path.startsWith(prefix)) &&
-      !POSITION_SUFFIX_PATTERN.test(path)
-    )
-      continue;
-    // Prose ends a path at whitespace, so `/Users/me/Library/Application Support/...` must not link.
-    // A drive path separates with `\` as well as `/`.
-    const basename = path.slice(
-      Math.max(path.lastIndexOf("/"), drive ? path.lastIndexOf("\\") : -1) + 1,
-    );
-    if (
-      !POSITION_SUFFIX_PATTERN.test(path) &&
-      !FILE_EXTENSION_PATTERN.test(basename) &&
-      !EXTENSIONLESS_FILE_NAMES.has(basename)
-    )
-      continue;
-    if (!parseMarkdownFileLink(path)) continue;
-    paths.push({ index: match.index + match[1]!.length, path });
+    const candidate = match[2]!;
+    const cut = scriptPunctuationAfterAscii(candidate);
+    const source = cut > 0 ? throughFullWidthGroups(candidate, cut) : candidate;
+    const path =
+      bareFilePathBeforeDash(source) ??
+      (cut > 0 && source.length > cut ? bareFilePathBeforeDash(candidate.slice(0, cut)) : null);
+    if (path) paths.push({ index: match.index + match[1]!.length, path });
   }
   return paths;
 }
