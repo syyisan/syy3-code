@@ -303,6 +303,13 @@ Third}`;
     expect(result.pages[0]!.html).toBe(`<p>A${"\tB".repeat(tabs.length)}</p>`);
   });
 
+  it("keeps unescaped high bytes in RTF text, across line breaks and skipped fallbacks", () => {
+    const source = String.raw`{\rtf1\ansi{\fonttbl{\f0 Arial;}}one ${"\x80\xe9"}${"\r\n"}${"\x95"}\par\u8364${"\x80"}{\v secret}two}`;
+    const result = openRtf(Uint8Array.from(source, (char) => char.charCodeAt(0)).buffer);
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe("<p>one \u20ac\u00e9\u2022<br>\u20actwo</p>");
+  });
+
   it("shows the chosen entry of an RTF drop-down form field that caches no result", () => {
     const field = (form: string, result: string) =>
       String.raw`{\field{\*\fldinst { FORMDROPDOWN {\*\formfield{\fftype2${form}}}}}{\fldrslt ${result}}}`;
