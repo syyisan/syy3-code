@@ -172,3 +172,45 @@ it("keeps edits to a retry selection when branch status arrives after the failur
     .element(page.getByRole("checkbox", { name: "Include also-later.txt" }))
     .not.toBeChecked();
 });
+
+it("includes or excludes a file from its row while editing the commit selection", async () => {
+  commit.status = {
+    isRepo: true,
+    hasPrimaryRemote: false,
+    isDefaultRef: true,
+    refName: "main",
+    hasWorkingTreeChanges: true,
+    workingTree: {
+      files: [{ path: "notes.txt", insertions: 3, deletions: 2 }],
+      insertions: 3,
+      deletions: 2,
+    },
+    hasUpstream: false,
+    aheadCount: 0,
+    behindCount: 0,
+    pr: null,
+  };
+  await using _screen = await render(
+    <GitActionsControl
+      threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}
+      target={{ key: "repo", cwd: "/repo", name: "Repo" }}
+      showChanges={false}
+    />,
+  );
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+  const openFile = page.getByRole("button", { name: "Open notes.txt in editor" });
+  await expect.element(openFile).toHaveAccessibleDescription("3 additions, 2 deletions");
+  await expect.element(openFile).not.toHaveAttribute("aria-pressed");
+
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const row = page.getByRole("button", { name: "Include notes.txt" });
+  const checkbox = page.getByRole("checkbox", { name: "Include notes.txt" });
+  await expect.element(row).toHaveAttribute("aria-pressed", "true");
+  await row.click();
+  await expect.element(checkbox).not.toBeChecked();
+  await expect.element(row).toHaveAttribute("aria-pressed", "false");
+  await expect.element(row).not.toHaveAttribute("aria-description");
+  await row.click();
+  await expect.element(checkbox).toBeChecked();
+});

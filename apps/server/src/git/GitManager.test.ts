@@ -3807,6 +3807,64 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "commits only the selection with staged, ignored and newline paths",
+    () =>
+      Effect.gen(function* () {
+        const sandbox = yield* makeTempDir("t3code-git-manager-");
+        const repoDir = NodePath.join(sandbox, "checkout");
+        NodeFS.mkdirSync(repoDir);
+        yield* initRepo(repoDir);
+        yield* runGit(repoDir, [
+          "init",
+          "--separate-git-dir",
+          NodePath.join(sandbox, "meta\ndata"),
+        ]);
+        const write = (name: string, contents: string) =>
+          NodeFS.writeFileSync(NodePath.join(repoDir, name), contents);
+        write(".gitignore", "*.log\n");
+        write("other.txt", "base\n");
+        yield* runGit(repoDir, ["add", ".gitignore", "other.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "Add ignore rules"]);
+        write("forced.log", "forced\n");
+        write("kept.log", "kept\n");
+        yield* runGit(repoDir, ["add", "-f", "forced.log", "kept.log"]);
+        write("other.txt", "staged\n");
+        yield* runGit(repoDir, ["add", "other.txt"]);
+        write("other.txt", "editing\n");
+        write("two\nlines.txt", "newline\n");
+        write("unselected.txt", "unselected\n");
+        const { manager } = yield* makeManager();
+
+        const result = yield* runStackedAction(manager, {
+          cwd: repoDir,
+          action: "commit",
+          commitMessage: "Commit selection",
+          expectedBranch: "main",
+          filePaths: ["forced.log", "two\nlines.txt"],
+        });
+
+        expect(result.commit.status).toBe("created");
+        const lines = (args: ReadonlyArray<string>) =>
+          runGit(repoDir, [...args]).pipe(
+            Effect.map(({ stdout }) => stdout.split("\0").filter(Boolean)),
+          );
+        expect(yield* lines(["show", "--pretty=format:", "--name-only", "-z", "HEAD"])).toEqual([
+          "forced.log",
+          "two\nlines.txt",
+        ]);
+        expect(yield* lines(["diff", "--cached", "--name-only", "-z"])).toEqual([
+          "kept.log",
+          "other.txt",
+        ]);
+        expect((yield* runGit(repoDir, ["show", ":other.txt"])).stdout).toBe("staged\n");
+        expect(NodeFS.readFileSync(NodePath.join(repoDir, "other.txt"), "utf8")).toBe("editing\n");
+        expect(yield* lines(["ls-files", "--others", "--exclude-standard", "-z"])).toEqual([
+          "unselected.txt",
+        ]);
+      }),
+  );
+
   it.effect("stages the worktree once for a typed commit message", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
