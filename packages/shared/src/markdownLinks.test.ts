@@ -423,6 +423,8 @@ describe("absoluteFilePathMatches", () => {
     ["see /repo/src/http.ts now", []],
     ["See /repo/scripts/deploy:42 now", ["/repo/scripts/deploy:42"]],
     ["See /repo/scripts/deploy#L42 now", ["/repo/scripts/deploy#L42"]],
+    ["see /api/doc.html?tab=1:2 now", []],
+    ["see /tmp/a?b.ts now", []],
   ])("takes a line anchor as a file position outside known roots in %s", (text, paths) => {
     expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual(paths);
   });
