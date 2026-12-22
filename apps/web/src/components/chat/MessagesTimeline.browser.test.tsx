@@ -862,7 +862,7 @@ describe("MessagesTimeline work rows", () => {
     };
     await using screen = await renderTimeline([edit("edit-1", fileName), edit("edit-2", "b.ts")]);
     await click(screen.button("Changed 2 files"));
-    const toggle = screen.button(fileName);
+    const toggle = await vi.waitFor(() => screen.button(fileName));
     await click(toggle);
     const row = toggle.closest("[data-work-entry-id]")!;
     await vi.waitFor(() => expect(row.textContent).toContain("+2"));
