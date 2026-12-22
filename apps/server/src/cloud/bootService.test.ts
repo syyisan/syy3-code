@@ -1671,6 +1671,86 @@ process.disconnect();
     }),
   );
 
+  it.effect.each(["darwin", "win32"] as const)(
+    "restart on %s says how to finish a pending update once the service is gone",
+    (platform) =>
+      Effect.gen(function* () {
+        const { service, fs, statePath } = yield* makeHarness(platform);
+        yield* service.install();
+        const writeState = (status: "pending" | "committed") =>
+          fs.writeFileString(
+            statePath,
+            JSON.stringify({
+              protocol: SERVICE_LAUNCHER_PROTOCOL,
+              activeVersion: "1.2.3",
+              update: {
+                id: "u",
+                fromVersion: "1.2.3",
+                targetVersion: "1.2.4",
+                dbPath: "/tmp/state.sqlite",
+                status,
+              },
+            }),
+          );
+        yield* writeState("pending");
+        yield* fs.remove((yield* service.status).unitPath);
+        // CLI refusals during an update say to run `service restart`, so it must lead on from here.
+        const refusal = yield* service.restart.pipe(Effect.flip);
+        expect(refusal._tag).toBe("BootServiceUpdatePendingError");
+        expect(refusal.message).toContain("__service-launcher");
+        expect(refusal.message).toBe(
+          (yield* service.install({ start: false }).pipe(Effect.flip)).message,
+        );
+        yield* writeState("committed");
+        expect(yield* service.restart).toBe("skipped");
+      }),
+  );
+
+  it.effect.each(["darwin", "win32"] as const)(
+    "restart on %s refuses a pending update in a home whose service is another's or has no version",
+    (platform) =>
+      Effect.gen(function* () {
+        const { service, fs, statePath, commands, makeService } = yield* makeHarness(platform);
+        const path = yield* Path.Path;
+        yield* service.install();
+        const pending = (activeVersion: string | undefined) =>
+          JSON.stringify({
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            ...(activeVersion === undefined ? {} : { activeVersion }),
+            update: {
+              id: "u",
+              fromVersion: "1.2.3",
+              targetVersion: "1.2.4",
+              dbPath: "/tmp/state.sqlite",
+              status: "pending",
+            },
+          });
+        const otherRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-other-home-" });
+        const otherHome = path.join(otherRoot, ".t3");
+        const other = yield* makeService(undefined, "1.2.3", otherHome);
+        const otherState = path.join(otherHome, "runtime", "service-state.json");
+        yield* fs.makeDirectory(path.dirname(otherState), { recursive: true });
+
+        // The installed unit serves the first home, so this one's update has no service to finish it.
+        yield* fs.writeFileString(otherState, pending("1.2.3"));
+        commands.length = 0;
+        const refusal = yield* other.restart.pipe(Effect.flip);
+        expect(refusal._tag).toBe("BootServiceUpdatePendingError");
+        expect(refusal.message).toContain("__service-launcher");
+        expect(refusal.message).toContain(otherHome);
+        expect(commands).toEqual([]);
+
+        // Without a version there is no launcher to name, as `install` says too.
+        yield* fs.remove((yield* service.status).unitPath);
+        yield* fs.writeFileString(statePath, pending(undefined));
+        const unnamed = yield* service.restart.pipe(Effect.flip);
+        expect(unnamed._tag).toBe("BootServiceUpdatePendingError");
+        expect(unnamed.message).toBe(
+          (yield* service.install({ start: false }).pipe(Effect.flip)).message,
+        );
+      }),
+  );
+
   it.effect("stops a Windows launcher by ending its task, and restarts one left disabled", () =>
     Effect.gen(function* () {
       const { service, commands, control, makeService } = yield* makeHarness("win32");

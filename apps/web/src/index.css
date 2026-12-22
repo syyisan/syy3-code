@@ -529,7 +529,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 
 @media (prefers-reduced-transparency: reduce) {
   :root {
-    --glass-opacity: 100%;
+    /* !important beats the inline value appInit writes from the opacity setting. */
+    --glass-opacity: 100% !important;
     --glass-blur: 0px;
     --glass-saturation: 1;
   }

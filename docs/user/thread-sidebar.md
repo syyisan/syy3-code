@@ -85,9 +85,10 @@ and worktree while you stay in the new thread composer. This requires a Git proj
 ### Cancel a worktree's setup
 
 Cancelling while a new worktree is being set up removes the worktree and its branch. If it already
-holds work, such as an edited file, a commit, or an ignored file like `.env`, the thread keeps the
-worktree and a note in the thread says why. Files a setup script wrote count too, except
-`node_modules`.
+holds work, such as an edited file, a commit, or an ignored file like `.env`, including one inside a
+submodule, the thread keeps the worktree and a note in the thread says why. Files a setup script
+wrote count too, except `node_modules`. If the worktree folder is already gone, its branch still
+stays while it has commits found nowhere else.
 
 ## Move a thread on the same machine
 
@@ -109,8 +110,8 @@ viewing. Discarding an unsent draft from the sidebar works the same way: Undo br
 back its text and attachments. `mod+z` triggers the most recent Undo, even from the composer; see
 [Keybindings](./keybindings.md#commands-with-special-behavior).
 
-On web and desktop, you can also drag files from your computer onto any thread row:
-the thread opens and the files are attached in its composer, ready for
+On web and desktop, you can also drag files from your computer onto any thread or draft row:
+it opens and the files are attached in its composer, ready for
 your next message. The same per-message file limits apply as when attaching
 files directly; see [Attach files](./composer.md#attach-files).
 

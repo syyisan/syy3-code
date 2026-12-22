@@ -222,6 +222,21 @@ export function runStopNowItem(input: {
 }
 
 /**
+ * The lines that need the user. A child's question keeps its own line beside the thread's own,
+ * since "waiting on you" work does not answer it.
+ */
+export function attentionNowItems(input: {
+  /** Replaces the thread's own waiting work. */
+  readonly unresponsiveStop: ThreadNowItem | null;
+  readonly userAction: ThreadNowItem | null;
+  readonly childInput: ThreadNowItem | null;
+}): ReadonlyArray<ThreadNowItem> {
+  return [input.unresponsiveStop ?? input.userAction, input.childInput].filter(
+    (item) => item !== null,
+  );
+}
+
+/**
  * Background commands and subagents, for the end of the timeline. Work only the user can finish
  * gets its own line, so it never hides among dev servers and watchers.
  */

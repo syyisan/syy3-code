@@ -13842,5 +13842,6 @@
   "459c68de81a9c09e": "This thread's agent can't turn skills off.",
   "421e06dd252c6ea0": "Enter the value again for {names}. A saved secret is kept only under the same name, with sensitive and valueRedacted left as they are.",
   "293fe7c9a789337a": "Changes apply when an agent's next session starts.",
-  "cbb1dea26e476497": "model context protocol tools add remove stdio http command url headers secrets agent"
+  "cbb1dea26e476497": "model context protocol tools add remove stdio http command url headers secrets agent",
+  "48a4b48971d65728": "The pasted image has not finished copying. Paste again in a moment."
 }

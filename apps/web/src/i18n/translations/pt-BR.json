@@ -13831,5 +13831,6 @@
   "459c68de81a9c09e": "O agente desta conversa não pode desativar skills.",
   "421e06dd252c6ea0": "Insira novamente o valor de {names}. Um segredo salvo só é mantido com o mesmo nome e sem alterar sensitive e valueRedacted.",
   "293fe7c9a789337a": "As alterações valem quando a próxima sessão de um agente começar.",
-  "cbb1dea26e476497": "model context protocol ferramentas adicionar remover stdio http comando url cabeçalhos segredos agente"
+  "cbb1dea26e476497": "model context protocol ferramentas adicionar remover stdio http comando url cabeçalhos segredos agente",
+  "48a4b48971d65728": "A imagem colada ainda não terminou de ser copiada. Cole novamente em instantes."
 }

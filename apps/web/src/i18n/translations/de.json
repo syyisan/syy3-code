@@ -13830,5 +13830,6 @@
   "459c68de81a9c09e": "Der Agent dieses Threads kann Skills nicht ausschalten.",
   "421e06dd252c6ea0": "Gib den Wert für {names} erneut ein. Ein gespeichertes Geheimnis bleibt nur unter demselben Namen erhalten, wenn sensitive und valueRedacted unverändert sind.",
   "293fe7c9a789337a": "Änderungen gelten, sobald die nächste Sitzung eines Agenten startet.",
-  "cbb1dea26e476497": "model context protocol tools werkzeuge hinzufügen entfernen stdio http befehl url header geheimnisse agent"
+  "cbb1dea26e476497": "model context protocol tools werkzeuge hinzufügen entfernen stdio http befehl url header geheimnisse agent",
+  "48a4b48971d65728": "Das eingefügte Bild ist noch nicht vollständig kopiert. Füge es gleich noch einmal ein."
 }

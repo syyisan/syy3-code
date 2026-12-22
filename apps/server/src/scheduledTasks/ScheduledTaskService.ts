@@ -202,6 +202,7 @@ const RUN_SETTINGS = [
   "model_selection_json",
   "runtime_mode",
   "interaction_mode",
+  "creation_source",
   "created_at",
   "next_run_at",
 ] as const satisfies ReadonlyArray<keyof ScheduledTaskRow>;
