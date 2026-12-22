@@ -33,14 +33,19 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#307 再起動後の続行、待機の解除、スレッド整理の競合](upstream-ledger/307.md)
 - [#308 予約タスクとワークフローの実行の抜けとずれ](upstream-ledger/308.md)
 - [#312 巻き戻しと差分で元のファイルと履歴を保つ](upstream-ledger/312.md)
+- [#323 プロバイダーの再開で別のセッションを干渉させない](upstream-ledger/syy3-323.md)
 - [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
+- [#369 T3 Code v0.1.17 までの DB の引き取り](upstream-ledger/syy3-369.md)
 - [#384 巻き戻しで無視対象のファイルが消える経路](upstream-ledger/syy3-384.md)
+- [#395 AppImage の更新に失敗しても元のファイルが残るようにする](upstream-ledger/395.md)
 - [#409 予約タスクとワークフローの実行の、停止や同時の編集で抜ける・ずれる残りの経路](upstream-ledger/409.md)
 - [#410 Node.js の 2026 年 12 月の脆弱性](upstream-ledger/syy3-410.md)
 - [#426 組み込みブラウザーの Chrome 159.0.8154.112](upstream-ledger/426.md)
 - [#427 Windows 更新時のフォルダー消失と WSL・WSLg・SnapShot の不具合](upstream-ledger/427.md)
 - [#428 Windows のパスの解決、PowerShell の端末リンク、CRLF の扱い](upstream-ledger/428.md)
+- [#430 外向き通信の OS 証明書の信頼・管理ポリシー・起動時の不具合](upstream-ledger/syy3-430.md)
 - [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
+- [#464 内容検索が git の設定に左右される不具合](upstream-ledger/464.md)
 
 ## 台帳の書き方
 

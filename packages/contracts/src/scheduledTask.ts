@@ -273,7 +273,10 @@ export const ScheduledTask = Schema.Struct({
   lastRunError: Schema.NullOr(Schema.String),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   webhook: Schema.optional(ScheduledTaskWebhookEndpoint),
-  /** Why the task cannot run regardless of `enabled`, such as a managed policy refusing webhooks. */
+  /**
+   * Why the task does not run as set up regardless of `enabled`, such as a managed policy refusing
+   * webhooks or a gate script this server cannot check.
+   */
   blockedByPolicy: Schema.optionalKey(Schema.String),
   /** Present while the last run waits for a usage limit to lift; absent on older servers. */
   usageLimitDeferral: Schema.optionalKey(ScheduledTaskUsageLimitDeferral),
