@@ -206,6 +206,23 @@ describe("checkUpstreamDatabase", () => {
       "a variable nothing uses, set by a call",
       (value) => ({ "search.ts": `const _init = register("${value}");\n${search}text;` }),
     ],
+    ...[
+      ["import *", 'import * as strip from "./middle.ts";\n', "strip.mode"],
+      ["an import while running", "", 'import("./middle.ts")'],
+      ["export * as", 'import { strip } from "./names.ts";\n', "strip.mode"],
+    ].flatMap(([name, head, body]) =>
+      ['export { mode } from "./strip.ts";', 'export * as mode from "./strip.ts";'].map(
+        (middle): readonly [string, (value: string) => Record<string, string>] => [
+          `${name} of a module with ${middle}`,
+          (value) => ({
+            "search.ts": `${head}${search}${body};`,
+            "names.ts": 'export * as strip from "./middle.ts";',
+            "middle.ts": middle,
+            "strip.ts": `export const mode = "${value}";`,
+          }),
+        ],
+      ),
+    ),
   ])("reports a change behind %s", ([, files]) =>
     Effect.gen(function* () {
       const { report } = yield* checkChange(

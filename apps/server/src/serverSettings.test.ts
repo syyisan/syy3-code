@@ -172,6 +172,40 @@ it.effect("copies settings this version does not support before a save drops the
   }),
 );
 
+it.effect("copies an ignored provider that is not the older name of a model's instance", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const instance = { driver: "codex" };
+    const unknown = { provider: "codex", instanceId: "codex", model: "gpt-5.5" };
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({
+        ...unknown,
+        providerInstances: {
+          provider: { ...instance, note: "kept" },
+          instanceId: instance,
+          model: instance,
+        },
+      }),
+    );
+    yield* settings.updateSettings({ disabledSkills: ["review"] });
+    const [copy, ...others] = yield* listUnsupportedSettings(config.settingsPath);
+    assert.lengthOf(others, 0);
+    assert.deepEqual(yield* decodeUnknownJson(yield* fs.readFileString(copy!.path)), {
+      ...unknown,
+      providerInstances: { provider: { note: "kept" } },
+    });
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
 it.effect("copies only what is ignored, not older shapes, nulls, or values beside it", () =>
   Effect.gen(function* () {
     const settings = yield* ServerSettingsModule.ServerSettingsService;

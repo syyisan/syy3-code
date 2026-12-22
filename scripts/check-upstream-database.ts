@@ -236,8 +236,9 @@ const makeMigrationCode = Effect.fn("upstreamDatabase.makeMigrationCode")(functi
       }
     });
     const addWhole = Effect.fnUntraced(function* (file: string) {
-      const { whole, stars } = yield* Cache.get(outlines, file);
+      const { whole, stars, exports } = yield* Cache.get(outlines, file);
       yield* add(file, file, whole);
+      for (const source of exports.values()) if (source.from !== undefined) follow(file, source);
       for (const from of stars) follow(file, { from, name: "*" });
     });
 
