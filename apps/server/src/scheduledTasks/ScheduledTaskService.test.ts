@@ -1124,6 +1124,30 @@ const interruptedRunCases = [
     status: "failed",
   },
   {
+    // A run T3 Code started after its gate passed: this build cannot check the gate again.
+    name: "scheduled interval run of a task with a gate script",
+    origin: "scheduled",
+    gated: true,
+    schedule: everyHour,
+    next: utc("09:00"),
+    startedAt: utc("08:00"),
+    restartedAt: utc("08:01"),
+    sends: 0,
+    nextAfter: utc("09:00"),
+    status: "failed",
+  },
+  {
+    name: "manual interval run of a task with a gate script",
+    origin: "manual",
+    gated: true,
+    schedule: everyHour,
+    next: utc("09:00"),
+    startedAt: utc("08:00"),
+    restartedAt: utc("08:01"),
+    sends: 1,
+    nextAfter: utc("09:00"),
+  },
+  {
     name: "scheduled interval run of a paused task",
     origin: "scheduled",
     paused: true,
@@ -1356,6 +1380,8 @@ const interruptedRunCases = [
   readonly origin: "scheduled" | "manual" | "postponed";
   readonly limitedThread?: "alive" | "gone";
   readonly paused?: true;
+  /** Has a gate script from T3 Code, which only scheduled runs wait for. */
+  readonly gated?: true;
   readonly receipt?: true;
   readonly refused?: true;
   /** Stops of the server, counting the first; each later one stops during the resend. */
@@ -1401,7 +1427,8 @@ it.effect.each(interruptedRunCases)("a restart after an unaccepted run: $name", 
           pending_outcome_message_id = ${`scheduled-task-message:${fireKey}`},
           usage_limit_attempts = ${postponed ? 1 : 0},
           usage_limit_thread_id = ${postponed ? "thread:limited" : null},
-          usage_limit_run_id = ${postponed ? "run:limited" : null}
+          usage_limit_run_id = ${postponed ? "run:limited" : null},
+          gate_script = ${testCase.gated === true ? "exit 0" : null}
       WHERE task_id = 'interrupted'
     `;
     if (postponed) {
