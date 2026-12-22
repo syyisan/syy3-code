@@ -190,6 +190,29 @@ describe("renderTablePng", () => {
     expect(pixels.hasInk(document.getElementById("cell")!.getBoundingClientRect())).toBe(false);
   });
 
+  it("draws list bullets and numbers beside their items", async () => {
+    using mounted = mountTable(
+      `<tr><td><ul style="padding-left: 60px"><li>Disc</li><li style="list-style-type: none">Plain</li></ul>
+        <ol start="8" style="padding-left: 60px"><li>Eight</li><li value="1234567">Long</li></ol>
+        <ol dir="rtl" style="padding-right: 60px"><li>Right</li></ol></td></tr>`,
+      "width: 300px",
+    );
+    const { table } = mounted;
+    const { hasInk } = await readPng(await renderTablePng(table), table);
+    const [disc, plain, eight, long, right] = Array.from(table.querySelectorAll("li"), (item) =>
+      item.getBoundingClientRect(),
+    );
+    const before = (item: DOMRect, from: number, to: number) =>
+      hasInk(new DOMRect(item.left - from, item.top, from - to, item.height));
+    expect(before(disc!, 20, 2)).toBe(true);
+    expect(before(plain!, 58, 2)).toBe(false);
+    expect(before(eight!, 20, 2)).toBe(true);
+    // Only the seven-digit number reaches this far out.
+    expect(before(eight!, 50, 40)).toBe(false);
+    expect(before(long!, 50, 40)).toBe(true);
+    expect(hasInk(new DOMRect(right!.right + 2, right!.top, 18, right!.height))).toBe(true);
+  });
+
   it("draws checked, unchecked, fieldset-disabled, and light-accent checkboxes", async () => {
     using mounted = mountTable(
       `<tr><td><input id="done" type="checkbox" checked disabled></td><td><input id="todo" type="checkbox" disabled></td><td><fieldset disabled style="border: 0; padding: 0; margin: 0"><input id="grouped" type="checkbox" checked></fieldset></td><td><input id="light" type="checkbox" checked style="accent-color: white"></td></tr>`,
