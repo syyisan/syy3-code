@@ -735,3 +735,45 @@ it("selects the first matching base ref on Enter after searching", async () => {
     expect(useDiffPanelStore.getState().branchBaseRefByThreadKey[key]).toBe("origin/orphan");
   });
 });
+
+it("drops the collapse and file tree buttons when every file is a hidden test", async () => {
+  using context = setup("origin/orphan");
+  state.checkpoints = [
+    {
+      runId: "run",
+      checkpointTurnCount: 1,
+      checkpointRef: "ref",
+      status: "ready",
+      files: [],
+      assistantMessageId: null,
+      completedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  state.checkpointDiff = {
+    diff: "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -1 +1 @@\n-before\n+after\n",
+  };
+  useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run"));
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel
+          threadRef={context.threadRef}
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  const collapse = screen.getByRole("button", { name: /^(Collapse|Expand) all files$/ });
+  const tree = screen.getByRole("button", { name: /^(Show|Hide) file tree$/ });
+  await expect.element(collapse).toBeVisible();
+  await expect.element(tree).toBeVisible();
+  const hideTests = screen.getByRole("button", { name: "Hide test files" });
+  await userEvent.click(hideTests);
+  await expect.element(collapse).not.toBeInTheDocument();
+  await expect.element(tree).not.toBeInTheDocument();
+  await userEvent.click(hideTests);
+  await expect.element(collapse).toBeVisible();
+  await expect.element(tree).toBeVisible();
+});

@@ -1503,7 +1503,7 @@ export default function DiffPanel({
             </TooltipPopup>
           </Tooltip>
         )}
-        {diffFileKeys.length > 0 && (
+        {shownFileKeys.length > 0 && (
           <Tooltip>
             <TooltipTrigger
               render={
@@ -1621,7 +1621,7 @@ export default function DiffPanel({
             </TooltipPopup>
           </Tooltip>
         )}
-        {diffFileKeys.length > 0 && (
+        {shownFileKeys.length > 0 && (
           <Tooltip>
             <TooltipTrigger
               render={

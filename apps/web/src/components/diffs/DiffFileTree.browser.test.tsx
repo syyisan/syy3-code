@@ -1,4 +1,5 @@
 import { FileTree } from "@pierre/trees";
+import { orderDiffFilesForReview } from "@t3tools/client-runtime/diff-file-order";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -30,4 +31,21 @@ it("expands every folder without asking the tree about all folders for each one"
   // Each of the expansions used to look up the folders again from the first one, so the lookups
   // grew with the square of the folder count (hundreds of thousands at 600 folders).
   expect(getItem.mock.calls.length).toBeLessThan(FOLDERS * 2 * 20);
+});
+
+it("lists files in review order rather than alphabetically", async () => {
+  const entries = orderDiffFilesForReview(["a.test.ts", "z/b.ts", "m.ts"], (path) => path).map(
+    (path) => ({ path, status: "modified" as const }),
+  );
+  await using screen = await render(
+    <div className="flex h-[600px] flex-col">
+      <DiffFileTree entries={entries} onSelectFile={() => {}} ariaLabel="Changed files" />
+    </div>,
+  );
+  await expect.element(screen.getByRole("treeitem", { name: /a\.test\.ts/ })).toBeVisible();
+  const rows = screen
+    .getByRole("treeitem")
+    .elements()
+    .map((row) => row.getAttribute("aria-label"));
+  expect(rows).toEqual(["m.ts", "z", "b.ts", "a.test.ts"]);
 });

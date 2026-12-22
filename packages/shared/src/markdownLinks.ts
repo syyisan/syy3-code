@@ -743,7 +743,7 @@ function bareFilePath(source: string): string | null {
     (!position && !FILE_EXTENSION_PATTERN.test(basename) && !EXTENSIONLESS_FILE_NAMES.has(basename))
   )
     return null;
-  if (hashPosition && /[?#]/.test(filePath)) return null;
+  if (/[?#]/.test(filePath)) return null;
   const parsed = parseMarkdownFileLink(path);
   if (!parsed || (hashPosition && parsed.line === undefined)) return null;
   return path;
