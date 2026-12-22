@@ -42,10 +42,13 @@ import { traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EventStore from "./EventStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1229,6 +1232,28 @@ const layerPromotedWait = Layer.suspend(() => {
   );
 });
 
+const layerRestartWait = Layer.suspend(() => {
+  const layerDb = SqlitePersistence.layerMemory;
+  const layerCore = ProviderReplayHarness.layerWithRegistry(
+    { name: "restart-wait" },
+    ProviderAdapterRegistry.layerFromAdapters([]),
+    { databaseLayer: layerDb, runEffectWorker: false },
+  );
+  const layerRecovery = ProviderRuntimeRecovery.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(EventStore.layer, ProjectionStore.layer, IdAllocator.layer).pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDb),
+      ),
+    ),
+  );
+  return Layer.mergeAll(ThreadManagementService.layer, layerRecovery).pipe(
+    Layer.provideMerge(layerCore),
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(layerReceiptsTest),
+  );
+});
+
 /** A queued message that Send now moved into the running turn, and named waits on it. */
 const promotedMessage = Effect.fnUntraced(function* (
   steerStatus: OrchestrationV2TurnItem["status"] = "pending",
@@ -1517,6 +1542,131 @@ it.effect("waitForThread settles once Stop discards the promoted message's unrea
     const waited = yield* Fiber.join(waiter);
     expect(waited).toMatchObject({ timedOut: false, resultRun: { id: active.id } });
   }).pipe(Effect.provide(layerPromotedWait)),
+);
+
+/** A completed run whose awaited command is still running, and a later run without work. */
+const seedAwaitedCommand = Effect.fnUntraced(function* () {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const { sink, now, active, message, runEvent, messageEvent, endHost } =
+    yield* promotedMessage("completed");
+  const { threadId, providerInstanceId } = active;
+  const driver = ProviderDriverKind.make("codex");
+  const providerThreadId = ProviderThreadId.make("provider-thread:restart-wait");
+  const providerSessionId = ProviderSessionId.make("session:restart-wait");
+  const awaiting = {
+    ...active,
+    status: "completed" as const,
+    completedAt: now,
+    providerThreadId,
+  };
+  const later: OrchestrationV2Run = {
+    ...awaiting,
+    id: RunId.make("later"),
+    ordinal: 3,
+    userMessageId: MessageId.make("message:later"),
+  };
+  yield* endHost;
+  yield* sink.write({
+    events: [
+      {
+        id: EventId.make("session"),
+        type: "provider-session.attached",
+        threadId,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: providerSessionId,
+          driver,
+          providerInstanceId,
+          status: "ready",
+          cwd: "/workspace",
+          model: active.modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      },
+      runEvent("awaiting-ended", "run.updated", awaiting),
+      runEvent("later", "run.created", later),
+      messageEvent("later-message", { ...message, id: later.userMessageId, runId: later.id }),
+      {
+        id: EventId.make("roster"),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: providerThreadId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          driver,
+          providerInstanceId,
+          providerSessionId,
+          nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 3,
+          handoffIds: [],
+          forkedFrom: null,
+          pendingBackgroundTasks: [
+            { taskId: "build", kind: "command", awaited: true, runId: awaiting.id },
+          ],
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+    ],
+  });
+  const wait = threads.waitForThread({
+    threadId,
+    projectId: ProjectId.make("project:promoted"),
+    runId: awaiting.id,
+    untilDelegatedWorkSettled: true,
+    timeoutMs: 15_000,
+  });
+  return { threads, sink, now, awaiting, later, message, wait, runEvent, messageEvent };
+});
+
+it.effect(
+  "waitForThread holds a run whose awaited command a restart cut after a later message",
+  () =>
+    Effect.gen(function* () {
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const { sink, now, awaiting, later, wait, runEvent } = yield* seedAwaitedCommand();
+      const waiter = yield* wait.pipe(Effect.forkChild);
+      yield* TestClock.adjust(0);
+
+      yield* recovery.reconcile("startup");
+      yield* TestClock.adjust(15_000);
+
+      // The restart continuation, still to run, restarts the command and gives the final reply.
+      const waited = yield* Fiber.join(waiter);
+      expect(waited.resultRun?.id).toBeUndefined();
+      expect(waited.timedOut).toBe(true);
+
+      const continuation: OrchestrationV2Run = {
+        ...awaiting,
+        id: RunId.make("continuation"),
+        ordinal: 4,
+        userMessageId: MessageId.make("message:continuation"),
+        restartContinuationOfRunId: later.id,
+      };
+      yield* sink.commitCommand({
+        commandId: CommandId.make("continued"),
+        threadId: awaiting.threadId,
+        commandType: "message.dispatch",
+        acceptedAt: now,
+        events: [runEvent("continuation", "run.created", continuation)],
+        effects: [],
+        cancelUnsettledEffects: {
+          effectTypes: ["provider-runtime.continue"],
+          reason: "The continuation ran.",
+        },
+      });
+      expect((yield* wait).resultRun?.id).toBe(continuation.id);
+    }).pipe(Effect.provide(layerRestartWait)),
 );
 
 it.effect("waitForThread reports a removed queued run as cancelled, not a later wake's reply", () =>
