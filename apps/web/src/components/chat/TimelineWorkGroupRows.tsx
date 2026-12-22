@@ -626,7 +626,9 @@ export function LiveWorkEntryTimelineRow({
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
   const thoughtLine =
     row.thought && !row.expanded
-      ? liveThoughtLine((row.thought.detail ?? "").slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH))
+      ? liveThoughtLine(row.thought.detail ?? "", (text) =>
+          text.slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH),
+        )
       : "";
   const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
 
