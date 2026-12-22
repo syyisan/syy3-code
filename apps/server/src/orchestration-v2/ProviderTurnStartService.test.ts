@@ -66,6 +66,7 @@ import {
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { layerNoTaskFolders, layerRealGit } from "./ProviderTurnStartService.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -2605,6 +2606,51 @@ effectIt.effect.each<{ async: boolean; exitCode: number | null; clearFails?: boo
         { type: "error", title: "Couldn't set up restored workspace" },
       ]);
     }
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+effectIt.effect("rescans a restored worktree once its background setup script ends", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const worktreesDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-rescan-" });
+    const worktreePath = path.join(worktreesDir, "project", "restore");
+    const setupDone = yield* Deferred.make<ProjectSetupScriptRunner.ProjectSetupScriptCompletion>();
+    const rescanned = yield* Deferred.make<string>();
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      worktreesDir,
+      worktreePath,
+      path,
+      fileSystem,
+      failReadsAfterRunning: true,
+      runSetup: () =>
+        Effect.succeed({
+          status: "started",
+          scriptId: "setup",
+          scriptName: "Setup",
+          scriptCommand: "setup",
+          terminalId: "setup-test",
+          cwd: worktreePath,
+          async: true,
+          completion: Deferred.await(setupDone),
+        }),
+    });
+    harness.createWorktree.mockImplementation(() =>
+      fileSystem
+        .makeDirectory(path.join(worktreePath, ".git"), { recursive: true })
+        .pipe(Effect.as({} as never), Effect.orDie),
+    );
+    yield* harness.start.pipe(
+      Effect.provide(
+        ProviderRegistryMock.layer([], (cwd) =>
+          Deferred.succeed(rescanned, cwd).pipe(Effect.asVoid),
+        ),
+      ),
+    );
+    expect(yield* Deferred.isDone(rescanned)).toBe(false);
+    yield* Deferred.succeed(setupDone, { exitCode: 0, durationMs: 0 });
+    expect(yield* Deferred.await(rescanned)).toBe(worktreePath);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
