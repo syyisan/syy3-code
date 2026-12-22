@@ -924,33 +924,129 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const CHECK = "TaskFolders.checkoutWork";
+
+  const statusRecords = (cwd: string) =>
+    gitDriver
+      .execute({
+        operation: CHECK,
+        cwd,
+        args: [
+          "status",
+          "--porcelain=v1",
+          "-z",
+          "--no-renames",
+          "--ignore-submodules=none",
+          "--untracked-files=all",
+          "--ignored=matching",
+        ],
+        maxOutputBytes: 64 * 1024,
+        appendTruncationMarker: true,
+      })
+      .pipe(
+        Effect.map((status) =>
+          status.stdoutTruncated ? null : status.stdout.split("\0").filter(Boolean),
+        ),
+      );
+
+  /** The folders the index holds a commit for: submodules, with or without `.gitmodules`. */
+  const gitlinks = Effect.fnUntraced(function* (cwd: string) {
+    const links: string[] = [];
+    yield* gitDriver.execute({
+      operation: CHECK,
+      cwd,
+      args: ["-c", "core.quotePath=false", "ls-files", "--stage"],
+      // Read line by line: the whole listing of a large repository is past any buffer.
+      maxOutputBytes: 64 * 1024,
+      appendTruncationMarker: true,
+      keepLineCallbacksAfterTruncation: true,
+      progress: {
+        onStdoutLine: (line) =>
+          Effect.sync(() => {
+            if (line.startsWith("160000 ")) links.push(line.slice(line.indexOf("\t") + 1));
+          }),
+      },
+    });
+    return links;
+  });
+
+  const isIgnoredWork = (file: string) => !/(^|\/)node_modules(\/|$)/.test(file);
+
+  /** A submodule's own ignore rules hide its files from the status of the checkout around it. */
+  const submoduleWork: (
+    cwd: string,
+    nested: ReadonlySet<string>,
+    prefix: string,
+  ) => Effect.Effect<string | null, GitCommandError | PlatformError.PlatformError> =
+    Effect.fnUntraced(function* (cwd, nested, prefix) {
+      for (const link of yield* gitlinks(cwd)) {
+        const name = `${prefix}${link}`;
+        // Quoted names and names that are not valid UTF-8 are not the path on disk.
+        if (link.startsWith('"') || link.includes("\uFFFD"))
+          return `has a submodule that could not be checked (${name})`;
+        const folder = path.resolve(cwd, link);
+        if (nested.has(checkoutKey(folder))) continue;
+        // Removing a link leaves what it points to.
+        if (Option.isSome(yield* fileSystem.readLink(folder).pipe(Effect.option))) continue;
+        if (!(yield* fileSystem.exists(folder))) continue;
+        if (!(yield* fileSystem.exists(path.join(folder, ".git")))) {
+          // Git shows nothing inside a submodule folder that was never checked out.
+          const held = (yield* fileSystem.readDirectory(folder)).find(isIgnoredWork);
+          if (held !== undefined) return `has files Git cannot see (${name}/${held})`;
+          continue;
+        }
+        const records = yield* statusRecords(folder);
+        if (records === null) return `has too many changed files to check in ${name}`;
+        for (const record of records) {
+          const file = record.slice(3);
+          if (!record.startsWith("!!")) return `has uncommitted changes in ${name}`;
+          if (isIgnoredWork(file)) return `has files Git ignores (${name}/${file})`;
+        }
+        const inner = yield* submoduleWork(folder, nested, `${name}/`);
+        if (inner !== null) return inner;
+      }
+      return null;
+    });
+
+  /** Whether removing `commit` and `deleteBranch` would leave a commit that nothing else holds. */
+  const holdsOnlyCommits = (
+    repositoryPath: string,
+    commit: string | undefined,
+    deleteBranch: string | undefined,
+  ) =>
+    gitDriver
+      .execute({
+        operation: CHECK,
+        // From the repository, whose own HEAD can be a detached commit the worktree started from.
+        cwd: repositoryPath,
+        args: [
+          "rev-list",
+          "--ignore-missing",
+          "--max-count=1",
+          ...(commit === undefined ? [] : [commit]),
+          ...(deleteBranch === undefined ? [] : [`refs/heads/${deleteBranch}`]),
+          "--not",
+          "HEAD",
+          ...(deleteBranch === undefined ? [] : [`--exclude=${deleteBranch}`]),
+          "--branches",
+          "--remotes",
+          "--tags",
+          "--",
+        ],
+      })
+      .pipe(Effect.map((unheld) => unheld.stdout.trim() !== ""));
+
   const readCheckoutWork = Effect.fnUntraced(function* (
     { worktreePath, repositoryPath }: TaskFolderCheckout,
     deleteBranch: string | undefined,
     /** `checkoutKey`s of checkouts looked at on their own, which Git reports as changes here. */
     nested: ReadonlySet<string>,
   ) {
-    const operation = "TaskFolders.checkoutWork";
-    const status = yield* gitDriver.execute({
-      operation,
-      cwd: worktreePath,
-      args: [
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--no-renames",
-        "--ignore-submodules=none",
-        "--untracked-files=all",
-        "--ignored=matching",
-      ],
-      maxOutputBytes: 64 * 1024,
-      appendTruncationMarker: true,
-    });
-    if (status.stdoutTruncated) return "has too many changed files to check";
+    const records = yield* statusRecords(worktreePath);
+    if (records === null) return "has too many changed files to check";
     let changed = 0;
     let ignored: string | null = null;
-    for (const record of status.stdout.split("\0")) {
-      if (record === "") continue;
+    for (const record of records) {
       const file = record.slice(3);
       const target = path.resolve(worktreePath, file);
       // A staged gitlink is a change to this checkout's own index, which the nested one lacks.
@@ -959,45 +1055,45 @@ const make = Effect.gen(function* () {
         [...nested].some((checkout) => isWithinRoot(path, checkout, checkoutKey(target)));
       if (holdsNested && (yield* holdsOnlyLinks(target, nested))) continue;
       if (!record.startsWith("!!")) changed += 1;
-      else if (!/(^|\/)node_modules(\/|$)/.test(file)) ignored ??= file;
+      else if (isIgnoredWork(file)) ignored ??= file;
     }
     if (changed > 0)
       return `has uncommitted changes (${changed} ${changed === 1 ? "file" : "files"})`;
     if (ignored !== null) return `has files Git ignores (${ignored})`;
+    const inSubmodule = yield* submoduleWork(worktreePath, nested, "");
+    if (inSubmodule !== null) return inSubmodule;
     const head = yield* gitDriver.execute({
-      operation,
+      operation: CHECK,
       cwd: worktreePath,
       args: ["rev-parse", "--verify", "HEAD"],
     });
-    // From the repository, whose own HEAD can be a detached commit the worktree started from.
-    const unheld = yield* gitDriver.execute({
-      operation,
-      cwd: repositoryPath,
-      args: [
-        "rev-list",
-        "--ignore-missing",
-        "--max-count=1",
-        head.stdout.trim(),
-        ...(deleteBranch === undefined ? [] : [`refs/heads/${deleteBranch}`]),
-        "--not",
-        "HEAD",
-        ...(deleteBranch === undefined ? [] : [`--exclude=${deleteBranch}`]),
-        "--branches",
-        "--remotes",
-        "--tags",
-        "--",
-      ],
-    });
-    return unheld.stdout.trim() === "" ? null : "has commits that are on no other branch";
+    return (yield* holdsOnlyCommits(repositoryPath, head.stdout.trim(), deleteBranch))
+      ? "has commits that are on no other branch"
+      : null;
   });
+  /** A folder that is already gone leaves only its branch to lose. */
+  const readGoneCheckoutWork = (
+    { repositoryPath }: TaskFolderCheckout,
+    deleteBranch: string | undefined,
+  ) =>
+    deleteBranch === undefined
+      ? Effect.succeed(null)
+      : holdsOnlyCommits(repositoryPath, undefined, deleteBranch).pipe(
+          Effect.map((only) =>
+            only ? "is gone, and its branch has commits that are on no other branch" : null,
+          ),
+        );
   const checkoutWorkBeside = (
     checkout: TaskFolderCheckout,
     deleteBranch: string | undefined,
     nested: ReadonlySet<string>,
   ) =>
-    exists(checkout.worktreePath).pipe(
+    // Not `exists`: a folder that cannot be looked at is not known to be gone.
+    fileSystem.exists(checkout.worktreePath).pipe(
       Effect.flatMap((present) =>
-        present ? readCheckoutWork(checkout, deleteBranch, nested) : Effect.succeed(null),
+        present
+          ? readCheckoutWork(checkout, deleteBranch, nested)
+          : readGoneCheckoutWork(checkout, deleteBranch),
       ),
       Effect.catchCause((cause) =>
         Effect.logWarning("Could not check a worktree for local work", {

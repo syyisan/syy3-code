@@ -3216,6 +3216,27 @@ describe("v2 run and attempt history", () => {
     ]);
     expect(rows([user, failed, final], "hideAll")).toEqual(["user", "final"]);
     expect(rows(turn, "zen")).toEqual(["user", "final"]);
+    const notice = (id: string, level?: "info"): TimelineEntry => ({
+      id,
+      kind: "work",
+      createdAt: at(4),
+      entry: {
+        id,
+        createdAt: at(4),
+        runId,
+        label: "Worktree kept",
+        tone: "info",
+        itemType: "system_notice",
+        projectedItem: {
+          item: { type: "system_notice", ...(level ? { level } : {}) },
+        } as never,
+      },
+    });
+    expect(rows([user, notice("kept"), notice("chatter", "info"), final], "zen")).toEqual([
+      "user",
+      "kept",
+      "final",
+    ]);
     const [steer, answer] = [
       message("steer", "user", 4, "steer"),
       message("answer", "assistant", 7),

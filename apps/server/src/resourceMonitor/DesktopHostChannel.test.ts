@@ -157,6 +157,42 @@ NodeAssert.deepEqual(fingerprints(NodeTls.getCACertificates("default")), expecte
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("keeps an OS root that was also a startup extra after a certificate reload", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const certificatePath = path.join(directory, "extra-ca.pem");
+      const [bundled, shared, extraOnly, replacement] = NodeTls.rootCertificates as [
+        string,
+        string,
+        string,
+        string,
+      ];
+      yield* fs.writeFileString(certificatePath, replacement);
+      // As trustSystemCertificates leaves it: the root in both stores is listed once.
+      let defaults: ReadonlyArray<string> = [bundled, shared, extraOnly];
+      const applySnapshot = makeApplyDesktopShellEnvironmentSnapshot({}, "darwin", {
+        getCACertificates: (type) => [
+          ...{ default: defaults, extra: [shared, extraOnly], system: [shared], bundled: [] }[
+            type ?? "default"
+          ],
+        ],
+        setDefaultCACertificates: (certificates) => {
+          defaults = certificates as ReadonlyArray<string>;
+        },
+      });
+      yield* applySnapshot({
+        version: 1,
+        type: "shellEnvironment",
+        platform: "darwin",
+        discovered: true,
+        environment: { NODE_EXTRA_CA_CERTS: certificatePath },
+      });
+      expect(defaults).toEqual([bundled, shared, replacement.trim()]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect.each([
     { platform: "darwin", discovered: true, applied: true, pending: false },
     { platform: "win32", discovered: true, applied: false, pending: true },
