@@ -67,8 +67,7 @@ describe("insertRankedSearchResult", () => {
       tieBreaker: String.fromCharCode(97 + ((index * 13) % 5)),
     }));
     const sorted = candidates.toSorted(
-      (left, right) =>
-        left.score - right.score || left.tieBreaker.localeCompare(right.tieBreaker),
+      (left, right) => left.score - right.score || left.tieBreaker.localeCompare(right.tieBreaker),
     );
     for (const limit of [0, 1, 2, 7, 50, 200, 500]) {
       const ranked: typeof candidates = [];
