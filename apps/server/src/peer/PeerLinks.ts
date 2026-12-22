@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -25,8 +26,10 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Hex from "effect/encoding/Hex";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
@@ -157,6 +160,11 @@ const decodeUrls = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array
 const encodeUrls = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeAccess = Schema.decodeUnknownEffect(AuthMcpClientAccess);
 
+/** A link's token file, which its row names. */
+const LINK_TOKEN_FILE = /^(peer-link-[0-9a-f]{32})\.bin$/;
+/** A link writes its token just before its row, so a token younger than this may still get one. */
+const UNNAMED_TOKEN_GRACE = Duration.minutes(1);
+
 /** Fails with a fixed storage error that keeps its cause; the log gets the details. */
 const failStorage = (cause: unknown) =>
   Effect.logWarning("Peer link storage failed", cause).pipe(
@@ -248,6 +256,8 @@ const linkLimitsHold = (peer: { readonly capabilities: ExecutionEnvironmentCapab
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const httpClient = yield* HttpClient.HttpClient;
@@ -339,6 +349,34 @@ const make = Effect.gen(function* () {
       Effect.catch(failStorage),
       Effect.map((rows) => Option.fromNullishOr(rows[0])),
     );
+
+  // The tokens live outside SQLite, so a process that stops between the two writes leaves a
+  // token no row names. The next link or unlink removes it.
+  const removeUnnamedTokens = Effect.gen(function* () {
+    const directory = secrets.directory;
+    if (directory === undefined) return;
+    const cutoff = (yield* Clock.currentTimeMillis) - Duration.toMillis(UNNAMED_TOKEN_GRACE);
+    const settled: string[] = [];
+    for (const file of yield* fs.readDirectory(directory)) {
+      const name = LINK_TOKEN_FILE.exec(file)?.[1];
+      if (name === undefined) continue;
+      const { mtime } = yield* fs.stat(path.join(directory, file));
+      if (Option.exists(mtime, (time) => time.getTime() < cutoff)) settled.push(name);
+    }
+    if (settled.length === 0) return;
+    const named = new Set(
+      (yield* sql<{ readonly secret_name: string }>`
+        SELECT secret_name FROM peer_environment_links
+      `).map((row) => row.secret_name),
+    );
+    for (const name of settled) {
+      if (!named.has(name)) yield* secrets.remove(name);
+    }
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not remove link tokens that no link names", { cause }),
+    ),
+  );
 
   /** Signs in to the peer's `/mcp` with a pairing code: register, decide, exchange. */
   const signIn = Effect.fn("PeerLinks.signIn")(
@@ -544,7 +582,15 @@ const make = Effect.gen(function* () {
       stored !== undefined && DateTime.isGreaterThan(stored.expiresAt, yield* DateTime.now)
         ? stored
         : undefined;
-    if (keepLinked && current !== undefined) return { link: current, alreadyLinked: true };
+    // A row whose token is gone cannot be used, so it is linked again.
+    if (
+      keepLinked &&
+      current !== undefined &&
+      Option.isSome(row) &&
+      Option.isSome(yield* secrets.get(row.value.secret_name).pipe(Effect.catch(failStorage)))
+    ) {
+      return { link: current, alreadyLinked: true };
+    }
     // Anything can answer as a linked machine, so an address alone renews its
     // link only where the link already reaches it, and never moves it.
     if (
@@ -583,16 +629,17 @@ const make = Effect.gen(function* () {
       lastError: null,
     };
     // The token goes under a name of its own before the row points at it,
-    // so the row and its token are replaced together.
-    const secretName = yield* newSecretName;
-    yield* secrets
-      .set(secretName, new TextEncoder().encode(issued.access_token))
-      .pipe(Effect.catch(failStorage));
-    // A token no row names could never be removed.
-    const previous = yield* Effect.gen(function* () {
-      const urlsJson = yield* encodeUrls(origins).pipe(Effect.catch(failStorage));
-      const previous = yield* readRow(peer.environmentId);
-      yield* sql`
+    // so the row and its token are replaced together. Once begun, this runs to its end,
+    // so stopping the command leaves no token without its row.
+    yield* Effect.gen(function* () {
+      const secretName = yield* newSecretName;
+      yield* secrets
+        .set(secretName, new TextEncoder().encode(issued.access_token))
+        .pipe(Effect.catch(failStorage));
+      const previous = yield* Effect.gen(function* () {
+        const urlsJson = yield* encodeUrls(origins).pipe(Effect.catch(failStorage));
+        const previous = yield* readRow(peer.environmentId);
+        yield* sql`
         INSERT INTO peer_environment_links (
           environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
           last_reached_at, last_error, fenced
@@ -612,13 +659,15 @@ const make = Effect.gen(function* () {
           last_reached_at = excluded.last_reached_at,
           last_error = NULL
       `.pipe(Effect.catch(failStorage));
-      return previous;
-    }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
-    // Linking again replaces the old token. A racing link may leave its own
-    // behind; it is unused either way.
-    if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
-      yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
-    }
+        return previous;
+      }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
+      // Linking again replaces the old token. A racing link may leave its own
+      // behind, which the next link or unlink removes.
+      if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
+        yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
+      }
+    }).pipe(Effect.uninterruptible);
+    yield* removeUnnamedTokens;
     return { link: linked, alreadyLinked: false };
   });
 
@@ -719,32 +768,35 @@ const make = Effect.gen(function* () {
 
   const unlink: PeerLinks["Service"]["unlink"] = Effect.fn("PeerLinks.unlink")(
     function* (environmentId) {
-      const deleted = yield* sql<{ secret_name: string; urls_json: string }>`
-        DELETE FROM peer_environment_links WHERE environment_id = ${environmentId}
-        RETURNING secret_name, urls_json
-      `.pipe(Effect.catch(failStorage));
-      let endedThere = false;
-      for (const row of deleted) {
-        // Unreadable only skips the revocation; the secret is still removed below.
-        const token = yield* secrets
-          .get(row.secret_name)
-          .pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("Could not read the unlinked peer's token", { cause }).pipe(
-                Effect.as(Option.none()),
+      // Once the row is gone, its token is removed even if the command is stopped.
+      const deleted = yield* Effect.gen(function* () {
+        const rows = yield* sql<{ secret_name: string; urls_json: string }>`
+          DELETE FROM peer_environment_links WHERE environment_id = ${environmentId}
+          RETURNING secret_name, urls_json
+        `.pipe(Effect.catch(failStorage));
+        const tokens: Array<{ readonly urlsJson: string; readonly token: Uint8Array }> = [];
+        for (const row of rows) {
+          // Unreadable only skips the revocation; the secret is still removed below.
+          const token = yield* secrets
+            .get(row.secret_name)
+            .pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("Could not read the unlinked peer's token", { cause }).pipe(
+                  Effect.as(Option.none()),
+                ),
               ),
-            ),
-          );
-        yield* secrets.remove(row.secret_name).pipe(Effect.catch(failStorage));
-        if (Option.isSome(token)) {
-          endedThere = yield* revokeAtPeer(
-            environmentId,
-            row.urls_json,
-            new TextDecoder().decode(token.value),
-          );
+            );
+          yield* secrets.remove(row.secret_name).pipe(Effect.catch(failStorage));
+          if (Option.isSome(token)) tokens.push({ urlsJson: row.urls_json, token: token.value });
         }
+        return { removed: rows.length > 0, tokens };
+      }).pipe(Effect.uninterruptible);
+      yield* removeUnnamedTokens;
+      let endedThere = false;
+      for (const { urlsJson, token } of deleted.tokens) {
+        endedThere = yield* revokeAtPeer(environmentId, urlsJson, new TextDecoder().decode(token));
       }
-      return { removed: deleted.length > 0, endedThere };
+      return { removed: deleted.removed, endedThere };
     },
   );
 
