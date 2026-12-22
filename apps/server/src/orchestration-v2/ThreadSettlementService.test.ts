@@ -869,7 +869,27 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     closedIdle,
     scriptRuns,
     observedEvents,
-    publishEvent: (event: OrchestrationV2DomainEvent) => PubSub.publish(domainEvents, event),
+    // The projection queues a settlement's script in the same write as the event.
+    publishEvent: (event: OrchestrationV2DomainEvent) => {
+      const settledAt =
+        event.type === "thread.settled" && event.payload.worktreePath !== null
+          ? event.payload.settledAt
+          : null;
+      return (
+        settledAt === null
+          ? Effect.void
+          : SqlClient.SqlClient.pipe(
+              Effect.flatMap(
+                (sql) => sql`
+                  INSERT INTO pending_settle_scripts (thread_id, settled_at)
+                  VALUES (${event.threadId}, ${DateTime.formatIso(settledAt)})
+                  ON CONFLICT (thread_id) DO UPDATE SET settled_at = excluded.settled_at
+                `,
+              ),
+              Effect.orDie,
+            )
+      ).pipe(Effect.andThen(PubSub.publish(domainEvents, event)));
+    },
     updateSettings,
     publishRefresh: PubSub.publish(pullRequestRefreshes, 1),
     publishMerge: PubSub.publish(mergedPullRequests, {
