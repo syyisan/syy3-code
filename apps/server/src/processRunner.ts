@@ -371,13 +371,13 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
                 cause,
               }),
           ),
-          // A child that exits before reading all of stdin breaks the pipe. Its exit code and
-          // stderr say why, so the write only fails the run when the child cannot report.
+          // A child that exits before reading all of stdin breaks the pipe. A failing exit code and
+          // stderr say why. Exit 0 would hide that the child never got all of its input.
           Effect.catch((error) =>
             child.exitCode.pipe(
               Effect.matchEffect({
                 onFailure: () => Effect.fail(error),
-                onSuccess: () => Effect.void,
+                onSuccess: (code) => (code === 0 ? Effect.fail(error) : Effect.void),
               }),
             ),
           ),
