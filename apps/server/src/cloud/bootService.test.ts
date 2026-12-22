@@ -1671,6 +1671,41 @@ process.disconnect();
     }),
   );
 
+  it.effect.each(["darwin", "win32"] as const)(
+    "restart on %s says how to finish a pending update once the service is gone",
+    (platform) =>
+      Effect.gen(function* () {
+        const { service, fs, statePath } = yield* makeHarness(platform);
+        yield* service.install();
+        const writeState = (status: "pending" | "committed") =>
+          fs.writeFileString(
+            statePath,
+            JSON.stringify({
+              protocol: SERVICE_LAUNCHER_PROTOCOL,
+              activeVersion: "1.2.3",
+              update: {
+                id: "u",
+                fromVersion: "1.2.3",
+                targetVersion: "1.2.4",
+                dbPath: "/tmp/state.sqlite",
+                status,
+              },
+            }),
+          );
+        yield* writeState("pending");
+        yield* fs.remove((yield* service.status).unitPath);
+        // CLI refusals during an update say to run `service restart`, so it must lead on from here.
+        const refusal = yield* service.restart.pipe(Effect.flip);
+        expect(refusal._tag).toBe("BootServiceUpdatePendingError");
+        expect(refusal.message).toContain("__service-launcher");
+        expect(refusal.message).toBe(
+          (yield* service.install({ start: false }).pipe(Effect.flip)).message,
+        );
+        yield* writeState("committed");
+        expect(yield* service.restart).toBe("skipped");
+      }),
+  );
+
   it.effect("stops a Windows launcher by ending its task, and restarts one left disabled", () =>
     Effect.gen(function* () {
       const { service, commands, control, makeService } = yield* makeHarness("win32");

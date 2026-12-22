@@ -750,7 +750,7 @@ export class BootServiceUpdatePendingError extends Schema.TaggedError<BootServic
 ) {
   override get message(): string {
     if (this.recoveryCommand !== undefined) {
-      return `A remote server update is still pending, but its service definition is missing. With the service stopped, run this on the server machine: ${this.recoveryCommand}\nWait for the update to finish or roll back, stop the foreground launcher with Ctrl-C, then retry the install.`;
+      return `A remote server update is still pending, but its service definition is missing. With the service stopped, run this on the server machine: ${this.recoveryCommand}\nWait for the update to finish or roll back, stop the foreground launcher with Ctrl-C, then retry.`;
     }
     return "A remote server update is still pending. Wait for it to finish, then retry.";
   }
@@ -1136,6 +1136,16 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   let { manager: detectedManager, unitPath, plan } = resolveTarget(systemdUnitDir);
   const statePath = path.join(input.baseDir, "runtime", SERVICE_STATE_FILE);
   const restartPendingPath = path.join(input.baseDir, "runtime", SERVICE_RESTART_PENDING_FILE);
+  /** Runs the launcher in the foreground, so a pending update can finish without a service. */
+  const foregroundLauncherCommand = (version: string) => {
+    const windows = platform === "win32";
+    const quote = (word: string) => `'${word.replaceAll("'", windows ? "''" : "'\\''")}'`;
+    const launcher = quote(pinnedRuntimePaths(path, input.baseDir, version, platform).entryPath);
+    // PowerShell has no inline variable assignment; the launcher takes a flag.
+    return windows
+      ? `& ${launcher} __service-launcher --base-dir ${quote(input.baseDir)}`
+      : `T3CODE_HOME=${quote(input.baseDir)} ${launcher} __service-launcher`;
+  };
   const canonicalPath = (dir: string) =>
     fs.realPath(dir).pipe(Effect.orElseSucceed(() => path.resolve(dir)));
   const isThisHome = (dir: string) =>
@@ -1506,18 +1516,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           if (Option.isSome(previousStateText)) {
             const installedVersion = serviceStateActiveVersion(previousStateText.value);
             if (serviceStateHasPendingUpdate(previousStateText.value)) {
-              const windows = platform === "win32";
-              const quote = (word: string) => `'${word.replaceAll("'", windows ? "''" : "'\\''")}'`;
-              const launcher = (version: string) =>
-                quote(pinnedRuntimePaths(path, input.baseDir, version, platform).entryPath);
               return yield* new BootServiceUpdatePendingError(
                 !currentlyInstalled && installedVersion !== undefined
-                  ? {
-                      // PowerShell has no inline variable assignment; the launcher takes a flag.
-                      recoveryCommand: windows
-                        ? `& ${launcher(installedVersion)} __service-launcher --base-dir ${quote(input.baseDir)}`
-                        : `T3CODE_HOME=${quote(input.baseDir)} ${launcher(installedVersion)} __service-launcher`,
-                    }
+                  ? { recoveryCommand: foregroundLauncherCommand(installedVersion) }
                   : {},
               );
             }
@@ -1606,7 +1607,21 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const restart: BootService["Service"]["restart"] = Effect.gen(function* () {
     const manager = yield* requireManager;
     const unit = yield* readUnit().pipe(Effect.option);
-    if (Option.isNone(unit)) return "skipped" as const;
+    if (Option.isNone(unit)) {
+      // syy3code: CLI refusals during an update point here, so a removed service must not end it.
+      const state = yield* fs.readFileString(statePath).pipe(Effect.option);
+      const version = Option.isSome(state) ? serviceStateActiveVersion(state.value) : undefined;
+      if (
+        Option.isSome(state) &&
+        version !== undefined &&
+        serviceStateHasPendingUpdate(state.value)
+      ) {
+        return yield* new BootServiceUpdatePendingError({
+          recoveryCommand: foregroundLauncherCommand(version),
+        });
+      }
+      return "skipped" as const;
+    }
     const installedBaseDir = bootServiceBaseDirOf(unit.value);
     if (installedBaseDir === undefined || !(yield* isThisHome(installedBaseDir))) {
       return "skipped" as const;
