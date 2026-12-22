@@ -139,6 +139,8 @@ describe("GitHubCredentials", () => {
       const credentials = yield* GitHubCredentials.GitHubCredentials;
       const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
       expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("active-token");
+      // Naming the active login makes gh ask the keyring first, which stalls while it is locked.
+      expect(calls).toEqual([["auth", "token", "--hostname", "github.com"]]);
 
       yield* settings.update({
         sourceControlHosts: {
