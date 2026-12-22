@@ -16,6 +16,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
+import { forkParked } from "../serverActivation.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
 
@@ -361,7 +362,8 @@ export const layer = Layer.effectDiscard(
         ),
       ),
       Effect.forever,
-      Effect.forkScoped,
+      // Startup recovery ends by cancelling every unsettled provider start, including a wake's.
+      forkParked,
     );
   }),
 );
