@@ -28,7 +28,7 @@ import {
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
 
-// A file of its own: the branch list and Git status stay cached per folder between tests.
+// A file of its own: the branch list and Git status stay cached per folder between tests of a file.
 
 // One input event, where typing a key at a time takes seconds on a loaded CI runner.
 const insertText = (text: string) => cdp().send("Input.insertText", { text });
