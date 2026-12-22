@@ -35,6 +35,9 @@ vi.mock("./StyledDiffCodeView", () => ({
           >
             Comment on {item.fileDiff.name}
           </button>
+          <button onClick={() => props.onSelectedLinesChange?.({ id: item.id, range })}>
+            Select in {item.fileDiff.name}
+          </button>
           {props.selectedLines?.id === item.id ? (
             <mark>Line {props.selectedLines.range.start}</mark>
           ) : null}
@@ -84,6 +87,7 @@ function view(
   files: ReturnType<typeof file>[],
   codeViewKey = "initial",
   pendingFiles: FileDiffMetadata[] = [],
+  diffStyle: "split" | "unified" = "split",
 ) {
   return (
     <StrictMode>
@@ -94,7 +98,7 @@ function view(
         sectionId="unstaged"
         sectionTitle="Uncommitted"
         composerDraftTarget={target}
-        options={{}}
+        options={{ diffStyle }}
         renderHeaderFilenameSuffix={() => null}
         renderHeaderPrefix={() => null}
         onFileCollapsedChange={() => {}}
@@ -203,5 +207,55 @@ describe("diff comment drafts", () => {
         selection: { start: 1, side: "additions", end: 3, endSide: "additions" },
       }),
     ]);
+  });
+
+  it("moves a queued comment and its composer chip with the line it quotes", async () => {
+    using _drafts = setup();
+    await using screen = await render(view([file("queued.ts")]), { container });
+    await click("Comment on queued.ts");
+    await typeComment("Check this");
+    await click("Comment");
+    const draft = () => useComposerDraftStore.getState().getComposerDraft(target);
+    expect(draft()?.prompt).toContain("queued.ts L1");
+
+    await screen.rerender(
+      view([file("queued.ts", 2, "change", undefined, "@@ -1 +1,2 @@\n-old\n+inserted\n+new\n")]),
+    );
+
+    expect(container.querySelector("[data-annotation]")?.getAttribute("data-annotation")).toBe(
+      "additions:2",
+    );
+    expect(draft()?.reviewComments).toEqual([
+      expect.objectContaining({
+        text: "Check this",
+        rangeLabel: "+2",
+        diff: "@@ -1,0 +2,1 @@\n+new",
+        selection: { start: 2, end: 2, side: "additions", endSide: "additions" },
+      }),
+    ]);
+    expect(draft()?.prompt).toContain("queued.ts L2");
+    expect(draft()?.prompt).not.toContain("queued.ts L1");
+  });
+
+  it.each([
+    { line: "an unchanged", start: 1, kept: false },
+    { line: "a deleted", start: 2, kept: true },
+  ])("switching to stacked view with $line old line selected", async ({ start, kept }) => {
+    using _drafts = setup({ start, end: start, side: "deletions" });
+    const entry = file(
+      "stacked.ts",
+      1,
+      "change",
+      undefined,
+      "@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n",
+    );
+    await using screen = await render(view([entry]), { container });
+    await click("Select in stacked.ts");
+    expect(container.querySelector("mark")).not.toBeNull();
+
+    await screen.rerender(view([entry], "initial", [], "unified"));
+
+    // Stacked unchanged rows have no old-side gutter, so a selection kept there hides the + button.
+    expect(container.querySelector("mark") !== null).toBe(kept);
   });
 });

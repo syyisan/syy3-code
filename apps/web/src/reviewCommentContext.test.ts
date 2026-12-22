@@ -1,5 +1,6 @@
 import { hydratePartialDiff } from "@pierre/diffs";
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
+import { COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS } from "@t3tools/contracts";
 import { isUserAuthoredReviewComment } from "@t3tools/shared/reviewCommentFormat";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -614,6 +615,36 @@ describe("review comment context parsing", () => {
     });
     expect(relocated?.startIndex).toBe(7);
     expect(relocated?.diff).not.toContain("\r");
+  });
+
+  it("follows the lines of a sent comment whose excerpt was cut to the size limit", () => {
+    const long = "x".repeat(COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS);
+    const patch = (key: string, added: string[]) =>
+      parsePatchFiles(
+        [
+          "diff --git a/src/app.ts b/src/app.ts",
+          "--- a/src/app.ts",
+          "+++ b/src/app.ts",
+          `@@ -0,0 +1,${added.length} @@`,
+          ...added.map((line) => `+${line}`),
+        ].join("\n"),
+        { cacheKeyPrefix: `review-truncated-${key}` },
+      )[0]!.files[0]!;
+    const comment = buildDiffReviewComment({
+      id: "comment-truncated",
+      sectionId: "diff",
+      sectionTitle: "Diff",
+      filePath: "src/app.ts",
+      fileDiff: patch("before", ["alpha", long, "gamma"]),
+      range: { start: 1, side: "additions", end: 3 },
+      text: "check this",
+    })!;
+    const restored = reviewCommentFromRecord(reviewCommentContextRecord(comment));
+    expect(restored.diff.length).toBeLessThan(comment.diff.length);
+
+    expect(
+      restoreDiffReviewCommentRange(patch("after", ["new", "alpha", long, "gamma"]), restored),
+    ).toEqual({ start: 2, side: "additions", end: 4, endSide: "additions" });
   });
 
   it("distinguishes user-typed PR Code-tab comments from generated PR context and imported findings", () => {
