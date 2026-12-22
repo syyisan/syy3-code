@@ -7617,6 +7617,62 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  const layerUpstreamFixes = Layer.mergeAll(
+    IdAllocator.layer,
+    McpProviderSessions.layer,
+    NodeServices.layer,
+    NodeCrypto.layer,
+  );
+
+  it.effect("tells the receiving thread when a cross-session message is held and expires", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const hold = (fields: Record<string, unknown>) =>
+        harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "peer_message_hold",
+            hold_id: "hold",
+            from: "uds:/tmp/sender.sock",
+            from_name: "Sender thread",
+            state: "held",
+            session_id: WAKE_NATIVE_SESSION,
+            ...fields,
+          }),
+        );
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("peer-message-hold"),
+          text: "Wait for a message.",
+          attachments: [],
+        }),
+      );
+      yield* hold({ cause: "mode-mismatch" });
+      yield* harness.offerAndWait(turnOneResult);
+      yield* Queue.take(harness.terminalReceipts);
+      // Only waits for room in Claude Code's queue, so it gets no notice.
+      yield* hold({ hold_id: "queued" });
+      yield* hold({ state: "dropped", outcome: "expired" });
+      const notices = () =>
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+            ? [[event.turnItem.message, event.sessionScoped]]
+            : [],
+        );
+      yield* harness.until(() => notices().length >= 2);
+      assert.deepEqual(notices(), [
+        [
+          "Cross-session message from Sender thread is held and has not been delivered: the sender runs in a different permission mode.",
+          undefined,
+        ],
+        ["Cross-session message from Sender thread expired before it was delivered.", true],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
+  );
+
   // regression: #15475 MCP title arriving after the tool starts must survive to completion
   it.effect.each([
     { isError: false, title: "Check weather" },
