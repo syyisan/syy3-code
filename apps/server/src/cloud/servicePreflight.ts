@@ -4,6 +4,7 @@ import {
   planUpstreamAdoption,
   reconciledV2PreviewHistory,
   skippedV2Migrations,
+  unknownV2Migrations,
 } from "@t3tools/shared/databaseMigrationHistory";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -13,8 +14,11 @@ import * as Schema from "effect/Schema";
 
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import packageJson from "../../package.json" with { type: "json" };
-import { BUILD_MIGRATION_HEAD, recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { LATEST_DEADLINE_BREAKING_MIGRATION_ID } from "../persistence/Migrations.ts";
+import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
+import {
+  BUILD_MIGRATION_HEAD,
+  LATEST_DEADLINE_BREAKING_MIGRATION_ID,
+} from "../persistence/Migrations.ts";
 import type * as ProcessRunner from "../processRunner.ts";
 import { bootServiceUnitPath } from "./bootService.ts";
 import {
@@ -107,6 +111,7 @@ export function runServicePreflight(input: {
       reason: `Could not read this database to confirm t3@${version} supports it.`,
     };
   }
+  if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
   // Startup reconciles V2 preview ids and adopts upstream T3 Code histories before it checks
   // them, so check what it will see.
   const reconciled = reconciledV2PreviewHistory(recorded);
@@ -123,7 +128,14 @@ export function runServicePreflight(input: {
   }
 
   const incompatible =
-    reconciled === null ? ["an unexpected V2 preview history"] : skippedV2Migrations(history);
+    reconciled === null
+      ? ["an unexpected V2 preview history"]
+      : [
+          ...skippedV2Migrations(history),
+          ...unknownV2Migrations(history).map(
+            ({ id, name }) => `${id}_${name} (unknown to this build)`,
+          ),
+        ];
   if (incompatible.length > 0) {
     return {
       status: "blocked",

@@ -90,6 +90,13 @@ const makeNonRepositoryHandle = () =>
     getOutputFd: () => Stream.empty,
   });
 
+// Only the keys: a failed assertion must not print the rest of the environment.
+const gitConfigKeys = (env: Record<string, unknown> | undefined) =>
+  Object.entries({ ...env })
+    .filter(([name]) => name.startsWith("GIT_CONFIG_KEY_"))
+    .map(([, value]) => String(value))
+    .join("\n");
+
 const makeSuccessfulHandle = (stdout: string) =>
   ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
@@ -3264,10 +3271,12 @@ it.effect("lists only current working tree roots of the requested repository", (
       yield* fs.makeDirectory(adminDir, { recursive: true });
       yield* fs.writeFileString(path.join(adminDir, "gitdir"), `${path.join(checkout, ".git")}\n`);
 
+      const probed: Array<string | undefined> = [];
       const spawner = ChildProcessSpawner.make((command) => {
         if (!ChildProcess.isStandardCommand(command)) {
           return Effect.die("expected a standard Git command");
         }
+        if (command.args.includes("--show-toplevel")) probed.push(command.options.cwd);
         if (command.args.includes("worktree")) {
           return Effect.succeed(
             makeSuccessfulHandle(
@@ -3304,6 +3313,12 @@ it.effect("lists only current working tree roots of the requested repository", (
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
       assert.deepEqual(yield* driver.listWorktreePaths(checkout), [checkout]);
+      probed.length = 0;
+      assert.deepEqual(
+        yield* driver.listWorktreePaths(checkout, (worktree) => worktree === checkout),
+        [checkout],
+      );
+      assert.deepEqual(probed, [checkout]);
     }),
   ).pipe(
     Effect.provide(
@@ -3640,12 +3655,14 @@ it.effect.each([
 it.effect("retries a fetch that lost a ref update to another Git process", () =>
   Effect.gen(function* () {
     const attempts = yield* Ref.make(0);
+    const envs: Array<string> = [];
     const spawner = ChildProcessSpawner.make((command) =>
       Effect.gen(function* () {
         if (!ChildProcess.isStandardCommand(command))
           return yield* Effect.die("expected Git command");
         if (command.args[0] !== "fetch") return makeNonRepositoryHandle();
         const attempt = yield* Ref.updateAndGet(attempts, (count) => count + 1);
+        envs.push(gitConfigKeys(command.options.env));
         if (attempt > 1) return makeSuccessfulHandle("");
         return ChildProcessSpawner.makeHandle({
           ...makeNonRepositoryHandle(),
@@ -3663,6 +3680,97 @@ it.effect("retries a fetch that lost a ref update to another Git process", () =>
     );
     const cwd = yield* makeTmpDir();
     yield* driver.fetchRemote({ cwd, remoteName: "origin", refName: "main" });
+    assert.equal(yield* Ref.get(attempts), 2);
+    // The one rerun may reach a slow but live remote, so it must not keep the low-speed abort.
+    assert.match(envs[0]!, /http\.lowSpeedLimit/i);
+    assert.match(envs[0]!, /http\.lowSpeedTime/i);
+    assert.notMatch(envs[1]!, /http\.lowSpeed/i);
+  }).pipe(
+    Effect.provide(
+      layerServerConfig.pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.effect("bounds a worktree base fetch that stalls on a dead HTTPS socket", () =>
+  Effect.gen(function* () {
+    const fetches: Array<{ args: readonly unknown[]; env: Record<string, unknown> }> = [];
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.gen(function* () {
+        if (!ChildProcess.isStandardCommand(command))
+          return yield* Effect.die("expected Git command");
+        if (!command.args.includes("fetch")) return makeNonRepositoryHandle();
+        fetches.push({ args: command.args, env: { ...command.options.env } });
+        return makeSuccessfulHandle("");
+      }),
+    );
+    const driver = yield* makeGitVcsDriverCore().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const cwd = yield* makeTmpDir();
+    yield* driver.fetchRemote({ cwd, remoteName: "origin", refName: "main" });
+    assert.lengthOf(fetches, 1);
+    // Without a low-speed limit, curl waits on a stalled socket until the 5-minute command timeout.
+    const settings = [...fetches[0]!.args, ...Object.values(fetches[0]!.env)]
+      .map(String)
+      .join("\n");
+    assert.match(settings, /http\.lowSpeedLimit/i);
+    assert.match(settings, /http\.lowSpeedTime/i);
+  }).pipe(
+    Effect.provide(
+      layerServerConfig.pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.effect("retries a worktree base fetch once after a transient network stall", () =>
+  Effect.gen(function* () {
+    const attempts = yield* Ref.make(0);
+    const retried = yield* Deferred.make<string>();
+    const finished = yield* Deferred.make<void>();
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.gen(function* () {
+        if (!ChildProcess.isStandardCommand(command))
+          return yield* Effect.die("expected Git command");
+        if (!command.args.includes("fetch")) return makeNonRepositoryHandle();
+        const attempt = yield* Ref.updateAndGet(attempts, (count) => count + 1);
+        if (attempt > 1) {
+          return ChildProcessSpawner.makeHandle({
+            ...makeSuccessfulHandle(""),
+            exitCode: Deferred.succeed(retried, gitConfigKeys(command.options.env)).pipe(
+              Effect.andThen(Deferred.await(finished)),
+              Effect.as(ChildProcessSpawner.ExitCode(0)),
+            ),
+          });
+        }
+        return ChildProcessSpawner.makeHandle({
+          ...makeNonRepositoryHandle(),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
+          stderr: Stream.encodeText(
+            Stream.make(
+              "error: RPC failed; curl 28 Operation too slow. Less than 1000 bytes/sec transferred the last 30 seconds\nfatal: expected flush after ref listing",
+            ),
+          ),
+        });
+      }),
+    );
+    const driver = yield* makeGitVcsDriverCore().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const cwd = yield* makeTmpDir();
+    const fetching = yield* driver
+      .fetchRemote({ cwd, remoteName: "origin", refName: "main" })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    // The rerun may be reaching a slow but live remote: no low-speed abort, the whole timeout.
+    assert.notMatch(yield* Deferred.await(retried), /http\.lowSpeed/i);
+    yield* TestClock.adjust("299 seconds");
+    assert.isUndefined(fetching.pollUnsafe());
+    yield* Deferred.succeed(finished, undefined);
+    yield* Fiber.join(fetching);
     assert.equal(yield* Ref.get(attempts), 2);
   }).pipe(
     Effect.provide(
@@ -4244,6 +4352,64 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     );
 
     // regression: #8645 name the cause of a failed git command
+    it.effect("creates a worktree while Git is still writing the files of another one", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const path = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        // `git worktree add` creates this file and fills it a moment later.
+        const unfinished = ".git/worktrees/unfinished";
+        yield* writeTextFile(cwd, `${unfinished}/gitdir`, path.join(cwd, "unfinished/.git"));
+        yield* writeTextFile(cwd, `${unfinished}/commondir`, "");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        let adds = 0;
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.map(delegate.spawn(command), (handle) => {
+            const args = ChildProcess.isStandardCommand(command) ? command.args.map(String) : [];
+            if (!args.includes("add") || args.includes("-h")) return handle;
+            adds += 1;
+            return ChildProcessSpawner.makeHandle({
+              ...handle,
+              exitCode: Effect.tap(handle.exitCode, () =>
+                Effect.sync(() =>
+                  NodeFS.writeFileSync(path.join(cwd, unfinished, "commondir"), "../..\n"),
+                ),
+              ),
+            });
+          }),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provide(layerServerConfig),
+        );
+        const folder = yield* makeTmpDir("git-worktrees-");
+        const create = (name: string) =>
+          TestClock.withLive(
+            driver.createWorktree({
+              cwd,
+              path: path.join(folder, name),
+              refName: initialBranch,
+              newRefName: `t3/${name}`,
+            }),
+          );
+        const { worktree } = yield* create("next");
+        assert.equal(yield* git(worktree.path, ["status", "--porcelain"]), "");
+        assert.equal(adds, 2);
+
+        // A hook that prints the same error and fails must not run again.
+        const hook = path.join(cwd, ".git/hooks/post-checkout");
+        yield* writeTextFile(
+          cwd,
+          ".git/hooks/post-checkout",
+          `#!/bin/sh\necho "fatal: failed to read ${unfinished}/commondir: Success" >&2\nexit 128\n`,
+        );
+        yield* fileSystem.chmod(hook, 0o755);
+        yield* Effect.flip(create("hook"));
+        assert.equal(adds, 3);
+      }),
+    );
+
     it.effect("names the branch conflict behind a failed worktree add", () =>
       Effect.gen(function* () {
         const parent = yield* makeTmpDir();

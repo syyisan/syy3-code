@@ -112,10 +112,17 @@ const backgroundGitProcesses = Semaphore.makeUnsafe(2);
 // The fetch before `git worktree add` downloads everything the remote gained since
 // the last fetch; on busy repositories that alone outlasts the 30s default.
 const FETCH_REMOTE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
+// Without these, curl waits on a dead HTTP(S) socket until the fetch timeout.
+const FETCH_REMOTE_LOW_SPEED_BYTES_PER_SECOND = "1000";
+const FETCH_REMOTE_LOW_SPEED_SECONDS = "30";
 const WORKTREE_INDEX_REFRESH_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const REF_SNAPSHOT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
+// `git worktree add` creates this file of a new worktree and fills it a moment later. Another
+// `git worktree add` that reads it in between stops before it makes anything or runs a hook.
+const STOPPED_AT_UNFINISHED_WORKTREE =
+  /^(?:Preparing worktree [^\n]*\n)?fatal: failed to read (?:[^\n]*\/)?worktrees\/[^/\n]+\/commondir: [^\n]*\n?$/;
 const PREPARED_COMMIT_PATCH_MAX_OUTPUT_BYTES = 49_000;
 const RANGE_COMMIT_SUMMARY_MAX_OUTPUT_BYTES = 19_000;
 const RANGE_DIFF_SUMMARY_MAX_OUTPUT_BYTES = 19_000;
@@ -275,6 +282,8 @@ interface ExecuteGitOptions {
   progress?: GitVcsDriver.ExecuteGitProgress | undefined;
   writesSharedConfig?: boolean | undefined;
   pushes?: boolean | undefined;
+  // Runs once more when it failed and printed only this. For a failure that changed nothing.
+  runsAgainAfter?: RegExp | undefined;
 }
 
 function parseBranchAb(value: string): { ahead: number; behind: number } {
@@ -815,6 +824,17 @@ function isRefLockFailure(stderr: string): boolean {
     .split(/\r?\n/)
     .some((line) =>
       /^(?:(?:error|fatal): cannot lock ref\b|fatal: Unable to create ['"].+\.lock['"]:|error: fetching ref \S+ failed: (?:incorrect old value provided|reference already exists)$)/i.test(
+        line.trim(),
+      ),
+    );
+}
+
+// Covers a stalled or dropped HTTP(S) transfer, not a refused connection or an HTTP status.
+function isHttpTransferFailure(stderr: string): boolean {
+  return stderr
+    .split(/\r?\n/)
+    .some((line) =>
+      /^(?:error: RPC failed; curl \d+ |fatal: unable to access .+: Operation too slow\b)/i.test(
         line.trim(),
       ),
     );
@@ -1680,8 +1700,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     args: readonly string[],
     options: ExecuteGitOptions = {},
-  ): Effect.Effect<GitVcsDriver.ExecuteGitResult, GitCommandError> =>
-    execute({
+  ): Effect.Effect<GitVcsDriver.ExecuteGitResult, GitCommandError> => {
+    const run = execute({
       operation,
       cwd,
       args,
@@ -1699,7 +1719,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ...(options.progress ? { progress: options.progress } : {}),
       ...(options.writesSharedConfig ? { writesSharedConfig: true } : {}),
       ...(options.pushes ? { pushes: true } : {}),
-    }).pipe(
+    });
+    return run.pipe(
+      Effect.filterOrElse(
+        ({ exitCode, stdout, stderr }) =>
+          exitCode === 0 || options.runsAgainAfter?.test(stdout + stderr) !== true,
+        () => Effect.delay(run, "50 millis"),
+      ),
       Effect.flatMap((result) => {
         if (options.allowNonZeroExit || result.exitCode === 0) {
           return Effect.succeed(result);
@@ -1717,6 +1743,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         );
       }),
     );
+  };
 
   const executeGitWithStableDiagnostics = (
     operation: string,
@@ -8523,6 +8550,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ],
           {
             fallbackErrorDetail: "git worktree add failed",
+            runsAgainAfter: STOPPED_AT_UNFINISHED_WORKTREE,
             // Large checkouts and post-checkout hooks can legitimately run for many
             // minutes; a fixed deadline kills them and leaves an orphaned worktree.
             timeoutMs: null,
@@ -8711,18 +8739,34 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     "GitVcsDriver.fetchRefCommit",
   )(function* (input) {
     const remoteName = yield* resolvePrimaryRemoteName(input.cwd);
-    // No refspec destination: the ref lands in FETCH_HEAD (per worktree) instead of a branch,
-    // which is the only way to read it while that branch is checked out somewhere.
-    yield* executeGit(
-      "GitVcsDriver.fetchRefCommit",
+    // A private ref, not a branch (it may be checked out elsewhere) and not FETCH_HEAD (any
+    // other fetch in this worktree can replace it before it is read).
+    const fetchedRef = `refs/t3/fetch-ref/${yield* random.uuidV4()}`;
+    const dropFetchedRef = executeGit(
+      "GitVcsDriver.fetchRefCommit.dropRef",
       input.cwd,
-      ["fetch", "--quiet", "--no-tags", "--", remoteName, input.ref],
-      {
-        fallbackErrorDetail: "git fetch ref failed",
-      },
-    );
-
-    return yield* resolveCommit({ cwd: input.cwd, revision: "FETCH_HEAD" });
+      ["update-ref", "-d", fetchedRef],
+      { allowNonZeroExit: true },
+    ).pipe(Effect.ignore({ log: true }));
+    return yield* Effect.gen(function* () {
+      yield* executeGit(
+        "GitVcsDriver.fetchRefCommit",
+        input.cwd,
+        [
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          "--no-write-fetch-head",
+          "--",
+          remoteName,
+          `+${input.ref}:${fetchedRef}`,
+        ],
+        {
+          fallbackErrorDetail: "git fetch ref failed",
+        },
+      );
+      return yield* resolveCommit({ cwd: input.cwd, revision: fetchedRef });
+    }).pipe(Effect.ensuring(dropFetchedRef));
   });
 
   const refreshCheckedOutBranch: GitVcsDriver.GitVcsDriver["Service"]["refreshCheckedOutBranch"] =
@@ -8990,24 +9034,41 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       fallbackErrorDetail: `git fetch ${input.remoteName} failed`,
       timeoutMs: FETCH_REMOTE_TIMEOUT_MS,
     };
-    // Another fetch in the same repository, such as the background status
-    // poll, can win the race for a remote-tracking ref. The loser fails, but
-    // the ref is free again by the time a rerun needs it, so retry once.
+    const hostEnv = yield* HostProcess.Environment;
+    const lowSpeedLimitEnv = gitConfigEnv(
+      { ...hostEnv, ...options.env },
+      "http.lowSpeedLimit",
+      FETCH_REMOTE_LOW_SPEED_BYTES_PER_SECOND,
+      hostPlatform,
+    );
+    const stallBoundedEnv = {
+      ...options.env,
+      ...lowSpeedLimitEnv,
+      ...gitConfigEnv(
+        { ...hostEnv, ...options.env, ...lowSpeedLimitEnv },
+        "http.lowSpeedTime",
+        FETCH_REMOTE_LOW_SPEED_SECONDS,
+        hostPlatform,
+      ),
+    };
     const runFetch = (fetchArgs: readonly string[]) => {
-      const run = executeGitWithStableDiagnostics(
-        "GitVcsDriver.fetchRemote",
-        input.cwd,
-        fetchArgs,
-        {
+      const run = (env: NodeJS.ProcessEnv) =>
+        executeGitWithStableDiagnostics("GitVcsDriver.fetchRemote", input.cwd, fetchArgs, {
           ...options,
+          env,
           allowNonZeroExit: true,
-        },
-      );
-      return run.pipe(
-        Effect.filterOrElse(
-          (result) => !(result.exitCode !== 0 && isRefLockFailure(result.stderr)),
-          (_result) => run,
-        ),
+        });
+      return run(stallBoundedEnv).pipe(
+        Effect.flatMap((result) => {
+          if (result.exitCode === 0) return Effect.succeed(result);
+          // A fetch that lost a ref to another fetch (say, the status poll) or a
+          // stalled socket succeeds on a rerun. The low-speed limit also aborts a
+          // remote that is slow but alive, so the one rerun drops it.
+          if (isRefLockFailure(result.stderr) || isHttpTransferFailure(result.stderr)) {
+            return run(options.env);
+          }
+          return Effect.succeed(result);
+        }),
       );
     };
     const fetchAll = runFetch(args).pipe(
@@ -9636,7 +9697,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const listWorktreePaths: GitVcsDriver.GitVcsDriver["Service"]["listWorktreePaths"] = Effect.fn(
     "GitVcsDriver.listWorktreePaths",
-  )(function* (cwd) {
+  )(function* (cwd, include) {
     const { stdout, stdoutTruncated } = yield* executeWorktreeList(
       "GitVcsDriver.listWorktreePaths",
       cwd,
@@ -9655,8 +9716,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return [];
       }
       const worktree = header.slice("worktree ".length);
-      return path.isAbsolute(worktree)
-        ? [{ worktree: path.normalize(worktree), main: index === 0 }]
+      if (!path.isAbsolute(worktree)) return [];
+      const normalized = path.normalize(worktree);
+      return include === undefined || include(normalized)
+        ? [{ worktree: normalized, main: index === 0 }]
         : [];
     });
     if (candidates.length === 0) return [];

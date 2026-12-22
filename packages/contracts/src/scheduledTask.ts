@@ -98,13 +98,26 @@ const WebhookMaxDeliveryAgeMinutes = Schema.Int.check(
 });
 
 export function isWebhookDedupeTemplate(template: string): boolean {
-  const placeholders = /\{\{\s*(?:(?:body|headers|query)(?:\.[^{}.\s]+)*|request)\s*\}\}/g;
+  const placeholders = /\{\{([^{}]*)\}\}/g;
   const matches = [...template.matchAll(placeholders)];
   const remainder = template.replace(placeholders, "");
-  return matches.length > 0 && !remainder.includes("{{") && !remainder.includes("}}");
+  return (
+    matches.length > 0 &&
+    matches.every(([, expression]) =>
+      /^(?:(?:body|headers|query)(?:\.\s*[^.\s][^.]*)*|request)$/.test(expression!.trim()),
+    ) &&
+    !remainder.includes("{{") &&
+    !remainder.includes("}}")
+  );
 }
 
-const WebhookDedupeTemplate = Schema.String.check(Schema.makeFilter(isWebhookDedupeTemplate));
+const WebhookDedupeTemplate = Schema.String.check(
+  Schema.makeFilter(
+    (value) =>
+      isWebhookDedupeTemplate(value) ||
+      "Expected at least one request placeholder ({{body.<path>}}, {{headers.<name>}}, {{query.<name>}} or {{request}}), such as {{body.id}}.",
+  ),
+);
 
 const ScheduledTaskWebhookDedupe = Schema.Struct({
   replayKey: Schema.optional(WebhookDedupeTemplate),
@@ -113,13 +126,18 @@ const ScheduledTaskWebhookDedupe = Schema.Struct({
     Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 3600 })),
   ),
 }).annotate({
-  description: "Replay and coalesce key templates. Window in seconds, default 120.",
+  description: "Key templates such as {{body.id}}. Window in seconds, default 120.",
 });
 
 export const MAX_WEBHOOK_FILTERS = 16;
 
-const WebhookFilterPath = TrimmedNonEmptyString.check(
+/** Accept legacy empty or trailing dot segments so existing saved tasks stay readable. */
+const LegacyWebhookFilterPath = TrimmedNonEmptyString.check(
   Schema.isPattern(/^(body|headers|query)(\.|$)/),
+);
+
+const WebhookFilterPath = TrimmedNonEmptyString.check(
+  Schema.isPattern(/^(body|headers|query)(\.\s*[^.\s][^.]*)*$/),
 );
 
 /**
@@ -130,30 +148,39 @@ const WebhookFilterListValue = Schema.String.check(
   Schema.isPattern(/^[^,\s](?:[^,]*[^,\s])?$/),
 ).annotate({ description: "Non-empty, without commas or surrounding whitespace." });
 
-export const ScheduledTaskWebhookFilter = Schema.Union([
-  Schema.Struct({
-    path: WebhookFilterPath,
-    op: Schema.Literals(["equals", "notEquals", "startsWith"]),
-    value: Schema.String,
-  }),
-  Schema.Struct({
-    path: WebhookFilterPath,
-    op: Schema.Literal("in"),
-    value: Schema.Array(WebhookFilterListValue).check(Schema.isMinLength(1)),
-  }),
-  Schema.Struct({ path: WebhookFilterPath, op: Schema.Literal("exists") }),
-]).annotate({
-  description:
-    "Path: `headers.x-event` or `body.action`. String compare. Objects pass only 'exists'. A `[]` segment matches any array item. `notEquals` passes only if no item equals.",
-});
+const makeScheduledTaskWebhookFilter = (path: typeof WebhookFilterPath) =>
+  Schema.Union([
+    Schema.Struct({
+      path,
+      op: Schema.Literals(["equals", "notEquals", "startsWith"]),
+      value: Schema.String,
+    }),
+    Schema.Struct({
+      path,
+      op: Schema.Literal("in"),
+      value: Schema.Array(WebhookFilterListValue).check(Schema.isMinLength(1)),
+    }),
+    Schema.Struct({ path, op: Schema.Literal("exists") }),
+  ]).annotate({
+    description:
+      "Path: `headers.x-event` or `body.action`. String compare. Objects pass only 'exists'. A `[]` segment matches any array item. `notEquals` passes only if no item equals.",
+  });
+
+export const ScheduledTaskWebhookFilter = makeScheduledTaskWebhookFilter(LegacyWebhookFilterPath);
 export type ScheduledTaskWebhookFilter = typeof ScheduledTaskWebhookFilter.Type;
 export type ScheduledTaskWebhookFilterOp = ScheduledTaskWebhookFilter["op"];
 
-const ScheduledTaskWebhookFilters = Schema.Array(ScheduledTaskWebhookFilter)
-  .check(Schema.isMaxLength(MAX_WEBHOOK_FILTERS))
-  .annotate({
+export const ScheduledTaskUpsertWebhookFilter = makeScheduledTaskWebhookFilter(WebhookFilterPath);
+
+const makeScheduledTaskWebhookFilters = (filter: typeof ScheduledTaskWebhookFilter) =>
+  Schema.Array(filter).check(Schema.isMaxLength(MAX_WEBHOOK_FILTERS)).annotate({
     description: "All must match. Max 16. Omitted: keep stored. [] clears.",
   });
+
+const ScheduledTaskWebhookFilters = makeScheduledTaskWebhookFilters(ScheduledTaskWebhookFilter);
+const ScheduledTaskUpsertWebhookFilters = makeScheduledTaskWebhookFilters(
+  ScheduledTaskUpsertWebhookFilter,
+);
 
 const ScheduledTaskWebhookSchedule = Schema.Struct({
   type: Schema.Literal("webhook"),
@@ -184,7 +211,7 @@ const ScheduledTaskUpsertWebhookSchedule = Schema.Struct({
   }),
   maxDeliveryAgeMinutes: Schema.optional(Schema.NullOr(WebhookMaxDeliveryAgeMinutes)),
   dedupe: Schema.optional(ScheduledTaskWebhookDedupe),
-  filters: Schema.optional(ScheduledTaskWebhookFilters),
+  filters: Schema.optional(ScheduledTaskUpsertWebhookFilters),
 }).annotate({
   description:
     "Run per webhook request. Prompt can use {{body.path}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}.",

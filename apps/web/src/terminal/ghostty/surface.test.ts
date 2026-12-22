@@ -533,22 +533,78 @@ describe("GhosttyTerminalSurface visibility", () => {
   it.each([
     { first: "native", platform: "MacIntel", chord: { metaKey: true } },
     { first: "clipboard", platform: "MacIntel", chord: { metaKey: true } },
+    { first: "unsupported permission", platform: "MacIntel", chord: { metaKey: true } },
     { first: "native", platform: "Win32", chord: { ctrlKey: true } },
   ])("pastes once when $first arrives first on $platform", async ({ first, platform, chord }) => {
     const harness = createHarness();
     const read = Promise.resolve("echo hi");
+    const readText = vi.fn(() => read);
     vi.stubGlobal("navigator", {
       platform,
-      clipboard: { readText: () => read },
+      clipboard: { readText },
+      permissions: {
+        query: () =>
+          first === "unsupported permission"
+            ? Promise.reject(new TypeError("Unsupported permission"))
+            : Promise.resolve({ state: "granted" }),
+      },
     });
     const surface = await harness.create({ beforeKey: () => true });
 
     key(surface, "v", "KeyV", chord);
     if (first === "native") paste(surface, "echo hi");
+    await vi.advanceTimersByTimeAsync(0);
     await read;
-    if (first === "clipboard") paste(surface, "echo hi");
+    if (first !== "native") paste(surface, "echo hi");
 
     expect(harness.onData.mock.calls).toEqual([["echo hi"]]);
+    // Firefox and Safari answer a read with a focus-stealing Paste prompt.
+    expect(readText).toHaveBeenCalledTimes(first === "clipboard" ? 1 : 0);
+  });
+
+  it("does not paste on Alt+Shift+Insert or Ctrl+Alt+Shift+V", async () => {
+    const readText = vi.fn(() => Promise.resolve("clipboard text"));
+    vi.stubGlobal("navigator", {
+      platform: "Linux x86_64",
+      clipboard: { readText },
+      permissions: { query: async () => ({ state: "granted" }) },
+    });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    key(surface, "Insert", "Insert", { altKey: true, shiftKey: true });
+    key(surface, "V", "KeyV", { altKey: true, ctrlKey: true, shiftKey: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readText).not.toHaveBeenCalled();
+    key(surface, "Insert", "Insert", { shiftKey: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.onData).toHaveBeenCalledWith("clipboard text");
+  });
+
+  it("does not paste on Cmd+Alt+V or Cmd+Ctrl+V on macOS", async () => {
+    const readText = vi.fn(() => Promise.resolve("clipboard text"));
+    vi.stubGlobal("navigator", {
+      platform: "MacIntel",
+      clipboard: { readText },
+      permissions: { query: async () => ({ state: "granted" }) },
+    });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    key(surface, "\u221a", "KeyV", { metaKey: true, altKey: true });
+    key(surface, "v", "KeyV", { metaKey: true, ctrlKey: true });
+    key(surface, "V", "KeyV", { metaKey: true, ctrlKey: true, shiftKey: true });
+    key(surface, "\u221a", "KeyV", { metaKey: true, ctrlKey: true, altKey: true });
+    key(surface, "\u25ca", "KeyV", { metaKey: true, ctrlKey: true, altKey: true, shiftKey: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readText).not.toHaveBeenCalled();
+    expect(harness.onData).not.toHaveBeenCalledWith("clipboard text");
+    key(surface, "v", "KeyV", { metaKey: true });
+    await vi.advanceTimersByTimeAsync(0);
+    key(surface, "V", "KeyV", { metaKey: true, shiftKey: true });
+    await vi.advanceTimersByTimeAsync(0);
+    key(surface, "\u25ca", "KeyV", { metaKey: true, altKey: true, shiftKey: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readText).toHaveBeenCalledTimes(3);
+    expect(harness.onData.mock.calls.filter(([data]) => data === "clipboard text")).toHaveLength(3);
   });
 
   it("leaves Ctrl+Alt+V on Windows and Ctrl+V on Linux to the terminal program", async () => {
@@ -575,10 +631,12 @@ describe("GhosttyTerminalSurface visibility", () => {
       vi.stubGlobal("navigator", {
         platform: "MacIntel",
         clipboard: { readText: () => read },
+        permissions: { query: () => Promise.resolve({ state: "granted" }) },
       });
       const surface = await harness.create({ beforeKey: () => true });
 
       key(surface, "v", "KeyV", { metaKey: true });
+      await vi.advanceTimersByTimeAsync(0);
       await read;
       expect(harness.onData.mock.calls).toEqual([["echo hi"]]);
       if (end === "blur") surface.input.dispatchEvent(new Event("blur"));
@@ -588,6 +646,55 @@ describe("GhosttyTerminalSurface visibility", () => {
       paste(surface, "echo hi");
 
       expect(harness.onData.mock.calls).toEqual([["echo hi"], ["echo hi"]]);
+    },
+  );
+
+  it.each([
+    { name: "Ctrl+C", key: "c", code: "KeyC", kitty: false, sent: "\x03" },
+    { name: "Ctrl+D", key: "d", code: "KeyD", kitty: false, sent: "\x04" },
+    // Kitty mode sends CSI u instead of a control byte; Caps Lock makes the key uppercase.
+    { name: "Kitty Ctrl+D", key: "D", code: "KeyD", kitty: true, sent: "\x1b[100;5u" },
+  ])("does not send a pending paste into the next prompt after $name", async (press) => {
+    vi.stubGlobal("navigator", { platform: "Linux x86_64" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    if (press.kitty) surface.write("\x1b[>1u");
+    const pending = surface.pasteFromClipboard(() => Promise.resolve("stale"));
+    key(surface, press.key, press.code, { ctrlKey: true });
+    await pending;
+    await surface.pasteFromClipboard(() => Promise.resolve("fresh"));
+    expect(harness.onData.mock.calls).toEqual([[press.sent], ["fresh"]]);
+  });
+
+  it.each(["hidden", "blurred"])(
+    "drops an unfinished paste shortcut when the terminal is %s",
+    async (leave) => {
+      const harness = createHarness();
+      let resolve!: (text: string) => void;
+      const clipboard = new Promise<string>((done) => {
+        resolve = done;
+      });
+      vi.stubGlobal("navigator", {
+        platform: "MacIntel",
+        clipboard: { readText: () => clipboard },
+        permissions: { query: () => Promise.resolve({ state: "granted" }) },
+      });
+      const surface = await harness.create({ beforeKey: () => true });
+      key(surface, "v", "KeyV", { metaKey: true });
+      await vi.advanceTimersByTimeAsync(0);
+
+      if (leave === "hidden") {
+        surface.setVisible(false);
+        surface.setVisible(true);
+      } else {
+        surface.input.dispatchEvent(new Event("blur"));
+      }
+      resolve("old clipboard");
+      await clipboard;
+      expect(harness.onData).not.toHaveBeenCalled();
+
+      paste(surface, "new clipboard");
+      expect(harness.onData.mock.calls).toEqual([["new clipboard"]]);
     },
   );
 

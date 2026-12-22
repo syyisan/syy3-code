@@ -54,7 +54,7 @@ it("ticks the running stage while finished stages keep their duration", async ()
   const section = screen.getByRole("region", { name: "Worktree setup" });
 
   expect(section.element().textContent).toContain("Fetch base branch3s");
-  expect(section.element().textContent).toContain("Check out files7s");
+  expect(section.element().textContent).toContain("Check out files7.0s");
 
   await act(async () => {
     await vi.advanceTimersByTimeAsync(5_000);
@@ -75,4 +75,37 @@ it("stops a stage interrupted by the setup ending at the setup's end", async () 
     await vi.advanceTimersByTimeAsync(5_000);
   });
   expect(section.element().textContent).toContain("Check out files2s");
+});
+
+it("shows a failed setup script's exit status and output in the collapsed card's details", async () => {
+  const failedScript = snapshot({
+    phase: "done",
+    endedAt: "2026-10-26T12:00:05.000Z",
+    setupScript: { name: "Setup", command: "pnpm install", terminalId: "setup" },
+    stages: [
+      {
+        id: "setup-script",
+        status: "failed",
+        startedAt: "2026-10-26T12:00:03.000Z",
+        endedAt: "2026-10-26T12:00:05.000Z",
+        percent: null,
+        detail: "exit 7",
+        tail: ["ERR_PNPM_NO_LOCKFILE"],
+      },
+    ],
+  });
+  await using screen = await render(
+    <WorktreeSetupCard
+      snapshot={failedScript}
+      onCancel={null}
+      onWorkLocally={null}
+      onOpenTerminal={null}
+      embedded
+    />,
+  );
+  const section = screen.getByRole("region", { name: "Worktree setup" });
+  expect(section.element().textContent).not.toContain("ERR_PNPM_NO_LOCKFILE");
+  await screen.getByRole("button", { name: "Details" }).click();
+  await expect.element(screen.getByText("exit 7")).toBeVisible();
+  await expect.element(screen.getByText("ERR_PNPM_NO_LOCKFILE")).toBeVisible();
 });

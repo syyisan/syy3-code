@@ -388,13 +388,15 @@ function isTerminalPasteShortcut(
 ) {
   const keys = resolveEventKeys(event);
   if (keys.has("insert") && !isMacPlatform(platform)) {
-    return event.shiftKey && !event.ctrlKey && !event.metaKey;
+    return event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
   }
   if (!keys.has("v")) return false;
-  if (isMacPlatform(platform)) return event.metaKey;
+  if (isMacPlatform(platform)) {
+    return event.metaKey && !event.ctrlKey && (!event.altKey || event.shiftKey);
+  }
   // Windows terminals paste on Ctrl+V; Linux terminals keep it for the shell's ^V.
   if (isWindowsPlatform(platform)) return event.ctrlKey && !event.altKey && !event.metaKey;
-  return event.ctrlKey && event.shiftKey;
+  return event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey;
 }
 
 // X11/Wayland expects middle-click paste; macOS and Windows use it for autoscroll.
@@ -813,6 +815,7 @@ export class GhosttyTerminalSurface {
     this.forceFullRender = true;
     this.scrollbarDirty = true;
     if (!visible) {
+      this.cancelPendingPaste();
       if (this.composing) this.input.style.opacity = "0";
       this.linkActivationRequestId += 1;
       this.clearHoveredLink();
@@ -1044,7 +1047,7 @@ export class GhosttyTerminalSurface {
   ): Promise<void> {
     const token = ++this.pasteShortcutToken;
     const text = await readText();
-    if (this.disposed || this.pasteShortcutToken !== token || !isCurrent()) return;
+    if (!this.visible || this.disposed || this.pasteShortcutToken !== token || !isCurrent()) return;
     this.pasteShortcutToken += 1;
     if (text.length === 0) return;
     const encoded = this.core.encodePaste(text);
@@ -1256,25 +1259,48 @@ export class GhosttyTerminalSurface {
       this.pasteShortcutGesture = gesture;
       const clipboard = this.view.navigator.clipboard;
       if (typeof clipboard?.readText === "function") {
-        // Keep native paste available if the read is denied. The token drops
-        // a late read; the gesture drops a native duplicate when the read wins.
+        // Firefox and Safari lack clipboard-read permission and prompt even when
+        // native paste arrives later. Only permission-aware browsers use the fallback.
         const token = ++this.pasteShortcutToken;
-        void clipboard.readText().then(
-          (text) => {
-            if (this.disposed || this.pasteShortcutToken !== token) return;
-            this.pasteShortcutToken += 1;
-            if (text.length === 0) return;
-            if (this.pasteShortcutGesture === gesture) gesture.readText = text;
-            this.options.onData(this.core.encodePaste(text));
-          },
-          () => {},
-        );
+        this.view.setTimeout(async () => {
+          try {
+            const permission = await this.view.navigator.permissions.query({
+              name: "clipboard-read" as PermissionName,
+            });
+            if (permission.state === "denied") return;
+          } catch {
+            return;
+          }
+          if (this.disposed || this.pasteShortcutToken !== token) return;
+          void clipboard.readText().then(
+            (text) => {
+              if (this.disposed || this.pasteShortcutToken !== token) return;
+              this.pasteShortcutToken += 1;
+              if (text.length === 0) return;
+              if (this.pasteShortcutGesture === gesture) gesture.readText = text;
+              this.options.onData(this.core.encodePaste(text));
+            },
+            () => {},
+          );
+        }, 0);
       }
       return;
     }
     this.clearPrimedCopy();
     const data = this.core.encodeKey(event);
     if (data.length === 0) return;
+    // Don't insert delayed clipboard text into the prompt after an interrupt or EOF. Kitty
+    // keyboard mode sends these keys as CSI u sequences rather than control bytes.
+    if (
+      data === "\x03" ||
+      data === "\x04" ||
+      (event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        /^[cd]$/i.test(event.key))
+    )
+      this.cancelPendingPaste();
     this.encodedKeyCodes.add(event.code);
     event.preventDefault();
     event.stopPropagation();
@@ -1323,7 +1349,7 @@ export class GhosttyTerminalSurface {
   private readonly onBlur = () => {
     if (this.composing) this.input.style.opacity = "0";
     this.setFocused(false);
-    this.pasteShortcutGesture = null;
+    this.cancelPendingPaste();
     this.refreshHoveredLink();
     this.cursorOn = true;
     this.requestRender();
@@ -1374,6 +1400,11 @@ export class GhosttyTerminalSurface {
       }
     }
   };
+
+  private cancelPendingPaste(): void {
+    this.pasteShortcutToken += 1;
+    this.pasteShortcutGesture = null;
+  }
 
   private readonly onPaste = (event: ClipboardEvent) => {
     // Default textarea insertion would bypass bracketed-paste encoding through onInput.

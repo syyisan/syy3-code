@@ -6,10 +6,13 @@ import {
   unknownMigrations,
   type MigrationRow,
 } from "@t3tools/shared/databaseMigrationHistory";
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Migrator from "effect/sql/Migrator";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 import * as Option from "effect/Option";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -164,6 +167,10 @@ import Migration160 from "./Migrations/160_ScheduledTaskGateScript.ts";
 import Migration161 from "./Migrations/161_ProviderThreadNativeIdIndex.ts";
 import Migration162 from "./Migrations/162_RemoteDelegatedTaskIndex.ts";
 import Migration163 from "./Migrations/163_RemoteResultIndex.ts";
+import Migration164 from "./Migrations/164_DeletedThreadWorktreeIndex.ts";
+import Migration165 from "./Migrations/165_LegacyCommandReceiptsIndex.ts";
+import Migration166 from "./Migrations/166_LiveRunForkIndex.ts";
+import Migration167 from "./Migrations/167_PendingMergeBackTransferIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -312,6 +319,10 @@ const migrationEntries = [
   [161, "ProviderThreadNativeIdIndex", Migration161],
   [162, "RemoteDelegatedTaskIndex", Migration162],
   [163, "RemoteResultIndex", Migration163],
+  [164, "DeletedThreadWorktreeIndex", Migration164],
+  [165, "LegacyCommandReceiptsIndex", Migration165],
+  [166, "LiveRunForkIndex", Migration166],
+  [167, "PendingMergeBackTransferIndex", Migration167],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -424,6 +435,20 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
       message: "Cannot upgrade V2 preview with unexpected later migrations.",
     });
   }
+  if (problem._tag === "UnknownMigrations") {
+    const unknown = problem.unknown.map(({ id, name }) => `${id}_${name}`).join(", ");
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: `This ${APP_NAME} build does not know database migrations ${unknown}. Another build recorded them at ids this build has no migration for. Start the build that wrote the database, or report this migration history so an upgrade path can be added.`,
+    });
+  }
+  if (problem._tag === "NewerMigrations") {
+    const newer = problem.newer.map(({ id, name }) => `${id}_${name}`).join(", ");
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: `This ${APP_NAME} build does not support database migrations ${newer}. Its latest migration is ${problem.head}. Start the build that wrote the database or update to a release that includes these migrations.`,
+    });
+  }
   const { history: recorded, skipped } = problem;
   const latestRecordedId = Math.max(0, ...recorded.map((row) => row.id));
   const unknown = unknownMigrations(recorded, migrationManifest);
@@ -497,6 +522,7 @@ const adoptUpstreamMigrationHistory = Effect.fn("adoptUpstreamMigrationHistory")
 });
 
 const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
+export const BUILD_MIGRATION_HEAD = latestMigrationId;
 
 // Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview
 // reconciliation and upstream adoption.
@@ -507,6 +533,26 @@ const hasPendingHistory = (recorded: ReadonlyArray<MigrationRow>) =>
 
 export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
   return hasPendingHistory(yield* readLedger);
+});
+
+/** Refuses a history startup cannot run on, writing nothing. Returns whether migrations are pending. */
+export const checkMigrations = Effect.fn("checkMigrations")(function* () {
+  const history = yield* readLedger;
+  yield* assertV2MigrationsCanRun(history);
+  return hasPendingHistory(history);
+});
+
+export const isDatabaseBusy = (cause: unknown) =>
+  SqlError.isSqlError(cause) && cause.reason._tag === "LockTimeoutError";
+
+// Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
+export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
+  filename: string,
+  options?: { readonly writerWorker: boolean },
+) {
+  yield* checkMigrations().pipe(
+    Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
+  );
 });
 
 const run = Migrator.make({});

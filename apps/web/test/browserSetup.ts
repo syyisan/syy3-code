@@ -20,6 +20,18 @@ declare module "vite-plus/test/browser" {
 // sidebar folder, say) would seed this file's stores when they load. Setup runs before those imports.
 localStorage.clear();
 sessionStorage.clear();
+// The app also keeps each project's branch list in IndexedDB.
+await Promise.all(
+  (await indexedDB.databases()).map(
+    ({ name }) =>
+      new Promise<void>((resolve, reject) => {
+        const request = indexedDB.deleteDatabase(name!);
+        // A connection the previous file still has open only delays this.
+        request.addEventListener("success", () => resolve());
+        request.addEventListener("error", () => reject(request.error));
+      }),
+  ),
+);
 
 // Playwright's mouse outlives each test and each file, so whatever the next test mounts
 // under its last position starts hovered. Registered here rather than in render() so tests

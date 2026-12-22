@@ -311,6 +311,15 @@ it.effect("dispatches exactly the rendered prompt and logs the delivery", () =>
       });
       assert.equal(delivery.body, new TextDecoder().decode(pullRequestBody));
       assert.equal(delivery.renderedPrompt, launched.initialMessage?.text);
+      const {
+        query: _query,
+        headers: _headers,
+        body: _body,
+        bodyTruncated: _bodyTruncated,
+        renderedPrompt: _renderedPrompt,
+        ...summary
+      } = delivery;
+      assert.deepEqual(deliveries[0], summary);
 
       yield* service.triggerWebhook(requestFor(task));
       const next = framed.exec((yield* Queue.take(launches)).initialMessage?.text ?? "")?.[1];
@@ -2704,3 +2713,128 @@ it.effect("filters run before replay and coalescing without claiming ignored del
     { workers },
   );
 });
+
+it.effect("filters, prompt and replay key read a repeated parameter as the same value", () =>
+  withService(({ service, launches }) =>
+    Effect.gen(function* () {
+      const { task } = yield* service.upsert(
+        yield* webhookTaskInput({
+          prompt: "{{query.event}} {{query}} {{body.event}}",
+          schedule: {
+            type: "webhook",
+            filters: [
+              { path: "query.event", op: "equals", value: "push" },
+              { path: "body.event", op: "equals", value: "push" },
+            ],
+            dedupe: { replayKey: "{{query}}{{body.event}}" },
+          },
+        }),
+      );
+      const send = (params: string) =>
+        service.triggerWebhook(
+          requestFor(task, {
+            query: params,
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new TextEncoder().encode(params),
+            bodyText: params,
+          }),
+        );
+
+      const first = yield* send("event=push&event=ping");
+      assert.equal(first._tag === "accepted" && first.outcome, "accepted");
+      const prompt = (yield* Queue.take(launches)).initialMessage?.text ?? "";
+      assert.match(prompt, />push<[^]*"event": "push"[^]*>push</);
+      assert.notInclude(prompt, "ping");
+
+      const again = yield* send("event=push&event=other");
+      assert.equal(again._tag === "accepted" && again.outcome, "duplicate");
+      const other = yield* send("event=ping&event=push");
+      assert.equal(other._tag === "accepted" && other.outcome, "filtered");
+    }),
+  ),
+);
+
+it.effect("filters, prompt and replay key keep neighbouring 64-bit ids apart", () =>
+  withService(({ service, launches }) =>
+    Effect.gen(function* () {
+      const { task } = yield* service.upsert(
+        yield* webhookTaskInput({
+          prompt: "{{body.id}}",
+          schedule: {
+            type: "webhook",
+            filters: [
+              { path: "body.id", op: "in", value: ["9007199254740992", "9007199254740993"] },
+            ],
+            dedupe: { replayKey: "{{body.id}}" },
+          },
+        }),
+      );
+      const send = (id: string) => {
+        const bodyText = `{"id":${id}}`;
+        return service.triggerWebhook(
+          requestFor(task, { body: new TextEncoder().encode(bodyText), bodyText }),
+        );
+      };
+
+      for (const id of ["9007199254740992", "9007199254740993"]) {
+        const result = yield* send(id);
+        assert.equal(result._tag === "accepted" && result.outcome, "accepted");
+        assert.include((yield* Queue.take(launches)).initialMessage?.text, `>${id}<`);
+      }
+      const again = yield* send("9007199254740993");
+      assert.equal(again._tag === "accepted" && again.outcome, "duplicate");
+      const next = yield* send("9007199254740994");
+      assert.equal(next._tag === "accepted" && next.outcome, "filtered");
+    }),
+  ),
+);
+
+const deeplyPadded = (id: string) =>
+  `{"id":${id},"pad":${"[".repeat(20_000)}${"]".repeat(20_000)}}`;
+
+it.effect.each([
+  { op: "equals", value: "9007199254740992" },
+  { op: "in", value: ["9007199254740992"] },
+  { op: "notEquals", value: "9007199254740993" },
+])("deep nesting beside a large id does not get it past a $op filter", (filter) =>
+  withService(({ service, launches }) =>
+    Effect.gen(function* () {
+      const { task } = yield* service.upsert(
+        yield* webhookTaskInput({
+          prompt: "Handle it",
+          schedule: { type: "webhook", filters: [{ path: "body.id", ...filter }] },
+        }),
+      );
+      const bodyText = deeplyPadded("9007199254740993");
+      const result = yield* service.triggerWebhook(
+        requestFor(task, { body: new TextEncoder().encode(bodyText), bodyText }),
+      );
+      assert.equal(result._tag === "accepted" && result.outcome, "filtered");
+      assert.equal(yield* Queue.size(launches), 0);
+    }),
+  ),
+);
+
+it.effect.each([{ key: "replayKey" }, { key: "coalesceKey" }])(
+  "deep nesting beside a large id does not give another id's $key",
+  ({ key }) =>
+    withService(({ service }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({
+            prompt: "Handle it",
+            schedule: { type: "webhook", dedupe: { [key]: "{{body.id}}" } },
+          }),
+        );
+        const send = (bodyText: string) =>
+          service
+            .triggerWebhook(
+              requestFor(task, { body: new TextEncoder().encode(bodyText), bodyText }),
+            )
+            .pipe(Effect.map((result) => (result._tag === "accepted" ? result.outcome : null)));
+        yield* send('{"id":9007199254740992}');
+        assert.equal(yield* send(deeplyPadded("9007199254740993")), "accepted");
+        assert.equal(yield* send(deeplyPadded("9007199254740992")), "accepted");
+      }),
+    ),
+);

@@ -13,11 +13,9 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { hostShellWord } from "../cli/invocation.ts";
 import { servicePreflightCommand, trialUnderLauncher } from "../cli/servicePreflight.ts";
+import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import {
   BUILD_MIGRATION_HEAD,
-  databaseMigrationHead,
-} from "../persistence/databaseMigrationHead.ts";
-import {
   LATEST_DEADLINE_BREAKING_MIGRATION_ID,
   migrationManifest,
 } from "../persistence/Migrations.ts";
@@ -264,6 +262,28 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
           trial: { ...noMemory, lastUpdate: timedOut },
         }),
       ).toMatchObject({ status: "blocked", reason: expect.stringContaining("rolled back") });
+    }),
+  );
+
+  it.effect("blocks a database with an unknown V2 migration at an id this build has none for", () =>
+    Effect.gen(function* () {
+      const databasePath = yield* makeDatabase();
+      const db = new NodeSqlite.DatabaseSync(databasePath);
+      const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
+      for (const [id, name] of migrationManifest) insert.run(id, name);
+      const known = new Set<number>(migrationManifest.map(([id]) => id));
+      const gapId = [...Array(BUILD_MIGRATION_HEAD - 55).keys()]
+        .map((offset) => 55 + offset)
+        .find((id) => !known.has(id));
+      expect(gapId).toBeDefined();
+      insert.run(gapId!, "OtherBuildMigration");
+      db.close();
+      expect(
+        runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL }),
+      ).toMatchObject({
+        status: "blocked",
+        reason: expect.stringContaining(`${gapId}_OtherBuildMigration`),
+      });
     }),
   );
 

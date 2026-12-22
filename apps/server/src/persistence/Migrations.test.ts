@@ -369,7 +369,30 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("still starts after a newer build recorded a later V2 migration", () =>
+  it.effect("rejects an unknown V2 migration at an id this build has none for", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      const known = new Set<number>(migrationManifest.map(([id]) => id));
+      const gapId = [...Array(newerMigrationId - 55).keys()]
+        .map((offset) => 55 + offset)
+        .find((id) => !known.has(id));
+      assert.isDefined(gapId);
+      // V1 rows another build named differently still open.
+      yield* sql`UPDATE effect_sql_migrations SET name = 'OtherBuildV1' WHERE migration_id = 1`;
+      assert.deepStrictEqual(yield* runMigrations(), []);
+
+      yield* sql`
+        INSERT INTO effect_sql_migrations (migration_id, name)
+        VALUES (${gapId}, 'OtherBuildMigration')
+      `;
+      const failure = yield* Effect.flip(runMigrations());
+      assert.strictEqual(failure._tag, "MigrationError");
+      assert.include(failure.message, `${gapId}_OtherBuildMigration`);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("rejects unknown migrations but permits a lower partial target", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
@@ -378,7 +401,10 @@ describe("runMigrations", () => {
         VALUES (${newerMigrationId}, 'NewerV2Migration')
       `;
 
-      assert.deepStrictEqual(yield* runMigrations(), []);
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 55 }), []);
+      const failure = yield* Effect.flip(runMigrations());
+      assert.strictEqual(failure._tag, "MigrationError");
+      assert.include(failure.message, `${newerMigrationId}_NewerV2Migration`);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

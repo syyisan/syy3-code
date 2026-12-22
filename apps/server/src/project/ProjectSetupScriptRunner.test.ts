@@ -254,6 +254,16 @@ describe("ProjectSetupScriptRunner", () => {
     }),
   );
 
+  it.effect("pastes a one-line command so line-editor plugins cannot edit it", () =>
+    Effect.gen(function* () {
+      const { writes, emit } = yield* setup({ command: "skillshare sync -p" });
+      yield* emit({ ...event, type: "output", data: "% \x1b[?2004h" });
+      const submitted = yield* Queue.take(writes);
+      expect(submitted).toContain("skillshare sync -p");
+      expect(submitted.startsWith("\x1b[200~")).toBe(true);
+    }),
+  );
+
   it.effect("skips the setup command if permission changes while the shell starts", () =>
     Effect.gen(function* () {
       let permitted = true;
@@ -298,6 +308,20 @@ describe("ProjectSetupScriptRunner", () => {
         data: "\x1b7\x1b[24;0fProgress: [ 40%]\x1b8\r\n\x1b%G\x1b#8\x1b[4:3mdone\x1bM\r\n",
       });
       expect(yield* Queue.takeAll(outputLines)).toEqual(["Progress: [ 40%]", "done"]);
+    }),
+  );
+
+  it.effect("drops echoed script lines but keeps output that only ends like one", () =>
+    Effect.gen(function* () {
+      const { writes, outputLines, emit } = yield* setup({
+        shell: "/usr/bin/fish",
+        command: "if true\nmake\nend",
+      });
+      yield* emit({ ...event, type: "output", data: "\x1b[?2004h" });
+      yield* Queue.take(writes);
+      yield* emit({ ...event, type: "output", data: "~> make\r\n    end\r\n" });
+      yield* emit({ ...event, type: "output", data: "remake\r\nbackend\r\ndone\r\n" });
+      expect(yield* Queue.takeAll(outputLines)).toEqual(["remake", "backend", "done"]);
     }),
   );
 
@@ -515,7 +539,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("POSIX setup co
       assert.deepEqual(result.lines, expected);
       assert.equal(result.exitCode, 0);
       assert.equal(result.submitted.at(-1), "\r");
-      assert.isTrue(result.submitted.startsWith(" \x1b[200~"));
+      assert.isTrue(result.submitted.startsWith("\x1b[200~ "));
       assert.isTrue(result.submitted.endsWith("\x1b[201~\r"));
       assert.notInclude(result.submitted.slice(0, -1), "\r");
       for (const line of result.shellInput.slice(0, -1).split("\n")) {
