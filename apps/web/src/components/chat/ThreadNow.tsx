@@ -82,15 +82,17 @@ export function ThreadNow({
   syncPhase,
   goal,
 }: {
-  /** Something that needs you elsewhere, such as a subagent's question. */
-  readonly attention: ThreadNowItem | null;
+  /** Everything that needs you, such as waiting work and a subagent's question. */
+  readonly attention: ReadonlyArray<ThreadNowItem>;
   readonly work: ThreadNowItem | null;
   readonly syncPhase: ThreadSyncPhase | null;
   readonly goal: ThreadNowItem | null;
 }): ReactNode {
   return (
     <>
-      {attention ? <ThreadNowLine item={attention} announce /> : null}
+      {attention.map((item) => (
+        <ThreadNowLine key={item.id} item={item} announce />
+      ))}
       {work ? <ThreadNowLine item={work} /> : null}
       {syncPhase ? <ThreadSyncLine phase={syncPhase} /> : null}
       {goal ? <ThreadNowLine item={goal} /> : null}

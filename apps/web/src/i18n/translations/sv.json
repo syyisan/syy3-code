@@ -13838,5 +13838,6 @@
   "459c68de81a9c09e": "Agenten i den här tråden kan inte stänga av färdigheter.",
   "421e06dd252c6ea0": "Ange värdet för {names} igen. En sparad hemlighet behålls bara under samma namn när sensitive och valueRedacted är oförändrade.",
   "293fe7c9a789337a": "Ändringar gäller när en agents nästa session startar.",
-  "cbb1dea26e476497": "model context protocol verktyg lägg till ta bort stdio http kommando url rubriker hemligheter agent"
+  "cbb1dea26e476497": "model context protocol verktyg lägg till ta bort stdio http kommando url rubriker hemligheter agent",
+  "48a4b48971d65728": "Den inklistrade bilden har inte kopierats klart. Klistra in igen om en stund."
 }

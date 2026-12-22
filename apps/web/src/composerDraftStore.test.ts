@@ -77,6 +77,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createMemoryStorage } from "./lib/storage";
 
 import {
+  composerTargetKey,
   COMPOSER_DRAFT_STORAGE_KEY,
   subscribeComposerDraftModelReconciliation,
   deriveEffectiveComposerModelState,
@@ -97,6 +98,10 @@ import {
   useComposerDraftStore,
   DraftId,
 } from "./composerDraftStore";
+import {
+  addPreparingComposerImages,
+  cancelPreparingComposerImages,
+} from "./components/chat/preparingComposerImages";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
 import { insertInlineContextReference } from "./lib/composerContextReferences";
 import {
@@ -1117,6 +1122,22 @@ describe("composerDraftStore project draft thread mapping", () => {
     expect(draftByKey(draftId)?.prompt).toBe("keep me around");
   });
 
+  it("keeps a draft holding only an image that is still preparing when remapping its project", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    const file = new File(["image"], "screenshot.png", { type: "image/png" });
+    addPreparingComposerImages(composerTargetKey(draftId), [
+      { id: "preparing", name: file.name, file, hidden: false },
+    ]);
+    try {
+      store.setProjectDraftThreadId(projectRef, otherDraftId, { threadId: otherThreadId });
+
+      expect(useComposerDraftStore.getState().getDraftThread(draftId)?.threadId).toBe(threadId);
+    } finally {
+      cancelPreparingComposerImages(composerTargetKey(draftId));
+    }
+  });
+
   it("clears every session for a project, including unmapped invested drafts", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, { threadId });
@@ -1298,6 +1319,56 @@ describe("composerDraftStore project draft thread mapping", () => {
     });
   });
 
+  it("restores a sent draft unpromoted when reloaded before its uploads finish", async () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setPrompt(draftId, "unsent message");
+    markPromotedDraftThreadByRef(scopeThreadRef(TEST_ENVIRONMENT_ID, threadId));
+    const upload = Promise.withResolvers<void>();
+    store.clearComposerContent(draftId, { keepSavedUntil: upload.promise });
+    const reload = () =>
+      useComposerDraftStore.persist.getOptions().merge!(
+        JSON.parse(
+          JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+        ),
+        useComposerDraftStore.getInitialState(),
+      );
+
+    const duringUpload = reload();
+    expect(duringUpload.draftThreadsByThreadKey[draftId]?.promotedTo).toBeNull();
+    expect(duringUpload.draftsByThreadKey[draftId]?.prompt).toBe("unsent message");
+
+    upload.resolve();
+    await upload.promise;
+    expect(reload().draftThreadsByThreadKey[draftId]?.promotedTo).toEqual(
+      scopeThreadRef(TEST_ENVIRONMENT_ID, threadId),
+    );
+  });
+
+  it("clears branch and worktree but keeps env mode when remapping a draft to another environment", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, {
+      threadId,
+      branch: "feature/local-only",
+      worktreePath: "/tmp/local-worktree",
+      envMode: "worktree",
+      startFromOrigin: true,
+    });
+
+    store.setLogicalProjectDraftThreadId(scopedProjectKey(projectRef), remoteProjectRef, draftId, {
+      threadId,
+    });
+
+    expect(useComposerDraftStore.getState().getDraftThread(draftId)).toMatchObject({
+      environmentId: OTHER_TEST_ENVIRONMENT_ID,
+      projectId,
+      branch: null,
+      worktreePath: null,
+      envMode: "worktree",
+      startFromOrigin: true,
+    });
+  });
+
   it("keeps a picked workspace marked as picked when a draft moves environment", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, { threadId, envMode: "local" });
@@ -1312,29 +1383,45 @@ describe("composerDraftStore project draft thread mapping", () => {
     });
   });
 
-  it("clears stale upload metadata when retargeting a draft to another environment", () => {
-    const store = useComposerDraftStore.getState();
-    const hydratedFile: ComposerFileAttachment = {
-      ...makeFile("file-cross-environment"),
-      file: null,
-      uploadedAttachmentId: "local-environment-upload",
-      uploadEnvironmentId: TEST_ENVIRONMENT_ID,
-    };
+  it.each(["setProjectDraftThreadId", "setDraftThreadContext"] as const)(
+    "clears stale upload metadata when retargeting a draft to another environment via %s",
+    (method) => {
+      const store = useComposerDraftStore.getState();
+      const hydratedFile: ComposerFileAttachment = {
+        ...makeFile("file-cross-environment"),
+        file: null,
+        uploadedAttachmentId: "local-environment-upload",
+        uploadEnvironmentId: TEST_ENVIRONMENT_ID,
+      };
+      const retarget = (target: typeof projectRef) => {
+        if (method === "setProjectDraftThreadId") {
+          store.setProjectDraftThreadId(target, draftId, { threadId });
+        } else {
+          store.setDraftThreadContext(draftId, { projectRef: target });
+        }
+      };
 
-    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
-    store.addFiles(draftId, [hydratedFile]);
+      store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+      store.addFiles(draftId, [hydratedFile]);
 
-    store.setProjectDraftThreadId(remoteProjectRef, draftId, { threadId });
+      retarget(otherProjectRef);
+      expect(store.getComposerDraft(draftId)?.files[0]).toMatchObject({
+        uploadedAttachmentId: "local-environment-upload",
+        uploadEnvironmentId: TEST_ENVIRONMENT_ID,
+      });
 
-    const file = store.getComposerDraft(draftId)?.files[0];
-    expect(file).toMatchObject({
-      id: hydratedFile.id,
-      file: null,
-    });
-    expect(file?.uploadedAttachmentId).toBeUndefined();
-    expect(file?.uploadEnvironmentId).toBeUndefined();
-    expect(file && composerFileNeedsReattach(file)).toBe(true);
-  });
+      retarget(remoteProjectRef);
+
+      const file = store.getComposerDraft(draftId)?.files[0];
+      expect(file).toMatchObject({
+        id: hydratedFile.id,
+        file: null,
+      });
+      expect(file?.uploadedAttachmentId).toBeUndefined();
+      expect(file?.uploadEnvironmentId).toBeUndefined();
+      expect(file && composerFileNeedsReattach(file)).toBe(true);
+    },
+  );
 
   it("rechecks balancing when an empty draft is remapped to another project member", () => {
     const store = useComposerDraftStore.getState();
@@ -2754,8 +2841,14 @@ describe("composerDraftStore attachment references", () => {
       uploadedAttachmentId: "p",
       uploadEnvironmentId: TEST_ENVIRONMENT_ID,
     };
-    expect(store.addFiles(threadRef, [file])).toEqual(["file-1"]);
-    expect(store.addFiles(threadRef, [{ ...file, id: "file-2" }])).toEqual([]);
+    expect(store.addFiles(threadRef, [file])).toEqual({
+      addedIds: ["file-1"],
+      committedIds: ["file-1"],
+    });
+    expect(store.addFiles(threadRef, [{ ...file, id: "file-2" }])).toEqual({
+      addedIds: [],
+      committedIds: [],
+    });
     const image = makeImage({ id: "img-1", previewUrl: "blob:img-1", name: "shot.png" });
     expect(store.addImages(threadRef, [image])).toEqual(["img-1"]);
     expect(
@@ -2800,7 +2893,7 @@ describe("composerDraftStore attachment references", () => {
         file: null,
       },
     ]);
-    const acceptedIds = store.addFiles(threadRef, [
+    const added = store.addFiles(threadRef, [
       {
         type: "file",
         id: "fresh-1",
@@ -2811,7 +2904,7 @@ describe("composerDraftStore attachment references", () => {
       },
     ]);
     const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
-    expect(acceptedIds).toEqual([]);
+    expect(added).toEqual({ addedIds: [], committedIds: ["fresh-1"] });
     expect(draft?.files.map((file) => file.id)).toEqual(["fresh-1"]);
     expect(draft?.prompt).toBe("see [notes.txt](t3-context://v1/file/file_fresh-1) ok");
   });

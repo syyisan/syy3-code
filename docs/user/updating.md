@@ -146,8 +146,11 @@ update can roll back to the previous version. If the update still fails:
 
 While a background service updates, commands that change its saved data, such as
 `syy3code project add` or `syy3code auth pairing create`, stop with a message
-instead, because a rollback would undo the change. Wait for the update to finish,
-then run them again. Commands that only list data keep working.
+instead, because a rollback would undo the change. A server started by hand on the
+same home, such as `syy3code serve`, does not start either. Wait for the update to
+finish, then run them again. Commands that only list data keep working. If the
+service is stopped, `syy3code service restart` lets the update finish; if the
+service was removed, it prints the command that finishes the update instead.
 
 Only one server can use a syy3code home directory at a time. If startup reports that
 another server owns it, stop that server before retrying, or use a separate home

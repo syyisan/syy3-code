@@ -50,6 +50,7 @@ export function movePreparingComposerImagesToThread(
   const threadKey = scopedThreadKey(thread);
   for (const image of images) movedImageThreads.set(image, thread);
   invalidatePendingSubmit(sourceKey);
+  heldSends.get(threadKey)?.({ status: "cancelled" });
   usePreparingComposerImageStore.setState(({ byTargetKey }) => {
     const next = { ...byTargetKey };
     delete next[sourceKey];
@@ -138,7 +139,7 @@ const useHeldSendStore = create<{ readonly targetKeys: Readonly<Record<string, t
 }));
 let preparedImagesJoiningDraft = false;
 
-function invalidatePendingSubmit(targetKey: string) {
+export function invalidatePendingSubmit(targetKey: string) {
   cancelGenerations.set(targetKey, (cancelGenerations.get(targetKey) ?? 0) + 1);
   heldSends.get(targetKey)?.({ status: "cancelled" });
 }

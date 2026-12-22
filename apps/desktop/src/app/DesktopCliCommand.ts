@@ -249,6 +249,7 @@ export const make = Effect.gen(function* () {
     );
 
   // The same check the backend makes: in WSL-only mode the command must reach the server in the distro.
+  // Rechecked each time: wsl.exe prompts to install WSL when it was removed after startup.
   const wslDistro = Effect.gen(function* () {
     if (!windows) return Option.none<string | null>();
     const current = yield* settings.get;
@@ -256,7 +257,7 @@ export const make = Effect.gen(function* () {
       !current.localEnvironmentEnabled ||
       !current.wslOnly ||
       !current.wslBackendEnabled ||
-      !(yield* wslEnvironment.isAvailable)
+      !(yield* wslEnvironment.recheckAvailability)
     ) {
       return Option.none<string | null>();
     }

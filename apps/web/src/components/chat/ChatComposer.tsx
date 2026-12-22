@@ -1490,23 +1490,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const addComposerImagesToDraft = (images: ComposerImageAttachment[]) =>
     addComposerDraftImages(attachmentDraftTarget, images);
 
-  const addComposerFilesToDraft = (files: ComposerFileAttachment[]) =>
+  const addComposerFilesToDraft = (
+    files: ComposerFileAttachment[],
+    options?: { readonly allowDuplicates?: boolean },
+  ) =>
     addComposerDraftFiles(attachmentDraftTarget, files, {
+      ...options,
       appendReference: questionAttachmentTarget === null,
     });
-
-  const stageComposerFilesInDraft = (files: ComposerFileAttachment[]) => {
-    const addedIds = addComposerFilesToDraft(files);
-    // A file that restores a needs-reattach marker takes the marker's slot instead of appending.
-    const draftFileIds = new Set(
-      useComposerDraftStore
-        .getState()
-        .getComposerDraft(attachmentDraftTarget)
-        ?.files.map((file) => file.id),
-    );
-    const committedIds = files.filter((file) => draftFileIds.has(file.id)).map((file) => file.id);
-    return { addedIds, committedIds };
-  };
 
   const removeComposerImageFromDraft = (imageId: string) => {
     if (questionAttachmentTarget && activePendingIsResponding) return;
@@ -3303,6 +3294,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       projectSelectionRequired,
       questionAttachmentTarget,
       attachmentTargetKey,
+      attachmentDraftTarget,
       fileStagingLimit,
       promptRef,
       composerImagesRef,
@@ -3313,7 +3305,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       countReservedAttachments,
       addComposerImage,
       addComposerImagesToDraft,
-      addComposerFilesToDraft: stageComposerFilesInDraft,
+      addComposerFilesToDraft,
       removeComposerImageFromDraft,
       insertAttachmentReferences,
       createLocalFileFallbackPathResolver,

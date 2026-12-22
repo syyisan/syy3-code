@@ -310,6 +310,8 @@ export class WorkflowStore extends Context.Service<
       ReadonlyArray<
         RunRow & {
           readonly end_attempts: number | bigint | null;
+          readonly end_status: string | null;
+          readonly end_started_at: string | null;
           readonly end_ended_at: string | null;
         }
       >
@@ -923,9 +925,15 @@ export const make = Effect.gen(function* () {
     }),
     runsToEnd: Effect.fn("WorkflowStore.runsToEnd")(function* (step, tries) {
       return yield* sql<
-        RunRow & { end_attempts: number | bigint | null; end_ended_at: string | null }
+        RunRow & {
+          end_attempts: number | bigint | null;
+          end_status: string | null;
+          end_started_at: string | null;
+          end_ended_at: string | null;
+        }
       >`
-        SELECT r.*, s.attempts AS end_attempts, s.ended_at AS end_ended_at
+        SELECT r.*, s.attempts AS end_attempts, s.status AS end_status,
+          s.started_at AS end_started_at, s.ended_at AS end_ended_at
         FROM workflow_runs r
         LEFT JOIN workflow_steps s ON s.run_id = r.run_id AND s.name = ${step}
         WHERE r.status = 'cancelled'

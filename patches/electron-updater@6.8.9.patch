@@ -1,3 +1,72 @@
+diff --git a/out/AppImageUpdater.js b/out/AppImageUpdater.js
+--- a/out/AppImageUpdater.js
++++ b/out/AppImageUpdater.js
+@@ -77,15 +77,13 @@
+         if (!path.isAbsolute(appImageFile) || appImageFile.includes("\0")) {
+             throw (0, builder_util_runtime_1.newError)(`APPIMAGE env is not a valid absolute path: "${appImageFile}"`, "ERR_UPDATER_OLD_FILE_NOT_FOUND");
+         }
+-        // https://stackoverflow.com/a/1712051/1910191
+-        (0, fs_1.unlinkSync)(appImageFile);
+-        let destination;
+-        const existingBaseName = path.basename(appImageFile);
+         const installerPath = this.installerPath;
+         if (installerPath == null) {
+             this.dispatchError(new Error("No update filepath provided, can't quit and install"));
+             return false;
+         }
++        let destination;
++        const existingBaseName = path.basename(appImageFile);
+         // https://github.com/electron-userland/electron-builder/issues/2964
+         // if no version in existing file name, it means that user wants to preserve current custom name
+         if (path.basename(installerPath) === existingBaseName || !/\d+\.\d+\.\d+/.test(existingBaseName)) {
+@@ -95,9 +93,29 @@
+         else {
+             destination = path.join(path.dirname(appImageFile), path.basename(installerPath));
+         }
+-        (0, child_process_1.execFileSync)("mv", ["-f", installerPath, destination]);
++        // Stage next to the destination, then rename over it: the installed AppImage is never missing, and any failure
++        // before the rename leaves it as it was. Replacing the file is safe while it runs (https://stackoverflow.com/a/1712051/1910191).
++        const staged = path.join(path.dirname(destination), `.${existingBaseName}.update`);
++        (0, fs_1.rmSync)(staged, { force: true });
++        try {
++            try {
++                (0, fs_1.linkSync)(installerPath, staged);
++            }
++            catch (_a) {
++                // the download cache is on another filesystem, or the filesystem has no hard links
++                (0, fs_1.copyFileSync)(installerPath, staged);
++            }
++            (0, fs_1.chmodSync)(staged, 0o755);
++            (0, fs_1.renameSync)(staged, destination);
++        }
++        catch (e) {
++            (0, fs_1.rmSync)(staged, { force: true });
++            throw e;
++        }
++        this.removeAfterInstall(installerPath);
+         if (destination !== appImageFile) {
+             this.emit("appimage-filename-updated", destination);
++            this.removeAfterInstall(appImageFile);
+         }
+         const env = {
+             ...process.env,
+@@ -113,6 +131,15 @@
+         }
+         return true;
+     }
++    // The new AppImage is already in place, so a leftover file must not fail the install and skip the relaunch.
++    removeAfterInstall(file) {
++        try {
++            (0, fs_1.rmSync)(file, { force: true });
++        }
++        catch (e) {
++            this._logger.warn(`Cannot remove ${file} after install: ${e.message || e}`);
++        }
++    }
+ }
+ exports.AppImageUpdater = AppImageUpdater;
+ //# sourceMappingURL=AppImageUpdater.js.map
+\ No newline at end of file
 diff --git a/out/differentialDownloader/DifferentialDownloader.js b/out/differentialDownloader/DifferentialDownloader.js
 index c6e948a79d1bb85122b21d8ddd61a5a842ca2e8d..9858d07cd5d3d59b70aeb26219066f243fff00bb 100644
 --- a/out/differentialDownloader/DifferentialDownloader.js

@@ -33,7 +33,7 @@ const environmentFor = (
     baseDir: input.baseDir,
     stateDir: path.join(input.baseDir, "userdata"),
     desktopSettingsPath: path.join(input.baseDir, "userdata", "desktop-settings.json"),
-    serverRoot: "/opt/M3 Code/resources/app.asar",
+    serverRoot: "/opt/syy3code Beta/resources/app.asar",
     appImagePath: Option.none(),
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
 
@@ -47,13 +47,15 @@ const commandIn = (
     /** Turns WSL-only mode on for this distro. */
     wslOnly?: string;
     localEnvironmentEnabled?: boolean;
+    /** What a fresh WSL check finds; the startup answer stays "installed". */
+    wslInstalled?: () => boolean;
   },
   spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"],
 ) =>
   Effect.gen(function* () {
     const path = yield* Path.Path;
     const fs = yield* FileSystem.FileSystem;
-    const baseDir = input.baseDir ?? path.join(input.home, ".t3");
+    const baseDir = input.baseDir ?? path.join(input.home, ".syy3code");
     yield* fs.makeDirectory(path.join(baseDir, "userdata"), { recursive: true });
     const make = DesktopCliCommand.make.pipe(
       Effect.provideService(
@@ -70,7 +72,12 @@ const commandIn = (
               : { wslOnly: true, wslBackendEnabled: true, wslDistro: input.wslOnly }),
             localEnvironmentEnabled: input.localEnvironmentEnabled ?? true,
           }),
-          DesktopWslEnvironment.layerTest({ isAvailable: true }),
+          DesktopWslEnvironment.layerTest({
+            isAvailable: true,
+            ...(input.wslInstalled === undefined
+              ? {}
+              : { recheckAvailability: input.wslInstalled }),
+          }),
         ),
       ),
     );
@@ -141,9 +148,9 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       expect((yield* command.state).installedPath).toBe(link);
       const installed = yield* command.install;
       expect(installed.installedPath).toBe(link);
-      expect(installed.launcherPath).toBe(path.join(home, ".t3", "bin", "syy3code"));
+      expect(installed.launcherPath).toBe(path.join(home, ".syy3code", "bin", "syy3code"));
       expect(installed.pathSetup).toEqual({ file: "~/.zshrc", added: false });
-      expect(yield* fs.readLink(link)).toBe(path.join(home, ".t3", "bin", "syy3code"));
+      expect(yield* fs.readLink(link)).toBe(path.join(home, ".syy3code", "bin", "syy3code"));
       expect((yield* command.install).installedPath).toBe(link);
 
       // Add to PATH appends one line, once, and keeps a final line with no newline intact.
@@ -162,7 +169,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
 
       expect((yield* command.uninstall).installedPath).toBeNull();
       expect(yield* fs.exists(link)).toBe(false);
-      expect(yield* fs.exists(path.join(home, ".t3", "bin", "syy3code"))).toBe(true);
+      expect(yield* fs.exists(path.join(home, ".syy3code", "bin", "syy3code"))).toBe(true);
       // Removed stays removed: first launch never installs again.
       yield* command.installOnFirstLaunch;
       expect(yield* fs.exists(link)).toBe(false);
@@ -179,7 +186,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       // chosen another, so first launch leaves it to Settings, where Install still works.
       for (const left of ["userdata/desktop-settings.json", "bin/syy3code"]) {
         const upgradedHome = yield* fs.makeTempDirectoryScoped();
-        const leftFile = path.join(upgradedHome, ".t3", left);
+        const leftFile = path.join(upgradedHome, ".syy3code", left);
         yield* fs.makeDirectory(path.dirname(leftFile), { recursive: true });
         yield* fs.writeFileString(leftFile, `#!/bin/sh\n# ${DesktopCliShim.MARKER}\n`);
         const upgraded = yield* commandIn({ home: upgradedHome, env });
@@ -251,7 +258,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         expect(yield* fs.exists(path.join(besideHome, "bin", "syy3code"))).toBe(false);
       }
 
-      const launcher = path.join(home, ".t3", "bin", "syy3code");
+      const launcher = path.join(home, ".syy3code", "bin", "syy3code");
       yield* fs.writeFileString(launcher, "npm's t3\n");
       env.PATH = path.dirname(launcher);
       expect(yield* command.state).toMatchObject({ onPath: false, shadowedBy: launcher });
@@ -344,7 +351,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       // Its folder is already on PATH behind theirs; adding it again would change which t3 runs.
       yield* fs.makeDirectory(path.join(home, ".local", "bin"), { recursive: true });
       yield* fs.symlink(
-        path.join(home, ".t3", "bin", "syy3code"),
+        path.join(home, ".syy3code", "bin", "syy3code"),
         path.join(home, ".local", "bin", "syy3code"),
       );
       const behind = yield* command.state;
@@ -413,7 +420,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const home = yield* fs.makeTempDirectoryScoped();
-        const launcher = path.join(home, ".t3", "bin", "syy3code");
+        const launcher = path.join(home, ".syy3code", "bin", "syy3code");
         env.PATH = [path.dirname(launcher), path.join(home, ".local", "bin")].join(":");
 
         const command = yield* commandIn({ home, env });
@@ -451,7 +458,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
 
       registry.failReads = false;
       const launcherDir = DesktopCliShim.launcherPath(
-        environmentFor(yield* Path.Path, { home, baseDir: `${home}/.t3`, platform: "win32" }),
+        environmentFor(yield* Path.Path, { home, baseDir: `${home}/.syy3code`, platform: "win32" }),
       ).replace(/[\\/]syy3code\.cmd$/, "");
       yield* command.install;
       expect(registry.path).toBe(`${userPath};${launcherDir}`);
@@ -482,7 +489,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       const home = yield* fs.makeTempDirectoryScoped();
       const launcherDir = path.dirname(
         DesktopCliShim.launcherPath(
-          environmentFor(path, { home, baseDir: path.join(home, ".t3"), platform: "win32" }),
+          environmentFor(path, { home, baseDir: path.join(home, ".syy3code"), platform: "win32" }),
         ),
       );
       const userPath = `C:\\Tools;${launcherDir}`;
@@ -617,7 +624,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         expect(yield* fs.exists(installed)).toBe(false);
         expect(yield* fs.readFileString(theirs)).toBe("npm's t3\n");
         // The launcher the Windows command uses is never written in WSL-only mode.
-        expect(yield* fs.exists(path.join(home, ".t3", "bin", "syy3code.cmd"))).toBe(false);
+        expect(yield* fs.exists(path.join(home, ".syy3code", "bin", "syy3code.cmd"))).toBe(false);
       }),
   );
   it.effect.skipIf(!hasPosixShell)(
@@ -627,7 +634,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const home = yield* fs.makeTempDirectoryScoped();
-        const launcher = path.join(home, ".t3", "bin", "syy3code.cmd");
+        const launcher = path.join(home, ".syy3code", "bin", "syy3code.cmd");
         yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
         yield* fs.writeFileString(launcher, "");
         // A distro that fails to start prints nothing.
@@ -654,6 +661,36 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         );
         expect(yield* remoteOnly.state).toMatchObject({ supported: true, launcherPath: launcher });
         expect(spawned).toEqual(["wsl.exe"]);
+      }),
+  );
+  it.effect(
+    "in WSL-only mode never runs wsl.exe once WSL was removed after startup, which prompts to install it",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const launcher = path.join(home, ".syy3code", "bin", "syy3code.cmd");
+        yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
+        yield* fs.writeFileString(launcher, "");
+        const spawned: Array<string> = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          spawned.push((command as ChildProcess.StandardCommand).command);
+          return Effect.die("WSL is gone, so nothing may be spawned");
+        });
+
+        // The startup answer stays "installed"; only a fresh check sees the removal.
+        const command = yield* commandIn(
+          { home, platform: "win32", wslOnly: "Ubuntu", wslInstalled: () => false },
+          spawner,
+        );
+        expect(yield* command.state).toEqual({
+          supported: true,
+          installedPath: null,
+          onPath: false,
+          launcherPath: launcher,
+        });
+        expect(spawned).toEqual([]);
       }),
   );
 });

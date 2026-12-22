@@ -47,6 +47,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
+import { countPreparingComposerImages } from "./preparingComposerImages";
 import { TriageDraftHero } from "./TriageDraftHero";
 
 const ADD_PROJECT_VALUE = "add-project";
@@ -185,7 +186,10 @@ export function DraftHeroHeadline({
     }
     pendingScratchRef.current = null;
     const projectRef = scopeProjectRef(project.environmentId, project.id);
-    if (!composerDraftHasUserContent(getComposerDraft(draftId))) {
+    if (
+      !composerDraftHasUserContent(getComposerDraft(draftId)) &&
+      countPreparingComposerImages(draftId) === 0
+    ) {
       const group = useComposerDraftStore.getState().getDraftSession(draftId)?.group;
       void (group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef));
       return;

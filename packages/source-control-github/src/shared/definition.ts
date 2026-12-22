@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { makeProviderSettingsSchema, SourceControlProviderKind } from "@t3tools/contracts";
 import {
   buildCommitUrl,
@@ -47,9 +48,9 @@ function isRepositoryPath(repository: string): boolean {
   );
 }
 
-/** Signing in through the M3 Code for GitHub app lifts the per-user API rate limit to the app's. */
+/** Signing in through the GitHub app lifts the per-user API rate limit to the app's. */
 export const APP_SIGN_IN: SourceControlAppSignIn = {
-  appName: "M3 Code for GitHub",
+  appName: `${APP_NAME} for GitHub`,
   hosts: ["github.com"],
   installUrl: "https://github.com/apps/t3-code-for-github/installations/new",
   revokeUrl: "https://github.com/settings/apps/authorizations",

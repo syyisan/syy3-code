@@ -250,7 +250,7 @@ describe("DesktopPreReadyPlatform", () => {
               DesktopConfig.layerTest({
                 XDG_DATA_HOME: "/xdg",
                 APPIMAGE: "/Applications/current.AppImage",
-                T3CODE_DESKTOP_LAUNCHER_PATH: " /opt/M3 Code/t3code ",
+                T3CODE_DESKTOP_LAUNCHER_PATH: " /opt/syy3code Beta/t3code ",
               }),
             ),
           ),
@@ -258,7 +258,7 @@ describe("DesktopPreReadyPlatform", () => {
         const entry = writeFileSyncMock.mock.calls.find(
           ([path]) => path === "/xdg/applications/com.syyisan.syy3code.desktop",
         )?.[1];
-        assert.include(entry, 'Exec="/opt/M3 Code/t3code" %U');
+        assert.include(entry, 'Exec="/opt/syy3code Beta/t3code" %U');
       }),
     ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
   });

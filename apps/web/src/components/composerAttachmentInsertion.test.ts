@@ -1,10 +1,14 @@
 import { Editor, Node, type Extensions, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { TextSelection } from "@tiptap/pm/state";
+import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { expect, it, vi } from "vite-plus/test";
 
 import { serializeEditorDoc } from "../composer-rich-text-doc";
-import { formatInlineContextReference } from "../lib/composerContextReferences";
+import {
+  formatInlineContextReference,
+  insertInlineContextReference,
+  leadingBoundary,
+} from "../lib/composerContextReferences";
 import { captureComposerAttachmentInsertion } from "./composerAttachmentInsertion";
 import { ComposerMarkdownSourceExtension } from "../composer-markdown-source";
 
@@ -49,7 +53,7 @@ it.each([
     editor.view.dispatch(
       editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 8, 8 + selected.length)),
     );
-    const insertion = captureComposerAttachmentInsertion(editor);
+    const insertion = captureComposerAttachmentInsertion(editor, () => "draft");
     if (insertedBefore) editor.view.dispatch(editor.state.tr.insertText(insertedBefore, 1));
     editor.view.dispatch(editor.state.tr.insertText("yaz"));
     expect(insertion.insert([image])).toBe(true);
@@ -86,7 +90,7 @@ it("maps source-marker rewrites before the paste point when the caret enters sty
   try {
     using _alive = vi.spyOn(editor, "isDestroyed", "get").mockReturnValue(false);
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.atEnd(editor.state.doc)));
-    const insertion = captureComposerAttachmentInsertion(editor);
+    const insertion = captureComposerAttachmentInsertion(editor, () => "draft");
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 3)));
     expect(editor.state.doc.textContent).toContain("**bold**");
     expect(insertion.insert([image])).toBe(true);
@@ -106,7 +110,7 @@ it("gives up the paste point when the prompt is replaced wholesale", () => {
   try {
     using _alive = vi.spyOn(editor, "isDestroyed", "get").mockReturnValue(false);
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 7)));
-    const insertion = captureComposerAttachmentInsertion(editor);
+    const insertion = captureComposerAttachmentInsertion(editor, () => "draft");
     editor.commands.setContent(
       {
         type: "doc",
@@ -131,7 +135,7 @@ it("keeps a pending image reference as text inside a code block", () => {
   try {
     using _alive = vi.spyOn(editor, "isDestroyed", "get").mockReturnValue(false);
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.atEnd(editor.state.doc)));
-    const insertion = captureComposerAttachmentInsertion(editor);
+    const insertion = captureComposerAttachmentInsertion(editor, () => "draft");
     editor.view.dispatch(editor.state.tr.insertText("yaz"));
     expect(insertion.insert([image])).toBe(true);
     editor.view.dispatch(editor.state.tr.insertText("maya"));
@@ -163,8 +167,8 @@ it.each([
       );
       const firstImage = { ...image, contextId: "image_first", label: "first.png" };
       const secondImage = { ...image, contextId: "image_second", label: "second.png" };
-      const first = captureComposerAttachmentInsertion(editor);
-      const second = captureComposerAttachmentInsertion(editor);
+      const first = captureComposerAttachmentInsertion(editor, () => "draft");
+      const second = captureComposerAttachmentInsertion(editor, () => "draft");
       if (finishesFirst === "second") expect(second.insert([secondImage])).toBe(true);
       expect(first.insert([firstImage])).toBe(true);
       if (finishesFirst === "first") expect(second.insert([secondImage])).toBe(true);
@@ -177,3 +181,193 @@ it.each([
     }
   },
 );
+
+const pasted = `Compare ${formatInlineContextReference(image)} screenshots`;
+const atReference = { type: "composer-context-reference", attrs: { source: "@src/a.ts" } };
+
+it.each([
+  { name: "keeps the paste point across another draft's edits", expected: pasted },
+  {
+    name: "gives up the paste point when the draft returns changed",
+    returnsTo: [{ type: "text", text: "Compare screenshots later" }],
+    expected: "Compare screenshots later",
+  },
+  {
+    name: "keeps the paste point when the draft returns with a reference chip",
+    before: "@src/a.ts ",
+    returnsTo: [atReference, { type: "text", text: " Compare screenshots" }],
+    expected: `@src/a.ts ${pasted}`,
+  },
+])("$name", ({ before = "", returnsTo, expected }) => {
+  const paragraph = (content: JSONContent[]) => ({
+    type: "doc",
+    content: [{ type: "paragraph", content }],
+  });
+  const original = [{ type: "text", text: `${before}Compare screenshots` }];
+  const editor = createEditor(paragraph(original));
+  let draftKey = "first";
+  const swapDraft = (key: string, content: JSONContent[]) => {
+    draftKey = key;
+    editor.view.updateState(
+      EditorState.create({
+        doc: editor.schema.nodeFromJSON(paragraph(content)),
+        plugins: editor.state.plugins,
+      }),
+    );
+  };
+  try {
+    using _alive = vi.spyOn(editor, "isDestroyed", "get").mockReturnValue(false);
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        TextSelection.create(editor.state.doc, before.length + "Compare".length + 1),
+      ),
+    );
+    const insertion = captureComposerAttachmentInsertion(editor, () => draftKey);
+    swapDraft("second", []);
+    editor.view.dispatch(editor.state.tr.insertText("Note", 1));
+    swapDraft("first", returnsTo ?? original);
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.atEnd(editor.state.doc)));
+
+    expect(insertion.insert([image])).toBe(expected.includes(image.contextId));
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+  } finally {
+    editor.destroy();
+  }
+});
+
+it.each<{
+  name: string;
+  content: JSONContent[];
+  select: (editor: Editor) => boolean;
+  chip: boolean;
+  prompt: string;
+  afterType?: string;
+}>([
+  {
+    name: "a Select All",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Draft" }] }],
+    select: (editor: Editor) => editor.commands.selectAll(),
+    chip: true,
+    prompt: `${formatInlineContextReference(image)} `,
+  },
+  {
+    name: "text in a code block",
+    content: [{ type: "codeBlock", content: [{ type: "text", text: "code" }] }],
+    select: (editor: Editor) => editor.commands.setTextSelection({ from: 1, to: 5 }),
+    chip: false,
+    prompt: `\`\`\`\n${formatInlineContextReference(image)} `,
+  },
+  {
+    name: "the caret at the start of bold text",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "bold", marks: [{ type: "bold" }] }],
+      },
+    ],
+    select: (editor: Editor) => editor.commands.setTextSelection(1),
+    chip: true,
+    prompt: `${formatInlineContextReference(image)} **bold**`,
+    afterType: `${formatInlineContextReference(image)} x**bold**`,
+  },
+  {
+    name: "the caret at the start of bold text after a space",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "hi " },
+          { type: "text", text: "bold", marks: [{ type: "bold" }] },
+        ],
+      },
+    ],
+    select: (editor: Editor) => editor.commands.setTextSelection(4),
+    chip: true,
+    prompt: `hi ${formatInlineContextReference(image)} **bold**`,
+    afterType: `hi ${formatInlineContextReference(image)} x**bold**`,
+  },
+])("replaces $name with the pasted image", ({ content, select, chip, prompt, afterType }) => {
+  const editor = createEditor({ type: "doc", content });
+  try {
+    using _alive = vi.spyOn(editor, "isDestroyed", "get").mockReturnValue(false);
+    select(editor);
+    expect(captureComposerAttachmentInsertion(editor, () => "draft").insert([image])).toBe(true);
+    let chips = 0;
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "composer-context-reference") chips++;
+    });
+    expect(chips).toBe(chip ? 1 : 0);
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(prompt);
+    expect(editor.state.selection.empty).toBe(true);
+    editor.view.dispatch(editor.state.tr.insertText("x"));
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(afterType ?? `${prompt}x`);
+  } finally {
+    editor.destroy();
+  }
+});
+
+it("keeps bold text bold after pasting an image inside its shown Markdown source", () => {
+  const editor = createEditor(
+    {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "hi " },
+            { type: "text", text: "bold", marks: [{ type: "bold" }] },
+          ],
+        },
+      ],
+    },
+    [ComposerMarkdownSourceExtension],
+  );
+  try {
+    using _alive = vi.spyOn(editor, "isDestroyed", "get").mockReturnValue(false);
+    editor.commands.setTextSelection(4);
+    // The caret shows `**bold**` as source; place it after the opening `**`.
+    editor.commands.setTextSelection(6);
+    expect(captureComposerAttachmentInsertion(editor, () => "draft").insert([image])).toBe(true);
+    editor.view.dispatch(editor.state.tr.insertText("x"));
+    editor.commands.setTextSelection(1);
+    const ref = formatInlineContextReference(image);
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(`hi **${ref} xbold**`);
+    const styled: string[] = [];
+    editor.state.doc.descendants((node) => {
+      if (node.isInline && node.marks.some((mark) => mark.type.name === "bold"))
+        styled.push(node.isText ? node.text! : node.type.name);
+    });
+    expect(styled).toEqual(["composer-context-reference", " xbold"]);
+  } finally {
+    editor.destroy();
+  }
+});
+
+it("omits the leading space only after paired opening Markdown delimiters", () => {
+  const ref = formatInlineContextReference(image);
+  expect(insertInlineContextReference("**bold**", 2, image).prompt).toBe(`**${ref} bold**`);
+  expect(insertInlineContextReference("hi **bold**", 5, image).prompt).toBe(`hi **${ref} bold**`);
+  expect(insertInlineContextReference("`code`", 1, image).prompt).toBe(`\`${ref} code\``);
+  expect(insertInlineContextReference("hi\n**bold**", 5, image).prompt).toBe(`hi\n**${ref} bold**`);
+  for (const [prompt, start] of [
+    ["(**bold**)", 3],
+    ["—**bold**—", 3],
+    ["(`code`)", 2],
+    ["😀**bold**", 4],
+    ["重要**bold**", 4],
+  ] as const) {
+    expect(leadingBoundary(prompt, start), JSON.stringify([prompt, start])).toBe("");
+  }
+
+  for (const [prompt, start] of [
+    ["a**", 3],
+    ["2*3", 2],
+    ["**bold**", 8],
+    ["hi**bold**", 4],
+    ["\uFFFC**bold**", 3],
+    ["```md\n**bold**\n```", 8],
+    ["**` x ` bar**", 7],
+  ] as const) {
+    expect(leadingBoundary(prompt, start), JSON.stringify([prompt, start])).toBe(" ");
+  }
+});
