@@ -113,8 +113,32 @@ const tlsCaFlag = Flag.String("tls-ca").pipe(
   Flag.optional,
 );
 
+// `--log-level` takes lowercase names and `warning`; the env vars accept the same spellings.
+const logLevelsByName = new Map<string, LogLevel.LogLevel>([
+  ...LogLevel.values.map((level) => [level.toLowerCase(), level] as const),
+  ["warning", "Warn"],
+]);
+const LogLevelFromString = Schema.String.pipe(
+  Schema.decodeTo(
+    Schema.Literals(LogLevel.values),
+    SchemaTransformation.transformEffect({
+      decode: (value) => {
+        const level = logLevelsByName.get(value.trim().toLowerCase());
+        return level === undefined
+          ? Effect.fail(
+              new SchemaIssue.InvalidValue({
+                message: `Invalid log level. Use one of: ${[...logLevelsByName.keys()].join(", ")}.`,
+              }),
+            )
+          : Effect.succeed(level);
+      },
+      encode: Effect.succeed,
+    }),
+  ),
+);
+
 const EnvServerConfig = Config.all({
-  logLevel: Config.LogLevel("T3CODE_LOG_LEVEL").pipe(Config.withDefault("Info")),
+  logLevel: Config.schema(LogLevelFromString, "T3CODE_LOG_LEVEL").pipe(Config.withDefault("Info")),
   mode: Config.schema(ServerConfig.RuntimeMode, "T3CODE_MODE").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),

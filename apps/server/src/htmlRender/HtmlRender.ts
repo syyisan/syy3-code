@@ -242,10 +242,22 @@ const filePathCandidatesFor = (reference: string) => {
   if (/^file:/i.test(literal)) return [];
   const decoded = safeDecodeURIComponent(literal);
   const candidates = /^file:/i.test(reference) ? [decoded, literal] : [literal, decoded];
-  return [...new Set(candidates)].filter(
-    (candidate) => !candidate.includes("\0") && !isNetworkPath(candidate),
-  );
+  if (candidates.some(isNetworkPath)) return [];
+  return [...new Set(candidates)].filter((candidate) => !candidate.includes("\0"));
 };
+
+// Refuses the whole reference before any file is touched if one reading of it leads to another
+// machine's share: on Windows even a stat there sends the user's NTLM credentials.
+const readableCandidatesFor = Effect.fnUntraced(function* (reference: string) {
+  const path = yield* Path.Path;
+  const candidates = filePathCandidatesFor(reference).filter((candidate) =>
+    path.isAbsolute(candidate),
+  );
+  for (const candidate of candidates) {
+    if (yield* absolutePathLeadsToForeignShare(candidate)) return [];
+  }
+  return candidates;
+});
 
 const dataUriPrefix = (path: string) =>
   `data:${IMAGE_MIME_TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? "application/octet-stream"};base64,`;
@@ -322,7 +334,7 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
     [...new Set(references.map((reference) => reference.path))],
     (path) =>
       Effect.gen(function* () {
-        for (const candidate of filePathCandidatesFor(path)) {
+        for (const candidate of yield* readableCandidatesFor(path)) {
           const info = yield* fileSystem.stat(candidate).pipe(Effect.option);
           if (Option.isSome(info) && info.value.type === "File") {
             return { path, filePath: candidate, size: Number(info.value.size) };
@@ -491,19 +503,10 @@ const make = Effect.gen(function* () {
 
   const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (filePath: string) {
     const unreadable = new HtmlRenderFileError({ path: filePath });
-    const [primary, fallback] = filePathCandidatesFor(filePath).filter((candidate) =>
-      path.isAbsolute(candidate),
+    const [primary, fallback] = yield* readableCandidatesFor(filePath).pipe(
+      Effect.provideService(Path.Path, path),
     );
     if (primary === undefined) return yield* unreadable;
-    for (const candidate of fallback === undefined ? [primary] : [primary, fallback]) {
-      if (
-        yield* absolutePathLeadsToForeignShare(candidate).pipe(
-          Effect.provideService(Path.Path, path),
-        )
-      ) {
-        return yield* unreadable;
-      }
-    }
     // Check the resolved file, so a symlink named .html cannot reach another file.
     const realPath = yield* fileSystem.realPath(primary).pipe(
       Effect.catchIf(

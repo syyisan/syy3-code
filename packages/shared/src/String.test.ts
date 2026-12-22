@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { truncate } from "./String.ts";
+import { graphemeCutIndex, truncate } from "./String.ts";
 
 describe("truncate", () => {
   it("cuts by Unicode code point so emoji stay whole", () => {
@@ -59,5 +59,14 @@ describe("truncate", () => {
     expect(truncate(`${"a".repeat(48)}\u0600 notes`, 50)).toBe(`${"a".repeat(48)}...`);
     expect(truncate(`${"a".repeat(48)}\u0600\u0601\u0661 notes`, 50)).toBe(`${"a".repeat(48)}...`);
     expect(truncate(`${"a".repeat(49)}\u0600\nnotes`, 50)).toBe(`${"a".repeat(49)}\u0600...`);
+  });
+});
+
+describe("graphemeCutIndex", () => {
+  it.each([
+    ["CRLF", "a\r\nb", 2, 1],
+    ["a Prepend sign", "a\u0600\u0661", 2, 1],
+  ] as const)("does not cut inside %s", (_name, text, end, expected) => {
+    expect(graphemeCutIndex(Array.from(text), end)).toBe(expected);
   });
 });

@@ -352,8 +352,24 @@ it.live("answers content searches with git grep while a slow content index build
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const vcsProcess = yield* VcsProcess.VcsProcess;
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-content-warmup-" });
-    yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
+    const repoRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-content-warmup-" });
+    yield* vcsProcess.run({
+      operation: "test.gitInit",
+      command: "git",
+      args: ["init"],
+      cwd: repoRoot,
+    });
+    // User git config must not change git grep's records or make it refuse --untracked.
+    for (const setting of ["grep.column", "grep.fullName", "submodule.recurse"]) {
+      yield* vcsProcess.run({
+        operation: "test.gitConfig",
+        command: "git",
+        args: ["config", setting, "true"],
+        cwd: repoRoot,
+      });
+    }
+    const cwd = path.join(repoRoot, "project");
+    yield* fileSystem.makeDirectory(cwd);
     yield* fileSystem.writeFileString(path.join(cwd, ".gitignore"), "ignored.txt\n");
     yield* fileSystem.makeDirectory(path.join(cwd, "src"));
     yield* fileSystem.writeFileString(
@@ -375,11 +391,28 @@ it.live("answers content searches with git grep while a slow content index build
     yield* fileSystem.writeFileString(path.join(cwd, "small.txt"), "kiwi\n");
     yield* git("config", "filter.pointer.clean", "git hash-object --stdin");
     yield* fileSystem.writeFileString(
-      path.join(cwd, ".git/info/attributes"),
+      path.join(repoRoot, ".git/info/attributes"),
       "*.bin filter=pointer\n",
     );
     yield* fileSystem.writeFile(path.join(cwd, "filtered.bin"), oversized);
     yield* git("add", "filtered.bin");
+    // ls-files does not list what a submodule holds, so git grep must not go into one.
+    const submodule = path.join(cwd, "module");
+    yield* fileSystem.makeDirectory(submodule);
+    yield* fileSystem.writeFile(path.join(submodule, "oversized.txt"), oversized);
+    for (const args of [
+      ["init"],
+      ["add", "."],
+      ["-c", "user.name=T3", "-c", "user.email=t3@example.invalid", "commit", "-m", "module"],
+    ]) {
+      yield* vcsProcess.run({ operation: "test.git", command: "git", args, cwd: submodule });
+    }
+    yield* vcsProcess.run({
+      operation: "test.git",
+      command: "git",
+      args: ["submodule", "add", "./project/module", "project/module"],
+      cwd: repoRoot,
+    });
 
     let isWarmupComplete = false;
     const grep = vi.fn(async () => ({
