@@ -15949,7 +15949,7 @@ it.layer(Layer.fresh(layerSharedApplicationDataPlaneTest))("PR link events", (it
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("stop-pr-watch");
-      const key = { host: "github.com", repository: "pingdotgg/t3code" };
+      const key = { host: "github.com", repository: "acme/app" };
       yield* orchestrator.dispatch({
         type: "thread.create",
         createdBy: "user",
@@ -15972,7 +15972,7 @@ it.layer(Layer.fresh(layerSharedApplicationDataPlaneTest))("PR link events", (it
           ...key,
           number,
           watching: true,
-          link: { url: `https://github.com/pingdotgg/t3code/pull/${number}`, source: "agent" },
+          link: { url: `https://github.com/acme/app/pull/${number}`, source: "agent" },
         });
       }
       yield* orchestrator.dispatch({
