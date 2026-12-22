@@ -924,8 +924,6 @@ const WorktreeLaunchStrategy = Schema.Struct({
         description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
       }),
   ),
-  /** `repositories` were picked for an agent that could not name them: a discovered one that fails is skipped. */
-  discoveredOptional: Schema.optional(Schema.Boolean),
 });
 
 const ExistingWorkspaceLaunchStrategies = [
@@ -939,9 +937,18 @@ const ExistingWorkspaceLaunchStrategies = [
     branch: Schema.optional(GitRefName),
   }),
 ] as const;
-export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
+/** The strategies an agent can name, without the marks the server sets for itself. */
+export const OrchestrationV2AgentWorkspaceStrategy = Schema.Union([
   ...ExistingWorkspaceLaunchStrategies,
   WorktreeLaunchStrategy,
+]);
+export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
+  ...ExistingWorkspaceLaunchStrategies,
+  Schema.Struct({
+    ...WorktreeLaunchStrategy.fields,
+    /** `repositories` were picked for an agent that could not name them: a discovered one that fails is skipped. */
+    discoveredOptional: Schema.optional(Schema.Boolean),
+  }),
 ]);
 export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
