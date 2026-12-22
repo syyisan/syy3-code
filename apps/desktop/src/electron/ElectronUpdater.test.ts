@@ -248,7 +248,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       Effect.gen(function* () {
         const { fileSystem, installed, downloaded } = yield* setUp("syy3code-x86_64.AppImage");
         yield* fileSystem.writeFileString(downloaded, "new AppImage");
-        yield* Effect.acquireRelease(
+        const linkSpy = yield* Effect.acquireRelease(
           Effect.sync(() =>
             vi.spyOn(nodeFs, "linkSync").mockImplementation(() => {
               throw new Error("EXDEV: cross-device link not permitted");
@@ -260,7 +260,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         const { exit } = yield* installAppImage({ installed, downloaded });
 
         assert.isTrue(Exit.isSuccess(exit));
+        assert.strictEqual(linkSpy.mock.calls.length, 1);
         assert.strictEqual(yield* fileSystem.readFileString(installed), "new AppImage");
+        assert.strictEqual((yield* fileSystem.stat(installed)).mode & 0o777, 0o755);
       }).pipe(Effect.provide(NodeServices.layer)),
     );
 
