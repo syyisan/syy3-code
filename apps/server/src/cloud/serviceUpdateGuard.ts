@@ -67,6 +67,9 @@ const readUpdate = Effect.fn("serviceUpdateGuard.readUpdate")(function* (
   );
 });
 
+/** This home's update record, retried while the launcher or a scanner holds it. */
+export const readServiceUpdate = (baseDir: string) => readUpdate(baseDir, false);
+
 /** The home a service launcher updates. It only runs `userdata`; a dev server has no launcher. */
 const serviceBaseDir = Effect.fn("serviceUpdateGuard.serviceBaseDir")(function* (
   serverRuntimeStatePath: string,

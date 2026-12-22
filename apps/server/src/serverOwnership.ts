@@ -28,7 +28,7 @@ import {
   serviceStateActiveVersion,
   serviceStateHasPendingUpdate,
 } from "./cloud/serviceProtocol.ts";
-import { SERVICE_UPDATE_RETRY_HINT } from "./cloud/serviceUpdateGuard.ts";
+import { readServiceUpdate, SERVICE_UPDATE_RETRY_HINT } from "./cloud/serviceUpdateGuard.ts";
 import {
   legacyOwnerStartedBeforeRecord,
   legacyOwnerStartTimeCommand,
@@ -74,6 +74,17 @@ export class BootServiceUpdatingError extends Schema.TaggedError<BootServiceUpda
 
   override get message(): string {
     return `The ${APP_NAME} background service for ${this.baseDir} is updating. If the update rolls back, what a server writes now would be lost, so this server did not start. ${SERVICE_UPDATE_RETRY_HINT}`;
+  }
+}
+
+export class BootServiceStateUnreadableError extends Schema.TaggedError<BootServiceStateUnreadableError>()(
+  "BootServiceStateUnreadableError",
+  { statePath: Schema.String, cause: Schema.Defect() },
+) {
+  override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_STATE_DIR_OWNED;
+
+  override get message(): string {
+    return `Could not read ${this.statePath}, so ${APP_NAME} cannot tell whether the background service is updating, and this server did not start. Check that the file is readable and valid, then retry.`;
   }
 }
 
@@ -128,12 +139,13 @@ const checkPendingServiceUpdate = Effect.fn("checkPendingServiceUpdate")(functio
 ) {
   if (NodePath.basename(stateDir) !== "userdata" || (yield* isServiceLauncherChild)) return;
   const baseDir = NodePath.dirname(stateDir);
-  const state = yield* (yield* FileSystem.FileSystem)
-    .readFileString(NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE))
-    .pipe(Effect.option);
-  if (Option.isSome(state) && serviceStateHasPendingUpdate(state.value)) {
-    return yield* new BootServiceUpdatingError({ baseDir });
-  }
+  // A record that stays unreadable could be a pending update, so the server does not start.
+  const update = yield* readServiceUpdate(baseDir).pipe(
+    Effect.mapError(
+      ({ statePath, cause }) => new BootServiceStateUnreadableError({ statePath, cause }),
+    ),
+  );
+  if (update?.pending) return yield* new BootServiceUpdatingError({ baseDir });
 });
 
 // Unreadable configuration or an unavailable manager allows startup.
