@@ -878,13 +878,16 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       return (
         settledAt === null
           ? Effect.void
-          : SqlClient.SqlClient.pipe(
+          : Effect.serviceOption(SqlClient.SqlClient).pipe(
               Effect.flatMap(
-                (sql) => sql`
-                  INSERT INTO pending_settle_scripts (thread_id, settled_at)
-                  VALUES (${event.threadId}, ${DateTime.formatIso(settledAt)})
-                  ON CONFLICT (thread_id) DO UPDATE SET settled_at = excluded.settled_at
-                `,
+                Option.match({
+                  onNone: () => Effect.die("publishing a settlement needs the test database"),
+                  onSome: (sql) => sql`
+                    INSERT INTO pending_settle_scripts (thread_id, settled_at)
+                    VALUES (${event.threadId}, ${DateTime.formatIso(settledAt)})
+                    ON CONFLICT (thread_id) DO UPDATE SET settled_at = excluded.settled_at
+                  `,
+                }),
               ),
               Effect.orDie,
             )
