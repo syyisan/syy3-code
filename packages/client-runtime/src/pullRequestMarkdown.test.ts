@@ -586,4 +586,23 @@ describe("change request media urls", () => {
     };
     expect(resolveChangeRequestMediaUrl(url, changeRequest)).toBe(expected);
   });
+
+  it.each([
+    [
+      "gitlab",
+      "https://gitlab.example.com/a/b/-/issues/12+",
+      "https://gitlab.example.com/a/b/-/issues/12",
+    ],
+    [
+      "gitlab",
+      "https://gitlab.example.com/a/b/-/merge_requests/3+s#note_1",
+      "https://gitlab.example.com/a/b/-/merge_requests/3#note_1",
+    ],
+    ["gitlab", "https://example.com/c++", "https://example.com/c++"],
+    ["github", "https://github.com/a/b/issues/12+", "https://github.com/a/b/issues/12+"],
+  ])("opens a %s link written as %s", (provider, url, expected) => {
+    expect(resolveChangeRequestMediaUrl(url, { provider, url: "https://host.test/a/b" })).toBe(
+      expected,
+    );
+  });
 });
