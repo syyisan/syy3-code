@@ -944,6 +944,12 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           "core.quotePath=false",
           "-c",
           "core.fsmonitor=false",
+          "-c",
+          "grep.column=false",
+          "-c",
+          "grep.fullName=false",
+          "-c",
+          "submodule.recurse=false",
           // Each worker thread holds one whole file in memory. Two threads search no faster than one.
           "-c",
           "grep.threads=4",

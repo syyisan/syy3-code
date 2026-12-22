@@ -159,6 +159,9 @@ import Migration155 from "./Migrations/155_ActiveThreadGroupIndex.ts";
 import Migration156 from "./Migrations/156_ThreadMessageCjkSearch.ts";
 import Migration157 from "./Migrations/157_ActiveShellIndexDelegatedFrom.ts";
 import Migration158 from "./Migrations/158_LiveWindowReadIndexes.ts";
+import Migration159 from "./Migrations/159_RebuildAdoptedMessageSearch.ts";
+import Migration160 from "./Migrations/160_ScheduledTaskGateScript.ts";
+import Migration161 from "./Migrations/161_ProviderThreadNativeIdIndex.ts";
 import Migration162 from "./Migrations/162_RemoteDelegatedTaskIndex.ts";
 
 const migrationEntries = [
@@ -303,6 +306,9 @@ const migrationEntries = [
   [156, "ThreadMessageCjkSearch", Migration156],
   [157, "ActiveShellIndexDelegatedFrom", Migration157],
   [158, "LiveWindowReadIndexes", Migration158],
+  [159, "RebuildAdoptedMessageSearch", Migration159],
+  [160, "ScheduledTaskGateScript", Migration160],
+  [161, "ProviderThreadNativeIdIndex", Migration161],
   [162, "RemoteDelegatedTaskIndex", Migration162],
 ] as const;
 
@@ -312,7 +318,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // on a 10 GB database while the rest took milliseconds. Startup screens warn before these, so tag
 // new ones. The numbers are the fork's, which differ from upstream's past 80.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
-  60, 62, 64, 66, 68, 69, 72, 73, 103, 104, 107, 108, 110, 114, 116, 117, 121, 154, 156,
+  60, 62, 64, 66, 68, 69, 72, 73, 103, 104, 107, 108, 110, 114, 116, 117, 121, 154, 156, 159,
 ]);
 
 // StripStoredToolOutputImageBytes, the newest migration that reads every turn item and event. Upstream
@@ -322,6 +328,7 @@ const PREFETCHED_MIGRATION_ID = 154;
 // ThreadMessageCjkSearch, the newest migration that can outlast the fixed 30-minute deadline of older
 // service launchers on a large database. Under one, a remote update refuses a large database with it
 // pending. Move this to a newer migration that rebuilds indexes over every turn item, event, or message.
+// RebuildAdoptedMessageSearch does so only in a database upstream wrote, which opens here by adoption.
 export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = 156;
 
 // Node accounts for the process's cgroup limit. Leave room for the WAL and other allocations.

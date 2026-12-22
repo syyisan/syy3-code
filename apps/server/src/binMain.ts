@@ -13,8 +13,11 @@ export async function runCliCommand() {
   }
   // Install the socket guards before importing code that can open outbound connections.
   // Fast paths such as the Cursor SDK worker never reach runCli, so they need these here too.
-  const { extendConnectionAttemptTimeout, ignoreMacosTypeOfServiceEinval } =
-    await import("./outboundHttp.ts");
+  const {
+    extendConnectionAttemptTimeout,
+    ignoreMacosTypeOfServiceEinval,
+    trustSystemCertificates,
+  } = await import("./outboundHttp.ts");
   ignoreMacosTypeOfServiceEinval();
   extendConnectionAttemptTimeout();
   if (command === "__remove-worktree-contents") {
@@ -43,6 +46,9 @@ export async function runCliCommand() {
     const { runAcpMcpCliFastPath } = await import("./mcp/AcpMcpStdioBridge.ts");
     await runAcpMcpCliFastPath(command, process.argv.slice(3));
   } else if (command === "noname-acp") {
+    // Workers that reach remote servers need the OS roots runCli adds. Local IPC helpers
+    // skip it: acp-mcp-call starts once per tool call.
+    trustSystemCertificates();
     const { runNoNameAcpBridgeCli } = await import("@t3tools/provider-noname/bridge");
     runNoNameAcpBridgeCli();
   } else if (command === "__shell-open") {
@@ -54,6 +60,7 @@ export async function runCliCommand() {
     const { runNativeSpeechWorker } = await import("./speech/native.ts");
     await runNativeSpeechWorker(mode, process.argv[4]);
   } else if (command === "__cursor-sdk-worker") {
+    trustSystemCertificates();
     const [NodeServices, { runCursorSdkWorker }] = await Promise.all([
       import("@effect/platform-node/NodeServices"),
       import("@t3tools/provider-cursor/server/worker"),
