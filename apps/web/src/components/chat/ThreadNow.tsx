@@ -43,15 +43,12 @@ function ThreadNowLine({
     return observeResize(text, measure);
   });
   return (
-    <div
-      role={announce ? "alert" : undefined}
-      className={cn(lineClassName, "items-baseline")}
-      data-thread-now-line="true"
-    >
+    <div className={cn(lineClassName, "items-baseline")} data-thread-now-line="true">
       <span aria-hidden className="flex size-3.5 shrink-0 self-center items-center justify-center">
         {item.icon}
       </span>
-      <span ref={textRef} className="min-w-0 truncate">
+      {/* Actions stay outside the alert: their timer would be announced every second. */}
+      <span role={announce ? "alert" : undefined} ref={textRef} className="min-w-0 truncate">
         {item.title}
         {item.description ? (
           <>
