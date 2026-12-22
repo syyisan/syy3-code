@@ -4,6 +4,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -122,6 +123,8 @@ const runSetupAsRoot = (input: {
     Effect.provideService(HostProcess.Environment, environment),
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     Effect.provideService(FileSystem.FileSystem, fileSystem),
+    // The fake host is Linux, so join its paths the POSIX way on every OS.
+    Effect.provide(Path.layer),
     Effect.provide(Layer.mergeAll(NodeServices.layer, Layer.fresh(TestConsole.layer))),
   );
 };
@@ -162,29 +165,24 @@ it.effect.each([
   }),
 );
 
-// The apt alias lookup only runs on Linux hosts.
-it.effect.skipIf(process.platform === "win32")(
-  "t3 browser setup asks apt once, only about libraries with a t64 alternative",
-  () =>
-    Effect.gen(function* () {
-      const result = yield* runSetupAsRoot({
-        profile: PreviewBrowserHost.APPARMOR_PROFILE,
-        missingAudioLibrary: true,
-      });
-      expect(result.aptCacheCalls).toEqual([
-        `apt-cache policy ${PreviewBrowserHost.DEBIAN_PACKAGES.filter((names) => names.length > 1)
-          .flat()
-          .join(" ")}`,
-      ]);
-      expect(result.audioPackages).toEqual(["libasound2"]);
-    }),
+it.effect("t3 browser setup asks apt once, only about libraries with a t64 alternative", () =>
+  Effect.gen(function* () {
+    const result = yield* runSetupAsRoot({
+      profile: PreviewBrowserHost.APPARMOR_PROFILE,
+      missingAudioLibrary: true,
+    });
+    expect(result.aptCacheCalls).toEqual([
+      `apt-cache policy ${PreviewBrowserHost.DEBIAN_PACKAGES.filter((names) => names.length > 1)
+        .flat()
+        .join(" ")}`,
+    ]);
+    expect(result.audioPackages).toEqual(["libasound2"]);
+  }),
 );
 
-it.effect.skipIf(process.platform === "win32")(
-  "selects the available library alias under a French apt locale",
-  () =>
-    Effect.gen(function* () {
-      const result = yield* runSetupAsRoot({ profile: undefined, missingAudioLibrary: true });
-      expect(result.audioPackages).toEqual(["libasound2"]);
-    }),
+it.effect("selects the available library alias under a French apt locale", () =>
+  Effect.gen(function* () {
+    const result = yield* runSetupAsRoot({ profile: undefined, missingAudioLibrary: true });
+    expect(result.audioPackages).toEqual(["libasound2"]);
+  }),
 );
