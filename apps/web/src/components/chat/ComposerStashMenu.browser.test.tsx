@@ -1,3 +1,6 @@
+import { RegistryProvider } from "@effect/atom-react";
+import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
+import { EnvironmentId } from "@t3tools/contracts";
 import { StrictMode, useRef, useState } from "react";
 import { expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -6,6 +9,7 @@ import { openTestPopout } from "../../../test/popoutWindow";
 import { act, render } from "../../../test/render";
 import { Dialog, DialogPopup } from "../ui/dialog";
 import { ComposerStashMenu } from "./ComposerStashMenu";
+import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
 
 function Composer({
   dialog = false,
@@ -354,4 +358,42 @@ it("ignores Shift and Alt on Mod+Backspace while still deleting on plain Mod+Bac
 
   await press("{Meta>}{Backspace}{/Meta}");
   await expect.element(stash()).not.toBeInTheDocument();
+});
+
+it("shows a listed model mention in a stashed prompt as its slug and leaves other text alone", async () => {
+  const environmentId = EnvironmentId.make("stash-models");
+  await using _screen = await render(
+    <RegistryProvider
+      initialValues={[
+        [
+          modelMentionKeysAtom(environmentId),
+          new Set([
+            modelMentionKey("codex", "gpt-6.1"),
+            modelMentionKey("opencode", "anthropic/opus"),
+          ]),
+        ],
+      ]}
+    >
+      <ComposerStashMenu
+        environmentId={environmentId}
+        composerFormRef={{ current: null }}
+        entries={[
+          {
+            id: "models",
+            createdAt: "2026-10-01T00:00:00.000Z",
+            prompt: `Compare ${formatComposerModelMention("codex", "gpt-6.1")} with (${formatComposerModelMention("opencode", "anthropic/opus")}). on data model:a/b`,
+            attachments: [],
+            droppedImageNames: [],
+          },
+        ]}
+        stashShortcutLabel={null}
+        onRestore={() => {}}
+        onDelete={() => {}}
+        onClose={() => {}}
+      />
+    </RegistryProvider>,
+  );
+  await expect
+    .element(stash().getByRole("button", { name: /Compare/ }))
+    .toHaveTextContent("Compare gpt-6.1 with (anthropic/opus). on data model:a/b");
 });
