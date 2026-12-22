@@ -1854,34 +1854,37 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
           }),
       }),
     );
-    const server = yield* RpcServer.makeNoSerialization(
-      RpcGroup.make(WsSubscribeServerConfigRpc, WsServerRefreshProvidersRpc),
-      {
-        ...WS_RPC_SERVER_OPTIONS,
-        onFromServer: (response) =>
-          response._tag === "Chunk"
-            ? Effect.forEach(response.values, (value) => Queue.offer(responses, value), {
-                discard: true,
-              })
-            : response._tag === "Exit" && response.exit._tag === "Success"
-              ? Queue.offer(responses, response.exit.value)
-              : Effect.void,
-      },
-    ).pipe(
-      Effect.provide(
-        layerWsRpc(
-          {
-            sessionId: AuthSessionId.make("config-test"),
-            subject: "config-test",
-            method: "browser-session-cookie",
-            scopes: [],
-          },
-          yield* ServerBrowser.ServerBrowser,
-          () => Effect.void,
-          { secretReferences: true },
-        ).pipe(Layer.provide(configRpcServices)),
-      ),
-    );
+    const makeServer = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
+      return yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsSubscribeServerConfigRpc, WsServerRefreshProvidersRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Chunk"
+              ? Effect.forEach(response.values, (value) => Queue.offer(responses, value), {
+                  discard: true,
+                })
+              : response._tag === "Exit" && response.exit._tag === "Success"
+                ? Queue.offer(responses, response.exit.value)
+                : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("config-test"),
+              subject: "config-test",
+              method: "browser-session-cookie",
+              scopes,
+            },
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(configRpcServices)),
+        ),
+      );
+    });
+    const server = yield* makeServer([AuthOrchestrationReadScope, AuthSettingsWriteScope]);
     const configRequest = RpcMessage.RequestId("config");
     yield* server.write(0, {
       _tag: "Request",
@@ -2115,6 +2118,19 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     });
     assert.lengthOf(loaded.providers[0]?.workspaceSnapshots ?? [], 1);
     yield* server.write(0, { _tag: "Interrupt", requestId: lightRequest, interruptors: [] });
+
+    // The copies name a host path and its owner's settings: only who may change those hears of them.
+    const readOnlyServer = yield* makeServer([AuthOrchestrationReadScope]);
+    yield* readOnlyServer.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("read-only-config"),
+      tag: WS_METHODS.subscribeServerConfig,
+      payload: { workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true },
+      headers: Headers.empty,
+    });
+    const readOnly = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+    if (readOnly.type !== "snapshot") return yield* Effect.die("Missing read-only snapshot");
+    assert.notProperty(readOnly.config, "unsupportedSettings");
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

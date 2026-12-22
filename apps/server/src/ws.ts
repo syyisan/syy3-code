@@ -42,6 +42,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
+  AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   ProviderDriverKind,
   type ScheduledTaskListResult,
@@ -1911,7 +1912,10 @@ export const layerWsRpc = (
             auth: serverAuth.getDescriptor(),
             scratchWorkspaceRoot: managedFolders.scratchRoot,
             lastEventLoopStall: eventLoopMonitor.latestNoticeableStall,
-            unsupportedSettings: unsupportedSettingsCopies,
+            // Names a host path and what its owner configured, for whoever can act on it.
+            unsupportedSettings: currentSession.scopes.includes(AuthSettingsWriteScope)
+              ? unsupportedSettingsCopies
+              : Effect.succeed([]),
           },
           { concurrency: "unbounded" },
         );
