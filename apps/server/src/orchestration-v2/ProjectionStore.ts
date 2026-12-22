@@ -478,6 +478,7 @@ const PROMPT_NARROWING_BLOCKING_FILTERS = [
   "scheduledRunMessageId",
   "runStatuses",
   "latestRunLimit",
+  "delegatedDeliveriesOnly",
   "turnItemRunId",
   "turnItemRunIds",
   "turnItemNodeIds",
@@ -496,6 +497,8 @@ export interface ProjectionRecordFilter {
   readonly monitorNotificationsOnly?: boolean;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
   readonly delegatedTaskMessagesOnly?: true;
+  /** Only runs with a delegated completion left to deliver, through their partial index. */
+  readonly delegatedDeliveriesOnly?: true;
   readonly turnItemRunId?: RunId;
   readonly messageIds?: ReadonlyArray<MessageId>;
   readonly messageRunIds?: ReadonlyArray<RunId>;
@@ -1636,6 +1639,13 @@ const shellIndexLineage = (row: {
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
+
+// Must match orchestration_v2_projection_provider_turns_usage_idx (168_ProviderTurnUsageIndex.ts).
+// An index rejects julianday('now'), so that value sorts as NULL.
+const PROVIDER_TURN_USAGE_UPDATED_AT = `(CASE
+  WHEN lower(json_extract(payload_json, '$.tokenUsage.updatedAt')) = 'now' THEN NULL
+  ELSE julianday(json_extract(payload_json, '$.tokenUsage.updatedAt'))
+END)`;
 
 // Empty filters still scan SQLite rows; short-circuit them, including turnItemTypes: [].
 const matchesNothing = (...filters: ReadonlyArray<ReadonlyArray<unknown> | undefined>) =>
@@ -4728,12 +4738,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_runs
+            ${filter?.delegatedDeliveriesOnly === true ? sql`INDEXED BY orchestration_v2_projection_runs_delegated_delivery_idx` : sql``}
             WHERE ${threadColumn(
               filter?.latestRunLimit === undefined && filter?.includeLatestExecutedRun !== true
                 ? filter?.runIds
                 : [],
             )} = ${threadId}
               ${filter?.runIds === undefined ? sql`` : runIdsMatch(threadId, filter.runIds, filter.includeRestartContinuations)}
+              ${
+                filter?.delegatedDeliveriesOnly === true
+                  ? sql`AND CASE WHEN json_valid(payload_json)
+                      THEN json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
+                      ELSE 0 END`
+                  : sql``
+              }
               ${
                 filter?.scheduledRunMessageId === undefined
                   ? sql``
@@ -5100,11 +5118,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       WHERE thread_id = ${threadId} ${inRecentRuns("run_id")})`
               }
               ${filter?.providerTurnAttemptIds === undefined ? sql`` : sql`AND run_attempt_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnAttemptIds)}))`}
-              ${filter?.providerTurnThreadIds === undefined ? sql`` : sql`AND provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnThreadIds)}))`}
+              ${
+                filter?.providerTurnThreadIds === undefined
+                  ? sql``
+                  : filter.providerTurnThreadIds.length === 1
+                    ? // Equality, not IN, lets the latest-usage index return its first entry.
+                      sql`AND provider_thread_id = ${filter.providerTurnThreadIds[0]}`
+                    : sql`AND provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnThreadIds)}))`
+              }
               ${
                 filter?.latestProviderTurnUsageOnly === true
                   ? sql`AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
-            ORDER BY julianday(json_extract(payload_json, '$.tokenUsage.updatedAt')) DESC,
+            ORDER BY ${sql.literal(PROVIDER_TURN_USAGE_UPDATED_AT)} DESC,
               provider_thread_id ASC, ordinal ASC
             LIMIT 1`
                   : sql`ORDER BY provider_thread_id ASC, ordinal ASC`

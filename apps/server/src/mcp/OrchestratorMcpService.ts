@@ -3085,7 +3085,12 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-        return repositories === undefined ? {} : { repositories };
+        if (repositories === undefined) return {};
+        // At the project root these are every repository, picked because the agent cannot name
+        // them; a parent's task folder holds ones someone chose.
+        return parent.thread.worktreePath === null
+          ? { repositories, discoveredOptional: true }
+          : { repositories };
       });
       if (
         input.isolation === "worktree" &&
@@ -3935,6 +3940,22 @@ const make = Effect.gen(function* () {
                 ),
           ),
         );
+      // The key alone names the send, so a replay under it would drop a different message unseen.
+      // Compare with what the first send stored, not the message a user may since have edited;
+      // with its events pruned, the replay stands.
+      const sent = result.dispatch.storedEvents.find(
+        ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
+      )?.event;
+      if (
+        result.dispatch.replayed === true &&
+        sent?.type === "message.updated" &&
+        sent.payload.text !== input.message
+      ) {
+        return yield* failure(
+          "invalid_request",
+          `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
+        );
+      }
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),

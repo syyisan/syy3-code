@@ -41,7 +41,7 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPath, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -514,7 +514,9 @@ function ProjectDetail({
                     <TooltipTrigger render={<span className="block truncate" />}>
                       {firstMember.workspaceRoot}
                     </TooltipTrigger>
-                    <TooltipPopup>{firstMember.workspaceRoot}</TooltipPopup>
+                    <TooltipPopup>
+                      <TooltipPath>{firstMember.workspaceRoot}</TooltipPath>
+                    </TooltipPopup>
                   </Tooltip>
                 ) : null}
               </>
@@ -536,7 +538,9 @@ function ProjectDetail({
                       >
                         {member.workspaceRoot}
                       </TooltipTrigger>
-                      <TooltipPopup>{member.workspaceRoot}</TooltipPopup>
+                      <TooltipPopup>
+                        <TooltipPath>{member.workspaceRoot}</TooltipPath>
+                      </TooltipPopup>
                     </Tooltip>
                     <div className="shrink-0">{checkoutControls(member)}</div>
                   </div>

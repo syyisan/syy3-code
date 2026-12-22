@@ -234,6 +234,7 @@ describe("agentWorkingDirectories", () => {
         item: { type: "command_execution", input },
       })),
       { sourceThreadId: "thread", sourceItemId: `item-${commands.length}` },
+      "/home/user/project",
     );
 
   it("lists the folders commands above the reply changed into, the latest first", () => {
@@ -244,14 +245,21 @@ describe("agentWorkingDirectories", () => {
         `/bin/zsh -lc "cd '/work/my repo'; ls"`,
         "cd -P /work/repo-a # not this; cd /work/commented",
         "cd /work/repo-c\npwd",
+        "cd ~/repo-f:1-2 && cd '~/quoted' && cd ~other/repo",
       ),
-    ).toEqual(["/work/repo-c", "/work/repo-a", "/work/my repo", "/work/repo-b"]);
+    ).toEqual([
+      "/home/user/repo-f:1-2",
+      "/work/repo-c",
+      "/work/repo-a",
+      "/work/my repo",
+      "/work/repo-b",
+    ]);
   });
 
   it("skips operands only the shell can resolve and words that are not the command", () => {
     expect(
       directories(
-        "cd docs && cd ../other && cd ~/repo && cd $ROOT/x && cd /work/*/src",
+        "cd docs && cd ../other && cd $ROOT/x && cd /work/*/src",
         "abcd /work/a; echo cd /work/b; git -C /work/c status; cd /work/d",
         `echo "cd /work/g"; echo 'x; cd /work/h' && grep -c "cd /work/i" notes`,
         "echo bash -c 'cd /work/j'; cd -",
@@ -269,6 +277,30 @@ describe("agentWorkingDirectories", () => {
         String.raw`cd '\\files.example\share'; cd C:\work\repo`,
       ),
     ).toEqual([String.raw`C:\work\repo`]);
+  });
+
+  it("finds the home directory after a bare cd but not a directory switch", () => {
+    expect(directories("cd /work/repo && cd && pwd")).toEqual(["/home/user", "/work/repo"]);
+    expect(directories("cd /tmp && cd --")).toEqual(["/home/user", "/tmp"]);
+    expect(directories("cd -", "cd -- -")).toEqual([]);
+  });
+
+  it("reads cd ~ as the home folder, and cd ~\\folder only in a Windows workspace", () => {
+    expect(directories("cd ~ && cd ~\\ignored")).toEqual(["/home/user"]);
+    expect(
+      agentWorkingDirectories(
+        [
+          {
+            sourceThreadId: "t",
+            sourceItemId: "a",
+            item: { type: "command_execution", input: "cd ~; cd ~\\repo" },
+          },
+          { sourceThreadId: "t", sourceItemId: "b", item: { type: "agent_message" } },
+        ],
+        { sourceThreadId: "t", sourceItemId: "b" },
+        "C:\\Users\\me\\project",
+      ),
+    ).toEqual(["C:\\Users\\me\\repo", "C:\\Users\\me"]);
   });
 });
 

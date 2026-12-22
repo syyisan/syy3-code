@@ -44,7 +44,7 @@ import * as ServerConfig from "../config.ts";
 import {
   withStartupReservation,
   withTurnStartReservation,
-  withWorkspaceLease,
+  withTurnStartLease,
 } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -1509,7 +1509,7 @@ export const layer: Layer.Layer<
               subagents: (yield* projectionStore.getThreadRecords(
                 projection.thread.id,
                 ["subagents"],
-                { subagentRunIds: stoppedRunIds },
+                { subagentRunIds: stoppedRunIds, subagentStatuses: ["interrupted"] },
               )).subagents,
             });
       const stoppedPullRequestWatches = compactionMessageIds().has(run.userMessageId)
@@ -3076,7 +3076,7 @@ export const layer: Layer.Layer<
                   path.resolve(cwd),
                   thread.worktreePath === null
                     ? startup
-                    : withWorkspaceLease(path.resolve(thread.worktreePath), startup),
+                    : withTurnStartLease(path.resolve(thread.worktreePath), startup),
                 );
               });
           if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {

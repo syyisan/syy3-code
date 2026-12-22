@@ -33,7 +33,11 @@ import { trimAsciiWhitespace } from "@t3tools/contracts";
 import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import { withCheckoutReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import {
+  withCheckoutReservation,
+  withGitActionLease,
+  withGitCheckoutLease,
+} from "../workspace/workspaceLease.ts";
 
 export interface GitWorkflowCheckoutOptions {
   /** Runs once the checkout is this call's alone, before HEAD changes. */
@@ -214,11 +218,10 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
 
   // Nested projects and path aliases must share the checkout's branch-mutation lease.
+  const checkoutRoot = (rootPath: string) =>
+    fileSystem.realPath(rootPath).pipe(Effect.orElseSucceed(() => rootPath));
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
-    fileSystem.realPath(rootPath).pipe(
-      Effect.orElseSucceed(() => rootPath),
-      Effect.flatMap((cwd) => withWorkspaceLease(cwd, effect)),
-    );
+    checkoutRoot(rootPath).pipe(Effect.flatMap((cwd) => withGitCheckoutLease(cwd, effect)));
 
   // The lease can take minutes to come, and a turn can start in the meantime: look for running
   // threads only once nothing else can move the checkout, and let none start until it has moved.
@@ -463,13 +466,13 @@ export const make = Effect.gen(function* () {
     }),
     runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function (input, options) {
       return ensureGit("GitWorkflowService.runStackedAction", input.cwd).pipe(
-        Effect.flatMap((handle) =>
-          withCheckoutLease(
-            handle.repository.rootPath,
+        Effect.flatMap((handle) => checkoutRoot(handle.repository.rootPath)),
+        Effect.flatMap((cwd) =>
+          withGitActionLease(cwd, (withLocalChanges) =>
             gitManager.runStackedAction(input, {
               ...options,
-              withCheckout: (checkout) =>
-                withCheckoutReservation(fileSystem, path, handle.repository.rootPath, checkout),
+              withLocalChanges,
+              withCheckout: (checkout) => withCheckoutReservation(fileSystem, path, cwd, checkout),
             }),
           ),
         ),

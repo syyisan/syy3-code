@@ -325,6 +325,18 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     measure();
     return observeResize(label, measure);
   }, [noticeMessage]);
+  // An opened edit row wraps a cut-off file name, since its panel no longer repeats the path.
+  const opensFileName = expanded && workEntry.projectedItem?.item.type === "file_change";
+  const [fileNameCutOff, setFileNameCutOff] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- only layout knows whether the file name fits on one line
+  useLayoutEffect(() => {
+    const label = labelRef.current;
+    if (!label || !opensFileName || fileNameCutOff) return;
+    const measure = () => setFileNameCutOff(label.scrollWidth > label.clientWidth);
+    measure();
+    return observeResize(label, measure);
+  }, [opensFileName, fileNameCutOff]);
+  const wrapFileName = opensFileName && fileNameCutOff;
   const onInitialOutputReady = () => {
     if (groupView) groupView.onContentReady?.(workEntry.id);
     else props.onContentReady?.();
@@ -335,6 +347,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     else props.onToggleEntry?.(!next);
     if (next) expandedEntries.add(workEntry.id);
     else expandedEntries.delete(workEntry.id);
+    if (!next) setFileNameCutOff(false);
     setExpanded(next);
   };
   const failureItem = workEntry.projectedItem?.item;
@@ -590,8 +603,27 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       data-work-entry-id={workEntry.id}
       data-v2-item-type={workEntry.projectedItem?.item.type}
       data-v2-item-visibility={workEntry.projectedItem?.visibility}
-      onClick={canExpandProjectedItem ? toggleExpanded : undefined}
+      onClick={
+        canExpandProjectedItem
+          ? (event) => {
+              const selection = opensFileName
+                ? event.currentTarget.ownerDocument.defaultView?.getSelection()
+                : null;
+              if (
+                selection &&
+                !selection.isCollapsed &&
+                labelRef.current?.contains(selection.anchorNode) &&
+                selection.containsNode(event.target as Node, true)
+              ) {
+                event.stopPropagation();
+                return;
+              }
+              toggleExpanded();
+            }
+          : undefined
+      }
       toggle={rowToggleProps}
+      wrapLabel={wrapFileName}
       icon={
         <span
           className={iconWrapperClass}
@@ -613,7 +645,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               ref={labelRef}
               className={cn(
                 answerPreview || mcpSignIn ? "min-w-0" : "min-w-0 flex-1",
-                "truncate",
+                wrapFileName ? "whitespace-pre-wrap wrap-anywhere" : "truncate",
+                opensFileName && "select-text!",
                 headingClass,
               )}
             >
@@ -748,6 +781,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               onOpenToolDiff={ctx.onOpenToolDiff}
               onImageExpand={expandImage}
               source={ctx.turnItemSource}
+              rowLabel={previewText}
             />
           ) : (
             <>

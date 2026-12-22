@@ -4028,6 +4028,26 @@ it.effect("does not start a turn whose run settled during the app context read",
   }),
 );
 
+it.effect("releases the event consumer when Stop interrupts the app context read", () =>
+  Effect.gen(function* () {
+    const contextReadStarted = yield* Deferred.make<void>();
+    const closed = yield* Deferred.make<void>();
+    const start = yield* captureRootRunTermination({
+      key: "stop-during-context-read",
+      shouldFinalizeRun: () => Effect.succeed(true),
+      events: () => Stream.never,
+      appContext: Deferred.succeed(contextReadStarted, undefined).pipe(
+        Effect.andThen(Effect.never),
+      ),
+      onSubscriptionClose: Deferred.succeed(closed, undefined).pipe(Effect.asVoid),
+      startTurn: () => Effect.die("the provider turn must not start"),
+    }).pipe(Effect.forkChild);
+    yield* Deferred.await(contextReadStarted);
+    yield* Fiber.interrupt(start);
+    assert.isTrue(yield* Deferred.isDone(closed));
+  }),
+);
+
 it.effect("keeps completed runs completed when pull request refresh fails", () =>
   Effect.gen(function* () {
     const { observed } = yield* captureRootRunTermination({

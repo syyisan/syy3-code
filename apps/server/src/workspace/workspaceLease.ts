@@ -9,7 +9,7 @@ import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
-const leases = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
+const EXCLUSIVE = Number.MAX_SAFE_INTEGER;
 
 const readLink = (target: string): string | undefined => {
   try {
@@ -38,25 +38,101 @@ const realPath = (target: string, linksLeft = 40): string => {
 };
 
 /** Every spelling of a directory shares one lease: linked parents and Windows letter case. */
-export const withWorkspaceLease = <A, E, R>(
+const withLeaseKey = <A, E, R>(
   cwd: string,
-  effect: Effect.Effect<A, E, R>,
+  run: (key: string) => Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
   Effect.flatMap(HostProcess.isWindows, (isWindows) => {
     const resolved = realPath(cwd);
-    const key = isWindows ? resolved.toLowerCase() : resolved;
-    const lease = leases.get(key) ?? { semaphore: Semaphore.makeUnsafe(1), users: 0 };
-    leases.set(key, lease);
-    lease.users++;
-    return lease.semaphore.withPermit(effect).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          lease.users--;
-          if (lease.users === 0) leases.delete(key);
-        }),
-      ),
-    );
+    return run(isWindows ? resolved.toLowerCase() : resolved);
   });
+
+const makeKeyedLease = () => {
+  const leases = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
+  return <A, E, R>(
+    key: string,
+    permits: number,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Effect.suspend(() => {
+      const lease = leases.get(key) ?? { semaphore: Semaphore.makeUnsafe(EXCLUSIVE), users: 0 };
+      leases.set(key, lease);
+      lease.users++;
+      return lease.semaphore
+        .withPermits(permits)(effect)
+        .pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              lease.users--;
+              if (lease.users === 0) leases.delete(key);
+            }),
+          ),
+        );
+    });
+};
+
+const workspaceLease = makeKeyedLease();
+const checkoutLease = makeKeyedLease();
+const terminalLease = makeKeyedLease();
+const turnStartLease = makeKeyedLease();
+
+/** Exclusive over the folder: for work that removes, recreates or rewrites it. */
+export const withWorkspaceLease = <A, E, R>(
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => withLeaseKey(cwd, (key) => workspaceLease(key, EXCLUSIVE, effect));
+
+/** Waits out exclusive holders of the folder; shared holders never wait on each other. */
+const withSharedWorkspaceLease = <A, E, R>(
+  key: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => workspaceLease(key, 1, effect);
+
+// Turn startup can recreate the checkout. Keep it apart from terminal startup
+// and local Git changes, but let it overlap publishing an already prepared branch.
+export const withTurnStartLease = <A, E, R>(
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  withLeaseKey(cwd, (key) => withSharedWorkspaceLease(key, turnStartLease(key, EXCLUSIVE, effect)));
+
+export type WithLocalChanges = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+
+// Keep the branch stable and the directory alive through push and PR creation.
+export const withGitActionLease = <A, E, R>(
+  cwd: string,
+  run: (local: WithLocalChanges) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  withLeaseKey(cwd, (key) =>
+    withSharedWorkspaceLease(
+      key,
+      checkoutLease(
+        key,
+        EXCLUSIVE,
+        run((effect) => turnStartLease(key, 1, effect)),
+      ),
+    ),
+  );
+
+// A branch switch may already have passed its idle check. Reserve it before
+// waiting for a push, so a later turn cannot start on the outgoing branch.
+export const withGitCheckoutLease = <A, E, R>(
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  withLeaseKey(cwd, (key) =>
+    withSharedWorkspaceLease(key, turnStartLease(key, 1, checkoutLease(key, EXCLUSIVE, effect))),
+  );
+
+// Terminal startup can recreate a removed worktree, so opens on one path exclude
+// each other; they hold the folder shared so they do not wait for Git work.
+export const withTerminalLease = <A, E, R>(
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  withLeaseKey(cwd, (key) =>
+    terminalLease(key, EXCLUSIVE, withSharedWorkspaceLease(key, turnStartLease(key, 1, effect))),
+  );
 
 // A restore rewrites files under its directory, so it must exclude provider
 // startup in any overlapping workspace: symlink aliases, parents, and children.

@@ -673,6 +673,10 @@ describe("ChatMarkdown workspace file opens", () => {
       cwd: "/repo-a",
       threadRef: scratchThread,
     });
+    // A text label is the link itself, with no file chip after it.
+    expect([...screen.container.querySelectorAll("a")].map((a) => a.textContent)).toEqual([
+      "State",
+    ]);
     await act(async () => screen.container.querySelector("a")!.click());
 
     await vi.waitFor(() =>
@@ -1446,7 +1450,7 @@ describe("ChatMarkdown file chip tooltips", () => {
   it("stays open while the pointer selects the path, then closes when it leaves", async () => {
     setup();
     await using screen = await renderText("[notes](/tmp/project/docs/notes.md)");
-    await userEvent.hover(screen.container.querySelector(".chat-markdown-file-link")!);
+    await userEvent.hover(screen.container.querySelector("a")!);
     const path = page.getByText("/tmp/project/docs/notes.md");
     await expect.element(path).toBeVisible();
 
@@ -1465,7 +1469,7 @@ describe("ChatMarkdown file chip tooltips", () => {
       "/tmp/project/packages/client-runtime/src/state/generated/environment-connection-handshake-retry-policy-fixtures.ts";
     await using screen = await renderText(`See [the fixtures](${path}).`);
 
-    await userEvent.hover(screen.container.querySelector(".chat-markdown-file-link")!);
+    await userEvent.hover(screen.container.querySelector("a")!);
     const tooltip = page.getByText(path);
     await expect.element(tooltip).toBeVisible();
 
@@ -1542,7 +1546,7 @@ describe("ChatMarkdown Windows file links", () => {
       await vi.waitFor(() =>
         expect(fileHrefs(container)).toEqual([
           String.raw`C:/Users/shawn/project\src\a.ts:3`,
-          String.raw`C:/Users/shawn/project\b.ts:7`,
+          String.raw`C:\Users\shawn\project\b.ts:7`,
         ]),
       );
     }
