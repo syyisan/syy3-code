@@ -1007,14 +1007,24 @@ const make = Effect.gen(function* () {
       const dropped = unsupportedFileSettings(raw);
       if (dropped !== undefined) yield* copyUnsupportedSettings(settingsPath, dropped);
     },
+    // Logged and not passed on: the cause names the copy, and any client can get to see the error.
+    Effect.catch((cause) =>
+      Effect.logWarning("failed to copy settings this version does not support", { cause }).pipe(
+        Effect.andThen(
+          new ServerSettingsError({
+            settingsPath,
+            operation: "write-file",
+            unsupportedSettingsNotCopied: true,
+          }),
+        ),
+      ),
+    ),
     Effect.provideService(FileSystem.FileSystem, fs),
     Effect.provideService(Path.Path, pathService),
   );
 
-  const writeSettingsAtomically = Effect.fnUntraced(
+  const replaceSettingsFile = Effect.fnUntraced(
     function* (settings: ServerSettings) {
-      // Fails the save when the copy fails, because the save would lose what it could not copy.
-      if (yield* readConfigExists) yield* keepUnsupportedSettings(yield* readRawConfig);
       const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
       const sparseSettingsJson = yield* encodeServerSettingsJson(
         managed.keepStored === undefined
@@ -1041,6 +1051,12 @@ const make = Effect.gen(function* () {
         }),
     ),
   );
+
+  const writeSettingsAtomically = Effect.fnUntraced(function* (settings: ServerSettings) {
+    // Fails the save when the copy fails, because the save would lose what it could not copy.
+    if (yield* readConfigExists) yield* keepUnsupportedSettings(yield* readRawConfig);
+    yield* replaceSettingsFile(settings);
+  });
 
   const moveInlineSettingsSecrets = Effect.fn("serverSettings.moveInlineSettingsSecrets")(
     function* (settings: ServerSettings) {
@@ -1102,11 +1118,7 @@ const make = Effect.gen(function* () {
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
       }
       // Before any save, so the first client to connect already hears about it.
-      yield* keepUnsupportedSettings(rawConfig).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("failed to copy settings this version does not support", { cause }),
-        ),
-      );
+      yield* keepUnsupportedSettings(rawConfig).pipe(Effect.ignore);
       const parsedFile = decodeSettingsFileJsonExit(rawConfig);
       settings =
         file.failure === undefined
@@ -1222,9 +1234,18 @@ const make = Effect.gen(function* () {
       (settingsFileTrusted && legacyProviders !== undefined) ||
       hasLegacySourceControl
     ) {
-      yield* writeSettingsAtomically(migrated);
-      for (const move of sourceControlMigration.secretMoves) {
-        yield* secretStore.remove(move.from).pipe(Effect.ignore);
+      const written = yield* writeSettingsAtomically(migrated).pipe(
+        Effect.as(true),
+        // The file keeps the older shapes, and the next load moves them again.
+        Effect.catchIf(
+          (error) => error.unsupportedSettingsNotCopied === true,
+          () => Effect.succeed(false),
+        ),
+      );
+      if (written) {
+        for (const move of sourceControlMigration.secretMoves) {
+          yield* secretStore.remove(move.from).pipe(Effect.ignore);
+        }
       }
     }
     return { settings: migrated, parseFailure };

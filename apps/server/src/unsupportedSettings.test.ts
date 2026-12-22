@@ -3,7 +3,6 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { copyUnsupportedSettings, listUnsupportedSettings } from "./unsupportedSettings.ts";
 
@@ -31,20 +30,26 @@ it.effect("keeps one copy per content when copies run at once", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
-  "adds no copy while an earlier one cannot be read",
-  () =>
-    Effect.gen(function* () {
-      const { fs, settingsPath } = yield* temporaryFolder;
-      yield* copyUnsupportedSettings(settingsPath, { a: 1 });
-      const [copy] = yield* listUnsupportedSettings(settingsPath);
-      yield* fs.chmod(copy!.path, 0o000);
-      const error = yield* Effect.flip(copyUnsupportedSettings(settingsPath, { a: 1 }));
-      assert.equal(error.reason._tag, "PermissionDenied");
-      yield* fs.chmod(copy!.path, 0o600);
-      yield* copyUnsupportedSettings(settingsPath, { a: 1 });
-      assert.deepEqual(yield* listUnsupportedSettings(settingsPath), [copy!]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+// A folder where a copy should be cannot be read on any OS.
+it.live("counts an unreadable copy as missing, and copies each content once", () =>
+  Effect.gen(function* () {
+    const { fs, path, directory, settingsPath } = yield* temporaryFolder;
+    yield* fs.makeDirectory(path.join(directory, "settings.unsupported-unreadable.json"));
+    yield* copyUnsupportedSettings(settingsPath, { a: 1 });
+    const [copy, ...others] = yield* listUnsupportedSettings(settingsPath);
+    assert.lengthOf(others, 0);
+    assert.deepEqual(copy?.settings, ["a"]);
+
+    // This process knows what it copied, even once that copy cannot be read either.
+    yield* fs.remove(copy!.path);
+    yield* fs.makeDirectory(copy!.path);
+    yield* copyUnsupportedSettings(settingsPath, { a: 1 });
+    assert.lengthOf(yield* fs.readDirectory(directory), 2);
+
+    yield* fs.remove(copy!.path, { recursive: true });
+    yield* copyUnsupportedSettings(settingsPath, { a: 1 });
+    assert.lengthOf(yield* listUnsupportedSettings(settingsPath), 1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("lists no copy that names no setting", () =>

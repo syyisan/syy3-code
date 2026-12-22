@@ -16,6 +16,7 @@ import {
   resolveProviderInstanceEnabled,
   SecretProviderId,
   ServerSettings,
+  ServerSettingsError,
   ServerSettingsPatch,
   UsageLimitSourceConfig,
   UsageLimitSourceId,
@@ -51,6 +52,7 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { resolveProviderInstanceTerminalEnvironment } from "./terminal/Manager.ts";
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
+const encodeServerSettingsError = Schema.encodeSync(ServerSettingsError);
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -262,6 +264,83 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         ),
       ),
     ),
+);
+
+/** The real file system, except that no copy of unsupported settings can be created. */
+const layerCopiesRefused = Layer.effect(
+  FileSystem.FileSystem,
+  Effect.map(FileSystem.FileSystem, (fs) => ({
+    ...fs,
+    open: (path: string, options?: FileSystem.OpenFileOptions) =>
+      path.includes("settings.unsupported-")
+        ? Effect.fail(
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "FileSystem",
+              method: "open",
+              description: "no space left on device",
+              pathOrDescriptor: path,
+            }),
+          )
+        : fs.open(path, options),
+  })),
+).pipe(Layer.provideMerge(NodeServices.layer));
+
+it.effect("loads, saves nothing, and says why when unsupported settings cannot be copied", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    // `providers` is moved into the current settings, and saved, on load.
+    const raw = encodeUnknownJson({
+      environmentName: "Desk",
+      disabledSkills: ["review"],
+      providers: { codex: { binaryPath: "/opt/codex" } },
+    });
+    yield* fs.writeFileString(config.settingsPath, raw);
+    assert.deepEqual((yield* settings.getSettings).disabledSkills, ["review"]);
+    assert.equal(yield* fs.readFileString(config.settingsPath), raw);
+
+    const error = yield* Effect.flip(settings.updateSettings({ disabledSkills: [] }));
+    assert.include(error.message, "could not be copied");
+    const sent = encodeServerSettingsError(error);
+    assert.notInclude(encodeUnknownJson(sent), "settings.unsupported-");
+    assert.equal(yield* fs.readFileString(config.settingsPath), raw);
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(layerCopiesRefused, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.live("saves when an earlier copy of unsupported settings cannot be read", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(
+      config.settingsPath.replace(/settings\.json$/, "settings.unsupported-unreadable.json"),
+    );
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({
+        environmentName: "Desk",
+        providers: { codex: { binaryPath: "/opt/codex" } },
+      }),
+    );
+    yield* settings.getSettings;
+    yield* settings.updateSettings({ disabledSkills: ["review"] });
+    assert.notInclude(yield* fs.readFileString(config.settingsPath), "environmentName");
+    assert.lengthOf(yield* listUnsupportedSettings(config.settingsPath), 1);
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );
 
 it.effect("logs that settings.json is not valid JSON without quoting the file", () =>
