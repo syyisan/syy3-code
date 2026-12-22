@@ -60,6 +60,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#451 更新が保留の間の単独のサーバーの起動](upstream-ledger/451.md)
 - [#464 内容検索が git の設定に左右される不具合](upstream-ledger/464.md)
 - [#504 送信に失敗したメッセージのコピーと、再接続中の送信](upstream-ledger/504.md)
+- [#515 チェックポイントのスナップショット待ち、submodule の索引、差分の上限](upstream-ledger/515.md)
 
 ## 台帳の書き方
 
