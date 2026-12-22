@@ -347,7 +347,9 @@ export const make = Effect.gen(function* () {
     query: string,
     indexed: ReadonlyArray<ProjectEntry>,
   ) {
-    const relativePath = query.trim().replaceAll("\\", "/");
+    // Only Windows treats \ as a separator.
+    const trimmed = query.trim();
+    const relativePath = (yield* HostProcess.isWindows) ? trimmed.replaceAll("\\", "/") : trimmed;
     if (
       !relativePath.includes("/") ||
       relativePath.endsWith("/") ||
