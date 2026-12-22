@@ -20836,6 +20836,129 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect.each([
+    { when: "while its launching turn still runs", background: true },
+    { when: "after its turn ended", background: true },
+    { when: "during a later turn", background: true },
+    { when: "in the foreground of its turn", background: false },
+  ] as const)("asks for a subagent's tool $when", ({ when, background }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      const startTurn = (ordinal: number) =>
+        harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make(`attempt-claude-background-ask-${ordinal}`),
+            providerTurnOrdinal: ordinal,
+            text: "Clean up in the background.",
+            attachments: [],
+            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: "/workspace",
+            }),
+          }),
+        );
+      yield* startTurn(1);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...wakeTaskStarted,
+          task_type: "local_agent",
+          description: "Clean the build",
+          is_backgrounded: background,
+        }),
+      );
+      if (when === "after its turn ended" || when === "during a later turn") {
+        yield* harness.offerAndWait(turnOneResult);
+        yield* harness.awaitTerminal(1);
+      }
+      if (when === "during a later turn") yield* startTurn(2);
+
+      const ask = (toolUseID: string) => {
+        const abort = new AbortController();
+        return Effect.promise(() =>
+          harness.getOpenedOptions()!.canUseTool!(
+            "Bash",
+            { command: "rm -rf build" },
+            {
+              signal: abort.signal,
+              toolUseID,
+              requestId: `request-${toolUseID}`,
+              agentID: WAKE_TASK_ID,
+            },
+          ),
+        ).pipe(
+          Effect.forkScoped,
+          Effect.map((decision) => ({ abort, decision })),
+        );
+      };
+      const accepted = yield* ask("toolu-first");
+      const first = (yield* Queue.take(harness.runtimeRequestReceipts)).runtimeRequest;
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "approval_request" &&
+            event.turnItem.requestId === first.id,
+        ),
+      );
+      const card = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "approval_request"
+          ? [event.turnItem]
+          : [],
+      )[0];
+      const node = harness.events.flatMap((event) =>
+        event.type === "node.updated" && event.node.id === first.nodeId ? [event.node] : [],
+      )[0];
+      const subagent = harness.events
+        .flatMap((event) => (event.type === "subagent.updated" ? [event.subagent] : []))
+        .at(-1);
+      if (background) {
+        // No turn owns it, so no turn's end can drop it and no other turn can show it as its own.
+        assert.isNull(first.providerTurnId);
+        assert.isNull(card?.runId);
+        assert.isNull(node?.runId);
+        assert.equal(node?.parentNodeId, subagent?.id);
+        assert.equal(card?.appName, "Clean the build");
+      } else {
+        assert.isNotNull(first.providerTurnId);
+        assert.isNotNull(card?.runId);
+      }
+      yield* harness.runtime.respondToRuntimeRequest({ requestId: first.id, decision: "accept" });
+      assert.equal((yield* Fiber.join(accepted.decision))?.behavior, "allow");
+
+      // Claude withdraws the request when the subagent stops or its process exits.
+      const withdrawn = yield* ask("toolu-second");
+      const requestEvents = Stream.fromQueue(harness.runtimeRequestReceipts);
+      const second = yield* requestEvents.pipe(
+        Stream.filter((event) => event.runtimeRequest.id !== first.id),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      withdrawn.abort.abort();
+      const closed = yield* requestEvents.pipe(
+        Stream.filter((event) => event.runtimeRequest.id === second.runtimeRequest.id),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      assert.equal(closed.runtimeRequest.status, "cancelled");
+      // The session stores a request that has no provider turn only when the event names a thread.
+      assert.equal(closed.threadId, background ? harness.threadId : undefined);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("does not offer a wake again when it is cancelled before its first root frame", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;
