@@ -8,7 +8,10 @@ import {
   type ScheduledTask,
   ThreadId,
 } from "@t3tools/contracts";
-import { cannotInheritWebhookSettings } from "@t3tools/client-runtime/scheduled-task-webhook";
+import {
+  cannotInheritWebhookSettings,
+  parseWebhookFilterDrafts,
+} from "@t3tools/client-runtime/scheduled-task-webhook";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type {
@@ -392,6 +395,14 @@ describe("webhook scheduled tasks", () => {
       }),
     ).toBeNull();
   });
+
+  it.each(["body.action.", "body..action", "query."])(
+    "says the filter path %s has an empty part",
+    (path) => {
+      const parsed = parseWebhookFilterDrafts([{ id: "f1", path, op: "exists", value: "" }]);
+      expect(parsed).toEqual({ error: expect.stringContaining("empty part in its path") });
+    },
+  );
 
   it("keeps untouched legacy filter paths when editing other fields, but rejects submitting them", () => {
     const draft = taskToDraft({

@@ -136,6 +136,16 @@ export function parseWebhookFilterDrafts(
           : { path, op: draft.op, value: draft.value },
     );
     if (Option.isNone(filter)) {
+      if (/^(body|headers|query)\./.test(path) && path.split(".").some((part) => !part.trim())) {
+        return {
+          error: resolve(
+            msg(
+              'Filter {number} has an empty part in its path. Remove the extra "." or add the missing name.',
+              { number: index + 1 },
+            ),
+          ),
+        };
+      }
       return {
         error:
           draft.op === "exists"

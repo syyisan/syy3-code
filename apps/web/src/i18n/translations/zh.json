@@ -166,6 +166,7 @@
   "05ca8007a6b0c810": "开头为",
   "bb4fc62e86e58898": "存在",
   "d2d9554583bf2e13": "最多使用 {max} 个筛选条件。",
+  "3e9b809eeade9e05": "筛选器 {number} 的路径中有空的部分。请删除多余的“.”，或补上缺少的名称。",
   "0cb7a36802fe8089": "筛选器 {number} 需要 body、headers 或 query 下的路径。",
   "1fa38fb049c6b56e": "筛选器 {number} 需要 body、headers 或 query 下的路径，以及至少一个值。",
   "31ec02bdcb3920d1": "筛选器 {number} 需要 body、headers 或 query 下的路径，以及一个值。",

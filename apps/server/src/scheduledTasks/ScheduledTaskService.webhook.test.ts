@@ -2788,3 +2788,53 @@ it.effect("filters, prompt and replay key keep neighbouring 64-bit ids apart", (
     }),
   ),
 );
+
+const deeplyPadded = (id: string) =>
+  `{"id":${id},"pad":${"[".repeat(20_000)}${"]".repeat(20_000)}}`;
+
+it.effect.each([
+  { op: "equals", value: "9007199254740992" },
+  { op: "in", value: ["9007199254740992"] },
+  { op: "notEquals", value: "9007199254740993" },
+])("deep nesting beside a large id does not get it past a $op filter", (filter) =>
+  withService(({ service, launches }) =>
+    Effect.gen(function* () {
+      const { task } = yield* service.upsert(
+        yield* webhookTaskInput({
+          prompt: "Handle it",
+          schedule: { type: "webhook", filters: [{ path: "body.id", ...filter }] },
+        }),
+      );
+      const bodyText = deeplyPadded("9007199254740993");
+      const result = yield* service.triggerWebhook(
+        requestFor(task, { body: new TextEncoder().encode(bodyText), bodyText }),
+      );
+      assert.equal(result._tag === "accepted" && result.outcome, "filtered");
+      assert.equal(yield* Queue.size(launches), 0);
+    }),
+  ),
+);
+
+it.effect.each([{ key: "replayKey" }, { key: "coalesceKey" }])(
+  "deep nesting beside a large id does not give another id's $key",
+  ({ key }) =>
+    withService(({ service }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({
+            prompt: "Handle it",
+            schedule: { type: "webhook", dedupe: { [key]: "{{body.id}}" } },
+          }),
+        );
+        const send = (bodyText: string) =>
+          service
+            .triggerWebhook(
+              requestFor(task, { body: new TextEncoder().encode(bodyText), bodyText }),
+            )
+            .pipe(Effect.map((result) => (result._tag === "accepted" ? result.outcome : null)));
+        yield* send('{"id":9007199254740992}');
+        assert.equal(yield* send(deeplyPadded("9007199254740993")), "accepted");
+        assert.equal(yield* send(deeplyPadded("9007199254740992")), "accepted");
+      }),
+    ),
+);

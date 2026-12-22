@@ -83,15 +83,19 @@ const keepUnsafeInteger = (_key: string, value: unknown, context?: { source?: st
     ? RawJson.rawJSON(context.source)
     : value;
 
-function parseBody(request: WebhookRequest): unknown {
-  if (isFormBody(request)) return paramsObject(parseParams(request.bodyText));
+/**
+ * Undefined when the body is not JSON. The reviver recurses, so it can overflow on deep nesting;
+ * such a body is unreadable too, since reading it without the reviver would round its integers.
+ */
+function parseJsonBody(bodyText: string): unknown {
   // Senders mislabel content types; accept any parseable JSON body.
   try {
-    return JSON.parse(request.bodyText, keepUnsafeInteger) as unknown;
-  } catch (cause) {
-    if (!(cause instanceof RangeError)) return undefined;
-    // A reviver recurses, so deep nesting overflows it; plain parsing still reads the other fields.
-    return JSON.parse(request.bodyText) as unknown;
+    // Integers above 2^53 have at least 16 digits.
+    return (
+      /\d{16}/.test(bodyText) ? JSON.parse(bodyText, keepUnsafeInteger) : JSON.parse(bodyText)
+    ) as unknown;
+  } catch {
+    return undefined;
   }
 }
 
@@ -158,7 +162,7 @@ export function webhookExpressionResolver(
   request: WebhookRequest,
 ): (expression: string) => unknown {
   let body: { parsed: unknown } | undefined;
-  const parsedBody = () => (body ??= { parsed: parseBody(request) }).parsed;
+  const parsedBody = () => (body ??= { parsed: parseJsonBody(request.bodyText) }).parsed;
 
   return (expression) => {
     const [root, ...segments] = expression.split(".");

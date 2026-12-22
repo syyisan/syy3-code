@@ -194,7 +194,7 @@ describe("renderWebhookPrompt", () => {
     assert.equal(render('{"id":9007199254740992,"n":1.5e300}'), "9007199254740992 1.5e+300");
   });
 
-  it("reads the other fields of a JSON body nested too deep for a reviver", () => {
+  it("reads the other fields of a JSON body nested deeply, when it has no large integer", () => {
     const bodyText = `{"id":7,"deep":${"[".repeat(20_000)}${"]".repeat(20_000)}}`;
     const rendered = renderWebhookPrompt(
       "{{body.id}}",
