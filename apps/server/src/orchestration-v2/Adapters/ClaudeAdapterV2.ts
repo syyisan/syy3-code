@@ -13368,6 +13368,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ),
                   queryIdentity: "",
                 };
+                autoCompactThresholds.delete(liveQuery.nativeThreadId);
+                autoCompactThresholdReads.delete(context);
                 yield* emitProviderEvent({
                   type: "thread_model_selection.updated",
                   driver: CLAUDE_PROVIDER,
@@ -17234,6 +17236,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 Effect.timeout(CLAUDE_BACKGROUND_COMPACTION_TIMEOUT),
               )) ||
               adoptedCompactions.has(sourceNativeThreadId) ||
+              // The copy could not be applied while it runs, so do not pay for the summary.
+              (yield* live.query.hasListeningServer ?? Effect.succeed(false)) ||
               live.lastTurn !== turn ||
               live.stopping ||
               (yield* Ref.get(queryContext)) !== live
@@ -17382,9 +17386,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (openSource === undefined || planTail(openSource.text, true) === undefined) {
               return null;
             }
-            if (yield* sourceBusy) return null;
             // Claude can still be writing the turn's last entries; only an exited process is done.
             const sourceProcess = yield* Ref.get(queryContext);
+            if (
+              sourceProcess?.nativeThreadId === source &&
+              (yield* sourceProcess.query.hasListeningServer ?? Effect.succeed(false))
+            ) {
+              return null;
+            }
+            if (yield* sourceBusy) return null;
             yield* closeLiveQueryForNativeThread(source);
             if (
               sourceProcess?.nativeThreadId === source &&

@@ -175,11 +175,14 @@ const makeClaudeHarness = Effect.fn("ClaudeBackgroundCompaction.test.makeHarness
         processIndex: number,
       ) => Effect.Effect<void>;
       readonly onClose?: (controller: FakeController, processIndex: number) => Effect.Effect<void>;
+      readonly hasListeningServer?: Effect.Effect<boolean>;
+      readonly autoCompactThreshold?: Effect.Effect<number | undefined>;
     };
   }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const opened: Array<ClaudeAdapterV2.ClaudeAgentSdkQueryOpenInput> = [];
     const offers: Array<SDKUserMessage> = [];
+    let closes = 0;
     const processes: Array<Queue.Queue<SDKMessage, Cause.Done>> = [];
     const controller: FakeController = {
       emitAll: (messages, index) => Queue.offerAll(processes[index]!, messages),
@@ -219,7 +222,14 @@ const makeClaudeHarness = Effect.fn("ClaudeBackgroundCompaction.test.makeHarness
               listPermissionRules: Effect.succeed([]),
               stopTask: () => Effect.void,
               interrupt: Effect.void,
-              close: (options.query.onClose?.(controller, index) ?? Effect.void).pipe(
+              ...(options.query.hasListeningServer === undefined
+                ? {}
+                : { hasListeningServer: options.query.hasListeningServer }),
+              ...(options.query.autoCompactThreshold === undefined
+                ? {}
+                : { autoCompactThreshold: options.query.autoCompactThreshold }),
+              close: Effect.sync(() => void closes++).pipe(
+                Effect.andThen(options.query.onClose?.(controller, index) ?? Effect.void),
                 Effect.andThen(Queue.end(messages)),
               ),
             } satisfies ClaudeAdapterV2.ClaudeAgentSdkQuerySession;
@@ -250,16 +260,25 @@ const makeClaudeHarness = Effect.fn("ClaudeBackgroundCompaction.test.makeHarness
       runtimePolicy,
     });
     const terminals = yield* Queue.unbounded<number>();
+    const modelChanges = yield* Queue.unbounded<unknown>();
     let settled = 0;
     yield* runtime.events.pipe(
-      Stream.filter((event) => event.type === "turn.terminal"),
-      Stream.runForEach(() => Queue.offer(terminals, ++settled)),
+      Stream.runForEach((event) =>
+        event.type === "turn.terminal"
+          ? Queue.offer(terminals, ++settled)
+          : event.type === "thread_model_selection.updated"
+            ? Queue.offer(modelChanges, event.modelChange)
+            : Effect.void,
+      ),
       Effect.forkScoped({ startImmediately: true }),
     );
     let ordinal = 0;
     const startTurn = Effect.fn("startTurn")(function* (
       text: string,
-      turn: { readonly providerThread?: OrchestrationV2ProviderThread } = {},
+      turn: {
+        readonly providerThread?: OrchestrationV2ProviderThread;
+        readonly modelSelection?: ModelSelection;
+      } = {},
     ) {
       const attemptId = RunAttemptId.make(`attempt-${threadId}-${++ordinal}`);
       yield* runtime.startTurn({
@@ -282,7 +301,7 @@ const makeClaudeHarness = Effect.fn("ClaudeBackgroundCompaction.test.makeHarness
           text,
           attachments: [],
         },
-        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        modelSelection: turn.modelSelection ?? CLAUDE_TEST_MODEL_SELECTION,
         runtimePolicy,
       });
     });
@@ -290,12 +309,14 @@ const makeClaudeHarness = Effect.fn("ClaudeBackgroundCompaction.test.makeHarness
       runtime,
       providerThread,
       startTurn,
+      nextModelChange: Queue.take(modelChanges),
       awaitTerminal: (count: number) =>
         Queue.take(terminals).pipe(Effect.repeat({ until: (seen) => seen >= count })),
       claude: {
         emitTo: (index: number, message: SDKMessage) => controller.emitAll([message], index),
         openedInputs: () => opened,
         offers: () => offers,
+        closeCount: () => closes,
       },
     };
   },
@@ -635,6 +656,7 @@ describe("ClaudeAdapterV2 background compaction", () => {
           NodePath.join(configDir, "settings.json"),
           '{"precomputeCompactionEnabled":false}',
         );
+        let serverListening = false;
         const h = yield* makeClaudeHarness({
           environment: { CLAUDE_CONFIG_DIR: configDir },
           backgroundCompaction: true,
@@ -644,6 +666,7 @@ describe("ClaudeAdapterV2 background compaction", () => {
           },
           query: {
             sessionId: sourceSessionId,
+            hasListeningServer: Effect.sync(() => serverListening),
             onForkSession: realRunner.forkSession,
             onOpen: (input, ctrl, processIndex) =>
               Effect.gen(function* () {
@@ -748,6 +771,9 @@ describe("ClaudeAdapterV2 background compaction", () => {
         yield* h.awaitTerminal(2);
         assert.isNull(yield* Fiber.join(pending));
         yield* fileSystem.writeFileString(sourcePath, `${beforeCut.join("\n")}\n`);
+        serverListening = true;
+        assert.isNull(yield* prepare);
+        serverListening = false;
         const prepared = yield* prepare;
         assert.isNotNull(prepared);
         assert.equal(yield* fileSystem.readFileString(sourcePath), `${beforeCut.join("\n")}\n`);
@@ -860,6 +886,12 @@ describe("ClaudeAdapterV2 background compaction", () => {
           sourcePath,
           `${[...beforeCut, afterCut[0]].join("\n")}\n${afterCut[1]!.slice(0, 40)}`,
         );
+        // Moving to the copy would end the agent's dev server with process 0.
+        serverListening = true;
+        const closesBefore = h.claude.closeCount();
+        assert.isNull(yield* h.runtime.applyPreparedCompaction!(applyInput));
+        assert.equal(h.claude.closeCount(), closesBefore);
+        serverListening = false;
         const applied = yield* h.runtime.applyPreparedCompaction!(applyInput);
         assert.equal(applied?.nativeThreadRef?.nativeId, prepared.nativeThreadId);
         const retained = applied?.nativeMetadata?.claudeAttachmentBudget;
@@ -1202,5 +1234,76 @@ describe("ClaudeAdapterV2 background compaction", () => {
       // The copy holds only inherited history and Claude's own notification; nothing else owns it.
       assert.isFalse(yield* fileSystem.exists(copyPath!));
     }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "forgets the measured threshold when a refusal moves the session to another model",
+    () =>
+      Effect.gen(function* () {
+        const sessionId = "55555555-5555-4555-8555-555555555555";
+        const h = yield* makeClaudeHarness({
+          environment: {},
+          backgroundCompaction: true,
+          query: {
+            sessionId,
+            onForkSession: () => Effect.die("unexpected fork"),
+            onOpen: () => Effect.void,
+            autoCompactThreshold: Effect.succeed(900_000),
+          },
+        });
+        yield* h.startTurn("Hello.", {
+          modelSelection: {
+            instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+            model: "claude-opus-5-5",
+          },
+        });
+        yield* h.claude.emitTo(
+          0,
+          frame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000001",
+            session_id: sessionId,
+            message: {
+              id: "msg-1",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-5-5",
+              content: [{ type: "text", text: "Hi." }],
+              stop_reason: "end_turn",
+              stop_sequence: null,
+              usage: { input_tokens: 50_000, output_tokens: 10 },
+            },
+          }),
+        );
+        const threshold = h.runtime.compactionThreshold!(sessionId);
+        yield* Effect.yieldNow.pipe(
+          Effect.andThen(threshold),
+          Effect.repeat({ until: (tokens) => tokens === 900_000, times: 1_000 }),
+        );
+        assert.equal(yield* threshold, 900_000);
+
+        yield* h.claude.emitTo(
+          0,
+          frame({
+            type: "system",
+            subtype: "model_refusal_fallback",
+            trigger: "refusal",
+            direction: "retry",
+            scope: "session",
+            original_model: "claude-opus-5-5",
+            fallback_model: "claude-opus-4-8",
+            request_id: null,
+            content: "Switched to Claude Opus 4.8",
+            uuid: "00000000-0000-4000-8000-000000000002",
+            session_id: sessionId,
+          }),
+        );
+        assert.deepEqual(yield* h.nextModelChange, {
+          from: "claude-opus-5-5",
+          to: "claude-opus-4-8",
+        });
+        assert.isUndefined(yield* threshold);
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 });
