@@ -10005,6 +10005,79 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("records the exit code of a failed Claude Bash command", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-bash-exit-code"),
+          text: "List a missing folder",
+          attachments: [],
+        }),
+      );
+      const id = "bash-failed-call";
+      const text = "Exit code 2\nls: cannot access 'src/does-not-exist': No such file or directory";
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          uuid: "bash-failed-tool-use",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            id: "bash-failed-message",
+            content: [
+              {
+                type: "tool_use",
+                id,
+                name: "Bash",
+                input: { command: "ls src/does-not-exist" },
+              },
+            ],
+          },
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "user",
+          uuid: "bash-failed-tool-result",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: id, is_error: true, content: text }],
+          },
+          tool_use_result: `Error: ${text}`,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "bash-failed-result", result: "Failed" }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const item = harness.events
+        .flatMap((event) => (event.type === "turn_item.updated" ? [event.turnItem] : []))
+        .findLast((turnItem) => turnItem.nativeItemRef?.nativeId === id);
+      assert.deepInclude(item, {
+        type: "command_execution",
+        status: "failed",
+        input: "ls src/does-not-exist",
+        exitCode: 2,
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // regression: #15892 non-execution metadata is carried through, not guessed from result text
   it.effect.each(["cancelled", "interrupted", "denied", "permission_denied", undefined])(
     "preserves native tool non-execution metadata %s without inferring a denial from text",

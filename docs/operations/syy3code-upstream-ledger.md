@@ -36,6 +36,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#313 会話の保存・削除・移行で復元に必要な履歴を保つ](upstream-ledger/313.md)
 - [#314 作業ツリーの準備と再試行で作業を失わない](upstream-ledger/314.md)
 - [#319 添付を含む入力を、編集中と送信のときに保つ](upstream-ledger/syy3-319.md)
+- [#322 失敗・停止したターンの結果と状態をそろえる](upstream-ledger/syy3-322.md)
 - [#323 プロバイダーの再開で別のセッションを干渉させない](upstream-ledger/syy3-323.md)
 - [#324 サブエージェントの起動・停止・完了を親に反映する](upstream-ledger/syy3-324.md)
 - [#327 Webhook のフィルター・埋め込み・重複判定の食い違いと、設定の保存](upstream-ledger/syy3-327.md)
