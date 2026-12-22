@@ -35,6 +35,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#319 添付を含む入力を、編集中と送信のときに保つ](upstream-ledger/syy3-319.md)
 - [#323 プロバイダーの再開で別のセッションを干渉させない](upstream-ledger/syy3-323.md)
 - [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
+- [#335 大きな差分を開き直してもスレッドが落ちないようにする](upstream-ledger/335.md)
 - [#369 T3 Code v0.1.17 までの DB の引き取り](upstream-ledger/syy3-369.md)
 - [#384 巻き戻しで無視対象のファイルが消える経路](upstream-ledger/syy3-384.md)
 - [#395 AppImage の更新に失敗しても元のファイルが残るようにする](upstream-ledger/395.md)
