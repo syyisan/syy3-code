@@ -2897,14 +2897,23 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
               type: "runtime-request.updated",
               threadId,
               occurredAt: now,
-              payload: { ...request, id: approvalId, kind: "command" },
+              payload: {
+                ...request,
+                id: approvalId,
+                nodeId: NodeId.make(`${approvalId}:node`),
+                kind: "command",
+              },
             },
             {
               id: EventId.make(`recovery-missing-text-${trigger}-${scope}`),
               type: "runtime-request.updated",
               threadId,
               occurredAt: now,
-              payload: { ...request, id: missingTextId },
+              payload: {
+                ...request,
+                id: missingTextId,
+                nodeId: NodeId.make(`${missingTextId}:node`),
+              },
             },
             {
               id: EventId.make(`recovery-native-thread-${trigger}-${scope}`),
