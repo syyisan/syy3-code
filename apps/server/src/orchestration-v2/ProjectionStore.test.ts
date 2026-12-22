@@ -759,23 +759,40 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
       });
     }
 
-    const records = yield* store.getThreadRecords(
-      threadId,
-      ["runs", "providerTurns", "runtimeRequests", "contextTransfers"],
-      {
-        runStatuses: ["preparing", "starting", "running", "rolled_back"],
-        includeLatestRun: true,
-        providerTurnThreadIds: [selected],
-        latestProviderTurnUsageOnly: true,
-        runtimeRequestStatuses: ["pending"],
-        contextTransferStatuses: ["pending"],
-      },
-    );
+    const usage = traceSqlStatements();
+    const records = yield* store
+      .getThreadRecords(
+        threadId,
+        ["runs", "providerTurns", "runtimeRequests", "contextTransfers"],
+        {
+          runStatuses: ["preparing", "starting", "running", "rolled_back"],
+          includeLatestRun: true,
+          providerTurnThreadIds: [selected],
+          latestProviderTurnUsageOnly: true,
+          runtimeRequestStatuses: ["pending"],
+          contextTransferStatuses: ["pending"],
+        },
+      )
+      .pipe(Effect.withTracer(usage.tracer));
     // The failed latest run stays, so a completed earlier run is not mistaken for the latest,
     // and a cancelled queued run never counts as the latest.
     assert.deepEqual(
       records.runs.map((run) => run.id),
       ["run:idle-compaction:rolled-back", "run:idle-compaction:4"],
+    );
+    const usageQuery = usage.statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_provider_turns"),
+    );
+    assert.isDefined(usageQuery);
+    const sql = yield* SqlClient.SqlClient;
+    // The newest usage is the first entry of one index seek, not a sort of the thread's turns.
+    assert.deepEqual(
+      (yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${usageQuery}`)).map(
+        (row) => row.detail,
+      ),
+      [
+        "SEARCH orchestration_v2_projection_provider_turns USING INDEX orchestration_v2_projection_provider_turns_usage_idx (provider_thread_id=?)",
+      ],
     );
     const { statements, tracer } = traceSqlStatements();
     const statusOnly = yield* store
@@ -791,7 +808,6 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
       statement.includes("FROM orchestration_v2_projection_runs"),
     );
     assert.isDefined(runQuery);
-    const sql = yield* SqlClient.SqlClient;
     // Read only the matching runs, not every run in ordinal order.
     const runPlan = (yield* sql.unsafe<{ readonly detail: string }>(
       `EXPLAIN QUERY PLAN ${runQuery}`,
@@ -9662,6 +9678,33 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual(projection.runs[0]?.delegatedCompletion, run.delegatedCompletion);
       assert.deepEqual(projection.runs[0]?.output, output);
       assert.deepEqual(projection.subagents[0]?.completionDelivery, task.completionDelivery);
+
+      const { statements, tracer } = traceSqlStatements();
+      const readOwedDeliveries = projectionStore
+        .getThreadRecords(threadId, ["runs"], { delegatedDeliveriesOnly: true })
+        .pipe(
+          Effect.withTracer(tracer),
+          Effect.map(({ runs }) => runs.map((owed) => owed.id)),
+        );
+      assert.deepEqual(yield* readOwedDeliveries, []);
+      const sql = yield* SqlClient.SqlClient;
+      const runQuery = statements.find((statement) =>
+        statement.includes("FROM orchestration_v2_projection_runs"),
+      );
+      assert.isDefined(runQuery);
+      const plan = yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${runQuery}`);
+      assert.include(
+        plan.map((row) => row.detail).join("\n"),
+        "orchestration_v2_projection_runs_delegated_delivery_idx",
+      );
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_set(payload_json, '$.delegatedCompletion.delivery', json(${encodeUnknownJsonString(
+          { generation: 1, messageId: "message:delivery", taskIds: [taskId] },
+        )}))
+        WHERE run_id = ${runId}
+      `;
+      assert.deepEqual(yield* readOwedDeliveries, [runId]);
       assert.deepEqual(
         (yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
           omitSettledSubagents: true,

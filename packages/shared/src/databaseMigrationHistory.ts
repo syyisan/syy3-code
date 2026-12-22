@@ -145,6 +145,7 @@ export const migrationManifest = [
   [165, "LegacyCommandReceiptsIndex"],
   [166, "LiveRunForkIndex"],
   [167, "PendingMergeBackTransferIndex"],
+  [168, "ProviderTurnUsageIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -199,7 +200,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [160, "ProjectSettledThreadsIndex"],
   // A bucket-count table that three turn-item triggers keep, which nothing here reads.
   [161, "TimelineHistoryReadIndexes"],
-  [165, "ProviderTurnUsageIndex"],
   // runs.model_anchor, kept by five triggers that name
   // orchestration_v2_projection_turn_items_message_ordinal_idx: dropping that index here would
   // fail every run and turn item write in an adopted database.

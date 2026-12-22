@@ -616,6 +616,7 @@ describe("t3_worktree_handoff", () => {
               laidOutByProject: true,
               existingBranchIn: new Set([web.path]),
               repositoriesStartedFromOrigin: false,
+              skippedRepositories: [],
             }),
           remove,
         },

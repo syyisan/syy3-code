@@ -104,6 +104,8 @@ const queuedThread = (
       creationSource: "web",
     });
     for (const [index, key] of ["first", ...queued].entries()) {
+      // Delivery order goes by request time, so each message needs its own.
+      yield* TestClock.adjust("1 millis");
       yield* orchestrator.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(`${threadId}:message:${key}`),
