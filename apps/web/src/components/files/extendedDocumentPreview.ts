@@ -11,6 +11,7 @@ import {
   notebookPlainText,
   notebookStreamText,
 } from "@t3tools/shared/notebookOutput";
+import { rtfSymbolField } from "@t3tools/shared/rtf";
 import { rtfDropDownChoices } from "@t3tools/shared/rtfFormField";
 
 import { type OfficeWorkerResult, type NotebookCell } from "./officePreviewProtocol";
@@ -869,7 +870,11 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       } else if (word === "fldinst") {
         state.skip = true;
         const field = stack.at(-1);
-        if (field && !hidden(field)) shownEntry = dropDownChoice(i);
+        if (field && !hidden(field)) {
+          shownEntry = dropDownChoice(i);
+          const glyph = rtfSymbolField(source, i);
+          if (glyph) emit(glyph, false);
+        }
       } else if (word === "ffl" && i === shownEntry) {
         // A drop-down form field with no cached result shows the entry its instruction picks.
         state.skip = false;
