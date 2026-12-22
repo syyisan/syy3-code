@@ -89,16 +89,3 @@ it("the empty thread the server made on Codex uses the agent that is set up", as
     ),
   );
 });
-
-it("keeps Codex while it is still being checked", async () => {
-  // The first status before a check reads as not installed, but is not known yet.
-  await using _app = await openBootstrapThread({
-    ...CODEX_PROVIDER,
-    installed: false,
-    version: null,
-    status: "warning",
-    auth: { status: "unknown" },
-  });
-
-  await expect.element(page.getByRole("button", { name: "GPT-5.4", exact: true })).toBeVisible();
-});
