@@ -3,7 +3,11 @@ import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - A peer with a certificate this machine does not trust.
 import * as NodeHttps from "node:https";
 import { NodeHttpServer } from "@effect/platform-node";
-import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type ExecutionEnvironmentDescriptor,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -11,8 +15,10 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -97,6 +103,7 @@ const makeA = (
       peer: Context.get(context, PeerMcpClient.PeerMcpClient),
       sql: Context.get(context, SqlClient.SqlClient),
       settings: Context.get(context, ServerSettings.ServerSettingsService),
+      secrets: Context.get(context, ServerSecretStore.ServerSecretStore),
     })),
   );
 
@@ -297,6 +304,175 @@ it.effect("a link whose row cannot be stored keeps none of its token", () =>
         .pipe(Effect.flip);
       expect(failed.reason).toBe("storage");
       expect(yield* Ref.get(held)).toEqual(new Set());
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** The token name each stored link's row points at. */
+const storedTokenNames = (a: Effect.Success<ReturnType<typeof makeA>>) =>
+  a.sql<{ readonly secret_name: string }>`SELECT secret_name FROM peer_environment_links`.pipe(
+    Effect.map((rows) => rows.map((row) => row.secret_name)),
+  );
+
+/** A secret store whose first removal waits until the test opens `gate`. */
+const gateFirstRemoval = Effect.gen(function* () {
+  const reached = yield* Deferred.make<string>();
+  const gate = yield* Deferred.make<void>();
+  const layer = Layer.effect(
+    ServerSecretStore.ServerSecretStore,
+    Effect.map(ServerSecretStore.make, (store) =>
+      ServerSecretStore.ServerSecretStore.of({
+        ...store,
+        remove: (name) =>
+          Deferred.succeed(reached, name).pipe(
+            Effect.andThen(Deferred.await(gate)),
+            Effect.andThen(store.remove(name)),
+          ),
+      }),
+    ),
+  );
+  return { reached, gate, layer };
+});
+
+it.effect("a stopped unlink still removes the token of the row it deleted", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const { reached, gate, layer } = yield* gateFirstRemoval;
+      const a = yield* makeA(laptop, layer);
+      yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+        access: "auto",
+      });
+      const [token] = yield* storedTokenNames(a);
+      const unlinking = yield* a.links.unlink(box.environmentId).pipe(Effect.forkScoped);
+      expect(yield* Deferred.await(reached)).toBe(token);
+      const stopping = yield* Fiber.interrupt(unlinking).pipe(
+        // The interrupt reaches the fiber before the gate opens.
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(stopping);
+      expect(yield* storedTokenNames(a)).toEqual([]);
+      expect(yield* a.secrets.get(token!)).toEqual(Option.none());
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a stopped relink still removes the token it replaced", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const { reached, gate, layer } = yield* gateFirstRemoval;
+      const a = yield* makeA(laptop, layer);
+      const link = Effect.flatMap(b.auth.issuePairingCredential(), (pairing) =>
+        a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" }),
+      );
+      yield* link;
+      const [replaced] = yield* storedTokenNames(a);
+      const relinking = yield* link.pipe(Effect.forkScoped);
+      expect(yield* Deferred.await(reached)).toBe(replaced);
+      const stopping = yield* Fiber.interrupt(relinking).pipe(
+        // The interrupt reaches the fiber before the gate opens.
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(stopping);
+      const [current] = yield* storedTokenNames(a);
+      expect(current).not.toBe(replaced);
+      expect(Option.isSome(yield* a.secrets.get(current!))).toBe(true);
+      expect(yield* a.secrets.get(replaced!)).toEqual(Option.none());
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "the next link or unlink removes tokens no row names, and relinks a row without one",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const b = yield* serveB(box);
+        const a = yield* makeA(laptop);
+        const pairing = () => b.auth.issuePairingCredential().pipe(Effect.map((p) => p.credential));
+        yield* a.links.link({ url: b.url, pairingCode: yield* pairing(), access: "auto" });
+        const [lost] = yield* storedTokenNames(a);
+
+        // A row whose token is gone, as after a database restored from before a relink.
+        yield* a.secrets.remove(lost!);
+        const relinked = yield* a.links.linkUnlessLinked({
+          url: b.url,
+          pairingCode: yield* pairing(),
+          access: "auto",
+        });
+        expect(relinked.alreadyLinked).toBe(false);
+        const [kept] = yield* storedTokenNames(a);
+        expect(Option.isSome(yield* a.secrets.get(kept!))).toBe(true);
+
+        // Tokens of links that stopped before or after writing their row.
+        const now = Date.UTC(2030, 0, 1);
+        yield* TestClock.setTime(now);
+        const directory = a.secrets.directory!;
+        const writeToken = (name: string, ageMillis: number) =>
+          a.secrets
+            .set(name, new TextEncoder().encode("token"))
+            .pipe(
+              Effect.andThen(
+                fs.utimes(
+                  path.join(directory, `${name}.bin`),
+                  DateTime.toDateUtc(DateTime.makeUnsafe(now - ageMillis)),
+                  DateTime.toDateUtc(DateTime.makeUnsafe(now - ageMillis)),
+                ),
+              ),
+            );
+        const stale = `peer-link-${"a".repeat(32)}`;
+        const inFlight = `peer-link-${"b".repeat(32)}`;
+        const other = "not-a-link-token";
+        yield* writeToken(stale, Duration.toMillis(Duration.minutes(5)));
+        yield* writeToken(inFlight, Duration.toMillis(Duration.seconds(5)));
+        yield* writeToken(other, Duration.toMillis(Duration.minutes(5)));
+
+        expect(yield* a.links.unlink(EnvironmentId.make("environment-gone"))).toEqual({
+          removed: false,
+          endedThere: false,
+        });
+        expect(yield* a.secrets.get(stale)).toEqual(Option.none());
+        // A link writes its token just before its row, so a young one is left for it.
+        expect(Option.isSome(yield* a.secrets.get(inFlight))).toBe(true);
+        expect(Option.isSome(yield* a.secrets.get(other))).toBe(true);
+        expect(Option.isSome(yield* a.secrets.get(kept!))).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("linking removes tokens no row names, even when one vanishes as it looks", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const now = Date.UTC(2030, 0, 1);
+      yield* TestClock.setTime(now);
+      const directory = a.secrets.directory!;
+      // Listed first, and gone by the time it is read, as when another unlink removes it.
+      const vanished = path.join(directory, `peer-link-${"0".repeat(32)}.bin`);
+      yield* fs.symlink(path.join(directory, "removed.bin"), vanished);
+      const stale = `peer-link-${"f".repeat(32)}`;
+      yield* a.secrets.set(stale, new TextEncoder().encode("token"));
+      const staleTime = DateTime.toDateUtc(DateTime.makeUnsafe(now - 5 * 60_000));
+      yield* fs.utimes(path.join(directory, `${stale}.bin`), staleTime, staleTime);
+
+      yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+        access: "auto",
+      });
+      expect(yield* a.secrets.get(stale)).toEqual(Option.none());
+      const [linked] = yield* storedTokenNames(a);
+      expect(Option.isSome(yield* a.secrets.get(linked!))).toBe(true);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
