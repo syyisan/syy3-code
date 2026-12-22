@@ -1,9 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off - the index swap holds Git's lock, so it runs synchronously
+import * as NodeBuffer from "node:buffer";
 import * as NodeFS from "node:fs";
 
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
@@ -41,6 +43,7 @@ import {
   trimAsciiWhitespace,
   type VcsRef,
 } from "@t3tools/contracts";
+import { createLegacyTextEncodingDetector } from "@t3tools/shared/filePreview";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -108,6 +111,10 @@ const isAliasOfUpstreamHead = (branch: string, upstreamBranch: string, upstreamR
   branch === upstreamBranch ||
   (branch.endsWith(`/${upstreamBranch}`) && upstreamRef.endsWith(`/${branch}`));
 const gitProcesses = Semaphore.makeUnsafe(8);
+const reviewDiffGitProcesses = Semaphore.makeUnsafe(4);
+const ReviewDiffGitWork = Context.Reference<boolean>("t3/vcs/ReviewDiffGitWork", {
+  defaultValue: () => false,
+});
 const backgroundGitProcesses = Semaphore.makeUnsafe(2);
 // The fetch before `git worktree add` downloads everything the remote gained since
 // the last fetch; on busy repositories that alone outlasts the 30s default.
@@ -1038,6 +1045,120 @@ const conflictMarkerSize = (attribute: string | undefined) => {
   return size > 0 ? size : 7;
 };
 
+const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const lenientUtf8Decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+const gb18030Decoder = new TextDecoder("gb18030", { ignoreBOM: true });
+
+// A byte cap can cut the last UTF-8 character; that tail is not evidence of another encoding.
+const decodeStrictUtf8 = (bytes: Uint8Array, truncated: boolean): string => {
+  if (!truncated) return strictUtf8Decoder.decode(bytes);
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const text = decoder.decode(bytes, { stream: true });
+  try {
+    return text + decoder.decode();
+  } catch {
+    return `${text}\uFFFD`;
+  }
+};
+
+const isUtf8Line = (line: Uint8Array, truncated: boolean): boolean => {
+  if (!truncated) return NodeBuffer.isUtf8(line);
+  // A cut inside the final code point is valid for a truncated preview.
+  try {
+    decodeStrictUtf8(line, true);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const decodeUtf8OrLegacy = (
+  bytes: Uint8Array,
+  truncated: boolean,
+  legacy: "gb18030" | "euc-kr",
+): string => {
+  try {
+    return decodeStrictUtf8(bytes, truncated);
+  } catch {
+    const fallback =
+      legacy === "euc-kr"
+        ? new TextDecoder("euc-kr", { ignoreBOM: true }).decode(bytes)
+        : gb18030Decoder.decode(bytes);
+    return fallback.includes("\uFFFD") ? lenientUtf8Decoder.decode(bytes) : fallback;
+  }
+};
+
+const DIFF_FILE_HEADER = Buffer.from("diff --git ");
+const startsWithDiffFileHeader = (line: Uint8Array): boolean =>
+  DIFF_FILE_HEADER.equals(line.subarray(0, DIFF_FILE_HEADER.length));
+
+// Git emits file bytes as stored; without a working-tree-encoding attribute, GBK/GB18030
+// sources are not UTF-8. Decode per LF line or NUL record (`-z` output) so one such file or
+// path does not garble UTF-8 neighbours.
+const decodeGitText = (bytes: Uint8Array, truncated = false): string => {
+  try {
+    return decodeStrictUtf8(bytes, truncated);
+  } catch {
+    // Nearly every CP949 byte pair is valid GB18030 too, and one short line rarely tells them
+    // apart, so the lines of one file (or diff file section) share one guess. A NUL record is
+    // one path and keeps its own guess.
+    const groups: Array<Array<Uint8Array>> = [];
+    let group: Array<Uint8Array> = [];
+    let start = 0;
+    while (start < bytes.length) {
+      let end = start;
+      while (end < bytes.length && bytes[end] !== 0x0a && bytes[end] !== 0x00) end += 1;
+      end = Math.min(end + 1, bytes.length);
+      const line = bytes.subarray(start, end);
+      if (group.length > 0 && startsWithDiffFileHeader(line)) {
+        groups.push(group);
+        group = [];
+      }
+      group.push(line);
+      if (bytes[end - 1] === 0x00) {
+        groups.push(group);
+        group = [];
+      }
+      start = end;
+    }
+    if (group.length > 0) groups.push(group);
+    let text = "";
+    for (const [groupIndex, lines] of groups.entries()) {
+      const isTruncated = (index: number) =>
+        truncated && groupIndex === groups.length - 1 && index === lines.length - 1;
+      if (lines.length === 1 && isUtf8Line(lines[0]!, isTruncated(0))) {
+        text += decodeStrictUtf8(lines[0]!, isTruncated(0));
+        continue;
+      }
+      // The old and new file versions in a diff section may use different encodings.
+      const isDiff = startsWithDiffFileHeader(lines[0]!);
+      const sideOf = (line: Uint8Array) =>
+        !isDiff ? "any" : line[0] === 0x2d ? "old" : line[0] === 0x2b ? "new" : "any";
+      const detectors = {
+        any: createLegacyTextEncodingDetector(),
+        old: createLegacyTextEncodingDetector(),
+        new: createLegacyTextEncodingDetector(),
+      };
+      for (const [index, line] of lines.entries()) {
+        if (!isUtf8Line(line, isTruncated(index))) {
+          const side = sideOf(line);
+          if (side !== "new") detectors.old.push(line);
+          if (side !== "old") detectors.new.push(line);
+          detectors.any.push(line);
+        }
+      }
+      const legacy = {
+        any: detectors.any.encoding(),
+        old: detectors.old.encoding(),
+        new: detectors.new.encoding(),
+      };
+      for (const [index, line] of lines.entries())
+        text += decodeUtf8OrLegacy(line, isTruncated(index), legacy[sideOf(line)]);
+    }
+    return text;
+  }
+};
+
 const collectOutput = Effect.fnUntraced(function* (
   input: Pick<GitVcsDriver.ExecuteGitInput, "operation" | "cwd" | "args">,
   stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>,
@@ -1046,13 +1167,13 @@ const collectOutput = Effect.fnUntraced(function* (
   onLine: ((line: string) => Effect.Effect<void, never>) | undefined,
   keepLineCallbacksAfterTruncation = false,
 ): Effect.fn.Return<{ readonly text: string; readonly truncated: boolean }, GitCommandError> {
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   const lineDecoder =
     keepLineCallbacksAfterTruncation && onLine
       ? new TextDecoder("utf-8", { ignoreBOM: true })
       : null;
+  const lineStreamDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  const chunks: Array<Uint8Array> = [];
   let bytes = 0;
-  let text = "";
   let lineBuffer = "";
   let truncated = false;
   // Bound newline-free output; oversized lines are not useful to callbacks.
@@ -1104,10 +1225,11 @@ const collectOutput = Effect.fnUntraced(function* (
     bytes += chunkToDecode.byteLength;
     truncated = appendTruncationMarker && nextBytes > maxOutputBytes;
 
-    const decoded = decoder.decode(chunkToDecode, { stream: !truncated });
-    text += decoded;
+    chunks.push(chunkToDecode);
     if (onLine) {
-      lineBuffer += lineDecoder ? lineDecoder.decode(chunk, { stream: true }) : decoded;
+      lineBuffer += lineDecoder
+        ? lineDecoder.decode(chunk, { stream: true })
+        : lineStreamDecoder.decode(chunkToDecode, { stream: !truncated });
       yield* emitCompleteLines(false);
     }
   });
@@ -1123,15 +1245,13 @@ const collectOutput = Effect.fnUntraced(function* (
     }),
   );
 
-  const remainder = truncated ? "" : decoder.decode();
-  text += remainder;
   if (onLine) {
-    lineBuffer += remainder;
+    if (!truncated && !lineDecoder) lineBuffer += lineStreamDecoder.decode();
     if (lineDecoder) lineBuffer += lineDecoder.decode();
     yield* emitCompleteLines(true);
   }
   return {
-    text,
+    text: decodeGitText(Buffer.concat(chunks), truncated),
     truncated,
   };
 });
@@ -1672,10 +1792,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         input.timeoutMs === null || (input.timeoutMs ?? DEFAULT_TIMEOUT_MS) > DEFAULT_TIMEOUT_MS
           ? execution
           : Effect.gen(function* () {
-              const lane = (yield* GitVcsDriver.BackgroundGitWork)
-                ? backgroundGitProcesses
-                : gitProcesses;
-              return yield* lane.withPermits(1)(execution);
+              if (yield* GitVcsDriver.BackgroundGitWork) {
+                return yield* backgroundGitProcesses.withPermit(execution);
+              }
+              // Wait for a review slot before taking a shared slot so queued previews
+              // leave four slots for interactive commands.
+              const bounded = gitProcesses.withPermit(execution);
+              const review = yield* ReviewDiffGitWork;
+              return yield* review ? reviewDiffGitProcesses.withPermit(bounded) : bounded;
             }),
       Effect.withSpan(input.operation, {
         kind: "client",
@@ -6382,16 +6506,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           : Effect.succeed(true),
       { concurrency: 16 },
     );
-    const sizes = yield* Effect.forEach(
+    const stats = yield* Effect.forEach(
       candidates,
       (relativePath) =>
         fileSystem.lstat(path.resolve(cwd, relativePath)).pipe(
-          Effect.map((info) => (info.type === "File" ? Number(info.size) : 0)),
-          Effect.orElseSucceed(() => 0),
-          Effect.map((size) => ({ relativePath, size })),
+          Effect.map((info) => ({
+            relativePath,
+            size: info.type === "File" ? Number(info.size) : 0,
+          })),
+          // A path deleted since ls-files listed it would fail the whole intent-to-add.
+          Effect.catchTags({
+            PlatformError: (error) =>
+              Effect.succeed(error.reason._tag === "NotFound" ? null : { relativePath, size: 0 }),
+          }),
         ),
       { concurrency: 16 },
     );
+    const sizes = stats.filter((stat) => stat !== null);
     // Smallest first, so which files fit does not depend on how their names sort.
     const pathsToAdd: string[] = [];
     let bytes = 0;
@@ -6400,7 +6531,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       if (bytes > REVIEW_UNTRACKED_MAX_BYTES) break;
       pathsToAdd.push(relativePath);
     }
-    const omitted = pathsToAdd.length < candidates.length;
+    const omitted = pathsToAdd.length < sizes.length;
     if (pathsToAdd.length === 0 || (omitted && !allowPartial)) return { env: undefined, omitted };
 
     const prefix = `t3code-review-index-${process.pid}-`;
@@ -6444,7 +6575,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     }
     const addSparse = yield* gitAtLeast(cwd, 34);
-    yield* executeGit(
+    const added = yield* executeGit(
       "GitVcsDriver.readUnifiedWorkingTreeReviewDiff.addUntracked",
       cwd,
       [
@@ -6462,8 +6593,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
       ],
-      { env, stdin: `${pathsToAdd.join("\0")}\0` },
+      { env, stdin: `${pathsToAdd.join("\0")}\0`, allowNonZeroExit: true },
     );
+    // One listed path that vanished or became ignored since ls-files fails the whole add.
+    if (added.exitCode !== 0) {
+      return { unavailable: "Untracked files changed while they were being counted." };
+    }
     return { env, omitted };
   });
 
@@ -6552,6 +6687,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ),
       }),
     );
+    if ("unavailable" in index) return index;
     if (index.omitted && !allowPartial)
       return { unavailable: "Untracked files are too large to count." };
     return index;
@@ -7009,6 +7145,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const { subject } = yield* readReviewCommitMessage(cwd, commit.sha);
       const diffArgs = [
         ...REVIEW_DIFF_ARGS,
+        "--ignore-submodules=none",
         ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []),
       ];
       const stat = yield* executeGit(
@@ -7327,7 +7464,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (bytes.includes(0)) {
       return yield* fileError("fs.readFile", `Cannot expand binary file '${input.newPath}'.`);
     }
-    const contents = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+    const contents = decodeGitText(bytes);
     if (!contents.includes("$Id:")) return contents;
     const collapsed = contents.replace(GIT_IDENT_KEYWORD, () => "$Id$");
     if (collapsed === contents) return contents;
@@ -9873,7 +10010,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     readRangeContext,
     getReviewBranchCommits,
-    getReviewDiffPreview,
+    getReviewDiffPreview: Effect.fnUntraced(function* (input) {
+      return yield* getReviewDiffPreview(input).pipe(
+        Effect.provideService(ReviewDiffGitWork, true),
+      );
+    }),
     getReviewDiffFileContents,
     readConfigValue,
     readBranchBase,

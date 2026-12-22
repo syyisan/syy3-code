@@ -25,6 +25,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../test/render";
+import { typesIntoComposer } from "../../test/typesIntoComposer";
 import { makeThreadFixture } from "~/test-fixtures";
 
 type ResultAtom<A> = Atom.Atom<AsyncResult.AsyncResult<A, Error>>;
@@ -460,6 +461,11 @@ it("says a turn diff cut off at the server's size limit is incomplete", async ()
   await expect
     .element(screen.getByText("This preview exceeds the size limit. Changes shown are incomplete."))
     .toBeVisible();
+  const diff = document.querySelector("diffs-container")!;
+  // Space pages the diff; letters still go to the composer.
+  expect(typesIntoComposer(diff, " ")).toBe(false);
+  expect(typesIntoComposer(diff, " ", true)).toBe(false);
+  expect(typesIntoComposer(diff, "a")).toBe(true);
 });
 
 it("shows a turn's repositories in a folder that is not a Git repository", async () => {
