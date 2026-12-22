@@ -141,6 +141,10 @@ export const migrationManifest = [
   [161, "ProviderThreadNativeIdIndex"],
   [162, "RemoteDelegatedTaskIndex"],
   [163, "RemoteResultIndex"],
+  [164, "DeletedThreadWorktreeIndex"],
+  [165, "LegacyCommandReceiptsIndex"],
+  [166, "LiveRunForkIndex"],
+  [167, "PendingMergeBackTransferIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -192,20 +196,16 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [156, "WorkflowRunningStepIndex"],
   [157, "FreshContextRunIndex"],
   [158, "WorkflowRunsParentWaitIndex"],
-  [159, "LiveRunForkIndex"],
   [160, "ProjectSettledThreadsIndex"],
   // A bucket-count table that three turn-item triggers keep, which nothing here reads.
   [161, "TimelineHistoryReadIndexes"],
-  [162, "LegacyCommandReceiptsIndex"],
   [165, "ProviderTurnUsageIndex"],
-  [166, "PendingMergeBackTransferIndex"],
   // runs.model_anchor, kept by five triggers that name
   // orchestration_v2_projection_turn_items_message_ordinal_idx: dropping that index here would
   // fail every run and turn item write in an adopted database.
   [168, "TurnPlanningIndexes"],
   // task_folders.base_branch, which nothing here reads.
   [170, "TaskFolderBaseBranch"],
-  [171, "DeletedThreadWorktreeIndex"],
   [172, "PullRequestWatchCandidateIndex"],
 ]);
 
@@ -316,6 +316,13 @@ export function reconciledV2PreviewHistory(
 
 export const FIRST_V2_MIGRATION_ID = 55;
 
+/** V2 rows at ids this build has no migration for, so another build wrote that schema. */
+export function unknownV2Migrations(history: ReadonlyArray<MigrationRow>) {
+  const known = new Set<number>(migrationManifest.map(([id]) => id));
+  const head = Math.max(...known);
+  return history.filter(({ id }) => id >= FIRST_V2_MIGRATION_ID && id <= head && !known.has(id));
+}
+
 export function skippedV2Migrations(
   recorded: ReadonlyArray<MigrationRow>,
   throughId?: number,
@@ -344,7 +351,12 @@ export function startupMigrationHistoryProblem(
   const history =
     throughId === undefined ? adoptedUpstreamHistory(reconciled, migrationManifest) : reconciled;
   const skipped = skippedV2Migrations(history, throughId);
-  return skipped.length === 0
-    ? undefined
-    : ({ _tag: "SkippedMigrations", history, skipped } as const);
+  if (skipped.length > 0) return { _tag: "SkippedMigrations", history, skipped } as const;
+  if (throughId !== undefined) return undefined;
+  // Another build's schema is unsafe to write, even when nothing this build knows is skipped.
+  const unknown = unknownV2Migrations(history);
+  if (unknown.length > 0) return { _tag: "UnknownMigrations", unknown } as const;
+  const head = Math.max(...migrationManifest.map(([id]) => id));
+  const newer = history.filter(({ id }) => id > head);
+  return newer.length === 0 ? undefined : ({ _tag: "NewerMigrations", head, newer } as const);
 }

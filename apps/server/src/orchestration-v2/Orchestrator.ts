@@ -18021,15 +18021,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           deletion: typeof command,
         ) {
           const projection = yield* projectionStore
-            .getThreadRecords(deletion.threadId, [
-              "runs",
-              "attempts",
-              "nodes",
-              "providerTurns",
-              "runtimeRequests",
-              "subagents",
-              "providerSessions",
-            ])
+            .getThreadRecords(
+              deletion.threadId,
+              [
+                "runs",
+                "attempts",
+                "nodes",
+                "providerTurns",
+                "runtimeRequests",
+                "subagents",
+                "providerSessions",
+              ],
+              // The plan cancels only active runs' work, so finished runs' history stays unread.
+              { recentCommandRuns: { keepRunIds: [] }, runtimeRequestStatuses: ["pending"] },
+            )
             .pipe(
               Effect.mapError(
                 (cause) => new OrchestratorProjectionError({ threadId: deletion.threadId, cause }),
