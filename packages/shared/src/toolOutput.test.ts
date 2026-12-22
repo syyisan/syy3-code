@@ -27,6 +27,18 @@ describe("compactDynamicToolOutput", () => {
     }
   });
 
+  it("keeps a thread action's link for clients, but not in the stored result agents read", () => {
+    const link = "[Fix login](https://app.t3.codes/environment-b/thread-1)";
+    const output = { threadId: "thread-1", link };
+    expect(compactDynamicToolOutput(output, "t3-code.t3_thread_launch")).toEqual(output);
+    expect(compactDynamicToolOutput(output, "t3-code.t3_thread_read")).toEqual({
+      threadId: "thread-1",
+    });
+    expect(compactT3McpToolOutput("t3-code.t3_thread_launch", output)).toEqual({
+      threadId: "thread-1",
+    });
+  });
+
   it("keeps a send_to_user message up to its limit, even in 3-byte characters", () => {
     const longest = "界".repeat(SEND_TO_USER_MAX_LENGTH);
     for (const sentMessage of ["Draft:\n\n> Hi Sam,", longest]) {

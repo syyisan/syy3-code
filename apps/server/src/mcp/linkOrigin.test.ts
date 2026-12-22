@@ -872,7 +872,13 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
         },
       });
 
-      const answered = yield* call(trusted, "t3_pending_request", {
+      const sender = {
+        environmentId: EnvironmentId.make("environment-laptop"),
+        threadId: ThreadId.make("thread:laptop-asker"),
+        title: "Laptop asker",
+      };
+      const answering = { ...trusted, client: { ...trusted.client!, senderThread: sender } };
+      const answered = yield* call(answering, "t3_pending_request", {
         action: "respond",
         threadId,
         requestId,
@@ -880,9 +886,10 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       });
       assert.equal(answered.isError, false, JSON.stringify(answered.content));
 
-      const reply = (yield* projections.getThreadProjection(threadId)).messages.find(
-        (message) => message.role === "user",
-      );
+      const { messages, turnItems } = yield* projections.getThreadProjection(threadId);
+      const question = turnItems.find((item) => item.type === "user_input_request");
+      assert.deepEqual(question?.answeredBy, sender);
+      const reply = messages.find((message) => message.role === "user");
       assert.equal(reply?.text, "Which colour?\nGreen");
       assert.equal(reply?.createdBy, "agent");
       assert.equal(reply?.creationSource, "mcp");

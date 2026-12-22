@@ -7,6 +7,7 @@ import {
   MessageId,
   RunId,
   ScheduledTaskUpsertInput,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -327,7 +328,8 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         runtimeMode: "full-access",
         interactionMode: "default",
       });
-      const { task } = yield* service.upsert(input);
+      const createdFrom = { threadId: ThreadId.make("thread:scheduler") };
+      const { task } = yield* service.upsert({ ...input, createdFrom });
 
       for (let interval = 0; interval < 3; interval++) {
         yield* TestClock.adjust("61 seconds");
@@ -360,7 +362,8 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       expect(listed?.lastRunQueued).toBe(true);
 
       // A steering task sends the waiting copy now instead of skipping or adding a second one.
-      yield* service.upsert({ ...input, sendMode: "auto" });
+      const { task: edited } = yield* service.upsert({ ...input, sendMode: "auto" });
+      expect(edited.createdFrom).toEqual(createdFrom);
       yield* TestClock.adjust("61 seconds");
       yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
       expect(sentNow).toHaveLength(1);

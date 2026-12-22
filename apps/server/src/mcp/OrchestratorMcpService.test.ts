@@ -4043,6 +4043,10 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(started.threads[0]?.threadId, child.threadId);
           const before = yield* orchestrator.getThreadProjection(child.threadId);
           assert.deepEqual(before.runs[0]?.modelSelection, selection);
+          assert.deepEqual(before.thread.launchedFrom, {
+            environmentId: scope.environmentId,
+            threadId: scope.thread!.threadId,
+          });
           assert.equal(before.messages.length, 1);
           const empty = yield* service.createThreads(scope, {
             ...request,
@@ -4992,6 +4996,37 @@ describe("OrchestratorMcpService provider resolution", () => {
           (yield* Ref.get(inputs)).map((input) => input.title),
           ["Check the build every morning"],
         );
+      }),
+    );
+
+    it.effect("records the linked environment's thread that scheduled a task, for clients", () =>
+      Effect.gen(function* () {
+        const inputs = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(
+            service(
+              masterRepository,
+              yield* Ref.make<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>([]),
+              { ...existing, createdFrom: { threadId: ThreadId.make("thread:scheduler") } },
+              inputs,
+            ),
+          ),
+        );
+        const senderThread = {
+          environmentId: EnvironmentId.make("environment:laptop"),
+          threadId: ThreadId.make("thread:laptop-scheduler"),
+          title: "Laptop scheduler",
+        };
+        const request = { projectId, prompt: "Check the build", schedule } as const;
+        yield* mcp.scheduleTask(client, request);
+        const linked = { ...client, client: { ...client.client!, senderThread } };
+        const answer = yield* mcp.scheduleTask(linked, request);
+        assert.deepEqual(
+          (yield* Ref.get(inputs)).map((input) => input.createdFrom),
+          [undefined, senderThread],
+        );
+        // Agents read this answer; its text is unchanged until the evals cover it.
+        assert.notInclude(JSON.stringify(answer), "thread:scheduler");
       }),
     );
 
@@ -6884,7 +6919,16 @@ describe("OrchestratorMcpService thread stop", () => {
         const childThreadId = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!
           .childThreadId!;
 
-        const stopped = yield* service.interruptThread(client, {
+        // An outside client has no thread; a linked environment's agent has one there.
+        const stopper = queued
+          ? {
+              environmentId: EnvironmentId.make("environment:laptop"),
+              threadId: ThreadId.make("thread:laptop-stopper"),
+              title: "Laptop stopper",
+            }
+          : undefined;
+        const stopping = { ...client, client: { ...client.client!, senderThread: stopper } };
+        const stopped = yield* service.interruptThread(stopping, {
           threadId,
           stop: true,
           clientRequestId: "stop",
@@ -6896,18 +6940,18 @@ describe("OrchestratorMcpService thread stop", () => {
           status: "interrupt_requested",
         });
         // An agent's Stop must not read as the user's, on its thread or a task it delegated.
-        const interruptMessages = (id: ThreadId) =>
+        const interrupts = (id: ThreadId) =>
           orchestrator
             .getThreadProjection(id)
             .pipe(
               Effect.map(({ turnItems }) =>
                 turnItems.flatMap((item) =>
-                  item.type === "run_interrupt_request" ? [item.message] : [],
+                  item.type === "run_interrupt_request" ? [[item.message, item.stoppedBy]] : [],
                 ),
               ),
             );
-        assert.deepEqual(yield* interruptMessages(threadId), [stop.message]);
-        assert.deepEqual(yield* interruptMessages(childThreadId), [stop.message]);
+        assert.deepEqual(yield* interrupts(threadId), [[stop.message, stopper]]);
+        assert.deepEqual(yield* interrupts(childThreadId), [[stop.message, stopper]]);
       }).pipe(Effect.provide(layerTest));
     }),
   );
