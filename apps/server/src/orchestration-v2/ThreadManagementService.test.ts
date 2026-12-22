@@ -1438,6 +1438,7 @@ const promotedMessage = Effect.fnUntraced(function* (
     endRetry,
     sawUnread: Deferred.await(sawUnread),
     runEvent,
+    messageEvent,
     itemEvent,
   };
 });
@@ -1515,6 +1516,42 @@ it.effect("waitForThread settles once Stop discards the promoted message's unrea
     });
     const waited = yield* Fiber.join(waiter);
     expect(waited).toMatchObject({ timedOut: false, resultRun: { id: active.id } });
+  }).pipe(Effect.provide(layerPromotedWait)),
+);
+
+it.effect("waitForThread reports a removed queued run as cancelled, not a later wake's reply", () =>
+  Effect.gen(function* () {
+    const { sink, now, active, message, wait, endHost, runEvent, messageEvent } =
+      yield* promotedMessage("completed");
+    const removed = RunId.make("original");
+    const wake: OrchestrationV2Run = {
+      ...active,
+      id: RunId.make("wake"),
+      ordinal: 3,
+      userMessageId: MessageId.make("message:wake"),
+      status: "completed",
+      completedAt: now,
+    };
+    yield* endHost;
+    yield* sink.write({
+      events: [
+        messageEvent("removed", { ...message, runId: removed }),
+        runEvent("wake", "run.created", wake),
+        messageEvent("wake-message", {
+          ...message,
+          id: wake.userMessageId,
+          runId: wake.id,
+          creationSource: "server",
+          notification: { source: { kind: "system" }, outcome: "completed", summary: "Woke" },
+        }),
+      ],
+    });
+    const waited = yield* Fiber.join(yield* wait({ untilDelegatedWorkSettled: true }));
+    expect(waited).toMatchObject({
+      timedOut: false,
+      run: { id: removed },
+      resultRun: { id: removed, status: "cancelled" },
+    });
   }).pipe(Effect.provide(layerPromotedWait)),
 );
 
