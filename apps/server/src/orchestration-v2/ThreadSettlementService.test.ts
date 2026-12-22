@@ -2692,6 +2692,53 @@ describe("ThreadSettlementServiceV2 terminals", () => {
     }),
   );
 
+  it.effect.each([true, false])(
+    "a sibling waiting on a shared settle script's write (written: %s) runs once at most",
+    (written) =>
+      Effect.gen(function* () {
+        const first = appThread("first-in-shared", "settled", "/worktrees/shared");
+        const sibling = appThread("second-in-shared", "settled", "/worktrees/shared");
+        const marker = appThread("marker-thread", "settled", "/worktrees/marker");
+        const commandWritten = yield* Deferred.make<boolean>();
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [first, sibling, marker],
+          existingWorktreePaths: ["/worktrees/shared", "/worktrees/marker"],
+          onScriptRun: (input) =>
+            Effect.succeed({
+              status: "started",
+              scriptId: "clean",
+              scriptName: "Clean",
+              scriptCommand: "clean",
+              terminalId: `settle-${input.threadId}`,
+              cwd: input.worktreePath,
+              async: true,
+              ...(input.threadId === first.id
+                ? { commandWritten: Deferred.await(commandWritten) }
+                : {}),
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          yield* fixture.publishEvent(settledEvent(first));
+          assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, first.id);
+          // The first run claims the sibling, which waits for its write instead of running.
+          yield* fixture.publishEvent(settledEvent(sibling));
+          yield* fixture.publishEvent(settledEvent(marker));
+          assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
+
+          yield* Deferred.succeed(commandWritten, written);
+          if (!written) {
+            assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, sibling.id);
+          }
+          yield* service.drain;
+          assert.isTrue(Option.isNone(yield* Queue.poll(fixture.scriptRuns)));
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
   it.effect("holds a parent's settle script while a fork in its worktree is open", () =>
     Effect.gen(function* () {
       const parent = appThread("fork-parent", "settled", "/worktrees/shared");
