@@ -530,6 +530,7 @@ export interface ProjectionRecordFilter {
   /** Keeps the run `latestExecutedRun` picks even when `runStatuses` excludes it. Ignores `includeLatestRun`. */
   readonly includeLatestExecutedRun?: true;
   readonly providerTurnThreadIds?: ReadonlyArray<ProviderThreadId>;
+  readonly runningProviderTurnsOnly?: true;
   /** Only the provider turn whose token usage was updated last. */
   readonly latestProviderTurnUsageOnly?: true;
   readonly runtimeRequestStatuses?: ReadonlyArray<OrchestrationV2RuntimeRequest["status"]>;
@@ -5348,6 +5349,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_provider_turns
+            ${filter?.runningProviderTurnsOnly === true ? sql`INDEXED BY orchestration_v2_projection_provider_turns_live_idx` : sql``}
             WHERE ${threadColumn(
               filter?.providerTurnIds ??
                 filter?.providerTurnAttemptIds ??
@@ -5369,6 +5371,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     ? // Equality, not IN, lets the latest-usage index return its first entry.
                       sql`AND provider_thread_id = ${filter.providerTurnThreadIds[0]}`
                     : sql`AND provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnThreadIds)}))`
+              }
+              ${
+                filter?.runningProviderTurnsOnly === true
+                  ? // SQLite uses the partial live index only when the query repeats its status list.
+                    sql`AND status IN ('starting','running','waiting') AND status = 'running'`
+                  : sql``
               }
               ${
                 filter?.latestProviderTurnUsageOnly === true

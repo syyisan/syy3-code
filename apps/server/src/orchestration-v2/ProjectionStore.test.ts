@@ -1466,6 +1466,18 @@ it.effect("command reads narrow records and prompts without compaction", () =>
       "USING INDEX orchestration_v2_projection_turn_items_user_message_idx (thread_id=?)",
     );
 
+    const turnTrace = traceSqlStatements();
+    const live = yield* store
+      .getThreadRecords(threadId, ["providerTurns"], { runningProviderTurnsOnly: true })
+      .pipe(Effect.withTracer(turnTrace.tracer));
+    assert.deepEqual(ordinals(live.providerTurns.map((turn) => turn.runAttemptId)), [2, 15]);
+    const livePlan = yield* queryPlan(
+      turnTrace.statements.find((query) =>
+        query.includes("FROM orchestration_v2_projection_provider_turns"),
+      ),
+    );
+    assert.include(livePlan.join("\n"), "orchestration_v2_projection_provider_turns_live_idx");
+
     // Compaction items do not widen the working set back to every run since compaction.
     yield* compaction(7, "completed");
     assert.deepEqual(yield* read(), expected([2, 15]));
