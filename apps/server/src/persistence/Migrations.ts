@@ -162,10 +162,10 @@ import Migration155 from "./Migrations/155_ActiveThreadGroupIndex.ts";
 import Migration156 from "./Migrations/156_ThreadMessageCjkSearch.ts";
 import Migration157 from "./Migrations/157_ActiveShellIndexDelegatedFrom.ts";
 import Migration158 from "./Migrations/158_LiveWindowReadIndexes.ts";
-import Migration159 from "./Migrations/159_DeletedThreadWorktreeIndex.ts";
-import Migration160 from "./Migrations/160_LegacyCommandReceiptsIndex.ts";
-import Migration161 from "./Migrations/161_LiveRunForkIndex.ts";
-import Migration162 from "./Migrations/162_PendingMergeBackTransferIndex.ts";
+import Migration164 from "./Migrations/164_DeletedThreadWorktreeIndex.ts";
+import Migration165 from "./Migrations/165_LegacyCommandReceiptsIndex.ts";
+import Migration166 from "./Migrations/166_LiveRunForkIndex.ts";
+import Migration167 from "./Migrations/167_PendingMergeBackTransferIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -309,10 +309,10 @@ const migrationEntries = [
   [156, "ThreadMessageCjkSearch", Migration156],
   [157, "ActiveShellIndexDelegatedFrom", Migration157],
   [158, "LiveWindowReadIndexes", Migration158],
-  [159, "DeletedThreadWorktreeIndex", Migration159],
-  [160, "LegacyCommandReceiptsIndex", Migration160],
-  [161, "LiveRunForkIndex", Migration161],
-  [162, "PendingMergeBackTransferIndex", Migration162],
+  [164, "DeletedThreadWorktreeIndex", Migration164],
+  [165, "LegacyCommandReceiptsIndex", Migration165],
+  [166, "LiveRunForkIndex", Migration166],
+  [167, "PendingMergeBackTransferIndex", Migration167],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

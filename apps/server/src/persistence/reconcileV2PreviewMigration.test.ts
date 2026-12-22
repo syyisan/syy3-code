@@ -117,10 +117,10 @@ describe("V2 preview upgrade", () => {
         [156, "ThreadMessageCjkSearch"],
         [157, "ActiveShellIndexDelegatedFrom"],
         [158, "LiveWindowReadIndexes"],
-        [159, "DeletedThreadWorktreeIndex"],
-        [160, "LegacyCommandReceiptsIndex"],
-        [161, "LiveRunForkIndex"],
-        [162, "PendingMergeBackTransferIndex"],
+        [164, "DeletedThreadWorktreeIndex"],
+        [165, "LegacyCommandReceiptsIndex"],
+        [166, "LiveRunForkIndex"],
+        [167, "PendingMergeBackTransferIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -281,10 +281,10 @@ describe("V2 preview upgrade", () => {
         [156, "ThreadMessageCjkSearch"],
         [157, "ActiveShellIndexDelegatedFrom"],
         [158, "LiveWindowReadIndexes"],
-        [159, "DeletedThreadWorktreeIndex"],
-        [160, "LegacyCommandReceiptsIndex"],
-        [161, "LiveRunForkIndex"],
-        [162, "PendingMergeBackTransferIndex"],
+        [164, "DeletedThreadWorktreeIndex"],
+        [165, "LegacyCommandReceiptsIndex"],
+        [166, "LiveRunForkIndex"],
+        [167, "PendingMergeBackTransferIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
