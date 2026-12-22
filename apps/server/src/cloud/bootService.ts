@@ -1606,25 +1606,23 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
 
   const restart: BootService["Service"]["restart"] = Effect.gen(function* () {
     const manager = yield* requireManager;
-    const unit = yield* readUnit().pipe(Effect.option);
-    if (Option.isNone(unit)) {
-      // syy3code: CLI refusals during an update point here, so a removed service must not end it.
+    // syy3code: CLI refusals during an update point here, so a home without its own service
+    // must get the same way out as `install` gives, not a silent skip.
+    const skipUnlessPending = Effect.gen(function* () {
       const state = yield* fs.readFileString(statePath).pipe(Effect.option);
-      const version = Option.isSome(state) ? serviceStateActiveVersion(state.value) : undefined;
-      if (
-        Option.isSome(state) &&
-        version !== undefined &&
-        serviceStateHasPendingUpdate(state.value)
-      ) {
-        return yield* new BootServiceUpdatePendingError({
-          recoveryCommand: foregroundLauncherCommand(version),
-        });
+      if (Option.isNone(state) || !serviceStateHasPendingUpdate(state.value)) {
+        return "skipped" as const;
       }
-      return "skipped" as const;
-    }
+      const version = serviceStateActiveVersion(state.value);
+      return yield* new BootServiceUpdatePendingError(
+        version === undefined ? {} : { recoveryCommand: foregroundLauncherCommand(version) },
+      );
+    });
+    const unit = yield* readUnit().pipe(Effect.option);
+    if (Option.isNone(unit)) return yield* skipUnlessPending;
     const installedBaseDir = bootServiceBaseDirOf(unit.value);
     if (installedBaseDir === undefined || !(yield* isThisHome(installedBaseDir))) {
-      return "skipped" as const;
+      return yield* skipUnlessPending;
     }
     // Writes no state, and the launcher lets an update transition in flight
     // finish before the queued stop tears it down.
