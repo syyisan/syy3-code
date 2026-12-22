@@ -1766,8 +1766,19 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     const inferenceChanges = yield* Queue.unbounded<ReadonlyArray<InferenceServerSnapshot>>();
     const pulled = yield* Queue.unbounded<void>();
     const responses = yield* Queue.unbounded<unknown>();
+    const layerUnsupportedSettingsCopy = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const { settingsPath } = yield* ServerConfigModule.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(
+          settingsPath.replace(/settings\.json$/, "settings.unsupported-test.json"),
+          '{ "environmentName": "private-value" }',
+        );
+      }),
+    ).pipe(Layer.provide(layerUnusedConfigRpcServices));
     const configRpcServices = Layer.mergeAll(
       layerUnusedConfigRpcServices,
+      layerUnsupportedSettingsCopy,
       Layer.mock(ExternalLauncher.ExternalLauncher)({
         resolveAvailableEditors: () => Effect.succeed([]),
         resolveFileManagerRevealKind: () => Effect.undefined,
@@ -1881,6 +1892,11 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     });
     const snapshot = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
+    assert.deepEqual(
+      snapshot.config.unsupportedSettings?.map(({ settings }) => settings),
+      [["environmentName"]],
+    );
+    assert.notInclude(JSON.stringify(snapshot), "private-value");
     assert.isUndefined(snapshot.config.providers[0]?.workspaceSnapshots);
     // The cwd snapshot the client fetches carries the catalog, so only command names are sent.
     assert.deepEqual(snapshot.config.providers[0]?.slashCommands, [{ name: "machine-command" }]);
