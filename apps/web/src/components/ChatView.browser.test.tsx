@@ -57,6 +57,7 @@ import {
   installFakeEnvironment,
   rejectPendingCommand,
   threadWithHistory,
+  withReadyCheckpoints,
   threadWithQuestion,
   type FakeDriver,
   type FakeThread,
@@ -798,7 +799,7 @@ it("opens the thread actions menu for an older settled thread the shell leaves o
 });
 
 it("retains each thread's diff selection when returning from another thread or Settings", async () => {
-  const a = threadWithHistory("diff-selection-a", 1);
+  const a = withReadyCheckpoints(threadWithHistory("diff-selection-a", 1));
   const b = threadWithHistory("diff-selection-b", 1);
   using _environment = installFakeEnvironment([a, b]);
   __setClientSettingsForTests({

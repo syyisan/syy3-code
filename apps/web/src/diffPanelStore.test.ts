@@ -1,13 +1,16 @@
 import { EnvironmentId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   resolveToolCallDiffTarget,
   useDiffPanelSessionStore,
   useDiffPanelStore,
 } from "./diffPanelStore";
+
+const previousTurnId = RunId.make("previous");
+const latestTurnId = RunId.make("latest");
 
 describe("diffPanelStore", () => {
   beforeEach(() => {
@@ -36,6 +39,33 @@ describe("diffPanelStore", () => {
     expect(useDiffPanelStore.getState().byThreadKey[scopedThreadKey(ref)]).toEqual({
       kind: "branch",
       baseRef: null,
+    });
+  });
+
+  it("persists only when reconciliation replaces a missing turn", () => {
+    const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+    const store = useDiffPanelStore.getState();
+    store.selectTurn(ref, previousTurnId, "src/app.ts");
+    const { storage } = useDiffPanelStore.persist.getOptions();
+    using persistWrite = vi.spyOn(storage!, "setItem");
+
+    store.reconcileTurnSelection(ref, [latestTurnId, previousTurnId]);
+    expect(persistWrite).not.toHaveBeenCalled();
+
+    store.reconcileTurnSelection(ref, [latestTurnId]);
+    expect(useDiffPanelStore.getState().byThreadKey[scopedThreadKey(ref)]).toMatchObject({
+      kind: "turn",
+      turnId: latestTurnId,
+      filePath: "src/app.ts",
+    });
+    expect(persistWrite).toHaveBeenCalledOnce();
+
+    store.selectBranchBaseRef(ref, "origin/dev");
+    store.selectTurn(ref, latestTurnId);
+    store.reconcileTurnSelection(ref, []);
+    expect(useDiffPanelStore.getState().byThreadKey[scopedThreadKey(ref)]).toEqual({
+      kind: "branch",
+      baseRef: "origin/dev",
     });
   });
 

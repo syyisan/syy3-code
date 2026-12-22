@@ -7,6 +7,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
+  type ProviderTurnId,
   RunAttemptId,
   RunId,
   type RuntimeMode,
@@ -14,7 +15,11 @@ import {
 } from "@t3tools/contracts";
 import { ACP_PROTOCOL } from "@t3tools/provider-acp/server/adapter";
 import { FxSettings } from "@t3tools/provider-fx/settings";
-import { FX_DRIVER_KIND, makeFxAdapterV2 } from "@t3tools/provider-fx/testing";
+import {
+  FX_ACP_CANCEL_BEHAVIOR,
+  FX_DRIVER_KIND,
+  makeFxAdapterV2,
+} from "@t3tools/provider-fx/testing";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -68,6 +73,16 @@ const answer = (method: string, result: unknown): Frame => ({
   type: "emit_inbound",
   label: `${method}.result`,
   frame: { kind: "response", method, result },
+});
+
+const update = (sessionUpdate: Record<string, unknown>): Frame => ({
+  type: "emit_inbound",
+  label: `update.${String(sessionUpdate.sessionUpdate)}`,
+  frame: {
+    kind: "notification",
+    method: "session/update",
+    params: { sessionId: SESSION_ID, update: sessionUpdate },
+  },
 });
 
 const select = (
@@ -161,6 +176,8 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
   readonly loadSessionId?: string;
   /** Then starts a turn on this model. */
   readonly turnModel?: string;
+  /** Stops the turn once a subagent runs, and expects every frame by the time Stop returns. */
+  readonly stopRunningSubagent?: true;
 }) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -200,6 +217,7 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
       ),
       childProcessSpawner,
       fileSystem,
+      cancelBehavior: FX_ACP_CANCEL_BEHAVIOR,
     }),
   });
   const threadId = ThreadId.make(`thread-fx-${input.scenario}`);
@@ -268,6 +286,29 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
       modelSelection: turnSelection,
       runtimePolicy,
     });
+    if (input.stopRunningSubagent === true) {
+      let providerTurnId: ProviderTurnId | undefined;
+      yield* session.events.pipe(
+        Stream.tap((event) =>
+          Effect.sync(() => {
+            if (event.type === "provider_turn.updated") providerTurnId = event.providerTurn.id;
+          }),
+        ),
+        Stream.takeUntil(
+          (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+        ),
+        Stream.runDrain,
+      );
+      assert.isDefined(providerTurnId);
+      yield* session.interruptTurn({
+        providerThread,
+        providerTurnId: providerTurnId!,
+        requestRuntimeRestart: true,
+      });
+      // Stop has returned: fx must already have been told to end the subagent's work.
+      yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
+      return;
+    }
     yield* session.events.pipe(
       Stream.takeUntil((event) => event.type === "turn.terminal"),
       Stream.runDrain,
@@ -310,6 +351,87 @@ describe("FxAdapterV2", () => {
         }),
       { discard: true },
     ).pipe(Effect.provide(testLayer)),
+  );
+
+  // fx documents that `session/cancel` only stops waiting for subagent reports, while
+  // `session/close` stops the work its subagents are running.
+  const stopAsyncSubagent = (scenario: string, closeAnswer: Frame) =>
+    openFxSession({
+      scenario,
+      runtimeMode: "full-access",
+      turnModel: "default",
+      stopRunningSubagent: true,
+      frames: [
+        ...initialize,
+        outbound("session/new", {
+          cwd: "<workspace>",
+          mcpServers: "<any>",
+          _meta: { fx: { profileMcpServers: true } },
+        }),
+        answer("session/new", fxSession({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES })),
+        ...setConfig(
+          "mode",
+          "full-access",
+          fxConfig({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES, mode: "full-access" }),
+        ),
+        outbound("session/prompt"),
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId: "parent_1",
+          name: "subagent",
+          title: "Subagent · writer",
+          kind: "other",
+          status: "pending",
+          rawInput: {
+            action: "message",
+            agent: "writer",
+            message: "Run sleep 20, then create after-stop.txt",
+          },
+        }),
+        update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "parent_1",
+          status: "completed",
+          content: [
+            {
+              type: "content",
+              content: {
+                type: "text",
+                text: '{"ok":true,"result":"Sent to writer, which works on it now. Do not call wait; its report arrives on its own."}',
+              },
+            },
+          ],
+        }),
+        {
+          type: "expect_outbound",
+          label: "session/cancel",
+          frame: {
+            kind: "notification",
+            method: "session/cancel",
+            params: { sessionId: SESSION_ID },
+          },
+        },
+        answer("session/prompt", { stopReason: "cancelled" }),
+        outbound("session/close", { sessionId: SESSION_ID }),
+        closeAnswer,
+      ],
+    }).pipe(Effect.provide(testLayer));
+
+  it.effect("Stop ends a subagent fx still runs after the parent's message call", () =>
+    stopAsyncSubagent("stop-async-subagent", answer("session/close", {})),
+  );
+
+  // The turn has already ended as stopped, so Stop ends the fx process instead of failing.
+  it.effect("Stop still succeeds when fx refuses to close the session", () =>
+    stopAsyncSubagent("stop-async-subagent-close-refused", {
+      type: "emit_inbound",
+      label: "session/close.error",
+      frame: {
+        kind: "response",
+        method: "session/close",
+        error: { code: -32603, message: "close failed" },
+      },
+    }),
   );
 
   it.effect("keeps supervised sessions in the mode set by their runtime policy", () =>

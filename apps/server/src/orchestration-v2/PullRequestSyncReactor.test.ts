@@ -543,6 +543,30 @@ const mergingSnapshot = () =>
   makeSnapshot([makeThread(MERGING_THREAD, { pullRequests: [makeLink(7, { state: "open" })] })]);
 
 describe("PullRequestSyncReactor", () => {
+  it.effect("syncs a link a thread was created with without waiting for a sweep", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeHarness({ snapshot: makeSnapshot([]) });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        const review = makeThread("review", { pullRequests: [makeLink(9)] });
+        yield* Ref.set(fixture.snapshots, makeSnapshot([review]));
+        yield* Queue.offer(fixture.domainEvents, {
+          type: "thread.created",
+          id: EventId.make("review-created"),
+          threadId: review.id,
+          occurredAt: DateTime.makeUnsafe(NOW),
+          payload: { ...v2PullRequestThread(review), lastVisitedAt: null },
+        });
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.syncCommands)).map((command) => command.number),
+          [9],
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("lets a finished sweep's links go while a cache keeps the fiber that read them", () =>
     Effect.gen(function* () {
       class SweptLink {
