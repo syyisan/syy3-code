@@ -1,12 +1,13 @@
 import type { UnsupportedSettingsCopy } from "@t3tools/contracts";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 const COPY_NAME = /^settings\.unsupported-.+\.json$/;
 
@@ -67,10 +68,37 @@ export function droppedSettings(
   return isContainer(stored) ? droppedIn(stored, kept, []) : undefined;
 }
 
+// Loading the settings and saving them can copy at the same time; the second then finds the first's.
+const copying = Semaphore.makeUnsafe(1);
+
+/** Creates a file nobody has yet. False when the name is taken. */
+const createCopy = Effect.fnUntraced(function* (file: string, contents: string) {
+  const fs = yield* FileSystem.FileSystem;
+  let created = false;
+  return yield* Effect.gen(function* () {
+    const handle = yield* fs.open(file, { flag: "wx", mode: 0o600 });
+    created = true;
+    yield* handle.writeAll(new TextEncoder().encode(contents));
+    yield* handle.sync;
+    return true;
+  }).pipe(
+    Effect.scoped,
+    // Part of a copy is of no use, and is removed once closed, as Windows requires.
+    Effect.onExit((exit) =>
+      created && Exit.isFailure(exit) ? fs.remove(file).pipe(Effect.ignore) : Effect.void,
+    ),
+    Effect.catchIf(
+      (error) => error.reason._tag === "AlreadyExists",
+      () => Effect.succeed(false),
+    ),
+  );
+});
+
 /**
  * Copies `dropped` beside settings.json, unless an earlier copy already holds the same. The copy
  * can hold credentials: it is owner-only, and it stays in the data folder even when settings.json
- * links to a file elsewhere, such as a dotfiles repository.
+ * links to a file elsewhere, such as a dotfiles repository. Fails while an earlier copy cannot be
+ * read, because writing another each time would pile them up.
  */
 export const copyUnsupportedSettings = Effect.fn("unsupportedSettings.copy")(function* (
   settingsPath: string,
@@ -81,25 +109,32 @@ export const copyUnsupportedSettings = Effect.fn("unsupportedSettings.copy")(fun
   const directory = path.dirname(settingsPath);
   // Parsed JSON always encodes, and a schema error would quote the value.
   const contents = `${yield* encodeCopy(dropped).pipe(Effect.orDie)}\n`;
-  const names = new Set(yield* fs.readDirectory(directory));
-  for (const name of names) {
+  for (const name of yield* fs.readDirectory(directory)) {
     if (!COPY_NAME.test(name)) continue;
-    const existing = yield* fs.readFileString(path.join(directory, name)).pipe(Effect.option);
-    if (Option.isSome(existing) && existing.value === contents) return;
+    const existing = yield* fs.readFileString(path.join(directory, name)).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.undefined,
+      ),
+    );
+    if (existing === contents) return;
   }
   const time = DateTime.formatIso(yield* DateTime.now).replaceAll(/[^0-9TZ]/g, "-");
-  let name = `settings.unsupported-${time}.json`;
-  for (let next = 2; names.has(name); next += 1) name = `settings.unsupported-${time}-${next}.json`;
-  const copy = path.join(directory, name);
-  yield* writeFileStringAtomically({ filePath: copy, contents });
+  let copy = path.join(directory, `settings.unsupported-${time}.json`);
+  for (let next = 2; !(yield* createCopy(copy, contents)); next += 1) {
+    copy = path.join(directory, `settings.unsupported-${time}-${next}.json`);
+  }
   // Names only: the values can be secrets.
   yield* Effect.logWarning("copied settings this version does not support", {
     path: copy,
     settings: Object.keys(dropped),
   });
-});
+}, copying.withPermits(1));
 
-/** The copies still on disk, each with the names of the settings in it and never a value. */
+/**
+ * The copies still on disk, each with the names of the settings in it and never a value. One that
+ * cannot be read, or holds no settings, has nothing to tell.
+ */
 export const listUnsupportedSettings = Effect.fn("unsupportedSettings.list")(function* (
   settingsPath: string,
 ) {
@@ -107,19 +142,18 @@ export const listUnsupportedSettings = Effect.fn("unsupportedSettings.list")(fun
   const path = yield* Path.Path;
   const directory = path.dirname(settingsPath);
   const names = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []));
-  return yield* Effect.forEach(names.filter((name) => COPY_NAME.test(name)).toSorted(), (name) => {
-    const copy = path.join(directory, name);
-    return fs.readFileString(copy).pipe(
-      Effect.option,
-      Effect.map((text): UnsupportedSettingsCopy => ({
-        path: copy,
-        settings: Object.keys(
-          text.pipe(
-            Option.flatMap(decodeCopy),
-            Option.getOrElse(() => ({})),
-          ),
-        ),
-      })),
-    );
-  });
+  const copies = yield* Effect.forEach(
+    names.filter((name) => COPY_NAME.test(name)).toSorted(),
+    (name) => {
+      const copy = path.join(directory, name);
+      return fs.readFileString(copy).pipe(
+        Effect.option,
+        Effect.map((text): UnsupportedSettingsCopy => ({
+          path: copy,
+          settings: Object.keys(Option.getOrElse(Option.flatMap(text, decodeCopy), () => ({}))),
+        })),
+      );
+    },
+  );
+  return copies.filter(({ settings }) => settings.length > 0);
 });
