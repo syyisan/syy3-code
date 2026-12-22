@@ -14,6 +14,8 @@ import {
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's Crypto digest is effectful; a sync hash keeps evaluatePullRequestWatch pure.
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 /** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
 export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
@@ -70,10 +72,43 @@ function preMergeFailuresDigest(body: string): string | null {
     .digest("base64url");
 }
 
+const runningReview = Schema.Struct({
+  status: Schema.Literal("running"),
+  has_any_findings: Schema.NullOr(Schema.Literal(false)),
+  has_unresolved_findings: Schema.NullOr(Schema.Literal(false)),
+});
+// The connector can send an all-null security review when only code review runs.
+const inactiveReview = Schema.Struct({
+  commit_sha: Schema.Null,
+  status: Schema.Null,
+  has_any_findings: Schema.Null,
+  has_unresolved_findings: Schema.Null,
+});
+const decodeCodexProgress = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      code_review: runningReview,
+      security_review: Schema.optional(Schema.Union([Schema.Null, inactiveReview, runningReview])),
+    }),
+  ),
+);
+
 function isReviewAcknowledgement(
   remark: PullRequestComment,
   reported: ThreadPullRequestWatch["reportedPreMergeFailures"],
 ): boolean {
+  if (botLogin(remark) === "chatgpt-codex-connector" && remark.kind === "issue-comment") {
+    const header = remark.body.slice(0, 2_000);
+    const state =
+      /^<!-- codex-pull-request-review-summary -->\s*<!-- codex-review-state:v1 ([^\r\n]+) -->/.exec(
+        header,
+      )?.[1];
+    return (
+      state !== undefined &&
+      header.includes("<summary><strong>Codex Review Summary</strong>: 🔄 Running</summary>") &&
+      Option.isSome(decodeCodexProgress(state))
+    );
+  }
   if (botLogin(remark) !== "coderabbitai") return false;
   if (
     /<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?<summary>[^\p{L}<]*Actions? performed<\/summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\./u.test(
