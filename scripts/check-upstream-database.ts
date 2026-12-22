@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// @effect-diagnostics nodeBuiltinImport:off - Git paths use "/" on every OS, which only path.posix joins.
+
+import * as NodePath from "node:path";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -163,9 +166,9 @@ const readBaseline = Effect.fn("upstreamDatabase.readBaseline")(function* (root:
 });
 
 /** The repository file behind an import, or undefined for a package this check does not follow. */
-const importedFile = (path: Path.Path, file: string, specifier: string) =>
+const importedFile = (file: string, specifier: string) =>
   specifier.startsWith(".")
-    ? path.posix.join(path.posix.dirname(file), specifier)
+    ? NodePath.posix.join(NodePath.posix.dirname(file), specifier)
     : /^@t3tools\/shared\//.test(specifier)
       ? `packages/shared/src/${specifier.slice("@t3tools/shared/".length)}.ts`
       : undefined;
@@ -179,7 +182,6 @@ const makeMigrationCode = Effect.fn("upstreamDatabase.makeMigrationCode")(functi
   root: string,
   commit: string,
 ) {
-  const path = yield* Path.Path;
   const outlines = yield* Cache.make({
     capacity: Number.POSITIVE_INFINITY,
     lookup: (file: string) =>
@@ -190,13 +192,13 @@ const makeMigrationCode = Effect.fn("upstreamDatabase.makeMigrationCode")(functi
   return Effect.fn("upstreamDatabase.migrationCode")(function* (migration: Migration) {
     const code = new Map<string, string>();
     const pending: Array<{ readonly file: string; readonly name: string }> = [
-      { file: path.posix.join(PERSISTENCE, migration.path), name: "*" },
+      { file: NodePath.posix.join(PERSISTENCE, migration.path), name: "*" },
     ];
     for (const { file, name } of pending) {
       const outline = yield* Cache.get(outlines, file);
       const source = outline.declarations.has(name) ? undefined : outline.imports.get(name);
       if (source !== undefined) {
-        const target = importedFile(path, file, source.from);
+        const target = importedFile(file, source.from);
         if (target !== undefined) pending.push({ file: target, name: source.name });
         continue;
       }
