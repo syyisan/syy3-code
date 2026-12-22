@@ -58,6 +58,8 @@ active connections stay manageable without extending the credential's lifetime.
 - Leaving a machine out only ends the wait. Its connection keeps retrying and its cached rows
   stay. Code that treats a missing row as deleted, such as clearing a saved sidebar scope, must
   still wait for every machine.
+- Automatic update downloads do the opposite with an absent value: they run only on `true`,
+  because a wrong guess spends a traveler's data.
 
 ## Subscriptions, caching, and mutations
 

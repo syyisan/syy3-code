@@ -52,6 +52,7 @@ import * as DesktopAssets from "./app/DesktopAssets.ts";
 import * as DesktopClockFormat from "./app/DesktopClockFormat.ts";
 import * as DesktopNetworkCost from "./app/DesktopNetworkCost.ts";
 import * as DesktopPrimaryPaste from "./app/DesktopPrimaryPaste.ts";
+import * as DesktopAlwaysOn from "./backend/DesktopAlwaysOn.ts";
 import * as DesktopBackendConfiguration from "./backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "./backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "./backend/DesktopLocalEnvironmentAuth.ts";
@@ -265,6 +266,7 @@ const layerDesktopApplication = Layer.mergeAll(
       Layer.provide(DesktopUpdatePolicy.layer),
       Layer.provide(DeprecationList.layer),
       Layer.provide(DesktopNetworkCost.layer),
+      Layer.provide(DesktopAlwaysOn.layer),
       // The same layer as the foundation's, so the policy is still read once.
       Layer.provide(DesktopManagedPolicy.layer),
     ),
