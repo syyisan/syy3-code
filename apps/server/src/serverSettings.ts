@@ -522,13 +522,23 @@ function readMcpServerSnippet(entry: unknown): unknown {
 const withoutUndefined = (value: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
 
-function readMcpServerSnippets(file: unknown): unknown {
+/** Snippets often name the transport their `command` or `url` already implies. */
+function withoutImpliedTransportType(entry: unknown): unknown {
+  if (!Predicate.isObject(entry) || "transport" in entry) return entry;
+  const { type, ...rest } = entry;
+  const implied =
+    typeof entry.command === "string"
+      ? type === "stdio"
+      : typeof entry.url === "string" &&
+        (type === "http" || type === "streamable-http" || type === "streamableHttp");
+  return implied ? rest : entry;
+}
+
+function readMcpServerSnippets(file: unknown, readEntry = readMcpServerSnippet): unknown {
   if (!Predicate.isObject(file)) return file;
   const servers = (value: unknown) =>
     Predicate.isObject(value)
-      ? Object.fromEntries(
-          Object.entries(value).map(([name, entry]) => [name, readMcpServerSnippet(entry)]),
-        )
+      ? Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, readEntry(entry)]))
       : value;
   const projects = file.projectSettingsOverrides;
   return withoutUndefined({
@@ -549,20 +559,41 @@ function readMcpServerSnippets(file: unknown): unknown {
 
 const encodePersistedServerSettingsExit = Schema.encodeUnknownExit(PersistedServerSettings);
 
+const keptFileSettings = (file: unknown) => {
+  const decoded = decodePersistedServerSettingsExit(
+    readMcpServerSnippets(readInstanceBinaryPaths(file)),
+  );
+  return Exit.isFailure(decoded)
+    ? undefined
+    : Option.getOrUndefined(Exit.getSuccess(encodePersistedServerSettingsExit(decoded.value)));
+};
+
 /** What a save would silently remove from a file this server can read. */
 function unsupportedFileSettings(raw: string): Readonly<Record<string, unknown>> | undefined {
   const parsed = decodeSettingsFileJsonExit(raw);
-  if (Exit.isFailure(parsed)) return undefined;
-  const stored = readMcpServerSnippets(readInstanceBinaryPaths(parsed.value));
-  const decoded = decodePersistedServerSettingsExit(stored);
-  if (Exit.isFailure(decoded)) return undefined;
-  const kept = encodePersistedServerSettingsExit(decoded.value);
-  if (Exit.isFailure(kept)) return undefined;
-  const dropped = droppedSettings(stored, kept.value);
-  if (!Predicate.isObject(dropped)) return undefined;
+  if (Exit.isFailure(parsed) || !Predicate.isObject(parsed.value)) return undefined;
   // Retired keys whose values move into current settings on load.
-  const { providers: _providers, bitbucket: _bitbucket, github: _github, ...rest } = dropped;
-  return Object.keys(rest).length === 0 ? undefined : rest;
+  const {
+    providers: _providers,
+    bitbucket: _bitbucket,
+    github: _github,
+    ...current
+  } = parsed.value;
+  // Null is how a client clears a setting, and some settings are then saved by leaving them out.
+  const stored = readMcpServerSnippets(
+    Object.fromEntries(
+      Object.entries(current).filter(
+        ([key, value]) => value !== null || !Object.hasOwn(PersistedServerSettings.fields, key),
+      ),
+    ),
+    withoutImpliedTransportType,
+  );
+  const kept = keptFileSettings(stored);
+  if (kept === undefined) return undefined;
+  return droppedSettings(stored, kept, (file) => {
+    const settings = keptFileSettings(file);
+    return settings === undefined ? undefined : JSON.stringify(settings);
+  });
 }
 
 const formatSchemaIssue = SchemaIssue.makeFormatterStandardSchemaV1();

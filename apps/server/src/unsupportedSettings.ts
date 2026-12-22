@@ -14,26 +14,57 @@ const CopyJson = fromJsonStringPretty(Schema.Record(Schema.String, Schema.Unknow
 const encodeCopy = Schema.encodeEffect(CopyJson);
 const decodeCopy = Schema.decodeUnknownOption(CopyJson);
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+const isContainer = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+const REMOVED = Symbol("removed");
+
+function replacedAt(value: unknown, path: ReadonlyArray<string>, next: unknown): unknown {
+  const [key, ...rest] = path;
+  if (key === undefined) return next;
+  if (!isContainer(value)) return value;
+  const entries = Object.entries(value).flatMap(([name, child]) => {
+    const replaced = name === key ? replacedAt(child, rest, next) : child;
+    return replaced === REMOVED ? [] : [[name, replaced] as const];
+  });
+  return Array.isArray(value) ? entries.map(([, child]) => child) : Object.fromEntries(entries);
+}
 
 /**
- * The parts of `stored` that `kept` has no place for, nested as they were stored. A list that lost
- * anything is returned whole. A value whose shape changed was converted, so it is not a loss.
+ * The parts of `stored` this server ignores, nested as they were stored; a list's entries are keyed
+ * by their index, so its other entries, which can hold secrets, stay out. `read` returns what the
+ * server makes of a file, or undefined when it rejects it. A value `kept` does not show is ignored
+ * only when no other value in its place would change that: older shapes and nulls are read, too.
  */
-export function droppedSettings(stored: unknown, kept: unknown): unknown {
-  if (Array.isArray(stored) && Array.isArray(kept)) {
-    const lost =
-      kept.length < stored.length ||
-      stored.some((entry, index) => droppedSettings(entry, kept[index]) !== undefined);
-    return lost ? stored : undefined;
-  }
-  if (!isRecord(stored) || !isRecord(kept)) return undefined;
-  const dropped = Object.entries(stored).flatMap(([key, value]) => {
-    const lost = Object.hasOwn(kept, key) ? droppedSettings(value, kept[key]) : value;
-    return lost === undefined ? [] : [[key, lost] as const];
-  });
-  return dropped.length === 0 ? undefined : Object.fromEntries(dropped);
+export function droppedSettings(
+  stored: unknown,
+  kept: unknown,
+  read: (file: unknown) => string | undefined,
+): Readonly<Record<string, unknown>> | undefined {
+  const before = read(stored);
+  const isRead = (path: ReadonlyArray<string>) =>
+    [REMOVED, true, false].some((probe) => read(replacedAt(stored, path, probe)) !== before);
+  const droppedIn = (
+    container: Record<string, unknown>,
+    keptContainer: unknown,
+    path: ReadonlyArray<string>,
+  ): Readonly<Record<string, unknown>> | undefined => {
+    const dropped = Object.entries(container).flatMap(([key, value]) => {
+      const at = [...path, key];
+      const keptValue =
+        isContainer(keptContainer) && Object.hasOwn(keptContainer, key)
+          ? keptContainer[key]
+          : undefined;
+      if (value === keptValue) return [];
+      if (!(isContainer(value) && isContainer(keptValue)) && !isRead(at)) {
+        return [[key, value] as const];
+      }
+      const lost = isContainer(value) ? droppedIn(value, keptValue, at) : undefined;
+      return lost === undefined ? [] : [[key, lost] as const];
+    });
+    return dropped.length === 0 ? undefined : Object.fromEntries(dropped);
+  };
+  return isContainer(stored) ? droppedIn(stored, kept, []) : undefined;
 }
 
 /**

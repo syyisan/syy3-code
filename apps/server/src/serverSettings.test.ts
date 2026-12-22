@@ -170,6 +170,65 @@ it.effect("copies settings this version does not support before a save drops the
   }),
 );
 
+it.effect("copies only what is ignored, not older shapes, nulls, or values beside it", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const readable = {
+      defaultThreadEnvMode: null,
+      textGenerationModelSelection: { provider: "codex", model: "gpt-5.5", options: null },
+      compactIdleThreads: true,
+    };
+    const snippet = { type: "http", url: "https://example.test/mcp", headers: { "X-Value": "v" } };
+    const variable = { name: "API_KEY", value: "private-inline-key", sensitive: true };
+    const project = "project";
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({
+        ...readable,
+        mcpServers: {
+          remote: snippet,
+          local: { type: "stdio", command: "mcp", args: ["a"], env: { A: "b" }, disabled: false },
+        },
+      }),
+    );
+    yield* settings.updateSettings({ disabledSkills: ["review"] });
+    assert.deepEqual(yield* listUnsupportedSettings(config.settingsPath), []);
+
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({
+        ...readable,
+        mcpServers: { remote: { ...snippet, timeoutMs: 5 }, local: { command: "mcp", cwd: "/x" } },
+        projectSettingsOverrides: {
+          [project]: { mcpServers: { remote: { ...snippet, timeoutMs: 6 } } },
+        },
+        providerInstances: {
+          codex: {
+            driver: "codex",
+            environment: [variable, { name: "MODE", value: "x", sensitive: false, note: "kept" }],
+          },
+        },
+      }),
+    );
+    yield* settings.updateSettings({ disabledSkills: [] });
+    const [copy, ...others] = yield* listUnsupportedSettings(config.settingsPath);
+    assert.lengthOf(others, 0);
+    assert.deepEqual(yield* decodeUnknownJson(yield* fs.readFileString(copy!.path)), {
+      mcpServers: { remote: { timeoutMs: 5 }, local: { cwd: "/x" } },
+      projectSettingsOverrides: { [project]: { mcpServers: { remote: { timeoutMs: 6 } } } },
+      providerInstances: { codex: { environment: { "1": { note: "kept" } } } },
+    });
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "keeps the settings file when the copy of unsupported settings cannot be written",
   () =>
