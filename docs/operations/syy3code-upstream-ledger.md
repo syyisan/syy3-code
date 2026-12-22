@@ -59,6 +59,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
 - [#451 更新が保留の間の単独のサーバーの起動](upstream-ledger/451.md)
 - [#464 内容検索が git の設定に左右される不具合](upstream-ledger/464.md)
+- [#506 「今すぐ送信」で動いた追加の依頼の待機](upstream-ledger/506.md)
 
 ## 台帳の書き方
 
