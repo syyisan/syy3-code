@@ -3,7 +3,11 @@ import { randomUUID } from "../lib/utils";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { threadGroupName } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  searchableThreadGroups,
+  threadGroupName,
+  threadGroupSearch,
+} from "@t3tools/client-runtime/state/thread-groups";
 import type { EnvironmentId, ThreadGroup } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
@@ -113,7 +117,10 @@ export function useSetThreadGroups() {
   };
 }
 
-const EMPTY_THREAD_GROUPS_ATOM = Atom.make<ReadonlyArray<ThreadGroup>>(Object.freeze([]));
+const searchableGroupsAtom = Atom.make((get) =>
+  searchableThreadGroups(get(environmentThreadShells.listedThreadGroupsAtom)),
+);
+const EMPTY_SEARCHABLE_GROUPS_ATOM = Atom.make<Atom.Type<typeof searchableGroupsAtom>>([]);
 const ZERO_MEMBER_COUNT_ATOM = Atom.make(0);
 const NO_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<Thread>>(Object.freeze([]));
 
@@ -152,9 +159,7 @@ const groupWritePermittedAtom = Atom.family((environmentIds: string) =>
 function ThreadGroupDialog({ request, close }: { request: Request; close: () => void }) {
   const gt = useGT();
   const listedGroups = useAtomValue(
-    request.kind === "add"
-      ? environmentThreadShells.listedThreadGroupsAtom
-      : EMPTY_THREAD_GROUPS_ATOM,
+    request.kind === "add" ? searchableGroupsAtom : EMPTY_SEARCHABLE_GROUPS_ATOM,
   );
   const memberCount = useAtomValue(
     request.kind === "rename"
@@ -203,8 +208,9 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
   // Match only offered groups so typing a name cannot silently reopen a settled group.
   const namedGroup =
     request.kind === "add"
-      ? groups.find((g) => g.name.toLowerCase() === groupName?.toLowerCase())
+      ? groups.find((g) => g.lowercaseName === groupName?.toLowerCase())?.group
       : undefined;
+  const matchesSearch = threadGroupSearch(groupName ?? "");
 
   const apply = async (target: ThreadGroup | null) => {
     setBusy(true);
@@ -304,10 +310,9 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
                 {groups
                   .filter(
                     (g) =>
-                      request.threads.some((t) => t.group?.id !== g.id) &&
-                      g.name.toLowerCase().includes((groupName ?? "").toLowerCase()),
+                      request.threads.some((t) => t.group?.id !== g.group.id) && matchesSearch(g),
                   )
-                  .map((g) => (
+                  .map(({ group: g }) => (
                     <button
                       key={g.id}
                       type="button"
