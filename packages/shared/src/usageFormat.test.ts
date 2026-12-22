@@ -6,6 +6,7 @@ import {
   formatDateTimeShort,
   formatHourShort,
   formatPercent,
+  formatRelativeHourShort,
   formatTokens,
   makeWindow,
   usageSourceMessages,
@@ -166,6 +167,32 @@ describe("hourly usage formatting", () => {
     }
     expect(formatDateTimeShort(instant, "UTC", true, "fr")).not.toContain("18");
     expect(formatHourShort(instant, "UTC", false, "es")).toBe("18:00");
+  });
+
+  it("uses ISO day keys when Intl formats Canadian dates month first", () => {
+    const DateTimeFormat = Intl.DateTimeFormat;
+    using _legacyFormat = vi
+      .spyOn(Intl, "DateTimeFormat")
+      .mockImplementation(function (locale, options) {
+        return new DateTimeFormat(locale === "en-CA" ? "en-US" : locale, options);
+      });
+
+    const now = new Date(2026, 7, 11, 12, 37);
+    expect(makeWindow(2, now)).toMatchObject({
+      sinceDay: "2026-08-10",
+      untilDay: "2026-08-11",
+    });
+    expect(makeWindow(1, now, "hour")).toMatchObject({
+      sinceDay: "2026-08-10",
+      untilDay: "2026-08-11",
+    });
+    expect(
+      formatRelativeHourShort(
+        "2026-08-11T00:00:00Z",
+        "2026-08-11T08:00:00Z",
+        "America/Los_Angeles",
+      ),
+    ).toBe("5 PM yesterday");
   });
 
   it("builds an exact minute-aligned 24-hour request", () => {

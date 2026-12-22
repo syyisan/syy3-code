@@ -10,6 +10,7 @@ import type {
 } from "@t3tools/contracts";
 
 import { EMPTY_TOTALS, type UsageRecord } from "@t3tools/provider-core/server/usage";
+import { formatUsageDay } from "@t3tools/shared/usageFormat";
 import { isLocalUsageModel } from "@t3tools/shared/usageMerge";
 import {
   cacheSavingsUsd,
@@ -19,7 +20,6 @@ import {
   type RateTable,
 } from "./usagePricing.ts";
 
-// en-CA gives ISO-ordered parts in the requested zone; Date getters are host-local.
 export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) => string {
   let format: Intl.DateTimeFormat;
   try {
@@ -78,7 +78,7 @@ export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) =
       unverifiedDay = { start, end };
       return undefined;
     }
-    const label = format.format(new Date(start));
+    const label = formatUsageDay(format, start);
     for (let s = Math.ceil(start / slotMs); (s + 1) * slotMs <= end; s++) days.set(s, label);
     return label;
   };
@@ -89,12 +89,12 @@ export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) =
       day = fillLocalDay(slot);
     }
     if (day === undefined) {
-      const first = format.format(new Date(slot * slotMs));
-      const last = format.format(new Date((slot + 1) * slotMs - 1));
+      const first = formatUsageDay(format, slot * slotMs);
+      const last = formatUsageDay(format, (slot + 1) * slotMs - 1);
       day = first === last ? first : null;
       days.set(slot, day);
     }
-    return day ?? format.format(new Date(timestampMs));
+    return day ?? formatUsageDay(format, timestampMs);
   };
 }
 
