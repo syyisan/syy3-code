@@ -20,6 +20,10 @@ import {
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
+import {
+  addPreparingComposerImages,
+  cancelPreparingComposerImages,
+} from "./preparingComposerImages";
 
 // The socket is the only fake layer; see test/appScenarios.renders.tsx.
 vi.mock(
@@ -91,4 +95,33 @@ it("the new-thread project picker follows the manual sidebar project order", asy
       "Add project",
     ]);
   });
+});
+
+it("picking another project moves a draft holding only an image that is still preparing", async () => {
+  const beta = ProjectId.make("project-beta");
+  using _environment = installFakeEnvironment([], {
+    extraProjects: [{ id: beta, title: "beta" }],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-preparing-image");
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+  const file = new File(["image"], "screenshot.png", { type: "image/png" });
+  addPreparingComposerImages(draftId, [{ id: "preparing", name: file.name, file, hidden: false }]);
+  using _preparing = { [Symbol.dispose]: () => cancelPreparingComposerImages(draftId) };
+
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  const trigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
+  if (!trigger) throw new Error("The draft project picker did not render.");
+  await userEvent.click(page.elementLocator(trigger));
+  await userEvent.click(page.getByRole("option", { name: "beta" }));
+
+  await vi.waitFor(() => expect(store.getDraftSession(draftId)?.projectId).toBe(beta));
+  expect(router.state.location.pathname).toBe(`/draft/${draftId}`);
 });

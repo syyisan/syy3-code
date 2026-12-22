@@ -124,6 +124,26 @@ describe("composer attachment files", () => {
     ).toBe(false);
   });
 
+  it("sends images with any generic MIME type as images typed by their extension", () => {
+    for (const type of ["binary/octet-stream", "application/unknown"]) {
+      const file = new File(["png"], "screenshot.png", { type });
+      expect(classifyComposerAttachmentFile(file)).toBe("image");
+      expect(normalizeComposerImageFileMimeType(file).type).toBe("image/png");
+    }
+  });
+
+  it.each(["clipboard", "fake.png"])("trusts an image/jpg label on %s over its name", (name) => {
+    const file = new File(["jpeg"], name, { type: "image/jpg" });
+    expect(classifyComposerAttachmentFile(file)).toBe("image");
+    expect(normalizeComposerImageFileMimeType(file).type).toBe("image/jpeg");
+  });
+
+  it("sends a JPEG labelled image/jpg as image/jpeg", () => {
+    const file = new File(["jpeg"], "photo.jpg", { type: "image/jpg" });
+    expect(classifyComposerAttachmentFile(file)).toBe("image");
+    expect(normalizeComposerImageFileMimeType(file).type).toBe("image/jpeg");
+  });
+
   it("attaches a pasted PDF when its filename is the only text", () => {
     const file = new File(["%PDF-1.4"], "report.pdf", { type: "application/pdf" });
     const input = { files: [file], plainText: file.name };
