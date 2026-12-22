@@ -166,6 +166,7 @@
   "05ca8007a6b0c810": "beginnt mit",
   "bb4fc62e86e58898": "existiert",
   "d2d9554583bf2e13": "Verwende höchstens {max} Filter.",
+  "3e9b809eeade9e05": "Der Pfad von Filter {number} enthält einen leeren Teil. Entferne den überzähligen „.“ oder ergänze den fehlenden Namen.",
   "0cb7a36802fe8089": "Filter {number} braucht einen Pfad unter body, headers oder query.",
   "1fa38fb049c6b56e": "Filter {number} braucht einen Pfad unter body, headers oder query und mindestens einen Wert.",
   "31ec02bdcb3920d1": "Filter {number} braucht einen Pfad unter body, headers oder query und einen Wert.",

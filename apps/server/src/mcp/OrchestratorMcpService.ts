@@ -2607,7 +2607,12 @@ const make = Effect.gen(function* () {
                 (projectId === undefined || task.projectId === projectId) &&
                 (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
             )
-            .map((task) => scheduledTaskSummary(task, false)),
+            .map((task) => {
+              const summary = scheduledTaskSummary(task, false);
+              if (input.scheduledTaskId !== undefined) return summary;
+              const { prompt: _prompt, ...row } = summary;
+              return row;
+            }),
         };
       },
     ),
