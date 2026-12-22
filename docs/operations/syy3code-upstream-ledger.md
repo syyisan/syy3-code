@@ -43,6 +43,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#428 Windows のパスの解決、PowerShell の端末リンク、CRLF の扱い](upstream-ledger/428.md)
 - [#430 外向き通信の OS 証明書の信頼・管理ポリシー・起動時の不具合](upstream-ledger/syy3-430.md)
 - [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
+- [#464 内容検索が git の設定に左右される不具合](upstream-ledger/464.md)
 
 ## 台帳の書き方
 
