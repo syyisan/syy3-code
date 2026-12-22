@@ -170,6 +170,31 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    it.effect("classifies extensionless dash, ash and Korn shell scripts", () =>
+      Effect.gen(function* () {
+        const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const typeOf = (shebang: string) =>
+          Effect.gen(function* () {
+            yield* writeTextFile(cwd, "script", `${shebang}\nexit 0\n`);
+            const { entries } = yield* service.getMetadata({ paths: [path.join(cwd, "script")] });
+            return entries[0]?.mimeType;
+          });
+        for (const shebang of [
+          "#!/bin/dash",
+          "#!/bin/dash\r",
+          "#!/bin/ash -e",
+          "#!/usr/bin/env ksh93",
+          "#!/bin/mksh",
+        ]) {
+          expect(yield* typeOf(shebang), shebang).toBe("text/x-shellscript");
+        }
+        expect(yield* typeOf("#!/usr/bin/run-dash")).toBeUndefined();
+        expect(yield* typeOf("#!/opt/dash/bin/tool")).toBeUndefined();
+      }),
+    );
+
     // A file chip for `file://attacker.test/s/a.ts` in an agent's message sent
     // the Windows user's NTLM credentials to attacker.test as it rendered.
     it.effect("never stats a network path", () =>
