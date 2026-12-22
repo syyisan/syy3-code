@@ -239,8 +239,8 @@ export const isSnoozed = ProjectionStore.isSnoozed;
 
 /**
  * Another open thread in the worktree may still need what a settle script tears down, so only the
- * last one to leave runs it. Children that leave cleanup to a parent there, archived or not, don't
- * hold it back.
+ * last one to leave runs it. Subagents that leave cleanup to a parent there, archived or not, don't
+ * hold it back; a fork runs its own script, so it does.
  */
 export function worktreeUsedByOtherThread(
   threadId: ThreadId,
@@ -256,7 +256,11 @@ export function worktreeUsedByOtherThread(
     (other) =>
       other.id !== threadId &&
       other.settledOverride !== "settled" &&
-      (other.lineage.parentThreadId === null || !ids.has(other.lineage.parentThreadId)),
+      !(
+        other.lineage.relationshipToParent === "subagent" &&
+        other.lineage.parentThreadId !== null &&
+        ids.has(other.lineage.parentThreadId)
+      ),
   );
 }
 

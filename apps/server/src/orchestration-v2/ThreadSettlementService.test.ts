@@ -2692,6 +2692,59 @@ describe("ThreadSettlementServiceV2 terminals", () => {
     }),
   );
 
+  it.effect("holds a parent's settle script while a fork in its worktree is open", () =>
+    Effect.gen(function* () {
+      const parent = appThread("fork-parent", "settled", "/worktrees/shared");
+      const fork = {
+        ...appThread("fork-child", "active", "/worktrees/shared"),
+        lineage: {
+          parentThreadId: parent.id,
+          relationshipToParent: "fork" as const,
+          rootThreadId: parent.id,
+        },
+      };
+      const marker = appThread("marker-thread", "settled", "/worktrees/marker");
+      const currentThreads = [parent, fork, marker];
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads,
+        existingWorktreePaths: ["/worktrees/shared", "/worktrees/marker"],
+        onScriptRun: (input) =>
+          Effect.succeed({
+            status: "started",
+            scriptId: "clean",
+            scriptName: "Clean",
+            scriptCommand: "clean",
+            terminalId: `settle-${input.threadId}`,
+            cwd: input.worktreePath,
+            async: true,
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* fixture.publishEvent(settledEvent(parent));
+        yield* fixture.publishEvent(settledEvent(marker));
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
+
+        const settledFork = {
+          ...fork,
+          settledOverride: "settled" as const,
+          settledAt: parent.settledAt,
+        };
+        currentThreads[1] = settledFork;
+        yield* fixture.publishEvent(settledEvent(settledFork));
+        assert.strictEqual(
+          (yield* Queue.take(fixture.scriptRuns)).worktreePath,
+          "/worktrees/shared",
+        );
+        yield* service.drain;
+        assert.isTrue(Option.isNone(yield* Queue.poll(fixture.scriptRuns)));
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect.each(["re-engaged", "deleted"] as const)(
     "skips the settle script for a thread %s while its shells close",
     (state) =>
@@ -3142,6 +3195,17 @@ describe("worktreeUsedByOtherThread", () => {
     expect(used([sibling("open")])).toBe(true);
     expect(used([sibling("settled", { settledOverride: "settled" })])).toBe(false);
     expect(used([childOf(settling)])).toBe(false);
+    expect(
+      used([
+        sibling("fork", {
+          lineage: {
+            rootThreadId: settling,
+            parentThreadId: settling,
+            relationshipToParent: "fork",
+          },
+        }),
+      ]),
+    ).toBe(true);
     const archivedParent = sibling("archived-parent", { archivedAt: at(-1) });
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
   });
