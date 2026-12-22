@@ -431,3 +431,27 @@ it("keeps keyboard focus in the PDF region when retrying a failed load", async (
     URL.revokeObjectURL(url);
   }
 });
+
+it("loads a PDF from its new URL when the connection comes back, and keeps one that is open", async () => {
+  const [gone, open, later] = [testPdf(), testPdf(), testPdf()].map((file) =>
+    URL.createObjectURL(file),
+  ) as [string, string, string];
+  URL.revokeObjectURL(gone);
+  const viewer = (src: string, reconnects: number) => (
+    <PdfViewer src={src} title="Reconnected PDF" reconnects={reconnects} />
+  );
+  try {
+    await using screen = await render(viewer(gone, 0));
+    const retry = screen.getByRole("button", { name: "Try again" });
+    await expect.element(retry).toBeVisible();
+    await screen.rerender(viewer(open, 1));
+    await expect.element(screen.getByText("1 / 2 pages")).toBeVisible();
+    const canvas = screen.container.querySelector("canvas");
+    await screen.rerender(viewer(later, 2));
+    await expect.element(screen.getByText("1 / 2 pages")).toBeVisible();
+    expect(screen.container.querySelector("canvas")).toBe(canvas);
+  } finally {
+    URL.revokeObjectURL(open);
+    URL.revokeObjectURL(later);
+  }
+});
