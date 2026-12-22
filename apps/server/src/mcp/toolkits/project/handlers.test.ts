@@ -56,8 +56,6 @@ import { ProjectToolkit } from "./tools.ts";
 const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
   readonly pullRequests?: boolean;
-  /** Calls forwarded to a linked environment, when the test sends one there. */
-  readonly forwarded?: Array<unknown>;
   readonly linked?: boolean;
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
@@ -77,6 +75,10 @@ const clientLaunchHarness = (input: {
   readonly callerThread?: OrchestrationV2ThreadShell;
   /** The launched thread's first run ends with this status as soon as something waits for it. */
   readonly firstRunEnds?: "completed" | "failed";
+  /** Runs while something waits for that run, before it ends. */
+  readonly whileWaiting?: Effect.Effect<void>;
+  /** A linked environment the call can name. */
+  readonly forwarding?: Partial<PeerForwarding.PeerForwarding["Service"]>;
   readonly onDispatch?: (
     command: Parameters<ThreadManagement.ThreadManagementServiceShape["dispatch"]>[0],
   ) => Effect.Effect<void>;
@@ -149,11 +151,13 @@ const clientLaunchHarness = (input: {
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
       waitForThread: ({ threadId, runId }) =>
-        Effect.succeed({
-          threadId,
-          run: { id: runId, status: input.firstRunEnds },
-          timedOut: false,
-        } as unknown as ThreadManagement.ThreadManagementWaitResult),
+        (input.whileWaiting ?? Effect.void).pipe(
+          Effect.as({
+            threadId,
+            run: { id: runId, status: input.firstRunEnds },
+            timedOut: false,
+          } as unknown as ThreadManagement.ThreadManagementWaitResult),
+        ),
       dispatch: (command) =>
         (input.onDispatch?.(command) ?? Effect.void).pipe(Effect.as({} as never)),
       // A thread exists once a launch started it.
@@ -230,19 +234,7 @@ const clientLaunchHarness = (input: {
         ),
       workspaceScanDirectory: Effect.succeed,
     }),
-    Layer.mock(PeerForwarding.PeerForwarding)({
-      call: (_scope, _tool, _environmentId, params) =>
-        Effect.sync(() => {
-          input.forwarded?.push(params);
-          return {
-            threadId: "thread:elsewhere",
-            projectId: "project:elsewhere",
-            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
-            runId: null,
-            status: null,
-          } as never;
-        }),
-    }),
+    Layer.mock(PeerForwarding.PeerForwarding)(input.forwarding ?? {}),
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
       namedProjectsRoot: "/projects",
       isScratchProject: () => Effect.succeed(false),
@@ -454,7 +446,19 @@ it.effect("launches a review only with PR access and a recognized URL", () =>
         runtimeModeCeiling: "full-access",
         launched,
         pullRequests,
-        forwarded,
+        forwarding: {
+          call: (_scope, _tool, _environmentId, params) =>
+            Effect.sync(() => {
+              forwarded.push(params);
+              return {
+                threadId: "thread:elsewhere",
+                projectId: "project:elsewhere",
+                modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+                runId: null,
+                status: null,
+              } as never;
+            }),
+        },
       });
       const toolkit = yield* ProjectToolkit.pipe(
         Effect.provide(
@@ -795,6 +799,23 @@ it.effect("only a full-access client may pick the agent's own mode at launch", (
   }),
 );
 
+/** A full-access thread that launches with `notifyOnCompletion`; a test may archive or delete it. */
+const notifiedCaller = () =>
+  ({
+    id: ThreadId.make("thread:bot"),
+    projectId: ProjectId.make("project:client-target"),
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-opus",
+    },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+    activeRunId: "run:bot",
+    archivedAt: null,
+    deletedAt: null,
+  }) as unknown as OrchestrationV2ThreadShell;
+
 it.effect("a launch wakes its caller when the first run ends only if it asked for that", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
@@ -804,20 +825,7 @@ it.effect("a launch wakes its caller when the first run ends only if it asked fo
       launched,
       firstRunEnds: "failed",
       onDispatch: (command) => Queue.offer(woken, command).pipe(Effect.asVoid),
-      callerThread: {
-        id: ThreadId.make("thread:bot"),
-        projectId: ProjectId.make("project:client-target"),
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "claude-opus",
-        },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-        activeRunId: "run:bot",
-        archivedAt: null,
-        deletedAt: null,
-      } as unknown as OrchestrationV2ThreadShell,
+      callerThread: notifiedCaller(),
     });
     const toolkit = yield* ProjectToolkit.pipe(
       Effect.provide(
@@ -846,6 +854,162 @@ it.effect("a launch wakes its caller when the first run ends only if it asked fo
     });
     expect(yield* Queue.size(woken)).toBe(0);
   }),
+);
+
+it.effect.each(["archivedAt", "deletedAt"] as const)(
+  "a launch notice is dropped when the caller has %s by the time the run ends",
+  (gone) =>
+    Effect.gen(function* () {
+      const caller = notifiedCaller();
+      const ended = yield* Deferred.make<void>();
+      const woken: Array<unknown> = [];
+      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+        firstRunEnds: "completed",
+        whileWaiting: Effect.suspend(() => {
+          Object.assign(caller, { [gone]: "2026-12-01T00:00:00Z" });
+          return Deferred.succeed(ended, undefined);
+        }),
+        onDispatch: (command) => Effect.sync(() => void woken.push(command)),
+        callerThread: caller,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      yield* toolkit
+        .handle("t3_thread_launch", {
+          projectId,
+          title: "Fix",
+          modelSelection,
+          message: "Fix the bug",
+          notifyOnCompletion: true,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      // The notice fiber only calls synchronous mocks after this, so one yield lets it finish.
+      yield* Deferred.await(ended);
+      yield* Effect.yieldNow;
+      expect(woken).toEqual([]);
+    }),
+);
+
+it.effect("a retried launch with notifyOnCompletion sends the notice with the same ids", () =>
+  Effect.gen(function* () {
+    const woken = yield* Queue.unbounded<unknown>();
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched: [],
+      firstRunEnds: "completed",
+      onDispatch: (command) => Queue.offer(woken, command).pipe(Effect.asVoid),
+      callerThread: notifiedCaller(),
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const launch = toolkit
+      .handle("t3_thread_launch", {
+        projectId,
+        title: "Fix",
+        modelSelection,
+        message: "Fix the bug",
+        notifyOnCompletion: true,
+        clientRequestId: "fix-1",
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    yield* launch;
+    const first = yield* Queue.take(woken);
+    yield* launch;
+    const replayed = yield* Queue.take(woken);
+    // Both ids repeat, so the orchestrator replays the first notice instead of queuing another.
+    expect(replayed).toEqual(first);
+    expect(first).toMatchObject({
+      commandId: expect.stringContaining("server:launch-notice:here:mcp:launch:"),
+      messageId: expect.stringContaining("message:launch-notice:here:mcp:launch:"),
+    });
+  }),
+);
+
+it.effect.each(["stays", "archivedAt", "deletedAt"] as const)(
+  "waiting on a launch elsewhere, caller %s",
+  (callerState) =>
+    Effect.gen(function* () {
+      const caller = notifiedCaller();
+      const environmentId = EnvironmentId.make("elsewhere");
+      const threadId = ThreadId.make("thread:there");
+      const runId = "run:there";
+      const polls = yield* Queue.unbounded<void>();
+      const woken = yield* Queue.unbounded<unknown>();
+      let polled = 0;
+      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+        callerThread: caller,
+        onDispatch: (command) => Queue.offer(woken, command).pipe(Effect.asVoid),
+        forwarding: {
+          call: (() =>
+            Effect.succeed({
+              threadId,
+              projectId: ProjectId.make("project:client-target"),
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                model: "claude-opus",
+              },
+              runId,
+              status: "running",
+            })) as unknown as PeerForwarding.PeerForwarding["Service"]["call"],
+          waitForThread: () =>
+            Effect.suspend(() => {
+              polled += 1;
+              if (polled === 1 && callerState !== "stays")
+                Object.assign(caller, { [callerState]: "2026-12-01T00:00:00Z" });
+              return Queue.offer(polls, undefined).pipe(
+                Effect.as({
+                  status: "completed",
+                  timedOut: polled === 1,
+                } as unknown as Effect.Success<
+                  ReturnType<PeerForwarding.PeerForwarding["Service"]["waitForThread"]>
+                >),
+              );
+            }),
+        },
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      yield* toolkit
+        .handle("t3_thread_launch", {
+          environmentId,
+          projectId,
+          title: "Fix",
+          modelSelection,
+          message: "Fix the bug",
+          notifyOnCompletion: true,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      yield* Queue.take(polls);
+      yield* TestClock.adjust("5 seconds");
+      if (callerState === "stays") {
+        expect(yield* Queue.take(woken)).toMatchObject({
+          commandId: `server:launch-notice:elsewhere:${threadId}:${runId}`,
+          threadId: caller.id,
+          text: expect.stringContaining(`threadId ${threadId} environmentId elsewhere`),
+        });
+      } else {
+        // Nobody is left to wake, so the other environment is not asked again.
+        expect(polled).toBe(1);
+        expect(yield* Queue.size(woken)).toBe(0);
+      }
+    }),
 );
 
 it.effect("a launch retried with the same clientRequestId replays the first one", () =>

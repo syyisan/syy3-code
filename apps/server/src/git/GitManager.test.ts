@@ -3788,6 +3788,83 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("keeps the indentation of a typed commit body's first line", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "indented\n");
+      const { manager } = yield* makeManager();
+
+      yield* runStackedAction(manager, {
+        cwd: repoDir,
+        action: "commit",
+        commitMessage: "Fix the parser\n\n    parse(input)\n    render(output)",
+      });
+
+      expect((yield* runGit(repoDir, ["log", "-1", "--pretty=%B"])).stdout.trimEnd()).toBe(
+        "Fix the parser\n\n    parse(input)\n    render(output)",
+      );
+    }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "commits only the selection with staged, ignored and newline paths",
+    () =>
+      Effect.gen(function* () {
+        const sandbox = yield* makeTempDir("t3code-git-manager-");
+        const repoDir = NodePath.join(sandbox, "checkout");
+        NodeFS.mkdirSync(repoDir);
+        yield* initRepo(repoDir);
+        yield* runGit(repoDir, [
+          "init",
+          "--separate-git-dir",
+          NodePath.join(sandbox, "meta\ndata"),
+        ]);
+        const write = (name: string, contents: string) =>
+          NodeFS.writeFileSync(NodePath.join(repoDir, name), contents);
+        write(".gitignore", "*.log\n");
+        write("other.txt", "base\n");
+        yield* runGit(repoDir, ["add", ".gitignore", "other.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "Add ignore rules"]);
+        write("forced.log", "forced\n");
+        write("kept.log", "kept\n");
+        yield* runGit(repoDir, ["add", "-f", "forced.log", "kept.log"]);
+        write("other.txt", "staged\n");
+        yield* runGit(repoDir, ["add", "other.txt"]);
+        write("other.txt", "editing\n");
+        write("two\nlines.txt", "newline\n");
+        write("unselected.txt", "unselected\n");
+        const { manager } = yield* makeManager();
+
+        const result = yield* runStackedAction(manager, {
+          cwd: repoDir,
+          action: "commit",
+          commitMessage: "Commit selection",
+          expectedBranch: "main",
+          filePaths: ["forced.log", "two\nlines.txt"],
+        });
+
+        expect(result.commit.status).toBe("created");
+        const lines = (args: ReadonlyArray<string>) =>
+          runGit(repoDir, [...args]).pipe(
+            Effect.map(({ stdout }) => stdout.split("\0").filter(Boolean)),
+          );
+        expect(yield* lines(["show", "--pretty=format:", "--name-only", "-z", "HEAD"])).toEqual([
+          "forced.log",
+          "two\nlines.txt",
+        ]);
+        expect(yield* lines(["diff", "--cached", "--name-only", "-z"])).toEqual([
+          "kept.log",
+          "other.txt",
+        ]);
+        expect((yield* runGit(repoDir, ["show", ":other.txt"])).stdout).toBe("staged\n");
+        expect(NodeFS.readFileSync(NodePath.join(repoDir, "other.txt"), "utf8")).toBe("editing\n");
+        expect(yield* lines(["ls-files", "--others", "--exclude-standard", "-z"])).toEqual([
+          "unselected.txt",
+        ]);
+      }),
+  );
+
   it.effect("stages the worktree once for a typed commit message", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
@@ -4308,6 +4385,73 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           createdBranch: "feature/retry-checkout",
         });
       }),
+  );
+
+  it.effect.each([
+    { initialBranch: "main", expectedBranch: "feature/initial-commit" },
+    { initialBranch: "feature/initial-commit", expectedBranch: "feature/initial-commit-2" },
+  ])(
+    "creates a feature branch and initial commit from unborn $initialBranch",
+    ({ initialBranch, expectedBranch }) =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* runGit(repoDir, ["init", "-b", initialBranch]);
+        yield* runGit(repoDir, ["config", "user.name", "Test User"]);
+        yield* runGit(repoDir, ["config", "user.email", "test@example.com"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "staged.txt"), "staged\n");
+        yield* runGit(repoDir, ["add", "staged.txt"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "hello unborn\n");
+
+        const { manager } = yield* makeManager();
+        const result = yield* runStackedAction(manager, {
+          cwd: repoDir,
+          action: "commit",
+          featureBranch: true,
+          commitMessage: "Initial commit",
+        });
+
+        expect(result.branch).toEqual({ status: "created", name: expectedBranch });
+        expect(result.commit.status).toBe("created");
+        expect((yield* runGit(repoDir, ["symbolic-ref", "--short", "HEAD"])).stdout.trim()).toBe(
+          expectedBranch,
+        );
+        expect((yield* runGit(repoDir, ["log", "-1", "--format=%s"])).stdout.trim()).toBe(
+          "Initial commit",
+        );
+        expect((yield* runGit(repoDir, ["branch", "--list", initialBranch])).stdout.trim()).toBe(
+          "",
+        );
+        expect((yield* runGit(repoDir, ["status", "--porcelain"])).stdout.trim()).toBe("");
+      }),
+  );
+
+  it.effect("does not create a feature branch when an unborn repository gains a commit first", () =>
+    Effect.gen(function* () {
+      const cwd = yield* makeTempDir("t3code-git-manager-");
+      yield* runGit(cwd, ["init", "-b", "main"]);
+      yield* runGit(cwd, ["config", "user.name", "Test User"]);
+      yield* runGit(cwd, ["config", "user.email", "test@example.com"]);
+      NodeFS.writeFileSync(NodePath.join(cwd, "README.md"), "pending change\n");
+      const { manager } = yield* makeManager();
+
+      const error = yield* runStackedAction(
+        manager,
+        { cwd, action: "commit", featureBranch: true, commitMessage: "Initial commit" },
+        {
+          beforeCheckout: Effect.sync(() => {
+            NodeChildProcess.execFileSync(
+              "git",
+              ["commit", "--allow-empty", "-m", "External initial commit"],
+              { cwd, stdio: "ignore" },
+            );
+          }),
+        },
+      ).pipe(Effect.flip);
+
+      expect(error.message).toContain(`main is no longer checked out at ${cwd}`);
+      expect((yield* runGit(cwd, ["branch", "--list", "feature/*"])).stdout.trim()).toBe("");
+      expect((yield* runGit(cwd, ["symbolic-ref", "--short", "HEAD"])).stdout.trim()).toBe("main");
+    }),
   );
 
   it.effect.each([

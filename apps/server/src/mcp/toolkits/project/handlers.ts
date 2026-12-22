@@ -286,25 +286,29 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
             )
         : Option.isNone(forwarding)
           ? undefined
-          : yield* forwarding.value
-              .waitForThread(scope, environmentId, {
+          : yield* Effect.gen(function* () {
+              // Nobody left to wake: stop asking the other environment. A deleted
+              // caller fails loadCaller, which ends the wait too.
+              const { caller } = yield* loadCaller();
+              if (caller === undefined || caller.archivedAt !== null) return undefined;
+              return yield* forwarding.value.waitForThread(scope, environmentId, {
                 ...wait,
                 timeoutMs: 45_000,
                 untilDelegatedWorkSettled: true,
-              })
-              .pipe(
-                Effect.repeat({
-                  while: (result) => result.timedOut,
-                  schedule: Schedule.spaced("1 second"),
-                }),
-                Effect.timeoutOption(NOTICE_WAIT_MS),
-                Effect.map(
-                  Option.match({
-                    onNone: () => undefined,
-                    onSome: (result) => result.resultRun?.status ?? result.status,
-                  }),
-                ),
-              );
+              });
+            }).pipe(
+              Effect.repeat({
+                while: (result) => result?.timedOut === true,
+                schedule: Schedule.spaced("1 second"),
+              }),
+              Effect.timeoutOption(NOTICE_WAIT_MS),
+              Effect.map((waited) => {
+                const result = Option.getOrUndefined(waited);
+                return result === undefined
+                  ? undefined
+                  : (result.resultRun?.status ?? result.status);
+              }),
+            );
     // An archived or deleted caller is not woken; loadCaller refuses a deleted one.
     const { caller } = yield* loadCaller();
     if (status === undefined || caller === undefined || caller.archivedAt !== null) return;

@@ -83,6 +83,11 @@ const WATCH_SETTLE = Duration.millis(100);
 const END_TRIES = 5;
 // How long a cancelled run's cleanup rests after each failed try before the sweep tries again.
 const END_AFTER = ["5 minutes", "20 minutes", "80 minutes", "5 hours"] as const;
+// A try a restart cut off rests as long as the cleanup had gone on when it started, within these.
+const END_CUT_OFF_REST = {
+  minimum: Duration.fromInputUnsafe(END_AFTER[0]),
+  maximum: Duration.fromInputUnsafe(END_AFTER[END_AFTER.length - 1]!),
+};
 // An ended run's engine journal only answers replays that will not come; the run's own rows stay.
 const PRUNE_AFTER = Duration.hours(1);
 const PRUNE_BATCH = 100;
@@ -784,7 +789,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     );
     // Still running here, it was cut off by a shutdown or a killed process, neither a failure.
     // Counted at the next start, since a kill runs no handler, or a few restarts mid-cleanup
-    // would use up its tries and leave it running.
+    // would use up its tries and leave it running. The sweep spaces out those starts.
     yield* Effect.andThen(store.stepStarted(row.run_id, END_STEP, "step", true), cleanup).pipe(
       Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))),
     );
@@ -853,8 +858,20 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const at = yield* DateTime.now;
     // A run with a step still going is ended by its cancel, which waits for that step.
     for (const row of yield* store.runsToEnd(END_STEP, END_TRIES)) {
+      if (ending.has(row.run_id)) continue;
       const rest = END_AFTER[Number(row.end_attempts ?? 0) - 1];
-      if (row.end_ended_at !== null && rest !== undefined) {
+      if (row.end_status === "running" && row.end_started_at !== null) {
+        // Cut off by a restart, which is not a try. A cleanup that brings the process down would
+        // do so again at every start, so the rests between its starts double. A server that was
+        // off for a while tries it at once. Capping them would need a count of cut-offs.
+        const started = DateTime.makeUnsafe(row.end_started_at);
+        const gone = DateTime.distance(
+          DateTime.makeUnsafe(row.ended_at ?? row.end_started_at),
+          started,
+        );
+        const due = DateTime.addDuration(started, Duration.clamp(gone, END_CUT_OFF_REST));
+        if (DateTime.isLessThan(at, due)) continue;
+      } else if (row.end_ended_at !== null && rest !== undefined) {
         const due = DateTime.addDuration(
           DateTime.makeUnsafe(row.end_ended_at),
           Duration.fromInputUnsafe(rest),

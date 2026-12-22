@@ -1066,6 +1066,7 @@ it.effect("terminates HTTP MCP sessions with DELETE", () =>
       const sessionId = initializeResponse.headers["mcp-session-id"];
       expect(initializeResponse.status).toBe(200);
       expect(sessionId).not.toBeNull();
+      expect(yield* initializeResponse.text).toContain('"name":"syy3code"');
 
       const missingSessionResponse = yield* httpClient.del("/mcp");
       expect(missingSessionResponse.status).toBe(400);
@@ -2166,7 +2167,7 @@ it.effect(
           environmentId,
           requestNamespace: "client:linked",
           thread: undefined,
-          client: { sessionId: "linked", label: "M3 Code · laptop", access: "auto" },
+          client: { sessionId: "linked", label: "syy3code · laptop", access: "auto" },
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
         };

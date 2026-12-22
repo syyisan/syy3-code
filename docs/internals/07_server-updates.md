@@ -47,8 +47,10 @@ restarts never depend on npm cache eviction or a moving tag.
    rollback would discard what it wrote after the snapshot. Wrap every CLI database change that
    must last in [`outsideServiceUpdate`](../../apps/server/src/cloud/serviceUpdateGuard.ts). It
    reads the update record before and after the change instead of taking a lock, because an
-   installed launcher can be older than the CLI and would not know the lock. Files outside SQLite (such as attachments) are
-   outside rollback.
+   installed launcher can be older than the CLI and would not know the lock. For the same reason
+   a server that is not the launcher's child refuses to start while the home's update record is
+   pending, even when the service is stopped or removed: the launcher resumes the update when it
+   next runs. Files outside SQLite (such as attachments) are outside rollback.
 3. Start the new runtime as a trial. It must finish migrations, acquire fallible dependencies, bind
    HTTP, and hold long-running roots at the activation gate before reporting `prepared`.
    Migrations scale with the database, so the trial reports `migrating` while they run and the
