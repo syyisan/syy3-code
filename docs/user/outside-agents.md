@@ -165,6 +165,7 @@ without a sign-in:
 ```sh
 id=$(syy3code thread start . "Find why the tests are slow")
 syy3code thread send "$id" "Now fix it" --wait
+syy3code thread send "$id" "Start over: review the diff" --fresh
 syy3code thread show "$id"
 syy3code thread settle "$id"
 syy3code thread list
@@ -182,6 +183,12 @@ as its next turn. Pass `-` as the message to read it from stdin.
 that question instead of queuing a new turn. When the question takes several
 choices, name them separated by commas, or one per line. If the thread waits on more than
 one question, answer them in the app.
+
+To start a new provider session in the same thread, pass `--fresh`. The agent does
+not see the earlier messages, which stay in the thread. Sending `/clear` with
+`syy3code thread send` does not do this: the provider gets it as ordinary text.
+While the thread waits on a question, `--fresh` exits with an error, so answer the
+question first.
 
 `syy3code thread settle` moves a finished thread out of the active list, as Settle
 does in the app. A new message brings it back, or run `syy3code thread unsettle`.
