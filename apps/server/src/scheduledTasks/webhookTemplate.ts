@@ -88,8 +88,10 @@ function parseBody(request: WebhookRequest): unknown {
   // Senders mislabel content types; accept any parseable JSON body.
   try {
     return JSON.parse(request.bodyText, keepUnsafeInteger) as unknown;
-  } catch {
-    return undefined;
+  } catch (cause) {
+    if (!(cause instanceof RangeError)) return undefined;
+    // A reviver recurses, so deep nesting overflows it; plain parsing still reads the other fields.
+    return JSON.parse(request.bodyText) as unknown;
   }
 }
 

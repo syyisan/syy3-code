@@ -194,6 +194,18 @@ describe("renderWebhookPrompt", () => {
     assert.equal(render('{"id":9007199254740992,"n":1.5e300}'), "9007199254740992 1.5e+300");
   });
 
+  it("reads the other fields of a JSON body nested too deep for a reviver", () => {
+    const bodyText = `{"id":7,"deep":${"[".repeat(20_000)}${"]".repeat(20_000)}}`;
+    const rendered = renderWebhookPrompt(
+      "{{body.id}}",
+      { ...githubPullRequest, bodyText },
+      "id",
+      true,
+    );
+    assert.equal(rendered.prompt, "7");
+    assert.deepEqual(rendered.missing, []);
+  });
+
   it("keeps a large JSON integer a number inside an object or list placeholder", () => {
     const rendered = renderWebhookPrompt(
       "{{body.tweet}} {{body.ids[]}}{{body.tweet.id.rawJSON}}",

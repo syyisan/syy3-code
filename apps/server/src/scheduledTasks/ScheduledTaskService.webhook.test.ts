@@ -2713,3 +2713,78 @@ it.effect("filters run before replay and coalescing without claiming ignored del
     { workers },
   );
 });
+
+it.effect("filters, prompt and replay key read a repeated parameter as the same value", () =>
+  withService(({ service, launches }) =>
+    Effect.gen(function* () {
+      const { task } = yield* service.upsert(
+        yield* webhookTaskInput({
+          prompt: "{{query.event}} {{query}} {{body.event}}",
+          schedule: {
+            type: "webhook",
+            filters: [
+              { path: "query.event", op: "equals", value: "push" },
+              { path: "body.event", op: "equals", value: "push" },
+            ],
+            dedupe: { replayKey: "{{query}}{{body.event}}" },
+          },
+        }),
+      );
+      const send = (params: string) =>
+        service.triggerWebhook(
+          requestFor(task, {
+            query: params,
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new TextEncoder().encode(params),
+            bodyText: params,
+          }),
+        );
+
+      const first = yield* send("event=push&event=ping");
+      assert.equal(first._tag === "accepted" && first.outcome, "accepted");
+      const prompt = (yield* Queue.take(launches)).initialMessage?.text ?? "";
+      assert.match(prompt, />push<[^]*"event": "push"[^]*>push</);
+      assert.notInclude(prompt, "ping");
+
+      const again = yield* send("event=push&event=other");
+      assert.equal(again._tag === "accepted" && again.outcome, "duplicate");
+      const other = yield* send("event=ping&event=push");
+      assert.equal(other._tag === "accepted" && other.outcome, "filtered");
+    }),
+  ),
+);
+
+it.effect("filters, prompt and replay key keep neighbouring 64-bit ids apart", () =>
+  withService(({ service, launches }) =>
+    Effect.gen(function* () {
+      const { task } = yield* service.upsert(
+        yield* webhookTaskInput({
+          prompt: "{{body.id}}",
+          schedule: {
+            type: "webhook",
+            filters: [
+              { path: "body.id", op: "in", value: ["9007199254740992", "9007199254740993"] },
+            ],
+            dedupe: { replayKey: "{{body.id}}" },
+          },
+        }),
+      );
+      const send = (id: string) => {
+        const bodyText = `{"id":${id}}`;
+        return service.triggerWebhook(
+          requestFor(task, { body: new TextEncoder().encode(bodyText), bodyText }),
+        );
+      };
+
+      for (const id of ["9007199254740992", "9007199254740993"]) {
+        const result = yield* send(id);
+        assert.equal(result._tag === "accepted" && result.outcome, "accepted");
+        assert.include((yield* Queue.take(launches)).initialMessage?.text, `>${id}<`);
+      }
+      const again = yield* send("9007199254740993");
+      assert.equal(again._tag === "accepted" && again.outcome, "duplicate");
+      const next = yield* send("9007199254740994");
+      assert.equal(next._tag === "accepted" && next.outcome, "filtered");
+    }),
+  ),
+);
