@@ -3,14 +3,17 @@ import * as Schema from "effect/Schema";
 
 import {
   ForgejoComment,
+  ForgejoCommit,
   ForgejoPullRequest,
   ForgejoReview,
   forgejoChangeRequest,
   forgejoComment,
+  forgejoCommit,
   forgejoReview,
 } from "./forgejoPullRequestJson.ts";
 
 const decodeForgejoComment = Schema.decodeSync(ForgejoComment);
+const decodeForgejoCommit = Schema.decodeSync(ForgejoCommit);
 const decodeForgejoPullRequest = Schema.decodeSync(ForgejoPullRequest);
 const decodeForgejoReview = Schema.decodeSync(ForgejoReview);
 
@@ -102,5 +105,25 @@ describe("forgejoReview", () => {
       }),
     );
     assert.strictEqual(mapped.reviewState, reviewState);
+  });
+});
+
+describe("forgejoCommit", () => {
+  it("keeps the Git author of a commit with no linked Forgejo account", () => {
+    const mapped = forgejoCommit(
+      decodeForgejoCommit({
+        sha: "abc123",
+        author: null,
+        commit: {
+          message: "Greeting\n\nBody",
+          author: { name: "  Ada Lovelace  " },
+          committer: { date: "2026-01-02T03:04:05Z" },
+        },
+        parents: [],
+      }),
+    );
+    assert.deepStrictEqual(mapped.authors, [
+      { login: "Ada Lovelace", name: "Ada Lovelace", avatarUrl: null },
+    ]);
   });
 });

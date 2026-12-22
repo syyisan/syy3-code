@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Runtime from "effect/Runtime";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
@@ -20,7 +21,11 @@ import { vi } from "vite-plus/test";
 
 import { renderBootServicePlist, renderBootServiceUnit } from "./cloud/bootService.ts";
 import { ServiceLauncherHostProcess } from "./cloud/serviceLauncherClient.ts";
-import { SERVICE_LAUNCHER_CONTEXT_ENV } from "./cloud/serviceProtocol.ts";
+import {
+  SERVICE_LAUNCHER_CONTEXT_ENV,
+  SERVICE_LAUNCHER_PROTOCOL,
+  type SupportedLauncherProtocol,
+} from "./cloud/serviceProtocol.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerRuntimeState from "./serverRuntimeState.ts";
@@ -30,11 +35,14 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
   readonly outputs: Readonly<Record<string, { readonly code: number; readonly stdout?: string }>>;
   readonly unitServesOtherHome?: boolean;
   readonly restartPending?: boolean;
+  readonly pendingUpdateProtocol?: SupportedLauncherProtocol;
   readonly activeVersion?: string;
   readonly npmRuntime?: boolean;
   readonly missingServiceState?: boolean;
   readonly environment?: NodeJS.ProcessEnv;
   readonly connected?: boolean;
+  /** Marks an update pending while the service manager is asked, before the lock is taken. */
+  readonly pendingDuringProbe?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -46,12 +54,25 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
   }
   yield* fs.makeDirectory(path.join(serviceHome, "runtime"));
   const activeVersion = input.activeVersion ?? "0.0.42";
-  if (!input.missingServiceState) {
-    yield* fs.writeFileString(
+  const writeServiceState = (pendingProtocol: SupportedLauncherProtocol | undefined) =>
+    fs.writeFileString(
       path.join(serviceHome, "runtime", "service-state.json"),
-      JSON.stringify({ protocol: input.npmRuntime ? 2 : 3, activeVersion }),
+      JSON.stringify({
+        protocol: pendingProtocol ?? (input.npmRuntime ? 2 : SERVICE_LAUNCHER_PROTOCOL),
+        activeVersion,
+        update:
+          pendingProtocol !== undefined
+            ? {
+                id: "handoff",
+                fromVersion: activeVersion,
+                targetVersion: "0.1.15",
+                dbPath: path.join(serviceHome, "userdata", "statev2.sqlite"),
+                status: "pending",
+              }
+            : undefined,
+      }),
     );
-  }
+  if (!input.missingServiceState) yield* writeServiceState(input.pendingUpdateProtocol);
   if (input.npmRuntime) {
     const versionDir = path.join(serviceHome, "runtime", "versions", activeVersion);
     const entryPath = path.join(versionDir, "node_modules", "t3", "dist", "bin.mjs");
@@ -92,6 +113,8 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
       Effect.gen(function* () {
         const probe = `${path.basename(run.command)} ${run.args.find((arg) => !arg.startsWith("--"))}`;
         probes.push(probe);
+        if (input.pendingDuringProbe)
+          yield* writeServiceState(SERVICE_LAUNCHER_PROTOCOL).pipe(Effect.orDie);
         const output = input.outputs[probe];
         return yield* output === undefined
           ? Effect.fail(
@@ -335,7 +358,148 @@ describe("server ownership", () => {
     }).pipe(Effect.provide(layerOwnership)),
   );
 
+  it.effect(
+    "refuses while this home's update is pending, whether or not a service is installed",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-pending-" });
+        yield* fs.makeDirectory(path.join(baseDir, "userdata"));
+        yield* fs.makeDirectory(path.join(baseDir, "runtime"));
+        const writeState = (status: "pending" | "committed") =>
+          fs.writeFileString(
+            path.join(baseDir, "runtime", "service-state.json"),
+            JSON.stringify({
+              protocol: SERVICE_LAUNCHER_PROTOCOL,
+              activeVersion: "1.2.0",
+              update: {
+                id: "update-1",
+                fromVersion: "1.2.0",
+                targetVersion: "1.2.1",
+                dbPath: path.join(baseDir, "userdata", "statev2.sqlite"),
+                status,
+              },
+            }),
+          );
+        const statePath = path.join(baseDir, "userdata", "server-runtime.json");
+        const start = Effect.scoped(ServerOwnership.acquireServerOwnership(statePath));
+        yield* writeState("pending");
+        // No unit is installed, and Task Scheduler is never asked.
+        for (const platform of ["linux", "win32"] as const) {
+          const refused = yield* start.pipe(
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.flip,
+          );
+          assert.equal(refused._tag, "BootServiceUpdatingError");
+          assert.equal(Runtime.getErrorExitCode(refused), 78);
+          assert.include(refused.message, baseDir);
+          assert.include(refused.message, `${APP_CLI_COMMAND} service restart`);
+        }
+        // The launcher's own trial starts during the update.
+        yield* start.pipe(
+          Effect.provideService(HostProcess.Environment, { [SERVICE_LAUNCHER_CONTEXT_ENV]: "{}" }),
+          Effect.provideService(ServiceLauncherHostProcess, {
+            connected: true,
+            send: () => false,
+            on: () => undefined,
+            off: () => undefined,
+          }),
+        );
+        yield* writeState("committed");
+        yield* start;
+      }).pipe(Effect.provide(layerOwnership)),
+  );
+
+  it.effect(
+    "retries an unreadable update record, and does not start while it stays unreadable",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-unreadable-" });
+        yield* fs.makeDirectory(path.join(baseDir, "userdata"));
+        yield* fs.makeDirectory(path.join(baseDir, "runtime"));
+        const recordPath = path.join(baseDir, "runtime", "service-state.json");
+        yield* fs.writeFileString(
+          recordPath,
+          JSON.stringify({
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.2.0",
+            update: { id: "u", status: "pending" },
+          }),
+        );
+        // Windows refuses a read while the launcher replaces the file or a scanner holds it.
+        const startWhileBusy = (busyReads: number) => {
+          let left = busyReads;
+          return Effect.scoped(
+            ServerOwnership.acquireServerOwnership(
+              path.join(baseDir, "userdata", "server-runtime.json"),
+            ),
+          ).pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              readFileString: (file, encoding) =>
+                Effect.suspend(() =>
+                  file === recordPath && left-- > 0
+                    ? Effect.fail(
+                        PlatformError.systemError({
+                          _tag: "Busy",
+                          module: "FileSystem",
+                          method: "readFileString",
+                          pathOrDescriptor: file,
+                        }),
+                      )
+                    : fs.readFileString(file, encoding),
+                ),
+            }),
+            Effect.flip,
+            TestClock.withLive,
+          );
+        };
+
+        assert.equal((yield* startWhileBusy(2))._tag, "BootServiceUpdatingError");
+        const refused = yield* startWhileBusy(Number.POSITIVE_INFINITY);
+        assert.equal(refused._tag, "BootServiceStateUnreadableError");
+        assert.equal(Runtime.getErrorExitCode(refused), 78);
+        assert.include(refused.message, recordPath);
+      }).pipe(Effect.provide(layerOwnership)),
+  );
+
   describe("beside an installed boot service", () => {
+    it.effect.each([3, SERVICE_LAUNCHER_PROTOCOL] as const)(
+      "reserves the home between children during a protocol %i update",
+      (pendingUpdateProtocol) =>
+        Effect.gen(function* () {
+          const { result } = yield* startBesideBootService({
+            platform: "linux",
+            activeVersion: "0.1.14",
+            pendingUpdateProtocol,
+            outputs: { "systemctl is-active": { code: 0, stdout: "active\n" } },
+          });
+          assert.equal(result._tag, "Failure");
+          if (result._tag !== "Failure") return;
+          assert.equal(Runtime.getErrorExitCode(result.failure), 78);
+          assert.equal(result.failure._tag, "BootServiceUpdatingError");
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.effect("rechecks this home's update under the lock", () =>
+      Effect.gen(function* () {
+        // A stopped, enabled service is not refused before the lock; the record is read again under it.
+        const { result } = yield* startBesideBootService({
+          platform: "linux",
+          activeVersion: "0.1.14",
+          pendingDuringProbe: true,
+          outputs: {
+            "systemctl is-active": { code: 3, stdout: "inactive\n" },
+            "systemctl is-enabled": { code: 0, stdout: "enabled\n" },
+          },
+        });
+        assert.equal(result._tag === "Failure" && result.failure._tag, "BootServiceUpdatingError");
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
     it.effect("refuses an old active or scheduled service even without its runtime record", () =>
       Effect.gen(function* () {
         for (const fixture of [
@@ -424,6 +588,10 @@ describe("server ownership", () => {
       Effect.gen(function* () {
         for (const fixture of [
           {
+            platform: "linux",
+            outputs: { "systemctl is-active": { code: 0, stdout: "active\n" } },
+          },
+          {
             platform: "darwin",
             outputs: {
               "launchctl print": { code: 0 },
@@ -455,6 +623,7 @@ describe("server ownership", () => {
             outputs,
             environment: { [SERVICE_LAUNCHER_CONTEXT_ENV]: "{}" },
             connected: true,
+            pendingUpdateProtocol: SERVICE_LAUNCHER_PROTOCOL,
           },
           {
             platform: "darwin",

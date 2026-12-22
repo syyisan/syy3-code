@@ -13831,5 +13831,6 @@
   "459c68de81a9c09e": "L'agent de ce fil ne peut pas désactiver de skills.",
   "421e06dd252c6ea0": "Saisissez à nouveau la valeur de {names}. Un secret enregistré n'est conservé que sous le même nom, sans modifier sensitive ni valueRedacted.",
   "293fe7c9a789337a": "Les modifications s'appliquent au démarrage de la prochaine session d'un agent.",
-  "cbb1dea26e476497": "model context protocol outils ajouter supprimer stdio http commande url en-têtes secrets agent"
+  "cbb1dea26e476497": "model context protocol outils ajouter supprimer stdio http commande url en-têtes secrets agent",
+  "48a4b48971d65728": "L’image collée n’a pas fini d’être copiée. Collez-la à nouveau dans un instant."
 }

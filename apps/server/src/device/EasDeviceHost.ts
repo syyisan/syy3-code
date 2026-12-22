@@ -4,6 +4,7 @@
  * bounds each one, stops all of them when it stops, and stops sessions a
  * previous server left behind. It never touches sessions it did not start.
  */
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import {
   DeviceBootError,
   type DeviceHostSummary,
@@ -489,7 +490,7 @@ export const make = Effect.fn("EasDeviceHost.make")(function* (config: EasDevice
     context: DeviceHost.DeviceOpenContext | undefined,
     startedIn: number,
   ) {
-    const name = `M3 Code · ${config.label} · ${(yield* Random.nextIntBetween(0, 0xffffff)).toString(16).padStart(6, "0")}`;
+    const name = `${APP_NAME} · ${config.label} · ${(yield* Random.nextIntBetween(0, 0xffffff)).toString(16).padStart(6, "0")}`;
     // The credential comes first: without one, the answer is how to sign in,
     // not that the limit is reached.
     const expo = yield* api;

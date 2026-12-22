@@ -13827,5 +13827,6 @@
   "459c68de81a9c09e": "El agente de este hilo no puede desactivar skills.",
   "421e06dd252c6ea0": "Vuelve a introducir el valor de {names}. Un secreto guardado solo se conserva con el mismo nombre y sin cambiar sensitive ni valueRedacted.",
   "293fe7c9a789337a": "Los cambios se aplican cuando empieza la siguiente sesión de un agente.",
-  "cbb1dea26e476497": "model context protocol herramientas añadir quitar stdio http comando url encabezados secretos agente"
+  "cbb1dea26e476497": "model context protocol herramientas añadir quitar stdio http comando url encabezados secretos agente",
+  "48a4b48971d65728": "La imagen pegada aún no ha terminado de copiarse. Vuelve a pegarla en un momento."
 }

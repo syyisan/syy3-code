@@ -119,7 +119,7 @@ import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { vcsActionManager, vcsEnvironment, vcsStatusRevalidation } from "~/state/vcs";
 import { randomUUID } from "~/lib/utils";
-import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import { joinDiffFilePath } from "~/diffFileActions";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
@@ -1455,9 +1455,9 @@ function CheckoutGitActionsControl({
       });
       return;
     }
-    const target = resolvePathLinkTarget(filePath, workingTreeRoot);
+    const target = joinDiffFilePath(workingTreeRoot, filePath);
     void (async () => {
-      const result = await openInPreferredEditor(target);
+      const result = await openInPreferredEditor(target, { exactPath: true });
       if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
         return;
       }
@@ -1847,8 +1847,8 @@ function CheckoutGitActionsControl({
                 <span className="text-muted-foreground">
                   <T context="git branch">Branch</T>
                 </span>
-                <span className="flex items-center justify-between gap-2">
-                  <span className="font-medium">
+                <span className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="min-w-0 font-medium wrap-anywhere">
                     {gitStatusForActions?.refName ?? gt("(detached HEAD)")}
                   </span>
                   {isDefaultRef && (
@@ -1910,6 +1910,17 @@ function CheckoutGitActionsControl({
                         <div className="space-y-1 p-1">
                           {allFiles.map((file) => {
                             const isExcluded = excludedFiles.has(file.path);
+                            const toggleExcluded = () => {
+                              setExcludedFiles((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(file.path)) {
+                                  next.delete(file.path);
+                                } else {
+                                  next.add(file.path);
+                                }
+                                return next;
+                              });
+                            };
                             return (
                               <div
                                 key={file.path}
@@ -1918,26 +1929,36 @@ function CheckoutGitActionsControl({
                                 {isEditingFiles && (
                                   <Checkbox
                                     aria-label={gt("Include {path}", { path: file.path })}
-                                    checked={!excludedFiles.has(file.path)}
-                                    onCheckedChange={() => {
-                                      setExcludedFiles((prev) => {
-                                        const next = new Set(prev);
-                                        if (next.has(file.path)) {
-                                          next.delete(file.path);
-                                        } else {
-                                          next.add(file.path);
-                                        }
-                                        return next;
-                                      });
-                                    }}
+                                    checked={!isExcluded}
+                                    onCheckedChange={toggleExcluded}
                                   />
                                 )}
                                 <button
                                   type="button"
                                   className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left enabled:cursor-pointer"
-                                  disabled={!canOperateThread || workingTreeRoot === null}
-                                  aria-label={gt("Open {path} in editor", { path: file.path })}
-                                  onClick={() => openChangedFileInEditor(file.path)}
+                                  disabled={
+                                    !isEditingFiles &&
+                                    (!canOperateThread || workingTreeRoot === null)
+                                  }
+                                  aria-label={
+                                    isEditingFiles
+                                      ? gt("Include {path}", { path: file.path })
+                                      : gt("Open {path} in editor", { path: file.path })
+                                  }
+                                  aria-pressed={isEditingFiles ? !isExcluded : undefined}
+                                  aria-description={
+                                    isExcluded
+                                      ? undefined
+                                      : gt("{additions} additions, {deletions} deletions", {
+                                          additions: file.insertions,
+                                          deletions: file.deletions,
+                                        })
+                                  }
+                                  onClick={() =>
+                                    isEditingFiles
+                                      ? toggleExcluded()
+                                      : openChangedFileInEditor(file.path)
+                                  }
                                 >
                                   <StartTruncatedPath
                                     path={file.path}

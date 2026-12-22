@@ -16,8 +16,8 @@ vi.mock(import("./CommandOutputPanel"), () => ({
 }));
 
 import { render } from "../../../test/render";
-import { backgroundWorkNowItems } from "./ThreadActivityBanners";
-import { ThreadNow } from "./ThreadNow";
+import { attentionNowItems, backgroundWorkNowItems } from "./ThreadActivityBanners";
+import { ThreadNow, type ThreadNowItem } from "./ThreadNow";
 
 it("opens full command details for short labels and keeps pending tasks current", async () => {
   const command = "python3 audit.py -j 6\n> scratch/audit.log 2>&1";
@@ -46,7 +46,7 @@ it("opens full command details for short labels and keeps pending tasks current"
     explicitItem = true,
   ) => (
     <ThreadNow
-      attention={null}
+      attention={[]}
       syncPhase={null}
       goal={null}
       work={
@@ -108,7 +108,7 @@ it("opens full command details for short labels and keeps pending tasks current"
 it("gives a subagent the same status as the background work line", async () => {
   await using screen = await render(
     <ThreadNow
-      attention={null}
+      attention={[]}
       syncPhase={null}
       goal={null}
       work={
@@ -143,7 +143,7 @@ it("offers to open a subagent running in a linked environment", async () => {
   const remoteItemId = TurnItemId.make("subagent-item-1");
   await using screen = await render(
     <ThreadNow
-      attention={null}
+      attention={[]}
       syncPhase={null}
       goal={null}
       work={
@@ -212,7 +212,10 @@ it("gives work only the user can finish its own line, with one Stop in all", asy
     needsUserAction: true as const,
   };
   const server = { taskId: "server", kind: "command" as const, description: "Dev server" };
-  const view = (tasks: Parameters<typeof backgroundWorkNowItems>[0]["tasks"]) => {
+  const view = (
+    tasks: Parameters<typeof backgroundWorkNowItems>[0]["tasks"],
+    childInput: ThreadNowItem | null = null,
+  ) => {
     const items = backgroundWorkNowItems({
       environmentId: EnvironmentId.make("test"),
       threadId: ThreadId.make("thread"),
@@ -225,7 +228,11 @@ it("gives work only the user can finish its own line, with one Stop in all", asy
     });
     return (
       <ThreadNow
-        attention={items.userAction}
+        attention={attentionNowItems({
+          unresponsiveStop: null,
+          userAction: items.userAction,
+          childInput,
+        })}
         syncPhase={null}
         goal={null}
         work={items.background}
@@ -245,4 +252,13 @@ it("gives work only the user can finish its own line, with one Stop in all", asy
     .element(page.getByRole("alert"))
     .toHaveTextContent("Waiting on you Log in to the registryDetailsStop");
   expect(page.getByRole("button", { name: "Stop", exact: true }).elements()).toHaveLength(1);
+
+  // A subagent's question stays in sight beside the thread's own waiting work.
+  await screen.rerender(
+    view([login], { id: "child-input:child", icon: null, title: "Subagent has a question" }),
+  );
+  await expect.poll(() => page.getByRole("alert").elements()).toHaveLength(2);
+  const [waiting, question] = page.getByRole("alert").elements();
+  expect(waiting?.textContent).toContain("Waiting on you");
+  expect(question?.textContent).toContain("Subagent has a question");
 });

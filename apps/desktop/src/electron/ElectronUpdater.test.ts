@@ -8,7 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { autoUpdater, type CancellationToken } from "electron-updater";
+import { AppImageUpdater, autoUpdater, type CancellationToken } from "electron-updater";
 import type * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
 import { vi } from "vite-plus/test";
@@ -28,7 +28,7 @@ vi.hoisted(() => {
   electronModule.exports = {
     app: {
       getVersion: () => "1.0.0",
-      getName: () => "M3 Code",
+      getName: () => "syy3code",
       isPackaged: true,
       quit: () => undefined,
       once: () => undefined,
@@ -39,6 +39,29 @@ vi.hoisted(() => {
 });
 
 import * as ElectronUpdater from "./ElectronUpdater.ts";
+
+const nodeFs = NodeModule.createRequire(import.meta.url)("node:fs") as {
+  linkSync: (from: string, to: string) => void;
+};
+
+// Runs electron-updater's own install step on real files. Nothing is launched.
+const installAppImage = (input: { readonly installed: string; readonly downloaded: string }) =>
+  Effect.gen(function* () {
+    yield* Effect.acquireRelease(
+      Effect.sync(() => vi.stubEnv("APPIMAGE", input.installed)),
+      () => Effect.sync(() => vi.unstubAllEnvs()),
+    );
+    const launched: Array<string> = [];
+    const updater = Object.assign(Object.create(AppImageUpdater.prototype), {
+      downloadedUpdateHelper: { file: input.downloaded },
+      _logger: { warn: () => undefined },
+      spawnLog: async (command: string) => void launched.push(command),
+    }) as { doInstall: (options: { readonly isForceRunAfter: boolean }) => boolean };
+    const exit = yield* Effect.exit(
+      Effect.sync(() => updater.doInstall({ isForceRunAfter: true })),
+    );
+    return { exit, launched };
+  });
 
 const childProcess = NodeModule.createRequire(import.meta.url)("node:child_process") as {
   spawn: (
@@ -164,6 +187,99 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           `relaunched AppImage inherited the updating process's fd 7 (open fds: ${descriptors.join(" ")})`,
         );
       }).pipe(Effect.provide([ElectronUpdater.layer, NodeServices.layer])),
+    );
+
+    const setUp = (installedName: string) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-appimage-replace-" });
+        const installed = path.join(dir, installedName);
+        yield* fileSystem.writeFileString(installed, "old AppImage");
+        const cache = path.join(dir, "cache");
+        yield* fileSystem.makeDirectory(cache);
+        const downloaded = path.join(cache, "syy3code-x86_64.AppImage");
+        return { fileSystem, path, dir, installed, downloaded };
+      });
+
+    const installedNames = ["syy3code-x86_64.AppImage", "syy3code-1.0.0.AppImage"];
+
+    it.effect.each(installedNames)(
+      "installs the download when the installed file is %s",
+      (installedName) =>
+        Effect.gen(function* () {
+          const { fileSystem, path, dir, installed, downloaded } = yield* setUp(installedName);
+          yield* fileSystem.writeFileString(downloaded, "new AppImage");
+          const destination = path.join(dir, "syy3code-x86_64.AppImage");
+
+          const { exit, launched } = yield* installAppImage({ installed, downloaded });
+
+          assert.isTrue(Exit.isSuccess(exit));
+          assert.strictEqual(yield* fileSystem.readFileString(destination), "new AppImage");
+          assert.strictEqual((yield* fileSystem.stat(destination)).mode & 0o777, 0o755);
+          assert.deepStrictEqual((yield* fileSystem.readDirectory(dir)).sort(), [
+            "cache",
+            "syy3code-x86_64.AppImage",
+          ]);
+          assert.isFalse(yield* fileSystem.exists(downloaded));
+          assert.deepStrictEqual(launched, [destination]);
+        }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    // A download that can be neither linked nor copied stands in for a full or read-only disk.
+    it.effect.each(installedNames)(
+      "keeps %s when the new file cannot be put beside it",
+      (installedName) =>
+        Effect.gen(function* () {
+          const { fileSystem, dir, installed, downloaded } = yield* setUp(installedName);
+
+          const { exit, launched } = yield* installAppImage({ installed, downloaded });
+
+          assert.isTrue(Exit.isFailure(exit));
+          assert.strictEqual(yield* fileSystem.readFileString(installed), "old AppImage");
+          assert.deepStrictEqual(
+            (yield* fileSystem.readDirectory(dir)).sort(),
+            ["cache", installedName].sort(),
+          );
+          assert.deepStrictEqual(launched, []);
+        }).pipe(Effect.provide(NodeServices.layer)),
+    );
+    it.effect("copies the download when it cannot be hard linked", () =>
+      Effect.gen(function* () {
+        const { fileSystem, installed, downloaded } = yield* setUp("syy3code-x86_64.AppImage");
+        yield* fileSystem.writeFileString(downloaded, "new AppImage");
+        const linkSpy = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            vi.spyOn(nodeFs, "linkSync").mockImplementation(() => {
+              throw new Error("EXDEV: cross-device link not permitted");
+            }),
+          ),
+          (spy) => Effect.sync(() => spy.mockRestore()),
+        );
+
+        const { exit } = yield* installAppImage({ installed, downloaded });
+
+        assert.isTrue(Exit.isSuccess(exit));
+        assert.strictEqual(linkSpy.mock.calls.length, 1);
+        assert.strictEqual(yield* fileSystem.readFileString(installed), "new AppImage");
+        assert.strictEqual((yield* fileSystem.stat(installed)).mode & 0o777, 0o755);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("keeps the installed AppImage when the final rename fails", () =>
+      Effect.gen(function* () {
+        const { fileSystem, path, dir, installed, downloaded } =
+          yield* setUp("syy3code-1.0.0.AppImage");
+        yield* fileSystem.writeFileString(downloaded, "new AppImage");
+        yield* fileSystem.makeDirectory(path.join(dir, "syy3code-x86_64.AppImage"));
+
+        const { exit } = yield* installAppImage({ installed, downloaded });
+
+        assert.isTrue(Exit.isFailure(exit));
+        assert.strictEqual(yield* fileSystem.readFileString(installed), "old AppImage");
+        assert.strictEqual(yield* fileSystem.readFileString(downloaded), "new AppImage");
+        assert.isFalse(yield* fileSystem.exists(path.join(dir, ".syy3code-1.0.0.AppImage.update")));
+      }).pipe(Effect.provide(NodeServices.layer)),
     );
   },
 );

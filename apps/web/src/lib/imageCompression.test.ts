@@ -495,15 +495,30 @@ describe("attachment max edge", () => {
       header: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0xb8, 0x0b, 0x10, 0x04],
       type: "image/gif",
     },
-  ])("passes $label through without decoding it", async ({ header, type }) => {
-    const { decode } = stubDecoder({ width: 3000, height: 1040 });
+  ])("passes $label through unchanged", async ({ header, type }) => {
+    stubDecoder({ width: 3000, height: 1040 });
     const original = image(header, "image", type);
 
     const result = await prepareImageForAttachment(original, 10 * 1024 * 1024);
 
     expect(result.ok && result.file).toBe(original);
     expect(result.ok && result.recompressed).toBe(false);
-    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("attaches a small PNG only if it decodes: %s", async (decodes) => {
+    const { decode } = stubDecoder({ width: 800, height: 600 });
+    if (!decodes) decode.mockRejectedValueOnce(new Error("The source image could not be decoded."));
+    const original = new File([new Uint8Array(pngHeader(800, 600))], "shot.png", {
+      type: "image/png",
+    });
+
+    const result = await prepareImageForAttachment(original, 10 * 1024 * 1024);
+
+    expect(result).toEqual(
+      decodes
+        ? { ok: true, file: original, recompressed: false }
+        : { ok: false, reason: "unreadable" },
+    );
   });
 });
 
