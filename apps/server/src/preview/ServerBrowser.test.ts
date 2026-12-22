@@ -539,6 +539,7 @@ const dependencies = Layer.mergeAll(
     isAttached: (key) => Effect.sync(() => desktopRenders(key.tabId)),
     isShown: (key, ifUnknown = true) =>
       shownDesktopTabs.has(key.tabId) || (unreportedDesktopTabs.has(key.tabId) && ifUnknown),
+    isRecording: () => false,
     awaitShown: (key, timeout) =>
       shownDesktopTabs.has(key.tabId)
         ? Effect.succeed(true)
