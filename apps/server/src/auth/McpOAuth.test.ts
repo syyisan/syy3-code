@@ -583,6 +583,65 @@ it.live("issues no session for a sign-in approved before all other sessions were
   ),
 );
 
+const approveWithSession = (handler: Handler, params: Record<string, string>, credential: string) =>
+  Effect.gen(function* () {
+    const { csrfToken } = yield* handler(postJson("/oauth/mcp/approval", params, credential)).pipe(
+      Effect.flatMap(json<{ csrfToken?: string }>),
+    );
+    const approved = yield* decide(
+      handler,
+      params,
+      { _tag: "browser-session", access: "approval-required", csrfToken: csrfToken! },
+      credential,
+    );
+    return new URL(approved.redirectTo!).searchParams.get("code")!;
+  });
+
+const exchangeForToken = (
+  handler: Handler,
+  params: Record<string, string>,
+  clientId: string,
+  code: string,
+) =>
+  handler(
+    at(
+      "/oauth/mcp/token",
+      form({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: params.redirect_uri!,
+        client_id: clientId,
+        code_verifier: verifier,
+      }),
+    ),
+  );
+
+it.live(
+  "issues no session for a sign-in whose approving session was revoked before the exchange",
+  () =>
+    withRoutes((handler, auth) =>
+      Effect.gen(function* () {
+        const clientId = yield* registeredClientId(handler);
+        const params = authorizeParams(clientId);
+        const approver = yield* auth.issueSession({ scopes: [...AuthStandardClientScopes] });
+        const credential = `Bearer ${approver.token}`;
+
+        const kept = yield* approveWithSession(handler, params, credential);
+        expect((yield* exchangeForToken(handler, params, clientId, kept)).status).toBe(200);
+
+        const code = yield* approveWithSession(handler, params, credential);
+        yield* auth.revokeSession(approver.sessionId);
+        const response = yield* exchangeForToken(handler, params, clientId, code);
+        expect(response.status).toBe(400);
+        expect(yield* json<unknown>(response)).toEqual({
+          error: "invalid_grant",
+          error_description: "The authorization code is invalid or expired.",
+        });
+        expect(yield* auth.listSessions()).toHaveLength(1);
+      }),
+    ),
+);
+
 it.live("rejects a wrong PKCE verifier and spends the code", () =>
   withRoutes((handler, auth) =>
     Effect.gen(function* () {
