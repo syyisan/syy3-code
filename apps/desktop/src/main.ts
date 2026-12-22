@@ -78,6 +78,7 @@ import * as DesktopSshPasswordPrompts from "./ssh/DesktopSshPasswordPrompts.ts";
 import * as DesktopState from "./app/DesktopState.ts";
 import * as DesktopLegacyLocalStorage from "./app/DesktopLegacyLocalStorage.ts";
 import * as DesktopHostMonitor from "./hostMonitor/DesktopHostMonitor.ts";
+import * as DesktopLowPowerMode from "./hostMonitor/DesktopLowPowerMode.ts";
 import * as DesktopRendererHistory from "./hostMonitor/DesktopRendererHistory.ts";
 import * as DesktopUpdatePolicy from "./updates/DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./updates/DesktopUpdates.ts";
@@ -257,7 +258,7 @@ const layerDesktopBackend = DesktopBackendPool.layer.pipe(
   Layer.provideMerge(DesktopBackendConfiguration.layer),
   Layer.provideMerge(layerDesktopWslEnvironment),
   Layer.provideMerge(DesktopWslServerTree.layer),
-  Layer.provideMerge(DesktopHostMonitor.layer),
+  Layer.provideMerge(DesktopHostMonitor.layer.pipe(Layer.provide(DesktopLowPowerMode.layer))),
   Layer.provideMerge(layerDesktopShellEnvironment),
   Layer.provideMerge(layerDesktopWindow),
 );
