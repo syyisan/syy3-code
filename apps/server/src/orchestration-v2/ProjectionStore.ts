@@ -478,6 +478,7 @@ const PROMPT_NARROWING_BLOCKING_FILTERS = [
   "scheduledRunMessageId",
   "runStatuses",
   "latestRunLimit",
+  "delegatedDeliveriesOnly",
   "turnItemRunId",
   "turnItemRunIds",
   "turnItemNodeIds",
@@ -496,6 +497,8 @@ export interface ProjectionRecordFilter {
   readonly monitorNotificationsOnly?: boolean;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
   readonly delegatedTaskMessagesOnly?: true;
+  /** Only runs with a delegated completion left to deliver, through their partial index. */
+  readonly delegatedDeliveriesOnly?: true;
   readonly turnItemRunId?: RunId;
   readonly messageIds?: ReadonlyArray<MessageId>;
   readonly messageRunIds?: ReadonlyArray<RunId>;
@@ -4735,12 +4738,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_runs
+            ${filter?.delegatedDeliveriesOnly === true ? sql`INDEXED BY orchestration_v2_projection_runs_delegated_delivery_idx` : sql``}
             WHERE ${threadColumn(
               filter?.latestRunLimit === undefined && filter?.includeLatestExecutedRun !== true
                 ? filter?.runIds
                 : [],
             )} = ${threadId}
               ${filter?.runIds === undefined ? sql`` : runIdsMatch(threadId, filter.runIds, filter.includeRestartContinuations)}
+              ${
+                filter?.delegatedDeliveriesOnly === true
+                  ? sql`AND CASE WHEN json_valid(payload_json)
+                      THEN json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
+                      ELSE 0 END`
+                  : sql``
+              }
               ${
                 filter?.scheduledRunMessageId === undefined
                   ? sql``

@@ -1509,7 +1509,7 @@ export const layer: Layer.Layer<
               subagents: (yield* projectionStore.getThreadRecords(
                 projection.thread.id,
                 ["subagents"],
-                { subagentRunIds: stoppedRunIds },
+                { subagentRunIds: stoppedRunIds, subagentStatuses: ["interrupted"] },
               )).subagents,
             });
       const stoppedPullRequestWatches = compactionMessageIds().has(run.userMessageId)

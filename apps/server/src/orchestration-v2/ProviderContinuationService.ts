@@ -137,12 +137,10 @@ export const layer = Layer.effectDiscard(
         const projection = yield* threads.getThreadRecords(
           request.threadId,
           ["messages", "runs", "providerTurns"],
-          {
-            messageIds:
-              request.delegatedCompletion === undefined
-                ? []
-                : [request.delegatedCompletion.messageId],
-          },
+          // Only a delegated completion looks at the thread's history; any other wake needs none.
+          request.delegatedCompletion === undefined
+            ? { messageIds: [], runIds: [], providerTurnIds: [] }
+            : { messageIds: [request.delegatedCompletion.messageId] },
         );
         if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
           yield* Effect.logInfo("orchestration-v2.provider-continuation.thread-archived", {

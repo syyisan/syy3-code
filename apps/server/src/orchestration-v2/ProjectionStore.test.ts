@@ -9678,6 +9678,33 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual(projection.runs[0]?.delegatedCompletion, run.delegatedCompletion);
       assert.deepEqual(projection.runs[0]?.output, output);
       assert.deepEqual(projection.subagents[0]?.completionDelivery, task.completionDelivery);
+
+      const { statements, tracer } = traceSqlStatements();
+      const readOwedDeliveries = projectionStore
+        .getThreadRecords(threadId, ["runs"], { delegatedDeliveriesOnly: true })
+        .pipe(
+          Effect.withTracer(tracer),
+          Effect.map(({ runs }) => runs.map((owed) => owed.id)),
+        );
+      assert.deepEqual(yield* readOwedDeliveries, []);
+      const sql = yield* SqlClient.SqlClient;
+      const runQuery = statements.find((statement) =>
+        statement.includes("FROM orchestration_v2_projection_runs"),
+      );
+      assert.isDefined(runQuery);
+      const plan = yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${runQuery}`);
+      assert.include(
+        plan.map((row) => row.detail).join("\n"),
+        "orchestration_v2_projection_runs_delegated_delivery_idx",
+      );
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_set(payload_json, '$.delegatedCompletion.delivery', json(${encodeUnknownJsonString(
+          { generation: 1, messageId: "message:delivery", taskIds: [taskId] },
+        )}))
+        WHERE run_id = ${runId}
+      `;
+      assert.deepEqual(yield* readOwedDeliveries, [runId]);
       assert.deepEqual(
         (yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
           omitSettledSubagents: true,
