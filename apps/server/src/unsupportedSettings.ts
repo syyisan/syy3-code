@@ -45,8 +45,12 @@ export function droppedSettings(
     isReplaced,
   }: {
     readonly read: (file: unknown) => string | undefined;
-    /** Whether another key of the container stands for this one's value. */
-    readonly isReplaced: (container: Record<string, unknown>, key: string) => boolean;
+    /** Whether another key of the container stands for this one's value, given what is kept of it. */
+    readonly isReplaced: (
+      container: Record<string, unknown>,
+      key: string,
+      keptContainer: unknown,
+    ) => boolean;
   },
 ): Readonly<Record<string, unknown>> | undefined {
   const before = read(stored);
@@ -63,7 +67,7 @@ export function droppedSettings(
         isContainer(keptContainer) && Object.hasOwn(keptContainer, key)
           ? keptContainer[key]
           : undefined;
-      if (value === keptValue || isReplaced(container, key)) return [];
+      if (value === keptValue || isReplaced(container, key, keptContainer)) return [];
       if (!(isContainer(value) && isContainer(keptValue)) && !isRead(at)) {
         return [[key, value] as const];
       }

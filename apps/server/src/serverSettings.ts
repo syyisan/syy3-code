@@ -610,8 +610,12 @@ function unsupportedFileSettings(raw: string): Readonly<Record<string, unknown>>
       return settings === undefined ? undefined : JSON.stringify(settings);
     },
     // A model selection's `provider` is the older name of its `instanceId`, which wins.
-    isReplaced: (container, key) =>
-      key === "provider" && "instanceId" in container && "model" in container,
+    isReplaced: (container, key, keptContainer) =>
+      key === "provider" &&
+      typeof container.provider === "string" &&
+      Predicate.isObject(keptContainer) &&
+      typeof keptContainer.instanceId === "string" &&
+      typeof keptContainer.model === "string",
   });
 }
 
