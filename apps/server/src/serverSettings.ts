@@ -579,20 +579,39 @@ function unsupportedFileSettings(raw: string): Readonly<Record<string, unknown>>
     github: _github,
     ...current
   } = parsed.value;
-  // Null is how a client clears a setting, and some settings are then saved by leaving them out.
-  const stored = readMcpServerSnippets(
+  const withoutKnownNulls = (values: Record<string, unknown>, known: object) =>
     Object.fromEntries(
-      Object.entries(current).filter(
-        ([key, value]) => value !== null || !Object.hasOwn(PersistedServerSettings.fields, key),
-      ),
-    ),
+      Object.entries(values).filter(([key, value]) => value !== null || !Object.hasOwn(known, key)),
+    );
+  // Null is how a client clears a setting, and some settings are then saved by leaving them out.
+  const settings = withoutKnownNulls(current, PersistedServerSettings.fields);
+  const { projectSettingsOverrides: projects } = settings;
+  const stored = readMcpServerSnippets(
+    Predicate.isObject(projects)
+      ? {
+          ...settings,
+          projectSettingsOverrides: Object.fromEntries(
+            Object.entries(projects).map(([id, overrides]) => [
+              id,
+              Predicate.isObject(overrides)
+                ? withoutKnownNulls(overrides, ProjectSettingsOverrides.fields)
+                : overrides,
+            ]),
+          ),
+        }
+      : settings,
     withoutImpliedTransportType,
   );
   const kept = keptFileSettings(stored);
   if (kept === undefined) return undefined;
-  return droppedSettings(stored, kept, (file) => {
-    const settings = keptFileSettings(file);
-    return settings === undefined ? undefined : JSON.stringify(settings);
+  return droppedSettings(stored, kept, {
+    read: (file) => {
+      const settings = keptFileSettings(file);
+      return settings === undefined ? undefined : JSON.stringify(settings);
+    },
+    // A model selection's `provider` is the older name of its `instanceId`, which wins.
+    isReplaced: (container, key) =>
+      key === "provider" && "instanceId" in container && "model" in container,
   });
 }
 
@@ -1117,8 +1136,11 @@ const make = Effect.gen(function* () {
         legacyProviders = file.legacy.providers;
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
       }
-      // Before any save, so the first client to connect already hears about it.
-      yield* keepUnsupportedSettings(rawConfig).pipe(Effect.ignore);
+      // Before any save, so the first client to connect already hears about it. A rejected file is
+      // never saved over, so it keeps everything.
+      if (file.failure === undefined) {
+        yield* keepUnsupportedSettings(rawConfig).pipe(Effect.ignore);
+      }
       const parsedFile = decodeSettingsFileJsonExit(rawConfig);
       settings =
         file.failure === undefined

@@ -180,7 +180,13 @@ it.effect("copies only what is ignored, not older shapes, nulls, or values besid
     const readable = {
       defaultThreadEnvMode: null,
       textGenerationModelSelection: { provider: "codex", model: "gpt-5.5", options: null },
+      sourceControlWriterModelSelection: {
+        provider: "codex",
+        instanceId: "codex",
+        model: "gpt-5.5",
+      },
       compactIdleThreads: true,
+      projectSettingsOverrides: { project: { worktreeSubmodules: null } },
     };
     const snippet = { type: "http", url: "https://example.test/mcp", headers: { "X-Value": "v" } };
     const variable = { name: "API_KEY", value: "private-inline-key", sensitive: true };
@@ -264,6 +270,26 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         ),
       ),
     ),
+);
+
+it.effect("copies nothing out of a file it rejects and leaves as it is", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const raw = encodeUnknownJson({ environmentName: "Desk", providers: "not a record" });
+    yield* fs.writeFileString(config.settingsPath, raw);
+    yield* settings.getSettings;
+    yield* Effect.flip(settings.updateSettings({ disabledSkills: ["review"] }));
+    assert.equal(yield* fs.readFileString(config.settingsPath), raw);
+    assert.deepEqual(yield* listUnsupportedSettings(config.settingsPath), []);
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );
 
 /** The real file system, except that no copy of unsupported settings can be created. */

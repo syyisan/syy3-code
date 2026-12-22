@@ -33,15 +33,21 @@ function replacedAt(value: unknown, path: ReadonlyArray<string>, next: unknown):
 }
 
 /**
- * The parts of `stored` this server ignores, nested as they were stored; a list's entries are keyed
- * by their index, so its other entries, which can hold secrets, stay out. `read` returns what the
- * server makes of a file, or undefined when it rejects it. A value `kept` does not show is ignored
- * only when no other value in its place would change that: older shapes and nulls are read, too.
+ * The parts of `stored` this server ignores, nested as stored; a list's entries are keyed by index,
+ * so the others, which can hold secrets, stay out. A value missing from `kept` is ignored only when
+ * no other value in its place changes what `read` returns (undefined for a rejected file).
  */
 export function droppedSettings(
   stored: unknown,
   kept: unknown,
-  read: (file: unknown) => string | undefined,
+  {
+    read,
+    isReplaced,
+  }: {
+    readonly read: (file: unknown) => string | undefined;
+    /** Whether another key of the container stands for this one's value. */
+    readonly isReplaced: (container: Record<string, unknown>, key: string) => boolean;
+  },
 ): Readonly<Record<string, unknown>> | undefined {
   const before = read(stored);
   const isRead = (path: ReadonlyArray<string>) =>
@@ -57,7 +63,7 @@ export function droppedSettings(
         isContainer(keptContainer) && Object.hasOwn(keptContainer, key)
           ? keptContainer[key]
           : undefined;
-      if (value === keptValue) return [];
+      if (value === keptValue || isReplaced(container, key)) return [];
       if (!(isContainer(value) && isContainer(keptValue)) && !isRead(at)) {
         return [[key, value] as const];
       }
