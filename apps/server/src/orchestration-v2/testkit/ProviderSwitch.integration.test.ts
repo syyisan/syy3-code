@@ -1576,6 +1576,22 @@ describe("orchestration v2 provider switching", () => {
         } else {
           assert.equal(handoff.delivery?.status, "injected");
           assert.equal((yield* Ref.get(capturedTurns)).at(-1)!.text, current);
+          // Delivery events leave the body out; the stored record keeps it.
+          assert.isNotEmpty(handoff.summaryText);
+          assert.isNotEmpty(handoff.history?.messages ?? []);
+          assert.isUndefined(handoff.bodyOmitted);
+          const written = yield* orchestrator.streamStoredEvents.pipe(
+            Stream.flatMap(({ event }) =>
+              event.type === "context-handoff.updated" && event.payload.id === handoff.id
+                ? Stream.succeed(event.payload)
+                : Stream.empty,
+            ),
+            Stream.takeUntil((payload) => payload.delivery?.status === "injected"),
+            Stream.runCollect,
+          );
+          assert.isDefined(written[0]?.history);
+          assert.isAbove(written.length, 1);
+          for (const payload of written.slice(1)) assert.isUndefined(payload.history);
           assert.include(
             yield* encodeJson(yield* Ref.get(injectedHistory)),
             "Original request with constraints",
