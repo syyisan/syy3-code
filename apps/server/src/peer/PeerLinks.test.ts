@@ -447,6 +447,36 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("linking removes tokens no row names, even when one vanishes as it looks", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const now = Date.UTC(2030, 0, 1);
+      yield* TestClock.setTime(now);
+      const directory = a.secrets.directory!;
+      // Listed first, and gone by the time it is read, as when another unlink removes it.
+      const vanished = path.join(directory, `peer-link-${"0".repeat(32)}.bin`);
+      yield* fs.symlink(path.join(directory, "removed.bin"), vanished);
+      const stale = `peer-link-${"f".repeat(32)}`;
+      yield* a.secrets.set(stale, new TextEncoder().encode("token"));
+      const staleTime = DateTime.toDateUtc(DateTime.makeUnsafe(now - 5 * 60_000));
+      yield* fs.utimes(path.join(directory, `${stale}.bin`), staleTime, staleTime);
+
+      yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+        access: "auto",
+      });
+      expect(yield* a.secrets.get(stale)).toEqual(Option.none());
+      const [linked] = yield* storedTokenNames(a);
+      expect(Option.isSome(yield* a.secrets.get(linked!))).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("two links racing to one peer leave the stored access matching the token", () =>
   Effect.scoped(
     Effect.gen(function* () {

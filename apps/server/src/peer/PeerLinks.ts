@@ -360,7 +360,11 @@ const make = Effect.gen(function* () {
     for (const file of yield* fs.readDirectory(directory)) {
       const name = LINK_TOKEN_FILE.exec(file)?.[1];
       if (name === undefined) continue;
-      const { mtime } = yield* fs.stat(path.join(directory, file));
+      // Another link or unlink can remove a token between the listing and this.
+      const mtime = yield* fs.stat(path.join(directory, file)).pipe(
+        Effect.map((info) => info.mtime),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(Option.none<Date>())),
+      );
       if (Option.exists(mtime, (time) => time.getTime() < cutoff)) settled.push(name);
     }
     if (settled.length === 0) return;
