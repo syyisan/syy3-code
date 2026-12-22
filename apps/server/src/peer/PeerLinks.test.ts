@@ -422,8 +422,8 @@ it.effect(
               Effect.andThen(
                 fs.utimes(
                   path.join(directory, `${name}.bin`),
-                  new Date(now - ageMillis),
-                  new Date(now - ageMillis),
+                  DateTime.toDateUtc(DateTime.makeUnsafe(now - ageMillis)),
+                  DateTime.toDateUtc(DateTime.makeUnsafe(now - ageMillis)),
                 ),
               ),
             );
