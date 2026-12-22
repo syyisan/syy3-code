@@ -22,6 +22,7 @@ import {
 } from "./Migrations.ts";
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
+import { outsideServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
@@ -114,9 +115,11 @@ const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")
       ServerAlreadyRunningError: ({ stateDir }) =>
         Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
     }),
+    Effect.andThen(runMigrations()),
+    Effect.scoped,
+    outsideServiceUpdate(serverRuntimeStatePath),
   );
-  yield* runMigrations();
-}, Effect.scoped);
+});
 
 const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
   Layer.effectDiscard(

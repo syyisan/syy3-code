@@ -1550,6 +1550,8 @@ function makeLocalCommandHarness(input: {
                     } as never)
                   : Effect.die("A local command must not open a native session."),
   );
+  const heldTurnStarts = new Set<string>();
+  const heldAtBaseline: string[] = [];
   const startRootRun = vi.fn<
     (
       input: RunExecutionService.RunExecutionServiceV2StartRootRunInput,
@@ -1762,6 +1764,14 @@ function makeLocalCommandHarness(input: {
           getRuntimeRecoveryProjection,
           getRun,
           getTurnStartHistory,
+          getNodeErrorItems: (id, runId, nodeId) =>
+            getTurnStartHistory(id, [runId]).pipe(
+              Effect.map((items) =>
+                items.flatMap((item) =>
+                  item.type === "error" && item.nodeId === nodeId ? [item] : [],
+                ),
+              ),
+            ),
           getHandoffItems: (id) =>
             getThreadRecords(id, ["turnItems"]).pipe(Effect.map((records) => records.turnItems)),
           sumTurnStartHistory: (id, cost) =>
@@ -1771,6 +1781,12 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           open,
+          holdForTurnStart: (held, effect) =>
+            Effect.acquireUseRelease(
+              Effect.sync(() => heldTurnStarts.add(held.providerThreadId)),
+              () => effect,
+              () => Effect.sync(() => heldTurnStarts.delete(held.providerThreadId)),
+            ),
           get: () =>
             Effect.succeed(
               input.previousTurn?.liveSession === false
@@ -1785,7 +1801,8 @@ function makeLocalCommandHarness(input: {
         Layer.mock(ProviderAuthService.ProviderAuthService)({ tryHandlePromptCommand }),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({
           startRootRun,
-          forkBaseline: () => Effect.succeed(Effect.void),
+          forkBaseline: () =>
+            Effect.succeed(Effect.sync(() => void heldAtBaseline.push(...heldTurnStarts))),
         }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({
           resolve: resolveRuntimePolicy,
@@ -1810,6 +1827,8 @@ function makeLocalCommandHarness(input: {
     setupDone,
     open,
     fallbackEnsureThread,
+    heldTurnStarts,
+    heldAtBaseline,
     writeIfRunCurrent,
     startRootRun,
     startTurn,
@@ -1857,9 +1876,8 @@ function layerStartEffectWorker(
     ),
   );
   return EffectWorker.layerWithOptions({ maxAttempts: 2 }).pipe(
-    Layer.provideMerge(
-      Layer.merge(executor, EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
-    ),
+    Layer.provideMerge(executor),
+    Layer.provideMerge(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
   );
 }
 
@@ -2877,6 +2895,23 @@ effectIt.effect("recovers an abandoned failed turn before continuing its native 
   }),
 );
 
+effectIt.effect("holds the provider session while a turn waits on its checkpoint baseline", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "failed", turnStatus: "running" },
+    });
+    yield* harness.start;
+    const input = harness.startRootRun.mock.calls[0]![0];
+    expect(harness.heldTurnStarts.size).toBe(0);
+
+    yield* input.baseline!;
+
+    expect(harness.heldAtBaseline).toEqual([input.providerThread.id]);
+    expect(harness.heldTurnStarts.size).toBe(0);
+  }),
+);
+
 effectIt.effect(
   "recovers a running turn its interrupted run left behind on a superseded attempt",
   () =>
@@ -3554,6 +3589,96 @@ effectIt.effect("leaves delegated children to their own runs when the parent sta
     });
   }),
 );
+
+effectIt.effect.each(["within", "past"] as const)(
+  "checks a user's resent first message again once the session is open, %s its deadline",
+  (deadline) => {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "completed", turnStatus: "completed" },
+    });
+    const open = harness.open.getMockImplementation()!;
+    // Opening the session is slow enough to pass the resend deadline.
+    harness.open.mockImplementation(() =>
+      Effect.andThen(deadline === "past" ? TestClock.adjust("6 minutes") : Effect.void, open()),
+    );
+    return Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const run = harness.projection().runs.at(-1)!;
+      yield* enqueueStart(harness.projection(), {
+        type: "provider-turn.start",
+        runId: run.id,
+        userResend: true,
+      });
+      expect(yield* worker.drain()).toBe(1);
+      expect(harness.open).toHaveBeenCalledOnce();
+      if (deadline === "within") {
+        expect(harness.startRootRun).toHaveBeenCalledOnce();
+        expect(harness.projection().runs.at(-1)?.status).toBe("running");
+        return;
+      }
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      expect(harness.projection().runs.at(-1)).toMatchObject({
+        status: "queued",
+        queueHeld: true,
+      });
+      expect(harness.projection().attempts.at(-1)).toMatchObject({
+        status: "pending",
+        startedAt: null,
+      });
+    }).pipe(Effect.provide(layerStartEffectWorker(harness)));
+  },
+);
+
+effectIt.effect("holds a starting run without restoring a queued run cancelled meanwhile", () => {
+  const harness = makeLocalCommandHarness({
+    text: "Continue",
+    previousTurn: { runStatus: "completed", turnStatus: "completed" },
+  });
+  const projection = harness.projection();
+  const starting = projection.runs.at(-1)!;
+  const queued = {
+    ...starting,
+    id: RunId.make("queued-behind-held"),
+    ordinal: starting.ordinal + 1,
+    status: "queued" as const,
+    rootNodeId: null,
+    activeAttemptId: null,
+  };
+  harness.setProjection({ ...projection, runs: [...projection.runs, queued] });
+  const write = harness.writeIfRunCurrent.getMockImplementation()!;
+  harness.writeIfRunCurrent.mockImplementationOnce((input) =>
+    Effect.sync(() => {
+      expect(input.unchangedQueuedRuns).toEqual([queued]);
+      // The user cancels the queued run between the hold's read and its write.
+      const current = harness.projection();
+      harness.setProjection({
+        ...current,
+        runs: current.runs.map((run) =>
+          run.id === queued.id ? { ...run, status: "cancelled" as const } : run,
+        ),
+      });
+      return { committed: false, storedEvents: [] };
+    }),
+  );
+  harness.writeIfRunCurrent.mockImplementationOnce((input) => {
+    expect(input.unchangedQueuedRuns).toEqual([]);
+    return write(input);
+  });
+  return Effect.gen(function* () {
+    yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).holdStartingRun({
+      threadId: starting.threadId,
+      runId: starting.id,
+    });
+    expect(harness.writeIfRunCurrent).toHaveBeenCalledTimes(2);
+    const runs = harness.projection().runs;
+    expect(runs.find((run) => run.id === starting.id)).toMatchObject({
+      status: "queued",
+      queueHeld: true,
+    });
+    expect(runs.find((run) => run.id === queued.id)?.status).toBe("cancelled");
+  }).pipe(Effect.provide(harness.layer));
+});
 
 effectIt.effect("does not start another turn when abandoned-turn cleanup fails", () =>
   Effect.gen(function* () {

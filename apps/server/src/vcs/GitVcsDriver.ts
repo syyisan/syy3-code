@@ -10,6 +10,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { ChildProcessSpawner } from "effect/process";
 
@@ -44,8 +46,10 @@ import { isMissingExecutable } from "@t3tools/source-control-core/server/discove
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { quoteGitPatchPath, unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import {
+  acquireGitIndexLock,
   makeGitVcsDriverCore,
   PATCH_RENDER_PREFIX_ARGS,
+  retryIndexPublish,
   splitNullSeparatedGitStdoutPaths,
 } from "./GitVcsDriverCore.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
@@ -768,6 +772,9 @@ const gitSupportsRemergeDiff = (versionOutput: string): boolean => {
   const major = Number(match[1]);
   return major > 2 || (major === 2 && Number(match[2]) >= 36);
 };
+
+/** Folds as Git's core.ignorecase does, which covers ASCII letters only. */
+const foldAsciiCase = (value: string) => value.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -1816,8 +1823,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ).pipe(whenIndexUnreadable(() => paths.clear()));
           }
           if (ignoredPaths === undefined || ignoredPaths.size > 0) {
-            // Git's core.ignorecase folds ASCII letters only.
-            const fold = (value: string) => value.replace(/[A-Z]/g, (c) => c.toLowerCase());
             const decodePath = (quoted: string) => {
               if (!quoted.startsWith('"')) return quoted;
               const decoded = unquoteGitPatchPath(quoted);
@@ -1828,7 +1833,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 ? new Set(
                     [...ignoredPaths].flatMap((quoted) => {
                       const decoded = decodePath(quoted);
-                      return decoded === null ? [] : [fold(decoded)];
+                      return decoded === null ? [] : [foldAsciiCase(decoded)];
                     }),
                   )
                 : undefined;
@@ -1858,7 +1863,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               const decoded = decodePath(quoted);
               if (
                 ignoredFolded !== undefined &&
-                (decoded === null || !ignoredFolded.has(fold(decoded)))
+                (decoded === null || !ignoredFolded.has(foldAsciiCase(decoded)))
               )
                 return;
               deletions.push({ oid, quoted, decoded });
@@ -1905,11 +1910,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               if (deletions.length > 0) {
                 const seededFolded = new Set(
                   additions.flatMap((entry) =>
-                    entry.decoded === null ? [] : [fold(entry.decoded)],
+                    entry.decoded === null ? [] : [foldAsciiCase(entry.decoded)],
                   ),
                 );
                 for (const entry of deletions) {
-                  if (entry.decoded !== null && seededFolded.has(fold(entry.decoded))) {
+                  if (entry.decoded !== null && seededFolded.has(foldAsciiCase(entry.decoded))) {
                     updates.push(`0 ${entry.oid}\t${entry.quoted}`);
                   }
                 }
@@ -2582,23 +2587,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // Folders with checkpoints of their own are another restore's to change.
       const scope = [".", ...excludedPathspecs(input.excludePaths)];
 
-      const tracked = yield* execute({
+      const config = yield* execute({
         operation,
         cwd: input.cwd,
-        args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", ...scope],
+        args: ["config", "--null", "--get-regexp", "^core\\.(sparsecheckout|ignorecase)$"],
+        allowNonZeroExit: true,
       });
-      const config =
-        tracked.stdout.length > 0
-          ? yield* execute({
-              operation,
-              cwd: input.cwd,
-              args: ["config", "--null", "--get-regexp", "^core\\.(sparsecheckout|ignorecase)$"],
-              allowNonZeroExit: true,
-            })
-          : null;
       const configEnabled = (key: string) => {
-        const value =
-          config === null ? undefined : CheckpointCaptureIndex.lastConfigValue(config.stdout, key);
+        const value = CheckpointCaptureIndex.lastConfigValue(config.stdout, key);
         return value !== undefined && CheckpointCaptureIndex.gitBool(value);
       };
       const sparseCheckout = configEnabled("core.sparsecheckout");
@@ -2633,6 +2629,62 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       yield* Effect.addFinalizer((exit) =>
         mutationStarted && Exit.hasInterrupts(exit) ? resetIndex.pipe(Effect.ignore) : Effect.void,
       );
+      // git restore deletes staged paths the checkpoint lacks, ignored ones too, and a checkpoint
+      // cannot say which ignored files were already there. Unstaged first, new files are left to
+      // git clean, which runs under the checkpoint's own ignore rules and spares ignored files.
+      const staged = yield* execute({
+        operation,
+        cwd: input.cwd,
+        args: [
+          "-c",
+          "core.quotePath=true",
+          // Not --no-relative, which Git before 2.28 rejects.
+          "-c",
+          "diff.relative=false",
+          "diff",
+          "--cached",
+          "--raw",
+          "--no-abbrev",
+          "--no-renames",
+          "--ignore-submodules=none",
+          "--no-color",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--ita-visible-in-index",
+          `--diff-filter=${ignoreCase ? "AD" : "A"}`,
+          commitOid,
+          "--",
+          ...scope,
+        ],
+        maxOutputBytes: Number.POSITIVE_INFINITY,
+      });
+      const additions: Array<{ readonly oid: string; readonly quoted: string }> = [];
+      const missing = new Set<string>();
+      for (const line of staged.stdout.split("\n")) {
+        const [, mode, oid, status, quoted] =
+          /^:[0-7]{6} ([0-7]{6}) [0-9a-f]+ ([0-9a-f]+) ([AD])\t(.*)$/.exec(line) ?? [];
+        if (oid === undefined || quoted === undefined) continue;
+        if (status === "D") missing.add(foldAsciiCase(quoted));
+        // git clean leaves nested repositories alone either way.
+        else if (mode !== "160000") additions.push({ oid, quoted });
+      }
+      // A case-only rename stays staged: the two-pass restore below puts its spelling back.
+      const unstaged = additions.filter(({ quoted }) => !missing.has(foldAsciiCase(quoted)));
+      if (unstaged.length > 0) {
+        yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: ["update-index", "--index-info"],
+          // Mode 0 removes the path; quoted paths round-trip, including non-UTF-8 names.
+          stdin: unstaged.map(({ oid, quoted }) => `0 ${oid}\t${quoted}\n`).join(""),
+          onSpawn,
+        });
+      }
+      const tracked = yield* execute({
+        operation,
+        cwd: input.cwd,
+        args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", ...scope],
+      });
       // An empty index and checkpoint have nothing for git restore's pathspec to match.
       if (tracked.stdout.length > 0) {
         const restore = [...longPaths, "restore", "--source", commitOid, "--worktree", "--staged"];
@@ -2826,6 +2878,128 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
       return true;
     }, Effect.scoped),
+
+    snapshotIndex: Effect.fn("GitVcsDriver.checkpoints.snapshotIndex")(function* (cwd) {
+      const operation = "GitVcsDriver.checkpoints.snapshotIndex";
+      const failed = (detail: string) => (cause: PlatformError.PlatformError) =>
+        new VcsProcessExitError({
+          operation,
+          command: "git",
+          cwd,
+          exitCode: 0,
+          detail: `${detail}: ${cause.message}`,
+        });
+      const snapshot = Effect.fnUntraced(function* (folder: string) {
+        const located = yield* execute({
+          operation,
+          cwd: folder,
+          args: ["rev-parse", "--git-path", "index"],
+        });
+        const saved = yield* Effect.gen(function* () {
+          const indexLink = path.resolve(
+            yield* fileSystem.realPath(folder),
+            located.stdout.replace(/\r?\n$/, ""),
+          );
+          if (!(yield* fileSystem.exists(indexLink))) return null;
+          const indexPath = yield* fileSystem.realPath(indexLink);
+          // Beside the index, so putting it back is one rename.
+          const directory = yield* fileSystem.makeTempDirectoryScoped({
+            directory: path.dirname(indexPath),
+            prefix: "t3code-rewind-index-",
+          });
+          const backup = path.join(directory, "index");
+          const { mtime } = yield* fileSystem.stat(indexPath);
+          yield* fileSystem.copyFile(indexPath, backup).pipe(retryIndexPublish);
+          return { indexPath, backup, mtime };
+        }).pipe(Effect.mapError(failed("Could not save the Git index")));
+        if (saved === null) return Effect.void;
+        const { indexPath, backup, mtime } = saved;
+        // A split index only points at its sharedindex base, which a restore may expire.
+        const unreadable = yield* execute({
+          operation,
+          cwd: folder,
+          args: ["-c", "core.splitIndex=false", "update-index", "--no-split-index"],
+          env: { GIT_INDEX_FILE: backup },
+        }).pipe(
+          Effect.as(null),
+          Effect.catchIf(Schema.is(VcsProcessExitError), (error) =>
+            // A restore needs the root's index, so only a submodule can go on without one.
+            folder === cwd
+              ? Effect.fail(error)
+              : execute({
+                  operation,
+                  cwd: folder,
+                  args: ["ls-files", "--cached", "-z", "--", ":(exclude,top)*"],
+                  env: { GIT_OPTIONAL_LOCKS: "0" },
+                  allowNonZeroExit: true,
+                  maxOutputBytes: 1,
+                  outputMode: "truncate",
+                }).pipe(
+                  Effect.flatMap((probe) =>
+                    probe.exitCode === 0 ? Effect.fail(error) : Effect.succeed(error),
+                  ),
+                ),
+          ),
+        );
+        if (unreadable !== null) {
+          yield* Effect.logWarning("Rewinding without a copy of a submodule's unreadable index", {
+            cwd: folder,
+            cause: unreadable,
+          });
+          return null;
+        }
+        // Git's racy-clean check distrusts entries as new as the index, so keep its time.
+        const seconds = Option.match(mtime, {
+          onNone: () => 0,
+          onSome: (date) => Math.max(0, Math.floor(date.getTime() / 1000)),
+        });
+        yield* fileSystem
+          .utimes(backup, seconds, seconds)
+          .pipe(Effect.mapError(failed("Could not save the Git index")));
+        return Effect.acquireUseRelease(
+          acquireGitIndexLock(fileSystem, `${indexPath}.lock`),
+          () =>
+            fileSystem.rename(backup, indexPath).pipe(retryIndexPublish, Effect.uninterruptible),
+          () => fileSystem.remove(`${indexPath}.lock`, { force: true }).pipe(Effect.ignore),
+        ).pipe(Effect.mapError(failed("Could not put the Git index back")));
+      });
+      // git submodule foreach fails for good on a gitlink .gitmodules does not name. The restore
+      // then leaves submodules alone; copying every checkout below covers it either way.
+      const nestedCheckouts = (folder: string) =>
+        listSubmodules(folder).pipe(
+          Effect.catchIf(Schema.is(VcsProcessExitError), () =>
+            execute({
+              operation,
+              cwd: folder,
+              args: ["ls-files", "--stage", "-z"],
+              env: { GIT_OPTIONAL_LOCKS: "0" },
+              maxOutputBytes: Number.POSITIVE_INFINITY,
+            }).pipe(
+              Effect.flatMap((listed) =>
+                Effect.filter(
+                  listed.stdout
+                    .split("\0")
+                    .filter((entry) => entry.startsWith("160000 "))
+                    .map((entry) => path.join(folder, entry.slice(entry.indexOf("\t") + 1))),
+                  (checkout) => fileSystem.exists(path.join(checkout, ".git")),
+                ).pipe(Effect.mapError(failed("Could not list nested checkouts"))),
+              ),
+            ),
+          ),
+        );
+      const restores: Array<Effect.Effect<void, VcsError>> = [];
+      const pending = [cwd];
+      for (let folder = pending.pop(); folder !== undefined; folder = pending.pop()) {
+        const restore = yield* snapshot(folder);
+        if (restore === null) continue;
+        restores.push(restore);
+        pending.push(...(yield* nestedCheckouts(folder)));
+      }
+      return Effect.gen(function* () {
+        const failures = (yield* Effect.forEach(restores, Effect.result)).filter(Result.isFailure);
+        if (failures[0] !== undefined) return yield* failures[0].failure;
+      });
+    }),
 
     diffCheckpoints: Effect.fn("GitVcsDriver.checkpoints.diffCheckpoints")(function* (input) {
       const operation = "GitVcsDriver.checkpoints.diffCheckpoints";

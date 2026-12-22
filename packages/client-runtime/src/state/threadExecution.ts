@@ -26,6 +26,7 @@ import {
   type OrchestrationV2LimitRecovery,
   type OrchestrationV2ThreadProjection,
   orchestrationV2RunWorkStartedAt,
+  WORKSPACE_MISSING_ERROR_CODE,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -438,11 +439,13 @@ export function deriveResumableRunId(
   runtime: Pick<ThreadStructureRuntime, "lastErrorClass"> | null,
 ): RunId | null {
   const run = latestExecutedRun(projection.runs);
+  const failure = latestRootProviderFailure(run, projection.turnItems);
   const resumable =
     run?.status === "interrupted" ||
     (run?.status === "failed" &&
-      runtime?.lastErrorClass === "usage_limit" &&
-      latestRootProviderFailure(run, projection.turnItems)?.class === "usage_limit");
+      ((runtime?.lastErrorClass === "usage_limit" && failure?.class === "usage_limit") ||
+        // The provider never saw the message; once the folder is restored or moved, resend it.
+        failure?.code === WORKSPACE_MISSING_ERROR_CODE));
   if (!resumable) return null;
   // Without native resume the server can only resend a message the provider never received.
   if (
@@ -784,6 +787,8 @@ export interface PendingBackgroundWorkItem {
   readonly kind: BackgroundWorkKind;
   readonly label: string;
   readonly childThreadId: ThreadId | undefined;
+  /** Only the user can finish it, such as unlocking a phone; listed first. */
+  readonly needsUserAction: boolean;
 }
 
 export interface PendingBackgroundWorkPresentation {
@@ -844,11 +849,13 @@ export function presentPendingBackgroundWork(
             ? resolve(BACKGROUND_WORK_KINDS[task.kind].singular)
             : label,
         childThreadId: task.kind === "subagent" ? task.childThreadId : undefined,
+        needsUserAction: task.needsUserAction === true,
       };
     })
     // `map` returned a new array; Hermes has no `toSorted`.
     .sort(
       (left, right) =>
+        Number(right.needsUserAction) - Number(left.needsUserAction) ||
         BACKGROUND_WORK_KINDS[left.kind].order - BACKGROUND_WORK_KINDS[right.kind].order,
     );
   const [only] = items;

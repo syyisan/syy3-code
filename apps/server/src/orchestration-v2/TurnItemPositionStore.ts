@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { Fragment } from "effect/sql/Statement";
 
 export class TurnItemPositionStoreError extends Schema.TaggedError<TurnItemPositionStoreError>()(
   "TurnItemPositionStoreError",
@@ -77,7 +78,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           const upperBound = runOrdinal === null ? 999_999 : lowerBound + 999_999;
           // A stored item can lack a position row, such as one of a type only another build knows.
           // Its ordinal is taken all the same.
-          const lastStored = sql`COALESCE((
+          const lastStored = sql`(
               SELECT ordinal FROM orchestration_v2_projection_turn_items
                 INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
               WHERE thread_id = ${threadId}
@@ -86,8 +87,38 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
                 AND turn_item_id <> ${turnItemId}
               ORDER BY ordinal DESC
               LIMIT 1
+            )`;
+          const afterLast = sql`MAX(COALESCE(MAX(ordinal), ${lowerBound}), COALESCE(${lastStored}, ${lowerBound})) + 1`;
+          // The first ordinal above `floor` that no other row holds, or NULL when the range is full.
+          const freeAbove = (floor: Fragment) => sql`(
+              WITH taken(ordinal) AS (
+                SELECT ordinal FROM orchestration_v2_turn_item_positions
+                WHERE thread_id = ${threadId} AND turn_item_id <> ${turnItemId}
+                  AND ordinal >= ${lowerBound} AND ordinal <= ${upperBound}
+                UNION
+                SELECT ordinal FROM orchestration_v2_projection_turn_items
+                  INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
+                WHERE thread_id = ${threadId} AND turn_item_id <> ${turnItemId}
+                  AND ordinal >= ${lowerBound} AND ordinal <= ${upperBound}
+              )
+              SELECT candidate FROM (
+                SELECT ${floor} + 1 AS candidate
+                UNION ALL
+                SELECT ordinal + 1 FROM taken WHERE ordinal > ${floor}
+              )
+              WHERE candidate <= ${upperBound} AND candidate NOT IN (SELECT ordinal FROM taken)
+              ORDER BY candidate
+              LIMIT 1
+            )`;
+          const lastPosition = sql`COALESCE((
+              SELECT MAX(ordinal) FROM orchestration_v2_turn_item_positions
+              WHERE thread_id = ${threadId} AND turn_item_id <> ${turnItemId}
+                AND ordinal >= ${lowerBound} AND ordinal <= ${upperBound}
             ), ${lowerBound})`;
-          const append = sql`MAX(COALESCE(MAX(ordinal), ${lowerBound}), ${lastStored}) + 1`;
+          // Past the range is the next run's, so fall back to a gap: after the latest item we know,
+          // or else anywhere in the range.
+          const append = sql`CASE WHEN ${afterLast} <= ${upperBound} THEN ${afterLast}
+              ELSE COALESCE(${freeAbove(lastPosition)}, ${freeAbove(sql`${lowerBound}`)}) END`;
           const nextPosition =
             placement === "run_start"
               ? sql`CASE WHEN COALESCE(MIN(ordinal), ${upperBound}) > ${lowerBound}
@@ -113,7 +144,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
             UPDATE orchestration_v2_turn_item_positions
             SET ordinal = (
               SELECT CASE
-                WHEN MAX(ordinal) = ${current} AND ${lastStored} < ${current} THEN ${current}
+                WHEN MAX(ordinal) = ${current} AND COALESCE(${lastStored}, -1) < ${current} THEN ${current}
                 ELSE ${nextPosition}
               END
               FROM orchestration_v2_turn_item_positions

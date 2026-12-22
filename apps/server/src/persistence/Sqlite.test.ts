@@ -443,6 +443,36 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
     }).pipe(Effect.provide(layerT3Home)),
   );
 
+  it.effect("does not migrate a T3 home between the servers of a pending service update", () =>
+    Effect.gen(function* () {
+      const recorded = Math.max(...migrationManifest.map(([id]) => id)) - 1;
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-update-" });
+      const config = {
+        ...(yield* ServerConfig.ServerConfig),
+        baseDir,
+        ...(yield* ServerConfig.deriveServerPaths(baseDir, undefined)),
+      };
+      yield* Effect.gen(function* () {
+        yield* fs.makeDirectory(config.stateDir, { recursive: true });
+        yield* fs.makeDirectory(NodePath.join(baseDir, "runtime"));
+        yield* migrateTo(recorded);
+        yield* fs.writeFileString(
+          NodePath.join(baseDir, "runtime", "service-state.json"),
+          JSON.stringify({ update: { id: "trial", status: "pending" } }),
+        );
+
+        const refused = yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliConfig),
+          Effect.flip,
+        );
+
+        assert.propertyVal(refused, "_tag", "ServiceUpdateInProgressError");
+        assert.equal(yield* latestRecordedMigrationId, recorded);
+      }).pipe(Effect.provide(ServerConfig.layer(config)));
+    }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+
   it.effect("opens a current T3 home while a running server owns it", () =>
     Effect.gen(function* () {
       yield* migrateTo();

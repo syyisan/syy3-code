@@ -20,7 +20,12 @@ import {
   type WorktreeLayoutCommandKind,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
-import { isNetworkPath, isSameOrInsideProjectPath, isWslSharePath } from "@t3tools/shared/path";
+import {
+  isNetworkPath,
+  isSameOrInsideProjectPath,
+  isWslSharePath,
+  normalizePathForGuard,
+} from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { flattenTemporaryWorktreeBranchName, isTemporaryWorktreeBranch } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -205,6 +210,8 @@ export class TaskFolders extends Context.Service<
       readonly projectCommands: ProjectCommandsNow;
       readonly deleteBranch?: string | undefined;
       readonly deleteBranchIn?: ReadonlySet<string> | undefined;
+      /** Removes nothing at all when any part of the folder holds work this would lose. */
+      readonly keepLocalWork?: boolean;
       readonly inspect?: (
         checkout: TaskFolderCheckout,
         phase: "teardown" | "remove",
@@ -214,6 +221,15 @@ export class TaskFolders extends Context.Service<
         readonly allowUntracked?: boolean;
       }>;
     }) => Effect.Effect<TaskFolderRemoval, TaskFolderError>;
+    /**
+     * Why removing this one checkout, and `deleteBranch` with it, would lose work: uncommitted
+     * changes, ignored files, or commits held nowhere else. Null when it would not. Changes a setup
+     * script made look the same, so they count; only `node_modules` folders do not.
+     */
+    readonly checkoutWork: (
+      checkout: TaskFolderCheckout,
+      deleteBranch: string | undefined,
+    ) => Effect.Effect<string | null>;
     /**
      * Removes the worktree at `path` for good, or the whole task folder when `path` is its root
      * or project folder. Protects registered projects and any task folder or standalone
@@ -879,18 +895,115 @@ const make = Effect.gen(function* () {
       return empty && (yield* removeEmptyDirectory(target));
     });
 
-  /** Whether `removeLinks` would leave nothing: only links and folders of links are inside. */
-  const holdsOnlyLinks: (target: string) => Effect.Effect<boolean, PlatformError.PlatformError> =
-    Effect.fnUntraced(function* (target) {
+  /** One key per checkout: on Windows, Git and the record can differ in letter case. */
+  const checkoutKey = (target: string) => normalizePathForGuard(path, target, hostPlatform);
+
+  /**
+   * Whether `removeLinks` would leave nothing: only links and folders of links are inside.
+   * `checkouts`, as `checkoutKey`s, are passed over, for a caller that looks at those on their own.
+   */
+  const holdsOnlyLinks: (
+    target: string,
+    checkouts?: ReadonlySet<string>,
+  ) => Effect.Effect<boolean, PlatformError.PlatformError> = Effect.fnUntraced(
+    function* (target, checkouts) {
+      if (checkouts?.has(checkoutKey(target))) return true;
       if (Option.isSome(yield* fileSystem.readLink(target).pipe(Effect.option))) return true;
       if (!(yield* exists(target))) return true;
       if ((yield* fileSystem.stat(target)).type !== "Directory") return false;
       if (yield* isRepository(target)) return false;
       for (const name of yield* fileSystem.readDirectory(target)) {
-        if (!(yield* holdsOnlyLinks(path.join(target, name)))) return false;
+        if (!(yield* holdsOnlyLinks(path.join(target, name), checkouts))) return false;
       }
       return true;
+    },
+  );
+
+  const readCheckoutWork = Effect.fnUntraced(function* (
+    { worktreePath, repositoryPath }: TaskFolderCheckout,
+    deleteBranch: string | undefined,
+    /** `checkoutKey`s of checkouts looked at on their own, which Git reports as changes here. */
+    nested: ReadonlySet<string>,
+  ) {
+    const operation = "TaskFolders.checkoutWork";
+    const status = yield* gitDriver.execute({
+      operation,
+      cwd: worktreePath,
+      args: [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--untracked-files=all",
+        "--ignored=matching",
+      ],
+      maxOutputBytes: 64 * 1024,
+      appendTruncationMarker: true,
     });
+    if (status.stdoutTruncated) return "has too many changed files to check";
+    let changed = 0;
+    let ignored: string | null = null;
+    for (const record of status.stdout.split("\0")) {
+      if (record === "") continue;
+      const file = record.slice(3);
+      const target = path.resolve(worktreePath, file);
+      // A staged gitlink is a change to this checkout's own index, which the nested one lacks.
+      const holdsNested =
+        /^[ ?!]/.test(record) &&
+        [...nested].some((checkout) => isWithinRoot(path, checkout, checkoutKey(target)));
+      if (holdsNested && (yield* holdsOnlyLinks(target, nested))) continue;
+      if (!record.startsWith("!!")) changed += 1;
+      else if (!/(^|\/)node_modules(\/|$)/.test(file)) ignored ??= file;
+    }
+    if (changed > 0)
+      return `has uncommitted changes (${changed} ${changed === 1 ? "file" : "files"})`;
+    if (ignored !== null) return `has files Git ignores (${ignored})`;
+    const head = yield* gitDriver.execute({
+      operation,
+      cwd: worktreePath,
+      args: ["rev-parse", "--verify", "HEAD"],
+    });
+    // From the repository, whose own HEAD can be a detached commit the worktree started from.
+    const unheld = yield* gitDriver.execute({
+      operation,
+      cwd: repositoryPath,
+      args: [
+        "rev-list",
+        "--ignore-missing",
+        "--max-count=1",
+        head.stdout.trim(),
+        ...(deleteBranch === undefined ? [] : [`refs/heads/${deleteBranch}`]),
+        "--not",
+        "HEAD",
+        ...(deleteBranch === undefined ? [] : [`--exclude=${deleteBranch}`]),
+        "--branches",
+        "--remotes",
+        "--tags",
+        "--",
+      ],
+    });
+    return unheld.stdout.trim() === "" ? null : "has commits that are on no other branch";
+  });
+  const checkoutWorkBeside = (
+    checkout: TaskFolderCheckout,
+    deleteBranch: string | undefined,
+    nested: ReadonlySet<string>,
+  ) =>
+    exists(checkout.worktreePath).pipe(
+      Effect.flatMap((present) =>
+        present ? readCheckoutWork(checkout, deleteBranch, nested) : Effect.succeed(null),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not check a worktree for local work", {
+          path: checkout.worktreePath,
+          cause,
+        }).pipe(Effect.as("could not be checked for changes")),
+      ),
+    );
+  const checkoutWork: TaskFolders["Service"]["checkoutWork"] = Effect.fn(
+    "TaskFolders.checkoutWork",
+  )((checkout, deleteBranch) => checkoutWorkBeside(checkout, deleteBranch, new Set()));
 
   const allocateRoot = Effect.fn("TaskFolders.allocateRoot")(function* (
     taskPlan: TaskFolderPlan,
@@ -982,6 +1095,46 @@ const make = Effect.gen(function* () {
     const removed: string[] = [];
     const kept: Array<{ path: string; reason: string }> = [];
     let remaining = taskFolder.repositories;
+    const checkouts: ReadonlyArray<TaskFolderCheckout> = [
+      ...taskFolder.repositories,
+      ...(taskFolder.projectIsWorktree
+        ? [{ worktreePath: taskFolder.projectPath, repositoryPath: taskFolder.projectRoot }]
+        : []),
+    ];
+    const branchToDelete = (repositoryPath: string) =>
+      keepBranchIn.has(repositoryPath) || input.deleteBranchIn?.has(repositoryPath) === false
+        ? undefined
+        : input.deleteBranch;
+    let work: { readonly path: string; readonly reason: string } | null = null;
+    const findWork = Effect.gen(function* () {
+      if (input.keepLocalWork !== true) return;
+      const checkoutPaths = new Set(
+        checkouts.map((checkout) => checkoutKey(checkout.worktreePath)),
+      );
+      for (const checkout of checkouts) {
+        const reason = yield* checkoutWorkBeside(
+          checkout,
+          branchToDelete(checkout.repositoryPath),
+          new Set(
+            [...checkoutPaths].filter((other) => other !== checkoutKey(checkout.worktreePath)),
+          ),
+        );
+        if (reason !== null) {
+          work = { path: checkout.worktreePath, reason };
+          return;
+        }
+      }
+      if (
+        !(yield* holdsOnlyLinks(taskFolder.root, checkoutPaths).pipe(
+          Effect.orElseSucceed(() => false),
+        ))
+      )
+        work = { path: taskFolder.root, reason: "has files that exist only in this folder" };
+    });
+    const keptWork = () => (work === null ? null : { removed: [], kept: [work] });
+    yield* findWork;
+    const keptBefore = keptWork();
+    if (keptBefore !== null) return keptBefore;
     const inspect = (checkout: TaskFolderCheckout, phase: "teardown" | "remove") =>
       input.inspect?.(checkout, phase) ??
       Effect.succeed({ keep: null, force: input.force, allowUntracked: false });
@@ -996,12 +1149,6 @@ const make = Effect.gen(function* () {
         reason: layout.refusal,
       });
     } else if (layout !== null) {
-      const checkouts = [
-        ...taskFolder.repositories,
-        ...(taskFolder.projectIsWorktree
-          ? [{ worktreePath: taskFolder.projectPath, repositoryPath: taskFolder.projectRoot }]
-          : []),
-      ];
       const allGo = Effect.gen(function* () {
         if (input.checkUnused) yield* input.checkUnused;
         for (const checkout of checkouts) {
@@ -1020,8 +1167,13 @@ const make = Effect.gen(function* () {
           taskFolder.repositories.map((repository) => repository.repositoryPath),
           // The wait for a turn can be long: a checkout that gained work during it is looked at
           // again, and the command stays unrun when one is now kept.
-          Effect.map(allGo, (go) => (go ? () => {} : null)),
+          findWork.pipe(
+            Effect.andThen(allGo),
+            Effect.map((go) => (go && work === null ? () => {} : null)),
+          ),
         ).pipe(Effect.ignoreCause({ log: true }));
+        const keptInTurn = keptWork();
+        if (keptInTurn !== null) return keptInTurn;
       }
     }
     // Teardown can take minutes. A thread may have joined before Git gets its turn.
@@ -1045,10 +1197,7 @@ const make = Effect.gen(function* () {
       return yield* removeCheckout(
         checkout,
         force,
-        keepBranchIn.has(checkout.repositoryPath) ||
-          input.deleteBranchIn?.has(checkout.repositoryPath) === false
-          ? undefined
-          : input.deleteBranch,
+        branchToDelete(checkout.repositoryPath),
         allowUntracked,
       ).pipe(
         Effect.as(true),
@@ -1990,6 +2139,7 @@ const make = Effect.gen(function* () {
     addRepository,
     find: store.findContaining,
     remove,
+    checkoutWork,
     removeWorktree,
     worktreeThreadIds,
     renameBranch,
