@@ -1834,19 +1834,91 @@ it.effect(
         assert.equal(Option.getOrThrow(step)?.attempts, 1);
       }
       killed = false;
-      const cleaned = yield* boot(
-        Stream.runHead(Stream.filter(cleanupOf(runId), (step) => step?.status === "completed")),
+      const [cleaned, cancelledAt] = yield* boot(
+        Effect.all([
+          Stream.runHead(Stream.filter(cleanupOf(runId), (step) => step?.status === "completed")),
+          Effect.map(
+            Workflows.Workflows.use((workflows) => workflows.get(runId)),
+            ({ run }) => Date.parse(run.endedAt!),
+          ),
+        ]),
         [slow],
       );
       assert.equal(Option.getOrThrow(cleaned)?.attempts, 1);
       // A cleanup that took the process down with it would do so at every start: each start
-      // rests as long as the cleanup had gone on at the one before, from 5 minutes up.
-      const minutesApart = startedAt.slice(1).map((at, i) => (at - startedAt[i]!) / 60_000);
-      assert.deepStrictEqual(
-        minutesApart.map((minutes) => Math.floor(minutes)),
-        [5, 5, 10, 20, 40, 80],
-      );
+      // rests as long as the cleanup had gone on at the one before, from 5 minutes up. Time runs
+      // a second at a time while a server is up, and the sweep looks every 15 seconds.
+      for (const [i, at] of startedAt.slice(1).entries()) {
+        const before = startedAt[i]!;
+        const rest = Math.max(5 * 60_000, before - cancelledAt);
+        assert.isAtLeast(at - before, rest, `start ${i + 1}`);
+        assert.isAtMost(at - before, rest + 20_000, `start ${i + 1}`);
+      }
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a cleanup try cut off long after its cancel rests no more than 5 hours", () =>
+  Effect.gen(function* () {
+    const cutOff = Deferred.makeUnsafe<void>();
+    let tries = 0;
+    const capped = workflow(
+      "cappedCleanup",
+      {
+        version: 1,
+        payload: Schema.Struct({}),
+        onEnd: () =>
+          Effect.suspend(() => {
+            tries++;
+            if (tries === 1) return Effect.fail("the machine would not go");
+            return tries === 2
+              ? Effect.andThen(Deferred.succeed(cutOff, undefined), Effect.never)
+              : Effect.void;
+          }),
+      },
+      () => Effect.asVoid(wait("hold", { returns: Schema.Null })),
+    );
+    let killed = false;
+    const { boot, clock } = yield* harness(killableStore(() => killed));
+    const cleanupOf = (workflows: Workflows.Workflows["Service"], runId: string) =>
+      Effect.map(workflows.get(runId), (run) => run.steps.find((step) => step.name === "onEnd"));
+    const runId = yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("cappedCleanup", {}, { idempotencyKey: "c" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        yield* workflows.cancel(runId, "not needed");
+        return runId;
+      }),
+      [capped],
+    );
+    assert.equal(tries, 1);
+    // Off for 6 hours, then the second try starts and is killed with the process.
+    yield* TestClock.adjust("6 hours");
+    yield* boot(
+      Effect.tap(Deferred.await(cutOff), () => Effect.sync(() => (killed = true))),
+      [capped],
+    );
+    killed = false;
+    yield* clock.close;
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const cutOffTry = yield* cleanupOf(workflows, runId);
+        assert.deepStrictEqual([cutOffTry?.status, cutOffTry?.attempts], ["running", 2]);
+        const startedAt = Date.parse(cutOffTry!.startedAt);
+        yield* TestClock.setTime(startedAt + (5 * 60 - 1) * 60_000);
+        yield* workflows.sweep;
+        assert.equal(tries, 2);
+        yield* TestClock.setTime(startedAt + 5 * 60 * 60_000);
+        yield* workflows.sweep;
+        assert.equal(tries, 3);
+        const done = yield* cleanupOf(workflows, runId);
+        assert.deepStrictEqual([done?.status, done?.attempts], ["completed", 2]);
+      }),
+      [capped],
+    );
+    yield* clock.open;
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect.each(["stopped", "killed"] as const)(
