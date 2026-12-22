@@ -127,7 +127,13 @@ const orchestrationAdapter = {
       },
       events: Stream.never,
       backgroundTasksEndWithProcess: true,
-      hasPendingBackgroundWork: Effect.succeed(true),
+      ...(providerSessionId.includes("detached-command")
+        ? {
+            idleTimeoutMs: 30 * 60_000,
+            hasPendingBackgroundWork: Effect.succeed(false),
+            hasRunningDetachedCommand: Effect.succeed(true),
+          }
+        : { hasPendingBackgroundWork: Effect.succeed(true) }),
       ensureThread: unexpectedSessionCall,
       resumeThread: unexpectedSessionCall,
       startTurn: unexpectedSessionCall,
@@ -7069,12 +7075,19 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
       name: "keeps while its process runs a resumed native subagent",
       key: "-native-subagent",
       pendingBackgroundTasks: [],
-      runsNativeSubagent: true,
+      opensSession: true,
+      released: false,
+    },
+    {
+      name: "keeps while a command past its wait limit still runs in",
+      key: "-detached-command",
+      pendingBackgroundTasks: [],
+      opensSession: true,
       released: false,
     },
   ])(
     "queues a child result without creating a provider history handoff and $name its process",
-    ({ key, pendingBackgroundTasks, runsNativeSubagent, released }) =>
+    ({ key, pendingBackgroundTasks, opensSession, released }) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
@@ -7111,7 +7124,7 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
         const providerSessionId = ProviderSessionId.make(
           `provider-session:result-message${key}-child`,
         );
-        if (runsNativeSubagent) {
+        if (opensSession) {
           const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
           yield* sessions.open({
             threadId: child.childThreadId,
@@ -7178,6 +7191,60 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
           (yield* orchestrator.getThreadProjection(child.childThreadId)).providerSessions.length,
           released ? 0 : 1,
         );
+
+        if (key === "-detached-command") {
+          yield* eventSink.write({
+            commandId: CommandId.make(`command:result-message${key}-child-build`),
+            events: [
+              {
+                id: EventId.make(`event:result-message${key}-child-build`),
+                type: "turn-item.updated",
+                threadId: child.childThreadId,
+                runId: child.childRunId,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`turn-item:result-message${key}-child-build`),
+                  type: "command_execution",
+                  threadId: child.childThreadId,
+                  runId: child.childRunId,
+                  nodeId: null,
+                  providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 90,
+                  status: "running",
+                  title: null,
+                  input: "make",
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+          const settle = Effect.fn(function* (attempt: string) {
+            yield* orchestrator.dispatch({
+              type: "thread.auto-settle",
+              commandId: CommandId.make(`command:result-message${key}-settle-${attempt}`),
+              threadId: child.childThreadId,
+              snapshotAt: yield* DateTime.now,
+            });
+          });
+          const refused = yield* settle("early").pipe(Effect.flip);
+          assert.include(JSON.stringify(refused), "still has a running background command");
+          // Another read keeps the session live past the command's own deadline.
+          yield* TestClock.adjust("20 minutes");
+          const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          yield* sessions.get(providerSessionId);
+          yield* TestClock.adjust("11 minutes");
+          assert.isTrue(yield* sessions.isLive(providerSessionId));
+          yield* settle("late");
+          const settled = yield* orchestrator.getThreadProjection(child.childThreadId);
+          assert.isNotNull(settled.thread.settledAt);
+          assert.isEmpty(settled.providerSessions);
+          return;
+        }
 
         const delivery = recovered.runs.find((candidate) => candidate.id === runId)!
           .delegatedCompletion!.delivery!;
