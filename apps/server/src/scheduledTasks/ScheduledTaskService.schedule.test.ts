@@ -17,6 +17,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -454,6 +455,94 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect.each([
+  { edit: "pause", nextRunAt: null },
+  { edit: "interval", nextRunAt: "2026-07-01T10:01:01.000Z" },
+] as const)(
+  "an edit saved while a due run is starting is not undone by the run (edit: $edit)",
+  ({ edit, nextRunAt }) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+      const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+      // Saved once, while the run is between reading the task and marking it running.
+      const duringLookup = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+      const sends = yield* Ref.make(0);
+      const layerDependencies = Layer.mergeAll(
+        NodeCrypto.layer,
+        ServerSettings.layerTest(),
+        ManagedPolicy.layerTest(),
+        Layer.mock(Scheduler.Scheduler)({
+          register: (name, work) =>
+            name !== "scheduled-tasks"
+              ? Effect.void
+              : Effect.context<Effect.Services<typeof work>>().pipe(
+                  Effect.flatMap((context) =>
+                    Ref.set(runDueWork, work.pipe(Effect.provideContext(context), Effect.ignore)),
+                  ),
+                ),
+        }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          sendToThread: () =>
+            Ref.update(sends, (n) => n + 1).pipe(Effect.andThen(Effect.die("sent"))),
+          getThreadRecords: () =>
+            Effect.flatten(Ref.getAndSet(duringLookup, Effect.void)).pipe(
+              Effect.as({ runs: [], messages: [], providerThreads: [] } as never),
+            ),
+          getThreadShell: () =>
+            Effect.succeed({
+              projectId: "project-edited",
+              deletedAt: null,
+              archivedAt: null,
+            } as never),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const input = {
+          id: "scheduled-task:edited",
+          title: "Check progress",
+          prompt: "Check progress",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: "project-edited",
+          threadId: "thread:edited",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        };
+        const { task } = yield* service.upsert(yield* decodeUpsertInput(input));
+        yield* TestClock.adjust("61 seconds");
+        yield* Ref.set(
+          duringLookup,
+          Effect.orDie(
+            edit === "pause"
+              ? service.setEnabled({ id: task.id, enabled: false })
+              : Effect.flatMap(
+                  decodeUpsertInput({
+                    ...input,
+                    schedule: { type: "interval", everyMs: 3_600_000 },
+                  }),
+                  service.upsert,
+                ),
+          ),
+        );
+        yield* Effect.flatten(Ref.get(runDueWork));
+        expect(yield* Ref.get(sends)).toBe(0);
+        const [saved] = (yield* service.list()).tasks;
+        expect(saved?.enabled).toBe(edit !== "pause");
+        expect(saved?.nextRunAt).toBe(nextRunAt);
+        expect(saved?.lastRunStatus).not.toBe("running");
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a fixed-time slot missed while the server was off shows on the task", () =>
   Effect.gen(function* () {
     const at = (hour: number, minute = 0, day = 1) =>
@@ -866,4 +955,149 @@ it.effect(
       });
       expect(morning?.nextRunAt).toBe(DateTime.formatIso(DateTime.toUtc(at(8, 0, 2))));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a task with a gate script this build cannot check waits instead of running", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T08:00:00.000Z"));
+    const launches = yield* Ref.make(0);
+    const layerDependencies = Layer.mergeAll(
+      NodeCrypto.layer,
+      Scheduler.layer,
+      ServerSettings.layerTest(),
+      ManagedPolicy.layerTest(),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: () =>
+          Ref.update(launches, (count) => count + 1).pipe(
+            Effect.as({ threadId: "thread-gated", resumed: false } as never),
+          ),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        isScratchProject: () => Effect.succeed(false),
+      }),
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: () => Effect.succeed(null),
+      }),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+    );
+    // Each start is a server start, as after adopting the database upstream T3 Code wrote.
+    const afterTenMinutes = Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* TestClock.adjust("10 minutes");
+      return (yield* service.list()).tasks;
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+    const sql = yield* SqlClient.SqlClient;
+
+    const [task] = yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      for (const title of ["Gated", "Plain"]) {
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            title,
+            prompt: "Summarize new issues.",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 300_000 },
+            projectId: "project-gated",
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
+        );
+      }
+      yield* sql`UPDATE scheduled_tasks SET gate_script = 'gh issue list | grep -q .' WHERE title = 'Gated'`;
+      return (yield* service.list()).tasks.filter((listed) => listed.title === "Gated");
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+    expect(task?.blockedByPolicy).toContain("gate script");
+
+    const held = yield* afterTenMinutes;
+    const runs = (tasks: typeof held, title: string) =>
+      tasks.find((listed) => listed.title === title)?.runCount;
+    expect(runs(held, "Plain")).toBe(2);
+    expect(runs(held, "Gated")).toBe(0);
+    expect(held.filter((listed) => listed.blockedByPolicy !== undefined)).toHaveLength(1);
+    expect(yield* Ref.get(launches)).toBe(2);
+
+    // Upstream checks the gate for scheduled runs only, so a run the user asks for still starts.
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* service.runNow({ id: task!.id });
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+    expect(yield* Ref.get(launches)).toBe(3);
+
+    // Without the script, the same task runs on its schedule again.
+    yield* sql`UPDATE scheduled_tasks SET gate_script = NULL`;
+    const released = yield* afterTenMinutes;
+    expect(runs(released, "Gated")).toBeGreaterThan(1);
+    expect(released.some((listed) => listed.blockedByPolicy !== undefined)).toBe(false);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a due task with a gate script does not keep the poll from resting", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T08:00:00.000Z"));
+    const launches = yield* Ref.make(0);
+    let dueListings = 0;
+    const tracer = Tracer.make({
+      span: (options) => {
+        if (options.name === "ScheduledTaskService.listDueTasks") dueListings += 1;
+        return new Tracer.NativeSpan(options);
+      },
+    });
+    const layerDependencies = Layer.mergeAll(
+      NodeCrypto.layer,
+      Scheduler.layer,
+      ServerSettings.layerTest(),
+      ManagedPolicy.layerTest(),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: () =>
+          Ref.update(launches, (count) => count + 1).pipe(
+            Effect.as({ threadId: "thread-gated-wake", resumed: false } as never),
+          ),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        isScratchProject: () => Effect.succeed(false),
+      }),
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: () => Effect.succeed(null),
+      }),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      for (const title of ["Gated", "Plain"]) {
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            title,
+            prompt: "Summarize new issues.",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 300_000 },
+            projectId: "project-gated-wake",
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
+        );
+      }
+      // Overdue, as a gated task stays for as long as this build holds it.
+      yield* sql`
+        UPDATE scheduled_tasks
+        SET gate_script = 'gh issue list | grep -q .', next_run_at = '2026-07-01T07:00:00.000Z'
+        WHERE title = 'Gated'
+      `;
+      // The next thing to wake for is the plain task, five minutes away.
+      yield* TestClock.adjust("4 minutes");
+      expect(dueListings).toBe(0);
+      yield* TestClock.adjust("2 minutes");
+      expect(dueListings).toBe(1);
+      expect(yield* Ref.get(launches)).toBe(1);
+    }).pipe(
+      Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))),
+      Effect.withTracer(tracer),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

@@ -51,7 +51,10 @@ it can be installed next to either. On first launch it copies settings and
 compatible history from `~/.t3` if `~/.syy3code/userdata` does not exist. If this
 version cannot use the copied database’s migration history, syy3code
 copies settings and starts without the history and attachments. You can still
-access the original data in T3 Code or M3 Code. A custom `T3CODE_HOME` disables
+access the original data in T3 Code or M3 Code. A scheduled task that has a gate
+script in T3 Code is copied with its schedule on hold, because syy3code cannot
+check gate scripts yet; **Settings → Scheduled tasks** shows why, and **Run now**
+still starts it. A custom `T3CODE_HOME` disables
 automatic import. If the copy cannot be read, the app reports the error and
 retries the import the next time you open it.
 
@@ -126,7 +129,8 @@ with `syy3code update` and remove it with `syy3code uninstall`.
 Choose a WSL distro in **Settings → Sharing & access** to run agents and projects
 there. Install the provider CLIs inside that distro. syy3code installs its own
 server runtime there automatically; the first launch after an app update can
-take longer.
+take longer. With **WSL only** on, the `syy3code` command installs inside that
+distro, where it uses the same server and data as the app.
 
 ### Open a project from a terminal
 

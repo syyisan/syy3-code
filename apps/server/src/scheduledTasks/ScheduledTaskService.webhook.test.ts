@@ -1999,6 +1999,48 @@ it.effect.each([{ edit: "title" }, { edit: "interval" }] as const)(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect.each([{ edit: "title" }, { edit: "interval" }] as const)(
+  "a run that ends after a $edit edit keeps the schedule stamp only for the same schedule",
+  ({ edit }) =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      yield* withService(
+        ({ service, sql, launches }) =>
+          Effect.gen(function* () {
+            const { task } = yield* service.upsert(yield* webhookTaskInput());
+            yield* waitForSpan(
+              Effect.gen(function* () {
+                yield* service.triggerWebhook(requestFor(task));
+                yield* Queue.take(launches);
+                yield* TestClock.adjust("1 second");
+                yield* service.upsert(
+                  yield* webhookTaskInput(
+                    edit === "title"
+                      ? { title: "Renamed" }
+                      : { schedule: { type: "interval", everyMs: 3_600_000 } },
+                  ),
+                );
+                yield* Deferred.succeed(gate, undefined);
+              }),
+              "ScheduledTaskService.deliverImmediateWebhook",
+            );
+            // A trigger change during the run must also keep a usage limit of the delivery from
+            // replacing the new schedule's next run.
+            assert.deepEqual(
+              yield* sql`SELECT last_run_status, pending_outcome_schedule_stamp FROM scheduled_tasks`,
+              [
+                {
+                  last_run_status: "succeeded",
+                  pending_outcome_schedule_stamp: edit === "title" ? "valid" : null,
+                },
+              ],
+            );
+          }),
+        { gate },
+      );
+    }),
+);
+
 it.effect("a restart does not bind a new_thread launch to a task switched to continue", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -2280,6 +2322,86 @@ it.effect("removes a window with a render defect and dispatches the task's next 
     { workers },
   );
 });
+
+it.effect(
+  "an immediate delivery accepted but not yet sent when the server stops runs after a restart",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const schedule = { type: "webhook", dedupe: { replayKey: "{{body.value}}" } };
+      const body = (value: string) => {
+        const bodyText = JSON.stringify({ value });
+        return { bodyText, body: new TextEncoder().encode(bodyText) };
+      };
+      // The first delivery's launch never finishes, so the second waits behind it for the task.
+      yield* withService(
+        ({ service, launches }) =>
+          Effect.gen(function* () {
+            const { task } = yield* service.upsert(
+              yield* webhookTaskInput({ prompt: "{{body.value}}", schedule }),
+            );
+            yield* service.triggerWebhook(requestFor(task, body("first")));
+            yield* Queue.take(launches);
+            const second = yield* service.triggerWebhook(requestFor(task, body("second")));
+            assert.equal(second._tag === "accepted" && second.outcome, "accepted");
+          }),
+        { sql, gate: yield* Deferred.make<void>() },
+      );
+      const workers = new Map<string, Effect.Effect<void>>();
+      yield* withService(
+        ({ service, launches }) =>
+          Effect.gen(function* () {
+            yield* drainPendingDispatch(workers);
+            const launched = yield* Queue.takeAll(launches);
+            assert.deepEqual(
+              launched.map((input) => input.initialMessage?.text.includes(">second<")),
+              [true],
+            );
+            assert.lengthOf(yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`, 0);
+            // Its replay key still holds, so a resend is not sent a second time.
+            const { tasks } = yield* service.list();
+            const resend = yield* service.triggerWebhook(requestFor(tasks[0]!, body("second")));
+            assert.equal(resend._tag === "accepted" && resend.outcome, "duplicate");
+          }),
+        { sql, workers },
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an immediate delivery skipped while it waited leaves nothing for a restart", () =>
+  Effect.gen(function* () {
+    const gate = yield* Deferred.make<void>();
+    const delivered = yield* Deferred.make<void>();
+    let deliveries = 0;
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (...args) => {
+          end(...args);
+          if (span.name === "ScheduledTaskService.deliverImmediateWebhook" && ++deliveries === 2)
+            Deferred.doneUnsafe(delivered, Effect.void);
+        };
+        return span;
+      },
+    });
+    yield* withService(
+      ({ service, sql, launches }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(yield* webhookTaskInput());
+          yield* service.triggerWebhook(requestFor(task));
+          yield* Queue.take(launches);
+          yield* service.triggerWebhook(requestFor(task));
+          yield* service.setEnabled({ id: task.id, enabled: false });
+          yield* Deferred.succeed(gate, undefined);
+          yield* Deferred.await(delivered);
+          assert.equal(yield* Queue.size(launches), 0);
+          assert.lengthOf(yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`, 0);
+        }).pipe(Effect.withTracer(tracer)),
+      { gate },
+    );
+  }),
+);
 
 it.effect.each([false, true])(
   "counts an interrupted immediate run beside an unrelated running window (corrupt task: %s)",
