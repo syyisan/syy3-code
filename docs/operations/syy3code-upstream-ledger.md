@@ -32,6 +32,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#306 セッションの再開とターンの処理の不具合](upstream-ledger/306.md)
 - [#307 再起動後の続行、待機の解除、スレッド整理の競合](upstream-ledger/307.md)
 - [#308 予約タスクとワークフローの実行の抜けとずれ](upstream-ledger/308.md)
+- [#314 作業ツリーの準備と再試行で作業を失わない](upstream-ledger/314.md)
 - [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
 - [#384 巻き戻しで無視対象のファイルが消える経路](upstream-ledger/syy3-384.md)
 - [#409 予約タスクとワークフローの実行の、停止や同時の編集で抜ける・ずれる残りの経路](upstream-ledger/409.md)
