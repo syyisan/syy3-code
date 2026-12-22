@@ -123,9 +123,10 @@ const runSetupAsRoot = (input: {
     Effect.provideService(HostProcess.Environment, environment),
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     Effect.provideService(FileSystem.FileSystem, fileSystem),
-    // The fake host is Linux, so join its paths the POSIX way on every OS.
-    Effect.provide(Path.layer),
-    Effect.provide(Layer.mergeAll(NodeServices.layer, Layer.fresh(TestConsole.layer))),
+    Effect.provide(
+      // The fake host is Linux, so join its paths the POSIX way on every OS.
+      Layer.mergeAll(NodeServices.layer, Path.layer, Layer.fresh(TestConsole.layer)),
+    ),
   );
 };
 
