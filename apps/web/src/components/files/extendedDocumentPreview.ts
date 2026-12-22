@@ -599,6 +599,27 @@ function tracebackLines(value: unknown): unknown {
     index && !frames[index - 1]!.endsWith("\n") ? `\n${frame}` : frame,
   );
 }
+// parseXml caps an SVG's elements and refuses entity definitions. Whether it can be drawn is only
+// known once the browser loads it.
+function svgFits(svg: string) {
+  if (!svg || new TextEncoder().encode(svg).length > 4 * 1024 * 1024) return false;
+  try {
+    parseXml(svg);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function notebookOutputText(output: Record<string, unknown>, data: Record<string, unknown>) {
+  const raw = notebookText(output.text ?? data["text/plain"] ?? tracebackLines(output.traceback));
+  const text = output.output_type === "stream" ? notebookStreamText(raw) : notebookPlainText(raw);
+  if (text.trim() || output.output_type !== "error") return text;
+  return [output.ename, output.evalue]
+    .filter((part) => typeof part === "string")
+    .map((part) => notebookPlainText(notebookText(part)))
+    .filter((part) => part.trim().length > 0)
+    .join(": ");
+}
 export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
   if (bytes.byteLength > 8 * 1024 * 1024) throw new PreviewError({ code: "notebook-too-large" });
   const notebook = record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
@@ -632,18 +653,18 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
           }
           const html = notebookText(data["text/html"]);
           if (html.trim() && htmlImagesFit(html)) return { kind: "html" as const, text: html };
-          const raw = notebookText(
-            output.text ?? data["text/plain"] ?? tracebackLines(output.traceback),
-          );
-          const text =
-            output.output_type === "stream" ? notebookStreamText(raw) : notebookPlainText(raw);
-          if (text.trim() || output.output_type !== "error") return { kind: "text" as const, text };
-          const summary = [output.ename, output.evalue]
-            .filter((part) => typeof part === "string")
-            .map((part) => notebookPlainText(notebookText(part)))
-            .filter((part) => part.trim().length > 0)
-            .join(": ");
-          return { kind: "text" as const, text: summary };
+          // An <img> runs no scripts and loads no URLs, so a saved diagram can be drawn as it is.
+          const svg = notebookText(data["image/svg+xml"], Infinity)
+            .trim()
+            .replaceAll(/\p{Cs}/gu, "\ufffd");
+          const text = notebookOutputText(output, data);
+          return svgFits(svg)
+            ? {
+                kind: "image" as const,
+                text: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+                fallback: text,
+              }
+            : { kind: "text" as const, text };
         })
         .filter((output) => output.text.trim().length > 0),
     };
