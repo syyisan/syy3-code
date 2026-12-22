@@ -76,7 +76,9 @@ export const layer = Layer.effect(
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const services =
-      yield* Effect.context<Effect.Services<ReturnType<typeof writeFileStringAtomically>>>();
+      yield* Effect.context<
+        Effect.Services<ReturnType<typeof writeFileStringAtomically<never, never>>>
+      >();
     const filePath = path.join(config.providerStatusCacheDir, "inference-image-checks.json");
     const stored = yield* fs.readFileString(filePath).pipe(Effect.option);
     const initial = stored._tag === "Some" ? decodeFile(stored.value) : { _tag: "None" as const };
