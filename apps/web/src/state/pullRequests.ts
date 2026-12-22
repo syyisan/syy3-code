@@ -9,6 +9,7 @@ import {
   pullRequestHostAnswer,
   type PullRequestPendingEdit,
 } from "@t3tools/client-runtime/state/pull-requests";
+import { isAwaitingAnswer } from "@t3tools/client-runtime/state/runtime";
 import {
   PullRequestListResult,
   PullRequestOperationError,
@@ -637,6 +638,8 @@ interface MergedEnvironmentQueryView<A> {
   readonly values: ReadonlyArray<readonly [EnvironmentId, A]>;
   readonly error: EnvironmentQueryError | null;
   readonly isPending: boolean;
+  /** A target is reading and has not failed; a retry after a failure is pending but not this. */
+  readonly awaitingFirstAnswer: boolean;
 }
 
 const failedListObservedAt = new WeakMap<object, number>();
@@ -677,9 +680,11 @@ function createMergedEnvironmentQuery<Input, A>(
       const pendingEnvironments = new Set<EnvironmentId>();
       let error: EnvironmentQueryError | null = null;
       let isPending = false;
+      let awaitingFirstAnswer = false;
       for (const target of targets) {
         const result = get(atomFor(target));
         isPending ||= result.waiting;
+        awaitingFirstAnswer ||= isAwaitingAnswer(result);
         if (result.waiting) pendingEnvironments.add(target.environmentId);
         if (result._tag === "Failure" && error === null) {
           error = {
@@ -702,6 +707,7 @@ function createMergedEnvironmentQuery<Input, A>(
         values,
         error,
         isPending,
+        awaitingFirstAnswer,
         // Another batch can still find a readable checkout on this environment.
         observations: observations.filter(
           ([environmentId]) => !pendingEnvironments.has(environmentId),
@@ -714,6 +720,7 @@ function createMergedEnvironmentQuery<Input, A>(
     values: [],
     error: null,
     isPending: false,
+    awaitingFirstAnswer: false,
   }).pipe(Atom.withLabel(`${label}:empty`));
   return function useMergedQuery(targets: ReadonlyArray<EnvironmentQueryTarget<Input>>) {
     const key = JSON.stringify(targets);
@@ -784,6 +791,7 @@ export interface MergedPullRequestListView {
   readonly data: MergedPullRequestList | null;
   readonly error: EnvironmentQueryError | null;
   readonly isPending: boolean;
+  readonly awaitingFirstAnswer: boolean;
   readonly observations: ReadonlyArray<readonly [EnvironmentId, PullRequestListResult, number]>;
   readonly refresh: (targets?: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>>) => void;
   readonly retry: () => void;
@@ -800,6 +808,7 @@ export function usePullRequestList(
     data,
     error: query.error,
     isPending: query.isPending,
+    awaitingFirstAnswer: query.awaitingFirstAnswer,
     observations: query.observations,
     refresh: query.refresh,
     retry: query.retry,
@@ -815,6 +824,7 @@ export function usePullRequestHostList(
     data,
     error: query.error,
     isPending: query.isPending,
+    awaitingFirstAnswer: query.awaitingFirstAnswer,
     observations: query.observations,
     refresh: query.refresh,
     retry: query.retry,
