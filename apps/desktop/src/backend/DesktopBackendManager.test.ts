@@ -259,6 +259,43 @@ describe("DesktopBackendManager", () => {
     }),
   );
 
+  it.effect("finishes announcing readiness before a stop announces shutdown", () =>
+    Effect.gen(function* () {
+      const events: string[] = [];
+      const readyStarted = yield* Deferred.make<void>();
+      const finishReady = yield* Deferred.make<void>();
+      const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.acquireRelease(
+              Effect.succeed(makeProcess({ exitCode: Deferred.await(exit) })),
+              () => Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0)),
+            ),
+          ),
+        ),
+        onReady: Deferred.succeed(readyStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(finishReady)),
+          Effect.andThen(Effect.sync(() => events.push("ready"))),
+          Effect.asVoid,
+        ),
+        onShutdown: Effect.sync(() => {
+          events.push("shutdown");
+        }),
+      });
+
+      yield* instance.start;
+      yield* Deferred.await(readyStarted);
+      const stopping = yield* instance.stop().pipe(Effect.forkChild({ startImmediately: true }));
+      assert.deepEqual(events, []);
+      yield* Deferred.succeed(finishReady, undefined);
+      yield* Fiber.join(stopping);
+
+      assert.deepEqual(events, ["ready", "shutdown"]);
+    }),
+  );
+
   it.effect("a polled backend is ready only once its listener answers as this launch", () =>
     Effect.gen(function* () {
       const answersAsLaunch = yield* Ref.make(false);

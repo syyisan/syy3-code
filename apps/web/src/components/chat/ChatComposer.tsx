@@ -270,6 +270,7 @@ import {
 } from "./composerSubmission";
 import { ComposerPromptLengthValidation } from "./ComposerPromptLengthValidation";
 import { pendingDraftWork } from "./pendingDraftWork";
+import { wslImagePasteReader } from "./composerFocusRedirect";
 import { importComposerThreadAttachment } from "./composerThreadImport";
 import { observeResize } from "~/lib/observeResize";
 
@@ -382,7 +383,7 @@ export interface ChatComposerHandle {
   ) => boolean;
   pasteTextAtEnd: (
     clipboardData: DataTransfer,
-    options: { bypassAutoAttachment: boolean },
+    options: { bypassAutoAttachment: boolean; trusted: boolean },
   ) => boolean;
   citeAssistantText: (
     citation: AssistantCitation,
@@ -3486,6 +3487,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const pickComposerFolderStable = useStableCallback(pickComposerFolder);
 
+  const pasteWslImage = (takeImage: () => Promise<Uint8Array | null>, appendAtEnd: boolean) => {
+    const draftKey = attachmentTargetKeyRef.current;
+    pendingDraftWork.begin(draftKey);
+    void takeImage()
+      .catch(() => null)
+      .then((png) => {
+        // An empty clipboard is a no-op.
+        if (!png || !composerMountedRef.current || attachmentTargetKeyRef.current !== draftKey)
+          return;
+        if (appendAtEnd) composerEditorRef.current?.focusAtEnd();
+        const file = new File([Uint8Array.from(png)], "image.png", { type: "image/png" });
+        return addComposerAttachments([file]);
+      })
+      .finally(() => pendingDraftWork.end(draftKey));
+  };
+
   const onComposerPaste = (
     event: React.ClipboardEvent<HTMLElement>,
     readClipboard: (plainTextOnly: boolean) => PastedComposerClipboard,
@@ -3493,6 +3510,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const { files, folders } = splitTransferredFiles(event.clipboardData);
     const plainText = event.clipboardData.getData("text/plain");
     const bypassAutoAttachment = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
+    const takeImage =
+      !bypassAutoAttachment && wslImagePasteReader(event.clipboardData, event.isTrusted);
+    if (takeImage) {
+      event.preventDefault();
+      event.stopPropagation();
+      pasteWslImage(takeImage, false);
+      return;
+    }
     const paste = readClipboard(bypassAutoAttachment);
     const pastedContext = Boolean(paste.context?.records.length);
     const canAttachFiles = !pastedContext && activeThreadId !== null && files.length > 0;
@@ -3822,6 +3847,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (!canInsertComposerText) return false;
         const shortcutArmed = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
         const bypassAutoAttachment = options.bypassAutoAttachment || shortcutArmed;
+        const takeImage =
+          !bypassAutoAttachment && wslImagePasteReader(clipboardData, options.trusted);
+        if (takeImage) {
+          pasteWslImage(takeImage, true);
+          return true;
+        }
         if (composerEditorRef.current?.pasteAtCodeBlockEnd(clipboardData)) return true;
         const paste = readPastedComposerClipboard(
           clipboardData,

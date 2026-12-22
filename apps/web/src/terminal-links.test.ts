@@ -40,6 +40,16 @@ describe("extractTerminalLinks", () => {
     ]);
   });
 
+  it.each([
+    String.raw`C:\My Repo\build.ps1`,
+    "C:/My Repo/scripts/build.ps1",
+    "/home/Jane Doe/my repo/build.ps1",
+  ])("keeps the PowerShell script location %s with spaces in one link", (path) => {
+    expect(extractTerminalLinks(`At ${path}:3 char:5`)).toEqual([
+      { kind: "path", text: `${path}:3:5`, start: 3, end: 3 + `${path}:3`.length },
+    ]);
+  });
+
   it("does not extend ordinary output paths through trailing prose", () => {
     const path = String.raw`C:\dev\project`;
     expect(extractTerminalLinks(`see ${path} for details`)).toEqual([

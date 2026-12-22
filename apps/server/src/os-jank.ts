@@ -10,6 +10,7 @@ import {
   mergePathValues,
   readEnvironmentFromLoginShell,
   readPathFromLaunchctl,
+  readUserLoginShell,
   resolveWindowsEnvironment,
   setWindowsPath,
   WindowsPathRegistry,
@@ -166,6 +167,20 @@ export function hydratePosixHome(
   }
 }
 
+// WSL launches the server without SHELL; terminals must still open the account's shell.
+export function hydratePosixShell(
+  env: NodeJS.ProcessEnv,
+  resolveShell: () => string | undefined = readUserLoginShell,
+): void {
+  if ((env.SHELL?.trim() ?? "").length > 0) return;
+
+  const shell = resolveShell();
+  // Service accounts use nologin/false as a login guard; terminals then fall back to bash.
+  if (shell && !/(?:^|\/)(?:nologin|false)$/.test(shell)) {
+    env.SHELL = shell;
+  }
+}
+
 export const fixPath = Effect.fn("fixPath")(function* (options?: {
   readonly shellEnvironmentPrepared?: boolean | undefined;
 }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
@@ -201,6 +216,13 @@ export const fixPath = Effect.fn("fixPath")(function* (options?: {
     Effect.catchDefect((defect) =>
       Effect.sync(() => {
         logPathHydrationWarning("Failed to hydrate HOME from the user account.", defect);
+      }),
+    ),
+  );
+  yield* Effect.sync(() => hydratePosixShell(env)).pipe(
+    Effect.catchDefect((defect) =>
+      Effect.sync(() => {
+        logPathHydrationWarning("Failed to hydrate SHELL from the user account.", defect);
       }),
     ),
   );

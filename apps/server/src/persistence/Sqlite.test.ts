@@ -23,6 +23,17 @@ import { migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const workerData = vi.hoisted((): Array<unknown> => []);
+/** A file whose link count the file system does not report, as some drives do. */
+const noLinkCount = vi.hoisted(() => ({ file: undefined as string | undefined }));
+
+vi.mock("@t3tools/shared/databaseBackupNames", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@t3tools/shared/databaseBackupNames")>();
+  return {
+    ...actual,
+    databaseNameCount: (file: string) =>
+      file === noLinkCount.file ? 0n : actual.databaseNameCount(file),
+  };
+});
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
@@ -241,6 +252,108 @@ const latestRecordedMigrationId = Effect.gen(function* () {
 
 const layerT3Home = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-cli-" });
 
+it.effect.each(["statev2.sqlite", "state.sqlite"])(
+  "does not open %s while an unfinished move left it a second name",
+  (name) =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      const directory = NodePath.dirname(dbPath);
+      const file = NodePath.join(directory, name);
+      const backup = `${file}.incompatible-2026-11-28`;
+      NodeFS.mkdirSync(directory, { recursive: true });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TABLE projects (name TEXT)`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file })));
+      NodeFS.linkSync(file, backup);
+      const before = NodeFS.readdirSync(directory);
+
+      const opened = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerConfig),
+        Effect.result,
+      );
+
+      assert.equal(opened._tag, "Failure");
+      if (opened._tag === "Failure") {
+        assert.include(opened.failure.message, file);
+        assert.include(opened.failure.message, backup);
+      }
+      assert.deepEqual(NodeFS.readdirSync(directory), before);
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-names-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+);
+
+it.effect("does not copy a V1 database whose other name is in another folder", () =>
+  Effect.gen(function* () {
+    const { dbPath } = yield* ServerConfig.ServerConfig;
+    const directory = NodePath.dirname(dbPath);
+    const legacy = NodePath.join(directory, "state.sqlite");
+    NodeFS.mkdirSync(directory, { recursive: true });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE projects (name TEXT)`;
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: legacy })));
+    const elsewhere = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-elsewhere-"));
+    NodeFS.linkSync(legacy, NodePath.join(elsewhere, "moved-backup.sqlite"));
+    const before = NodeFS.readdirSync(directory);
+
+    const opened = yield* Effect.void.pipe(
+      Effect.provide(SqlitePersistence.layerConfig),
+      Effect.result,
+    );
+
+    assert.equal(opened._tag, "Failure");
+    if (opened._tag === "Failure") assert.include(opened.failure.message, legacy);
+    assert.deepEqual(NodeFS.readdirSync(directory), before);
+    assert.isFalse(NodeFS.existsSync(dbPath));
+    NodeFS.rmSync(elsewhere, { recursive: true, force: true });
+  }).pipe(
+    Effect.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-v1-names-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
+
+it.effect("does not copy a V1 database whose link count the drive does not report", () =>
+  Effect.gen(function* () {
+    const { dbPath } = yield* ServerConfig.ServerConfig;
+    const directory = NodePath.dirname(dbPath);
+    const legacy = NodePath.join(directory, "state.sqlite");
+    NodeFS.mkdirSync(directory, { recursive: true });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE projects (name TEXT)`;
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: legacy })));
+    noLinkCount.file = legacy;
+
+    const opened = yield* Effect.void.pipe(
+      Effect.provide(SqlitePersistence.layerConfig),
+      Effect.result,
+      Effect.ensuring(Effect.sync(() => (noLinkCount.file = undefined))),
+    );
+
+    assert.equal(opened._tag, "Failure");
+    if (opened._tag === "Failure") {
+      assert.include(opened.failure.message, legacy);
+      assert.include(opened.failure.message, "does not report");
+    }
+    assert.isFalse(NodeFS.existsSync(dbPath));
+  }).pipe(
+    Effect.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-v1-link-count-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
+
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig", (it) => {
   it.effect("does not migrate a T3 home a running server owns", () =>
     Effect.gen(function* () {
@@ -258,6 +371,36 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
       if (opened._tag === "Failure") {
         assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
       }
+    }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+
+  it.effect("does not migrate a T3 home between the servers of a pending service update", () =>
+    Effect.gen(function* () {
+      const recorded = Math.max(...migrationManifest.map(([id]) => id)) - 1;
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-update-" });
+      const config = {
+        ...(yield* ServerConfig.ServerConfig),
+        baseDir,
+        ...(yield* ServerConfig.deriveServerPaths(baseDir, undefined)),
+      };
+      yield* Effect.gen(function* () {
+        yield* fs.makeDirectory(config.stateDir, { recursive: true });
+        yield* fs.makeDirectory(NodePath.join(baseDir, "runtime"));
+        yield* migrateTo(recorded);
+        yield* fs.writeFileString(
+          NodePath.join(baseDir, "runtime", "service-state.json"),
+          JSON.stringify({ update: { id: "trial", status: "pending" } }),
+        );
+
+        const refused = yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliConfig),
+          Effect.flip,
+        );
+
+        assert.propertyVal(refused, "_tag", "ServiceUpdateInProgressError");
+        assert.equal(yield* latestRecordedMigrationId, recorded);
+      }).pipe(Effect.provide(ServerConfig.layer(config)));
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 

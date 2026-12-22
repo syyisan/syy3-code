@@ -306,6 +306,7 @@ export function startThreadNotifications(
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
       const needsAttention =
         status === "input" ||
+        status === "action" ||
         status === "request" ||
         status === "approval" ||
         status === "failed" ||

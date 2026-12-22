@@ -86,7 +86,10 @@ describe("HtmlRender", () => {
       const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-images-" });
       const png = path.join(directory, "shot.png");
       const svg = path.join(directory, "logo.svg");
+      const encodedPng = path.join(directory, "sh%6Ft.png");
+      const literalPercent = path.join(directory, "100%25.png");
       yield* fileSystem.writeFile(png, PNG_BYTES);
+      yield* fileSystem.writeFile(literalPercent, PNG_BYTES);
       yield* fileSystem.writeFileString(svg, "<svg/>");
       const kept = [
         "https://example.com/a.png",
@@ -98,8 +101,8 @@ describe("HtmlRender", () => {
       const prepared = yield* htmlRender.prepare(
         [
           "<!doctype html><html><head><title>Shots</title></head><body>",
-          `<img src="${png}"><div style="background:url(${svg})"></div>`,
-          `<script>const shots = ['${png}', \`${svg}\`];</script>`,
+          `<img src="${png}"><img src="${encodedPng}"><div style="background:url(${svg})"></div>`,
+          `<script>const shots = ['${png}', \`${svg}\`, '${literalPercent}'];</script>`,
           ...kept.map((src) => `<img src="${src}">`),
           "</body></html>",
         ].join(""),
@@ -108,9 +111,9 @@ describe("HtmlRender", () => {
 
       const pngUri = `data:image/png;base64,${Base64.encode(PNG_BYTES)}`;
       const svgUri = `data:image/svg+xml;base64,${Base64.encode("<svg/>")}`;
-      expect(prepared).toContain(`<img src="${pngUri}">`);
+      expect(prepared).toContain(`<img src="${pngUri}"><img src="${pngUri}">`);
       expect(prepared).toContain(`url(${svgUri})`);
-      expect(prepared).toContain(`['${pngUri}', \`${svgUri}\`]`);
+      expect(prepared).toContain(`['${pngUri}', \`${svgUri}\`, '${pngUri}']`);
       expect(prepared).not.toContain(directory);
       for (const src of kept) expect(prepared).toContain(`<img src="${src}">`);
       expect(prepared.indexOf("<head>")).toBeLessThan(prepared.indexOf('<style id="t3-theme">'));
@@ -200,7 +203,7 @@ describe("HtmlRender", () => {
 
       const error = yield* htmlRender
         .prepare(
-          `<img src="${missing}"><img src='${folder}'><img src="C:\\nope\\shot.webp"><img src="${secret}"><img src="${report}"><img src="${config}"><img src="${stalling}"><img src="${unclosed}"><img src="${upper}"><img src="${longer}">`,
+          `<img src="${missing}"><img src='${folder}'><img src="C:\\nope\\shot.webp"><img src="${secret}"><img src="${report}"><img src="${config}"><img src="${stalling}"><img src="${unclosed}"><img src="${upper}"><img src="${longer}"><img src="/%2Fattacker/share/shot.png">`,
           true,
         )
         .pipe(Effect.flip);
@@ -217,6 +220,7 @@ describe("HtmlRender", () => {
         unclosed,
         upper,
         longer,
+        "/%2Fattacker/share/shot.png",
       ]);
     }).pipe(Effect.provide(layerTest)),
   );
@@ -742,5 +746,68 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
       expect(requests).toEqual([]);
       expect(datagrams).toEqual([]);
     }),
+  );
+
+  it.effect("reads HTML files and inlines images from paths with spaces and file:/// URIs", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const threadId = ThreadId.make("thread-html-spaces");
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-spaces-" });
+      const spacedDir = path.join(root, "John Doe");
+      yield* fileSystem.makeDirectory(spacedDir, { recursive: true });
+      const png = path.join(spacedDir, "my chart.png");
+      const page = path.join(spacedDir, "my report.html");
+      yield* fileSystem.writeFile(png, PNG_BYTES);
+      const pngFileUrl = NodeURL.pathToFileURL(png).href;
+      const pageFileUrl = NodeURL.pathToFileURL(page).href;
+      const html = `<!doctype html><html><head><style>.a{background:url(${png})}</style></head><body><img src="${pngFileUrl}"></body></html>`;
+      yield* fileSystem.writeFileString(page, html);
+
+      const expectedDataUri = `data:image/png;base64,${Base64.encode(PNG_BYTES)}`;
+      const longUnicodePage = path.join(spacedDir, `${"中".repeat(40)}.html`);
+      yield* fileSystem.writeFileString(longUnicodePage, html);
+      for (const pageRef of [page, pageFileUrl, NodeURL.pathToFileURL(longUnicodePage).href]) {
+        const published = yield* htmlRender.publish({
+          localImages: true,
+          threadId,
+          path: pageRef,
+          title: "Spaced Report",
+          height: 300,
+        });
+        const storedPath = resolveAttachmentPathById({
+          attachmentsDir: config.attachmentsDir,
+          attachmentId: published.attachmentId,
+        });
+        expect(storedPath).not.toBeNull();
+        const storedHtml = yield* fileSystem.readFileString(storedPath!);
+        expect(storedHtml).toContain(`background:url(${expectedDataUri})`);
+        expect(storedHtml).toContain(`<img src="${expectedDataUri}">`);
+      }
+
+      const uncHtml = `<img src="file:///\\server/share/a.png">`;
+      expect(yield* htmlRender.prepare(uncHtml, true)).toContain(uncHtml);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("decodes a file:/// image URL before trying its literal path", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-images-" });
+      const spaced = path.join(directory, "a b.png");
+      const GIF_BYTES = new TextEncoder().encode("GIF89a");
+      yield* fileSystem.writeFile(spaced, PNG_BYTES);
+      yield* fileSystem.writeFile(path.join(directory, "a%20b.png"), GIF_BYTES);
+
+      const prepared = yield* htmlRender.prepare(
+        `<img src="${NodeURL.pathToFileURL(spaced).href}">`,
+        true,
+      );
+      expect(prepared).toContain(`<img src="data:image/png;base64,${Base64.encode(PNG_BYTES)}">`);
+    }).pipe(Effect.provide(layerTest)),
   );
 });

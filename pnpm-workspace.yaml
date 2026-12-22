@@ -53,7 +53,6 @@ catalog:
   "@tailwindcss/oxide": 4.3.3
   "@tailwindcss/vite": 4.3.3
   "@types/node": 24.12.4
-  "@types/plist": 3.0.5
   "@types/react": ~19.3.0
   "@types/react-dom": ~19.3.0
   "@types/ws": 8.18.2
@@ -64,7 +63,7 @@ catalog:
   lightningcss: 1.33.0
   objc-js: 1.5.0
   pele: ^1.8.0
-  plist: 3.1.1
+  plist: 5.2.2
   react: 19.3.0
   react-dom: 19.3.0
   tailwindcss: 4.3.3
@@ -94,11 +93,15 @@ catalog:
 overrides:
   # Stay within the SDK's supported range while fixing GHSA-rmxm-3fg6-px4f.
   "@modelcontextprotocol/sdk>@hono/node-server": 2.1.6
+  # got > cacheable-request resolves 4.2.0, which mishandles `Vary: *` (GHSA-f27v-pv5m-c5g6).
+  http-cache-semantics: 4.3.0
   # Pin every patched package, including transitive dependencies, so lockfile-free
   # release installs cannot drift past the patch. Update these with patchedDependencies.
   mdast-util-math: 3.0.0
   micromark-extension-llm-math: 3.1.0
   micromark: 4.0.2
+  micromark-core-commonmark: 2.0.3
+  micromark-extension-gfm-footnote: 2.1.0
   mdast-util-to-hast: 13.2.1
   alchemy: "catalog:"
   "@cursor/sdk": 1.5.0
@@ -189,6 +192,9 @@ overrides:
   "semver@^6": 6.3.2
   "semver@^7": 7.8.6
   # The rest only run while developing or packaging.
+  # plist: DoS in the binary parser, fixed in 5.0.1 and completed in 5.1.2. app-builder-lib pins
+  # 3.1.0. The patch restores the default export that @electron/osx-sign imports.
+  plist: "catalog:"
   # ws 7 (React Native tooling): memory exhaustion, GHSA-37g9-w4hg-h9qr.
   "ws@^7": 7.5.15
   # terser: GHSA-6jpm-p5cq-9q44.
@@ -212,6 +218,8 @@ patchedDependencies:
   "@legendapp/list@3.9.0": patches/@legendapp__list@3.9.0.patch
   micromark-extension-gfm-table@2.1.1: patches/micromark-extension-gfm-table@2.1.1.patch
   micromark@4.0.2: patches/micromark@4.0.2.patch
+  micromark-core-commonmark@2.0.3: patches/micromark-core-commonmark@2.0.3.patch
+  micromark-extension-gfm-footnote@2.1.0: patches/micromark-extension-gfm-footnote@2.1.0.patch
   mdast-util-to-hast@13.2.1: patches/mdast-util-to-hast@13.2.1.patch
   "@effect/vitest@4.1.5": patches/@effect__vitest@4.1.5.patch
   "@ff-labs/fff-node@0.11.0": patches/@ff-labs__fff-node@0.11.0.patch
@@ -242,6 +250,7 @@ patchedDependencies:
   # The v2 SSE reader rescanned its whole buffer on every chunk, so one large OpenCode event
   # (tens of MB) blocked the server's event loop for seconds; it now scans only new text.
   "@opencode-ai/sdk@1.15.13": patches/@opencode-ai__sdk@1.15.13.patch
+  plist@5.2.2: patches/plist@5.2.2.patch
 
 # Unmet peers fail resolution, so a pin outside a dependency's peer range is
 # caught when the lockfile changes instead of scrolling past as a warning.

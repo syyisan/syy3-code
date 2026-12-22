@@ -183,6 +183,29 @@ class WebhookDeliverySkipped extends Schema.TaggedError<WebhookDeliverySkipped>(
   { reason: Schema.String },
 ) {}
 
+class TaskChangedWhileStarting extends Schema.TaggedError<TaskChangedWhileStarting>()(
+  "TaskChangedWhileStarting",
+  {},
+) {}
+const isTaskChangedWhileStarting = Schema.is(TaskChangedWhileStarting);
+
+// What a run is decided from. An edit to any of them after the run read the task changes the run.
+const RUN_SETTINGS = [
+  "title",
+  "prompt",
+  "enabled",
+  "schedule_json",
+  "project_id",
+  "thread_id",
+  "thread_mode",
+  "workspace_strategy_json",
+  "model_selection_json",
+  "runtime_mode",
+  "interaction_mode",
+  "created_at",
+  "next_run_at",
+] as const satisfies ReadonlyArray<keyof ScheduledTaskRow>;
+
 interface RateWindow {
   readonly accepted: ReadonlyArray<{ readonly at: number }>;
   readonly rejectedLogged: boolean;
@@ -367,6 +390,8 @@ function iso(value: DateTime.DateTime): string {
   return DateTime.formatIso(DateTime.toUtc(value));
 }
 
+// Edits a run starting at the same moment re-reads for, before it gives up.
+const START_RETRIES = 3;
 const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
 const MISSED_RUN_ERROR = "Missed a scheduled run because the server was not running at that time.";
 const HELD_OCCURRENCE_ERROR =
@@ -382,11 +407,17 @@ const localNow = DateTime.withCurrentZoneLocal(DateTime.nowInCurrentZone);
 function nextRunAt(
   task: Pick<ScheduledTask, "enabled" | "schedule">,
   from: DateTime.DateTime,
+  intervalDueAt?: string | null,
 ): string | null {
   if (!task.enabled) return null;
   // Decoded intervals can overflow DateTime; unrepresentable occurrences have no next run.
   try {
-    const next = nextScheduledRunAt(task.schedule, from);
+    // An interval keeps the cadence of the slot that was due.
+    const dueAt =
+      task.schedule.type === "interval" && intervalDueAt != null
+        ? Option.getOrUndefined(DateTime.make(intervalDueAt))
+        : undefined;
+    const next = nextScheduledRunAt(task.schedule, from, dueAt);
     return next !== null && Number.isFinite(DateTime.toEpochMillis(next)) ? iso(next) : null;
   } catch {
     return null;
@@ -402,14 +433,16 @@ function nextRunAt(
 function nextRunAfterRun(
   task: Pick<ScheduledTask, "enabled" | "schedule" | "lastRunAt">,
   now: DateTime.Zoned,
+  intervalDueAt?: string | null,
 ): string | null {
   const startedAt = task.lastRunAt === null ? Option.none() : DateTime.make(task.lastRunAt);
-  if (Option.isNone(startedAt)) return nextRunAt(task, now);
+  if (Option.isNone(startedAt)) return nextRunAt(task, now, intervalDueAt);
   return nextRunAt(
     task,
     task.schedule.type === "once"
       ? startedAt.value
       : DateTime.max(DateTime.setZone(startedAt.value, now.zone), now),
+    intervalDueAt,
   );
 }
 
@@ -712,7 +745,10 @@ export const layer = Layer.effect(
       WHERE task_id = ${id}
     `.pipe(NodeSqliteClient.readOnly);
 
-    const findTask = Effect.fn("ScheduledTaskService.findTask")(function* (id: ScheduledTaskId) {
+    const findTaskAndRow = Effect.fn("ScheduledTaskService.findTask")(function* (
+      id: ScheduledTaskId,
+      origin?: WebhookOrigin | null,
+    ) {
       const rows = yield* getRows(id).pipe(
         Effect.mapError((cause) =>
           taskError("Could not load schedule task.", { taskId: id, cause }),
@@ -720,8 +756,14 @@ export const layer = Layer.effect(
       );
       const row = rows[0];
       if (row === undefined) return null;
-      return withPolicy(yield* decodeRow(row, yield* readWebhookOrigin));
+      const task = withPolicy(
+        yield* decodeRow(row, origin === undefined ? yield* readWebhookOrigin : origin),
+      );
+      return { task, row };
     });
+
+    const findTask = (id: ScheduledTaskId, origin?: WebhookOrigin | null) =>
+      findTaskAndRow(id, origin).pipe(Effect.map((found) => found?.task ?? null));
 
     const findWebhookCredentials = (id: ScheduledTaskId) =>
       getRows(id).pipe(
@@ -918,6 +960,7 @@ export const layer = Layer.effect(
     // is accepted, a restart sends this same occurrence again (see the recovery below).
     const markRunning = (
       id: ScheduledTaskId,
+      read: ScheduledTaskRow,
       startedAtIso: string,
       nextRunAtIso: string | null,
       webhookDeliveryId?: string,
@@ -946,19 +989,22 @@ export const layer = Layer.effect(
                   pending_outcome_message_id = ${dispatch?.messageId ?? null},
                   pending_outcome_schedule_stamp = NULL
               WHERE task_id = ${id}
+                AND ${sql.and(RUN_SETTINGS.map((column) => sql`${sql(column)} IS ${read[column]}`))}
               RETURNING task_id
             `;
-            return { rows, consumed: consumed ?? null };
+            if (rows.length > 0) return consumed ?? null;
+            // Failed inside, so the usage limit it consumed goes back with the rest.
+            const saved = yield* sql`SELECT 1 FROM scheduled_tasks WHERE task_id = ${id}`;
+            return yield* saved.length > 0
+              ? new TaskChangedWhileStarting()
+              : taskError("Schedule task not found.", { taskId: id });
           }),
         )
         .pipe(
           Effect.mapError((cause) =>
-            taskError("Could not mark schedule task as running.", { taskId: id, cause }),
-          ),
-          Effect.flatMap(({ rows, consumed }) =>
-            rows.length > 0
-              ? Effect.succeed(consumed)
-              : taskError("Schedule task not found.", { taskId: id }),
+            isTaskChangedWhileStarting(cause) || isScheduledTaskError(cause)
+              ? cause
+              : taskError("Could not mark schedule task as running.", { taskId: id, cause }),
           ),
         );
 
@@ -969,6 +1015,8 @@ export const layer = Layer.effect(
       readonly status: "succeeded" | "failed";
       readonly error: string | null;
       readonly startedAtIso: string;
+      /** The stored schedule the run started from. */
+      readonly startedSchedule: string;
       readonly pendingOutcome: {
         readonly threadId: ThreadId;
         readonly messageId: MessageId;
@@ -983,7 +1031,12 @@ export const layer = Layer.effect(
             pending_outcome_thread_id = ${input.pendingOutcome?.threadId ?? null},
             pending_outcome_message_id = ${input.pendingOutcome?.messageId ?? null},
             -- Only NULL-ness matters: a schedule edit clears it, which blocks a late postponement.
-            pending_outcome_schedule_stamp = ${input.pendingOutcome === null ? null : "valid"},
+            -- The run already cleared it, so an edit during the run is seen in the schedule.
+            pending_outcome_schedule_stamp = CASE
+              WHEN ${input.pendingOutcome === null ? 0 : 1} = 1
+                AND schedule_json = ${input.startedSchedule}
+              THEN 'valid' ELSE NULL
+            END,
             usage_limit_attempts = CASE
               WHEN ${input.pendingOutcome === null ? 1 : 0} = 1 THEN 0 ELSE usage_limit_attempts
             END,
@@ -1062,6 +1115,26 @@ export const layer = Layer.effect(
           )
       `;
 
+    // Recover a first binding a launch never made, under bindThread's conditions. Only the
+    // persisted window knows the launch still owes it: a new_thread dispatch never does, and one
+    // that bound clears it, so a later unbind or mode change is not undone.
+    const recoveredWebhookThread = sql`
+      CASE WHEN last_run_status = 'running' AND thread_id IS NULL AND thread_mode != 'new_thread'
+        AND EXISTS (
+          SELECT 1 FROM scheduled_task_webhook_pending p
+          WHERE p.delivery_id = scheduled_tasks.last_run_webhook_delivery_id
+            AND json_extract(p.task_json, '$.owesThreadBinding') = 1
+        )
+      THEN (
+        SELECT t.thread_id FROM orchestration_command_receipts r
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = r.aggregate_id
+        WHERE r.command_id = 'scheduled-task:' || scheduled_tasks.task_id
+          || ':webhook:' || scheduled_tasks.last_run_webhook_delivery_id
+          AND r.status = 'accepted' AND r.command_type = 'thread.create'
+          AND t.project_id = scheduled_tasks.project_id AND t.deleted_at IS NULL
+      ) ELSE thread_id END
+    `;
+
     // A failure between markRunning and markCompleted must still write a terminal record:
     // runDueTasks skips 'running' rows forever. The dispatch may already have gone out, so the run
     // keeps the next run markRunning saved. Pending webhook attempts count only with their completion.
@@ -1090,6 +1163,7 @@ export const layer = Layer.effect(
           UPDATE scheduled_tasks
           SET last_run_status = 'failed',
               last_run_error = ${message},
+              thread_id = ${recoveredWebhookThread},
               pending_outcome_thread_id = CASE WHEN ${accepted ? 1 : 0} = 1 THEN pending_outcome_thread_id ELSE NULL END,
               pending_outcome_message_id = CASE WHEN ${accepted ? 1 : 0} = 1 THEN pending_outcome_message_id ELSE NULL END,
               pending_outcome_schedule_stamp = CASE WHEN ${accepted ? 1 : 0} = 1 THEN pending_outcome_schedule_stamp ELSE NULL END,
@@ -1181,17 +1255,42 @@ export const layer = Layer.effect(
         : null;
     });
 
-    // The run already started the thread, so a failed write only costs the binding.
-    // A thread deleted before the binding landed already ran its task cleanup, so apply that
-    // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
+    // A failed write only costs the binding. A thread deleted before the binding landed already
+    // ran its task cleanup, so apply it here; an unconfirmed lookup keeps the binding. A launch
+    // whose reply was lost binds only a live thread, as restart recovery does, and never cleans up.
     const bindThread = Effect.fn("ScheduledTaskService.bindThread")(
-      function* (task: ScheduledTask, threadId: ThreadId) {
-        yield* sql`
+      function* (
+        task: ScheduledTask,
+        threadId: ThreadId,
+        webhookDeliveryId?: string,
+        recovered = false,
+      ) {
+        const bind = sql`
           UPDATE scheduled_tasks SET thread_id = ${threadId}
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
             AND project_id = ${task.projectId}
             AND thread_id IS NULL AND thread_mode != 'new_thread'
+            ${
+              recovered
+                ? sql`AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_threads t
+                    WHERE t.thread_id = ${threadId} AND t.project_id = ${task.projectId}
+                      AND t.deleted_at IS NULL
+                  )`
+                : sql``
+            }
         `;
+        // Together, so a restart cannot find the window still owing a binding that was made.
+        yield* webhookDeliveryId === undefined
+          ? bind
+          : sql.withTransaction(
+              bind.pipe(
+                Effect.andThen(sql`UPDATE scheduled_task_webhook_pending
+                  SET task_json = json_remove(task_json, '$.owesThreadBinding')
+                  WHERE delivery_id = ${webhookDeliveryId}`),
+              ),
+            );
+        if (recovered) return;
         const shell = yield* threadManagement.getThreadShell(threadId);
         if (shell === null || shell.deletedAt != null) yield* deleteForThread(threadId);
       },
@@ -1428,6 +1527,7 @@ export const layer = Layer.effect(
           ? now
           : DateTime.setZone(DateTime.makeUnsafe(replay.startedAtIso), now.zone);
       const startedAtIso = replay?.startedAtIso ?? iso(startedAt);
+      let persistedWebhook = false;
       // Set once markRunning consumes a postponed run, so every failure path can hand it back. A
       // replay holds the one its saved occurrence consumed from the start.
       let handBack: LimitHandBack | undefined =
@@ -1440,9 +1540,10 @@ export const layer = Layer.effect(
                 `scheduled-task-message:${directRunFireKey(task.id, startedAt, replay.trigger)}`,
               ),
             };
-      const run = Effect.gen(function* () {
+      const start = Effect.gen(function* () {
         // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
-        const active = yield* findTask(task.id);
+        const found = yield* findTaskAndRow(task.id);
+        const active = found?.task ?? null;
         // A replay finishes only the occurrence the restart found. One deleted, paused or replaced
         // since then is dropped, and its postponed run goes back unless the send landed.
         if (
@@ -1570,13 +1671,22 @@ export const layer = Layer.effect(
           replay === undefined
             ? active.threadId === null
             : dispatchThreadId === ThreadId.make(commandId);
-        const nextRunAtIso = nextRunAfterRun({ ...active, lastRunAt: startedAtIso }, startedAt);
+        // The persisted window remembers that this launch binds its first thread until it has.
+        const owesBinding = launches && scheduledTaskThreadMode(active) !== "new_thread";
+        const nextRunAtIso = nextRunAfterRun(
+          { ...active, lastRunAt: startedAtIso },
+          startedAt,
+          // A postponed run's time is a retry, not a slot of the interval.
+          trigger === "scheduled" && active.usageLimitDeferral === undefined
+            ? active.nextRunAt
+            : null,
+        );
 
         const consumedLimit =
           replay !== undefined
             ? replay.claim
             : webhook === undefined
-              ? yield* markRunning(active.id, startedAtIso, nextRunAtIso, undefined, {
+              ? yield* markRunning(active.id, found!.row, startedAtIso, nextRunAtIso, undefined, {
                   threadId: dispatchThreadId,
                   messageId,
                 })
@@ -1585,18 +1695,30 @@ export const layer = Layer.effect(
                     Effect.gen(function* () {
                       const consumed = yield* markRunning(
                         active.id,
+                        found!.row,
                         startedAtIso,
                         nextRunAtIso,
                         webhook.deliveryId,
                       );
+                      // An immediate delivery is kept only until here: a stop from now on fails it.
+                      yield* sql`DELETE FROM scheduled_task_webhook_pending
+                        WHERE delivery_id = ${webhook.deliveryId} AND state = 'queued'`;
                       // Recovery must distinguish this delivery from other windows waiting on the same task.
-                      yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running' WHERE delivery_id = ${webhook.deliveryId}`;
+                      const pending =
+                        yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running',
+                          task_json = CASE WHEN ${owesBinding ? 1 : 0} = 1
+                            THEN json_set(task_json, '$.owesThreadBinding', 1)
+                            ELSE json_remove(task_json, '$.owesThreadBinding') END
+                        WHERE delivery_id = ${webhook.deliveryId} RETURNING delivery_id`;
+                      persistedWebhook = pending.length > 0;
                       return consumed;
                     }),
                   )
                   .pipe(
                     Effect.mapError((cause) =>
-                      taskError("Could not start webhook run.", { taskId: task.id, cause }),
+                      isTaskChangedWhileStarting(cause)
+                        ? cause
+                        : taskError("Could not start webhook run.", { taskId: task.id, cause }),
                     ),
                   );
         if (consumedLimit !== null)
@@ -1650,7 +1772,7 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const result = launches
+        const dispatch = launches
           ? yield* Effect.exit(
               threadLaunch
                 .launch({
@@ -1674,7 +1796,9 @@ export const layer = Layer.effect(
                 .pipe(
                   Effect.map((launched) => launched.threadId),
                   Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                    threadMode === "new_thread"
+                      ? Effect.void
+                      : bindThread(active, threadId, webhook?.deliveryId),
                   ),
                 ),
             )
@@ -1684,12 +1808,26 @@ export const layer = Layer.effect(
               sendBound(dispatchThreadId, active.projectId, 2).pipe(Effect.as(dispatchThreadId)),
             );
 
+        // A lost reply can hide a committed command. Check on the writer so a reader
+        // failure cannot strand an immediate delivery's replay key without a retry window.
+        const [receipt] =
+          webhook !== undefined && dispatch._tag === "Failure"
+            ? yield* sql<{ aggregate_id: ThreadId }>`
+                SELECT aggregate_id FROM orchestration_command_receipts
+                WHERE command_id = ${commandId} AND status = 'accepted'
+              `.pipe(Effect.onError(() => Ref.set(webhook.dispatched, true)))
+            : [];
+        const result = receipt === undefined ? dispatch : Exit.succeed(receipt.aggregate_id);
         const runSucceeded = result._tag === "Success";
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
         const completedAt = yield* localNow;
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value : null;
+        // A launch whose reply was lost skipped its binding; nothing could have unbound it since.
+        if (webhook !== undefined && receipt !== undefined && owesBinding) {
+          yield* bindThread(active, receipt.aggregate_id, webhook.deliveryId, true);
+        }
         // One transaction, so an edit cannot land between reading the stored next run and
         // writing it back. The origin is read first: it reads files, and the transaction holds
         // SQLite's writer lock. The thread is read last, as close to the release as it gets.
@@ -1709,7 +1847,11 @@ export const layer = Layer.effect(
             // after it has passed counts on from now, as this send stands in for the missed ones.
             nextRunAt:
               current === null || (replay !== undefined && !isAfter(current.nextRunAt, completedAt))
-                ? nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt)
+                ? nextRunAfterRun(
+                    { ...scheduleSource, lastRunAt: startedAtIso },
+                    completedAt,
+                    scheduleSource.nextRunAt,
+                  )
                 : current.nextRunAt,
             lastRunStatus,
             lastRunError,
@@ -1726,6 +1868,7 @@ export const layer = Layer.effect(
             status: lastRunStatus,
             error: lastRunError,
             startedAtIso,
+            startedSchedule: found!.row.schedule_json,
             pendingOutcome: threadId === null ? null : { threadId, messageId },
           });
           let written = false;
@@ -1766,10 +1909,23 @@ export const layer = Layer.effect(
         }
         // The stored row can belong to a replacement, so report this dispatch separately.
         return { task: recorded, threadId, dispatchFailed: !runSucceeded };
-      }).pipe(
+      });
+      // An edit saved between reading the task and marking it running decides the run instead.
+      const run = start.pipe(
+        Effect.retry({
+          while: isTaskChangedWhileStarting,
+          times: START_RETRIES,
+        }),
+        Effect.catchTags({
+          TaskChangedWhileStarting: () =>
+            Effect.fail(
+              taskError("The task kept changing while this run was starting.", { taskId: task.id }),
+            ),
+        }),
         Effect.onError((cause) =>
-          // Only a server stop interrupts the run; it leaves the saved occurrence for the next start.
-          webhook === undefined && Cause.hasInterruptsOnly(cause)
+          // Only a server stop interrupts the run; it leaves the saved occurrence, or the persisted
+          // webhook window with any missing first thread binding, for the next start.
+          (webhook === undefined || persistedWebhook) && Cause.hasInterruptsOnly(cause)
             ? Effect.void
             : releaseStuckRun(
                 task,
@@ -1816,7 +1972,11 @@ export const layer = Layer.effect(
       reason = "missed",
       runError?: string,
     ) {
-      const next = nextRunAt(task, now);
+      const next = nextRunAt(
+        task,
+        now,
+        task.usageLimitDeferral === undefined ? task.nextRunAt : null,
+      );
       yield* Effect.logInfo("Skipping schedule task run", {
         taskId: task.id,
         reason,
@@ -1908,6 +2068,8 @@ export const layer = Layer.effect(
     // Meanwhile the task keeps any postponed run it consumed, so the thread does not resume it too;
     // a paused task drops the occurrence and gives the run back.
     yield* Effect.gen(function* () {
+      // Immediate deliveries a stop left waiting for their task go out as persisted windows do.
+      yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'dispatching' WHERE state = 'queued'`;
       const rows = yield* selectAllRows();
       const stuck = rows.filter((row) => row.last_run_status === "running");
       if (stuck.length === 0) return;
@@ -2026,6 +2188,7 @@ export const layer = Layer.effect(
                 UPDATE scheduled_tasks
                 SET last_run_status = 'failed',
                     last_run_error = ${missed ? MISSED_RUN_ERROR : "Run was interrupted by a server restart."},
+                    thread_id = ${recoveredWebhookThread},
                     next_run_at = ${missed ? missedNext(task, now) : next},
                     updated_at = ${iso(now)},
                     pending_outcome_thread_id = NULL,
@@ -2198,7 +2361,6 @@ export const layer = Layer.effect(
           input.id === undefined ? {} : { taskId: input.id },
         );
       }
-      const now = yield* localNow;
       const uuid =
         input.commandId === undefined
           ? yield* random
@@ -2217,8 +2379,56 @@ export const layer = Layer.effect(
       // Look up by the *resolved* id so idempotent creates (commandId replays)
       // keep their run history, and so real load failures propagate instead
       // of silently resetting an existing row.
-      const existingTask = yield* findTask(id);
-      const threadMode = resolveThreadMode(input, existingTask);
+      const initial = yield* findTask(id, null);
+      // An unchanged destination is not validated (it may be archived). Inherit the
+      // binding at commit time so a concurrent unbind cannot restore the old thread.
+      const threadId = input.threadId === initial?.threadId ? null : (input.threadId ?? null);
+      if (threadId !== null && input.threadMode !== "new_thread") {
+        yield* requireDestinationThread(threadId, input.projectId, id);
+      }
+      // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
+      const workspaceStrategy: ScheduledTask["workspaceStrategy"] =
+        input.workspaceStrategy.type === "worktree" &&
+        ((yield* managedFolders.isScratchProject(input.projectId)) ||
+          (yield* threadLaunch.isNonGitProject(input.projectId)))
+          ? { type: "root" }
+          : input.workspaceStrategy;
+      const origin = yield* readWebhookOrigin;
+      const saved = yield* sql
+        .withTransaction(
+          saveTaskInTx(id, { ...input, threadId, workspaceStrategy }, initial, origin),
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            isScheduledTaskError(cause)
+              ? cause
+              : taskError("Could not save schedule task.", { taskId: id, cause }),
+          ),
+        );
+      yield* notifyChanged;
+      return { task: saved };
+    });
+
+    const saveTaskInTx = Effect.fnUntraced(function* (
+      id: ScheduledTaskId,
+      input: ScheduledTaskUpsertInput,
+      initial: ScheduledTask | null,
+      origin: WebhookOrigin,
+    ) {
+      const now = yield* localNow;
+      const existingTask = yield* findTask(id, origin);
+      if (input.requireExisting === true && existingTask === null) {
+        return yield* taskError("Schedule task not found.", { taskId: id });
+      }
+      // Preserve a concurrent toggle or departure disable on an unrelated edit.
+      const enabled =
+        initial?.enabled === input.enabled && existingTask !== null
+          ? existingTask.enabled
+          : input.enabled;
+      if (enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
+        return yield* taskError(webhookPolicyBlock, { taskId: id });
+      }
+      const threadMode = resolveThreadMode(input, existingTask ?? initial);
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
       // A bound thread belongs to its project, so moving the task leaves it for a new one.
@@ -2227,16 +2437,12 @@ export const layer = Layer.effect(
         existingTask.projectId !== input.projectId &&
         keptThreadId === existingTask.threadId;
       const threadId = threadMode === "new_thread" || movedOffThread ? null : keptThreadId;
-      // An unchanged destination is not rechecked, so a task on an archived thread stays editable.
-      if (threadId !== null && threadId !== existingTask?.threadId) {
-        yield* requireDestinationThread(threadId, input.projectId, id);
-      }
       // Refused on save rather than at run time; a disabled task can still be saved, so one
       // stored above the ceiling can be turned off before its mode is lowered. A task bound to a
       // thread runs in that thread's mode, which the orchestrator checks instead. Checked before
       // the save consumes a webhook secret.
       const modeDenial =
-        input.enabled && threadId === null
+        enabled && threadId === null
           ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
           : undefined;
       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
@@ -2274,6 +2480,11 @@ export const layer = Layer.effect(
           : input.schedule.type === "once"
             ? { type: "once", runAt: iso(DateTime.makeUnsafe(input.schedule.runAt)) }
             : input.schedule;
+      const scheduleUnchanged =
+        existingTask !== null &&
+        existingTask.enabled === enabled &&
+        isSameSchedule(existingTask.schedule, schedule);
+      if (!scheduleUnchanged) yield* requireFutureOnce({ enabled, schedule }, now, id);
       const webhook =
         input.schedule.type === "webhook"
           ? yield* Effect.gen(function* () {
@@ -2310,39 +2521,26 @@ export const layer = Layer.effect(
               return { token, secret, secretChanged };
             })
           : { token: null, secret: null, secretChanged: true };
-      // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
-      const workspaceStrategy: ScheduledTask["workspaceStrategy"] =
-        input.workspaceStrategy.type === "worktree" &&
-        ((yield* managedFolders.isScratchProject(input.projectId)) ||
-          (yield* threadLaunch.isNonGitProject(input.projectId)))
-          ? { type: "root" }
-          : input.workspaceStrategy;
-      const scheduleUnchanged =
-        existingTask !== null &&
-        existingTask.enabled === input.enabled &&
-        isSameSchedule(existingTask.schedule, schedule);
-      if (!scheduleUnchanged)
-        yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
       const task: ScheduledTask = {
         id,
         title: input.title,
         prompt: input.prompt,
-        enabled: input.enabled,
+        enabled,
         schedule,
         projectId: input.projectId,
         threadId,
         threadMode,
-        workspaceStrategy,
+        workspaceStrategy: input.workspaceStrategy,
         modelSelection: input.modelSelection,
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
-        createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
+        createdBy: existingTask?.createdBy ?? initial?.createdBy ?? input.createdBy ?? "user",
         creationSource: input.creationSource ?? "web",
         createdAt: existingTask?.createdAt ?? iso(now),
         updatedAt: iso(now),
         nextRunAt: scheduleUnchanged
           ? existingTask.nextRunAt
-          : nextRunAt({ enabled: input.enabled, schedule }, now),
+          : nextRunAt({ enabled, schedule }, now),
         lastRunAt: existingTask?.lastRunAt ?? null,
         lastRunStatus: existingTask?.lastRunStatus ?? "never",
         lastRunError: existingTask?.lastRunError ?? null,
@@ -2355,15 +2553,18 @@ export const layer = Layer.effect(
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
       );
-      yield* notifyChanged;
-      return { task: (yield* findTask(id)) ?? task };
+      return (yield* findTask(id, origin)) ?? task;
     });
 
-    const setEnabled: ScheduledTaskService["Service"]["setEnabled"] = Effect.fn(
-      "ScheduledTaskService.setEnabled",
-    )(function* (input) {
-      const existing = yield* loadTask(input.id);
-      if (existing.enabled === input.enabled) return { task: existing };
+    const setEnabledInTx = Effect.fnUntraced(function* (
+      input: ScheduledTaskSetEnabledInput,
+      origin: WebhookOrigin,
+    ) {
+      const existing = yield* findTask(input.id, origin);
+      if (existing === null) {
+        return yield* taskError("Schedule task not found.", { taskId: input.id });
+      }
+      if (existing.enabled === input.enabled) return { task: existing, changed: false };
       if (
         input.enabled &&
         existing.schedule.type === "webhook" &&
@@ -2417,7 +2618,6 @@ export const layer = Layer.effect(
       if (updated.length === 0) {
         return yield* taskError("Schedule task not found.", { taskId: input.id });
       }
-      yield* notifyChanged;
       const { usageLimitDeferral, ...rest } = existing;
       return {
         task: {
@@ -2429,7 +2629,27 @@ export const layer = Layer.effect(
             ? {}
             : { lastRunStatus: "failed" as const, lastRunError: usageLimitDeferral.message }),
         },
+        changed: true,
       };
+    });
+
+    const setEnabled: ScheduledTaskService["Service"]["setEnabled"] = Effect.fn(
+      "ScheduledTaskService.setEnabled",
+    )(function* (input) {
+      const origin = yield* readWebhookOrigin;
+      const existing = yield* findTask(input.id, origin);
+      if (existing !== null && existing.enabled === input.enabled) return { task: existing };
+      const result = yield* sql
+        .withTransaction(setEnabledInTx(input, origin))
+        .pipe(
+          Effect.mapError((cause) =>
+            isScheduledTaskError(cause)
+              ? cause
+              : taskError("Could not update schedule task.", { taskId: input.id, cause }),
+          ),
+        );
+      if (result.changed) yield* notifyChanged;
+      return { task: result.task };
     });
 
     const cancelUsageLimitRetry: ScheduledTaskService["Service"]["cancelUsageLimitRetry"] =
@@ -2897,6 +3117,12 @@ export const layer = Layer.effect(
         // Dispatch success owns the replay key even if later bookkeeping fails.
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
+            // A server stop is not a failed start: the persisted window resumes on the next start.
+            if (Cause.hasInterruptsOnly(cause)) {
+              const pending =
+                yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${deliveryId}`;
+              if (pending.length > 0) return false;
+            }
             const started = yield* Ref.get(dispatched);
             yield* Effect.logWarning("Webhook dispatch failed", { taskId: task.id, cause });
             yield* runOutcome(started ? "started" : "failed");
@@ -3331,9 +3557,23 @@ export const layer = Layer.effect(
           }
           yield* observe("accepted");
           const permit = yield* webhookPermit(task.id);
-          yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(
+          // A delivery handled without a start, such as one skipped, leaves its row behind. A
+          // stop is not handled: the row stays for the next start to send.
+          const unqueue = sql`DELETE FROM scheduled_task_webhook_pending
+            WHERE delivery_id = ${deliveryId} AND state = 'queued'`.pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not clear a handled webhook delivery", { cause }),
+            ),
+          );
+          yield* Effect.uninterruptibleMask((restore) =>
+            Effect.flatMap(
+              restore(runWebhookDelivery(task, deliveryId, rendered.prompt)),
+              (handled) => (handled ? unqueue : Effect.void),
+            ),
+          ).pipe(
             permit.withPermits(1),
             Effect.ensuring(release),
+            Effect.withSpan("ScheduledTaskService.deliverImmediateWebhook"),
             Effect.forkIn(serviceScope),
           );
           // Dispatch owns the accepted delivery now; retries must keep its claim.
@@ -3393,6 +3633,54 @@ export const layer = Layer.effect(
                 }
                 yield* remove;
                 continue;
+              }
+              // An accepted command belongs to its original thread, even if the task was rebound.
+              // Finish its bookkeeping before parsing or dispatching the pending request again.
+              if (entry.state === "running") {
+                const fireKey = `${taskId}:webhook:${entry.delivery_id}`;
+                const [receipt] = yield* sql<{ aggregate_id: ThreadId }>`
+                  SELECT aggregate_id FROM orchestration_command_receipts
+                  WHERE command_id = ${`scheduled-task:${fireKey}`} AND status = 'accepted'
+                `.pipe(NodeSqliteClient.readOnly);
+                if (receipt !== undefined) {
+                  const threadId = receipt.aggregate_id;
+                  const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
+                  const [recorded] = yield* sql.withTransaction(
+                    Effect.gen(function* () {
+                      // Count each running window once, even when a newer run owns the outcome.
+                      const counted = yield* sql`
+                        UPDATE scheduled_tasks SET run_count = run_count + 1
+                        WHERE task_id = ${taskId} AND EXISTS (
+                          SELECT 1 FROM scheduled_task_webhook_pending
+                          WHERE delivery_id = ${entry.delivery_id} AND state = 'running'
+                        ) RETURNING task_id
+                      `;
+                      if (counted.length === 0) return [];
+                      yield* sql`UPDATE scheduled_task_webhook_deliveries SET outcome = 'accepted', error = NULL
+                      WHERE delivery_id = ${entry.delivery_id}`;
+                      const latest = yield* sql<{ last_run_at: string }>`
+                        UPDATE scheduled_tasks SET last_run_status = 'succeeded', last_run_error = NULL,
+                          thread_id = ${recoveredWebhookThread}, pending_outcome_thread_id = ${threadId},
+                          pending_outcome_message_id = ${messageId},
+                          -- The delivery ran under a webhook trigger; after a trigger change its
+                          -- usage limit must not replace the new schedule's next run.
+                          pending_outcome_schedule_stamp = CASE
+                            WHEN json_extract(schedule_json, '$.type') = 'webhook' THEN 'valid' ELSE NULL
+                          END,
+                          usage_limit_thread_id = NULL, usage_limit_run_id = NULL
+                        WHERE task_id = ${taskId} AND last_run_webhook_delivery_id = ${entry.delivery_id}
+                        RETURNING last_run_at
+                      `;
+                      yield* remove;
+                      return latest;
+                    }),
+                  );
+                  yield* notifyChanged;
+                  if (recorded !== undefined) {
+                    yield* watchRunOutcome(taskId, recorded.last_run_at, threadId, messageId);
+                  }
+                  continue;
+                }
               }
               const prepared = yield* Effect.gen(function* () {
                 // A running row was already sent, so recovery keeps the prompt it was sent with.

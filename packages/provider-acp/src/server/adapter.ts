@@ -30,6 +30,8 @@ import {
   type ProviderUserInputAnswers,
   type ProviderUserInputFreeformAnswers,
   type RuntimeMode,
+  mcpServerVariableRecord,
+  type ResolvedMcpServer,
   type RuntimeRequestId,
   type ThreadTokenUsageSnapshot,
   type ThreadId,
@@ -42,7 +44,11 @@ import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
-import { modelSelectionsEqual, trimMessageText } from "@t3tools/shared/model";
+import {
+  modelSelectionsEqual,
+  SLASH_COMMAND_PATTERN,
+  trimMessageText,
+} from "@t3tools/shared/model";
 import { type SelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import {
@@ -53,6 +59,7 @@ import {
   omitToolOutputImageData,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -141,8 +148,10 @@ import {
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
+  mayContainT3PromptInstructions,
   startsWithT3PromptInstructions,
   stripT3PromptInstructions,
+  t3RuntimeSuffixStart,
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -466,6 +475,8 @@ export interface AcpAdapterV2Flavor {
   readonly promptFailure?: (cause: unknown) => OrchestrationV2ProviderFailure | undefined;
   /** The flavor's runtime refuses a version the policy rates broken when it starts. */
   readonly checksVersionAtHandshake?: boolean;
+  /** The agent drops the MCP servers `session/new` hands it. */
+  readonly ignoresMcpServers?: boolean;
   /**
    * Runs before `session/prompt`; the check reports a failure hidden by a clean stop or a
    * retired (silent) prompt, or `completed` if the agent had finished. A failure restarts the
@@ -1238,6 +1249,36 @@ const writeAcpMcpCallLauncher = Effect.fn("AcpAdapterV2.writeAcpMcpCallLauncher"
     ),
   );
 });
+/**
+ * The user's MCP servers as ACP entries. ACP wants an absolute command, so a bare name
+ * like `npx` is looked up on the agent's PATH (sent as typed if not found). Http entries
+ * are dropped later for agents that don't advertise http.
+ */
+function acpUserMcpServers(
+  servers: ReadonlyArray<ResolvedMcpServer>,
+  resolveCommand: (server: string, command: string) => string,
+): ReadonlyArray<EffectAcpSchema.McpServer> {
+  return servers.map((server) =>
+    server.transport.type === "stdio"
+      ? {
+          // Untyped like T3's own entry: the shape every ACP version accepts.
+          name: server.name,
+          command: resolveCommand(server.name, server.transport.command),
+          args: [...server.transport.args],
+          env: Object.entries(mcpServerVariableRecord(server.transport.env)).map(
+            ([name, value]) => ({ name, value }),
+          ),
+        }
+      : {
+          type: "http" as const,
+          name: server.name,
+          url: server.transport.url,
+          headers: Object.entries(mcpServerVariableRecord(server.transport.headers)).map(
+            ([name, value]) => ({ name, value }),
+          ),
+        },
+  );
+}
 
 function acpMcpContext(
   session: McpProviderSession.McpProviderSessionConfig | undefined,
@@ -1245,12 +1286,16 @@ function acpMcpContext(
   mcpOverHttp: boolean | undefined,
   deferMcpTools: boolean | "proxy" | undefined,
   callLauncher: string | undefined,
+  resolveCommand: (server: string, command: string) => string = (_server, command) => command,
 ): AcpMcpContext {
   if (session === undefined) {
     return { servers: [], acpServers: [], httpServers: [] };
   }
   const exposure = mcpToolExposureMode(deferMcpTools);
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
+  // Both lists carry them: an agent that takes T3's server over ACP or HTTP
+  // gets only that list, so the user's servers would otherwise be lost.
+  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
     servers: [
@@ -1267,8 +1312,9 @@ function acpMcpContext(
             : [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: bridgeToolExposure }]),
         ],
       },
+      ...userServers,
     ],
-    acpServers: [{ type: "acp", name: "t3-code", serverId: "t3-code" }],
+    acpServers: [{ type: "acp", name: "t3-code", serverId: "t3-code" }, ...userServers],
     httpServers:
       mcpOverHttp === true
         ? [
@@ -1283,6 +1329,7 @@ function acpMcpContext(
                   : [{ name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: exposure }]),
               ],
             },
+            ...userServers,
           ]
         : [],
     endpoint: session.endpoint,
@@ -2529,19 +2576,43 @@ interface SnapshotMessageState {
   readonly messages: Map<string, OrchestrationV2ConversationMessage>;
   /** Messages loaded from thought chunks; `messages` stores them as assistant text. */
   readonly reasoningIds: ReadonlySet<OrchestrationV2ConversationMessage["id"]>;
-  /** Uncut text of user messages whose display cut may have broken T3's prompt envelope. */
-  readonly uncutUserText: Map<string, string>;
+  /** Uncut text of user messages whose display cut may have split T3's instructions. */
+  readonly uncutUserText: Map<string, UncutUserText>;
   loadingRole: "user" | "assistant" | "thought" | null;
   loadingMessageId: string | null;
   loadingIndex: number;
 }
 
-/** Keeps the display text's own unwrap; the uncut text only recovers an envelope the cut broke. */
-const unwrapLoadedUserText = (text: string, uncut: string | undefined): string => {
+/** Each part's shown text is a prefix of its uncut text; `parts` holds both lengths. */
+interface UncutUserText {
+  readonly text: string;
+  readonly parts: ReadonlyArray<readonly [shown: number, uncut: number]>;
+}
+
+const shownOffset = (parts: UncutUserText["parts"], uncutOffset: number): number => {
+  let shown = 0;
+  let uncut = 0;
+  for (const [shownLength, uncutLength] of parts) {
+    if (uncutOffset <= uncut + uncutLength)
+      return shown + Math.min(uncutOffset - uncut, shownLength);
+    shown += shownLength;
+    uncut += uncutLength;
+  }
+  return shown;
+};
+
+/** Keep the display text's own unwrap when the cut left the envelope intact. */
+const unwrapLoadedUserText = (text: string, uncut: UncutUserText | undefined): string => {
+  if (uncut === undefined) return stripT3PromptInstructions(text);
+  if (!startsWithT3PromptInstructions(uncut.text)) {
+    // The cut can clip a quoted block or split a real one: judge on the uncut text, cut only the block.
+    const end = t3RuntimeSuffixStart(uncut.text);
+    return end === -1 ? text : text.slice(0, shownOffset(uncut.parts, end));
+  }
   const shown = stripT3PromptInstructions(text);
-  if (shown !== text || uncut === undefined) return shown;
-  const recovered = stripT3PromptInstructions(uncut);
-  return recovered === uncut ? shown : boundedContentText(recovered);
+  if (shown !== text) return shown;
+  const recovered = stripT3PromptInstructions(uncut.text);
+  return recovered === uncut.text ? shown : boundedContentText(recovered);
 };
 
 const emptySnapshotState = (): SnapshotMessageState => ({
@@ -2592,18 +2663,46 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   yield* mcpSessions.recoversToolResultImages(options.instanceId);
   const { flavor, selfInvocation: self } = options;
   const callLauncher = yield* writeAcpMcpCallLauncher(host.paths.stateDir);
+  const resolveExecutable = yield* SpawnExecutableResolution;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostEnvironment = yield* HostProcess.Environment;
+  // Absolute paths for the user's stdio servers; one not found is sent as typed.
+  // Each server's own env (a PATH of its own, say) applies to finding its command.
+  const resolveCommands = (session: McpProviderSession.McpProviderSessionConfig | undefined) =>
+    Effect.forEach(
+      (session?.tools?.servers ?? []).flatMap((server) =>
+        server.transport.type === "stdio" ? [{ name: server.name, ...server.transport }] : [],
+      ),
+      ({ name, command, env }) =>
+        Effect.promise(async () => {
+          try {
+            const environment = { ...hostEnvironment, ...mcpServerVariableRecord(env) };
+            return [
+              name,
+              (await resolveExecutable(command, hostPlatform, environment)) ?? command,
+            ] as const;
+          } catch {
+            return [name, command] as const;
+          }
+        }),
+    ).pipe(Effect.map((pairs) => new Map(pairs)));
   const readMcpContext = (threadId: ThreadId | null) =>
     threadId === null
       ? Effect.succeed(
           acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
         )
-      : mcpSessions
-          .read(threadId)
-          .pipe(
-            Effect.map((session) =>
-              acpMcpContext(session, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
-            ),
+      : Effect.gen(function* () {
+          const session = yield* mcpSessions.read(threadId);
+          const commands = yield* resolveCommands(session);
+          return acpMcpContext(
+            session,
+            self,
+            flavor.mcpOverHttp,
+            flavor.deferMcpTools,
+            callLauncher,
+            (server, command) => commands.get(server) ?? command,
           );
+        });
   const driver = flavor.driver;
   const continuationRequests = options.continuationRequests;
 
@@ -2622,6 +2721,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     instanceId: options.instanceId,
     driver,
     checksVersionAtHandshake: flavor.checksVersionAtHandshake === true,
+    threadTools: Effect.succeed({ mcpServers: flavor.ignoresMcpServers !== true, skills: false }),
     getCapabilities: Effect.fn("AcpAdapter.getCapabilities")(function* () {
       return yield* readCapabilities;
     }),
@@ -2909,6 +3009,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           new Map<string, OrchestrationV2ProviderThread>(),
         );
         const nativeBuildConfigurationBySessionId = new Map<string, AcpNativeBuildConfiguration>();
+        const skippedHttpMcpBySessionId = new Map<string, string>();
         const plansBySessionId = new Map<string, ActiveAcpTurn["plans"]>();
         const initialSessionActivationFailure = yield* Ref.make<{
           readonly sessionId: string;
@@ -6637,10 +6738,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           Effect.fnUntraced(function* (
             notification: EffectAcpSchema.SessionNotification,
             role: "user" | "assistant" | "thought",
-            text: string,
+            blocks: ReadonlyArray<{ readonly display: string; readonly uncut: string }>,
             replace = false,
-            uncutText = text,
           ) {
+            const text = blocks.map((block) => block.display).join("\n");
+            const uncutText = blocks.map((block) => block.uncut).join("\n");
             if (text.length === 0 && !replace) return;
             const now = yield* DateTime.now;
             yield* Ref.update(snapshot, (current) => {
@@ -6669,11 +6771,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               if (previous === undefined) current.order.push(key);
               if (role === "user") {
                 const uncutBefore = replace ? undefined : current.uncutUserText.get(key);
-                const uncut =
+                const shownBefore = replace ? "" : (previous?.text ?? "");
+                const parts = blocks.flatMap((block, index) => [
+                  ...(index === 0 ? [] : [[1, 1] as const]),
+                  [block.display.length, block.uncut.length] as const,
+                ]);
+                const uncut: UncutUserText | undefined =
                   uncutBefore !== undefined || uncutText.length > text.length
-                    ? `${uncutBefore ?? (replace ? "" : (previous?.text ?? ""))}${uncutText}`
+                    ? {
+                        text: `${uncutBefore?.text ?? shownBefore}${uncutText}`,
+                        parts: [
+                          ...(uncutBefore?.parts ?? [[shownBefore.length, shownBefore.length]]),
+                          ...parts,
+                        ],
+                      }
                     : undefined;
-                if (uncut !== undefined && startsWithT3PromptInstructions(uncut)) {
+                if (uncut !== undefined && mayContainT3PromptInstructions(uncut.text)) {
                   current.uncutUserText.set(key, uncut);
                 } else {
                   current.uncutUserText.delete(key);
@@ -7203,9 +7316,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   : update.sessionUpdate === "agent_thought_chunk"
                     ? "thought"
                     : "assistant",
-                text,
-                false,
-                update.content.type === "text" ? update.content.text : text,
+                [
+                  {
+                    display: text,
+                    uncut: update.content.type === "text" ? update.content.text : text,
+                  },
+                ],
               );
             }
           } else if (
@@ -7227,9 +7343,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 : update.sessionUpdate === "agent_thought"
                   ? "thought"
                   : "assistant",
-              blocks.map((block) => block.display).join("\n"),
+              blocks,
               true,
-              blocks.map((block) => block.uncut).join("\n"),
             );
           } else if (
             update.sessionUpdate === "tool_call" ||
@@ -10771,7 +10886,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
           });
-          const isNativeSlashCommand = userText.trimStart().startsWith("/");
+          const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(userText.trimStart());
           const attachmentBlocks = yield* promptAttachmentBlocks(
             messageText,
             turnInput.message.attachments,
@@ -10786,13 +10901,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             deliveredContext,
             isNativeSlashCommand,
           );
-          const text = t3AcpPromptWithInstructions({
-            prompt: messageText,
-            state: instructionState,
-            ...(previousInstructionState === undefined || compactionMarker !== undefined
-              ? {}
-              : { previousState: previousInstructionState }),
-          });
+          const text = isNativeSlashCommand
+            ? messageText
+            : t3AcpPromptWithInstructions({
+                prompt: messageText,
+                state: instructionState,
+                ...(previousInstructionState === undefined || compactionMarker !== undefined
+                  ? {}
+                  : { previousState: previousInstructionState }),
+              });
           const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = buildRuntimeInstructions({
             harness: flavor.runtimeHarness ?? driver,
@@ -11465,6 +11582,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               driver,
               providerThread: activeProviderThread,
             });
+            const setup = yield* Ref.get(activeSessionSetup);
+            if (
+              setup !== null &&
+              setup.initializeResult.agentCapabilities?.mcpCapabilities?.http !== true
+            ) {
+              const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+              const skipped = (mcpSession?.tools?.servers ?? [])
+                .filter(({ transport }) => transport.type === "http")
+                .map(({ name }) => name)
+                .join(", ");
+              if (skipped !== (skippedHttpMcpBySessionId.get(requestedSessionId) ?? "")) {
+                skippedHttpMcpBySessionId.set(requestedSessionId, skipped);
+                if (skipped !== "") {
+                  yield* emitNotice(context, {
+                    severity: "warning",
+                    title: `MCP servers skipped: ${skipped}`,
+                    description: "This agent does not support HTTP MCP servers.",
+                  });
+                }
+              }
+            }
             yield* rememberSnapshotMessage({
               createdBy: turnInput.message.createdBy,
               creationSource: turnInput.message.creationSource,
@@ -11659,7 +11797,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const steerWithPrompt = Effect.fn("AcpAdapterV2.steerWithPrompt")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2SteerInput,
         ) {
-          const isNativeSlashCommand = turnInput.message.text.trimStart().startsWith("/");
+          const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(
+            turnInput.message.text.trimStart(),
+          );
           const text = yield* providerMessageTextWithAttachmentPaths({
             text: turnInput.message.text,
             attachments: turnInput.message.attachments,
@@ -12136,7 +12276,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 resolveExtractedTextPath: host.resolveExtractedTextPath,
               });
               const images = yield* imageAttachmentBlocks(turnInput.message.attachments);
-              const isNativeSlashCommand = turnInput.message.text.trimStart().startsWith("/");
+              const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(
+                turnInput.message.text.trimStart(),
+              );
               const compactionMarker = (yield* Ref.get(compactionMarkers)).get(
                 context.nativeThreadId,
               );
@@ -12220,6 +12362,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           ...(flavor.toolOutlivesPrompt === undefined
             ? {}
             : {
+                holdsTurnForBackgroundWait: true as const,
                 awaitBackgroundTasks: Effect.fn("AcpAdapterV2.awaitBackgroundTasks")(function* ({
                   providerThread,
                   taskIds,

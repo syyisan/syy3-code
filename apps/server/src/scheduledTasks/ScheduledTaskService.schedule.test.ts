@@ -297,6 +297,10 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       for (let interval = 0; interval < 3; interval++) {
         yield* TestClock.adjust("61 seconds");
         yield* Effect.flatten(Ref.get(runDueWork));
+        // Each late poll keeps the next occurrence on the task's minute cadence.
+        expect((yield* service.list()).tasks[0]?.nextRunAt).toBe(
+          `2026-07-01T09:0${interval + 2}:00.000Z`,
+        );
       }
 
       const queuedOccurrencesOf = (taskId: typeof task.id) =>
@@ -446,6 +450,94 @@ it.effect(
         yield* TestClock.adjust("6 seconds");
         yield* TestClock.adjust("60 seconds");
         expect(yield* Deferred.await(launched)).toBe(created.task.title);
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([
+  { edit: "pause", nextRunAt: null },
+  { edit: "interval", nextRunAt: "2026-07-01T10:01:01.000Z" },
+] as const)(
+  "an edit saved while a due run is starting is not undone by the run (edit: $edit)",
+  ({ edit, nextRunAt }) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+      const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+      // Saved once, while the run is between reading the task and marking it running.
+      const duringLookup = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+      const sends = yield* Ref.make(0);
+      const layerDependencies = Layer.mergeAll(
+        NodeCrypto.layer,
+        ServerSettings.layerTest(),
+        ManagedPolicy.layerTest(),
+        Layer.mock(Scheduler.Scheduler)({
+          register: (name, work) =>
+            name !== "scheduled-tasks"
+              ? Effect.void
+              : Effect.context<Effect.Services<typeof work>>().pipe(
+                  Effect.flatMap((context) =>
+                    Ref.set(runDueWork, work.pipe(Effect.provideContext(context), Effect.ignore)),
+                  ),
+                ),
+        }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          sendToThread: () =>
+            Ref.update(sends, (n) => n + 1).pipe(Effect.andThen(Effect.die("sent"))),
+          getThreadRecords: () =>
+            Effect.flatten(Ref.getAndSet(duringLookup, Effect.void)).pipe(
+              Effect.as({ runs: [], messages: [], providerThreads: [] } as never),
+            ),
+          getThreadShell: () =>
+            Effect.succeed({
+              projectId: "project-edited",
+              deletedAt: null,
+              archivedAt: null,
+            } as never),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const input = {
+          id: "scheduled-task:edited",
+          title: "Check progress",
+          prompt: "Check progress",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: "project-edited",
+          threadId: "thread:edited",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        };
+        const { task } = yield* service.upsert(yield* decodeUpsertInput(input));
+        yield* TestClock.adjust("61 seconds");
+        yield* Ref.set(
+          duringLookup,
+          Effect.orDie(
+            edit === "pause"
+              ? service.setEnabled({ id: task.id, enabled: false })
+              : Effect.flatMap(
+                  decodeUpsertInput({
+                    ...input,
+                    schedule: { type: "interval", everyMs: 3_600_000 },
+                  }),
+                  service.upsert,
+                ),
+          ),
+        );
+        yield* Effect.flatten(Ref.get(runDueWork));
+        expect(yield* Ref.get(sends)).toBe(0);
+        const [saved] = (yield* service.list()).tasks;
+        expect(saved?.enabled).toBe(edit !== "pause");
+        expect(saved?.nextRunAt).toBe(nextRunAt);
+        expect(saved?.lastRunStatus).not.toBe("running");
       }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

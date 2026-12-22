@@ -254,7 +254,10 @@ describe("AcpSessionRuntime", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect("waits for native cancellation and drains final updates before another prompt", () =>
+  it.effect.each([
+    { name: "its caller awaits", released: false },
+    { name: "its caller released", released: true },
+  ])("waits for native cancellation of a prompt $name before another prompt", (testCase) =>
     Effect.gen(function* () {
       const toolStarted = yield* Deferred.make<void>();
       const cancelReceived = yield* Deferred.make<void>();
@@ -290,12 +293,16 @@ describe("AcpSessionRuntime", () => {
         Effect.forkChild,
       );
       yield* runtime.start();
+      const released = yield* Deferred.make<void>();
       const prompt = yield* runtime
-        .prompt({
-          prompt: [{ type: "text", text: "first" }],
-        })
+        .prompt({ prompt: [{ type: "text", text: "first" }] }, { released })
         .pipe(Effect.forkChild);
       yield* Deferred.await(toolStarted);
+      if (testCase.released) {
+        yield* Deferred.succeed(released, undefined);
+        // A round trip lets the runtime hand the prompt off before the cancel.
+        yield* runtime.request("_test/environment", {});
+      }
       const cancellation = yield* runtime.cancel.pipe(Effect.forkChild);
       yield* Deferred.await(cancelReceived);
       const replacement = yield* runtime

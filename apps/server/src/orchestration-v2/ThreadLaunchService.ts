@@ -18,16 +18,17 @@ import {
   type OrchestrationV2ThreadProjection,
   type ProviderDriverKind,
   type ProviderInteractionMode,
+  type ThreadToolOverrides,
   type ThreadGroup,
   ProjectId,
   type RunId,
   type RuntimeMode,
   type ScheduledTaskId,
   type GitCommandError,
-  type GitManagerServiceError,
   TaskFolderError,
   TextGenerationError,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -74,6 +75,7 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -117,6 +119,7 @@ export interface ThreadLaunchInput {
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly toolOverrides?: ThreadToolOverrides;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
@@ -175,6 +178,7 @@ export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
       "run-setup-script",
       "create-thread",
       "update-thread",
+      "verify-thread",
       "dispatch-message",
       "release-run",
       "fail-run",
@@ -297,6 +301,8 @@ export class ThreadLaunchService extends Context.Service<
 >()("t3/orchestration-v2/ThreadLaunchService") {}
 
 const isThreadLaunchError = Schema.is(ThreadLaunchError);
+
+const isTaskFolderError = Schema.is(TaskFolderError);
 
 function failureDetail(error: unknown): string {
   if (isThreadLaunchError(error)) {
@@ -421,6 +427,55 @@ const make = Effect.gen(function* () {
     },
     Effect.catchCause((cause) =>
       Effect.logWarning("Could not record the branch rename failure", { cause }),
+    ),
+  );
+
+  const recordWorktreeKept = Effect.fn("ThreadLaunchService.recordWorktreeKept")(
+    function* (input: {
+      readonly commandId: CommandId;
+      readonly threadId: ThreadId;
+      readonly runId: RunId | null;
+      readonly error: unknown;
+    }) {
+      const { error } = input;
+      const reason = isTaskFolderError(error)
+        ? error.detail
+        : error instanceof Error
+          ? error.message
+          : String(error);
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: yield* ids.allocate.event({ threadId: input.threadId }),
+            type: "turn-item.updated",
+            threadId: input.threadId,
+            ...(input.runId === null ? {} : { runId: input.runId }),
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`turn-item:${input.commandId}:worktree-kept`),
+              threadId: input.threadId,
+              runId: input.runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "completed",
+              title: "Worktree kept",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "system_notice",
+              message: `Setup was cancelled, but the worktree stays with this thread: ${reason}`,
+            },
+          },
+        ],
+      });
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not record that a cancelled setup kept its worktree", { cause }),
     ),
   );
 
@@ -651,6 +706,7 @@ const make = Effect.gen(function* () {
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
+    let launchRepositories: ReadonlySet<string> | undefined;
     let setupTerminalId: string | null = null;
     let workspaceRecorded = false;
     let workspaceReleased = false;
@@ -953,10 +1009,20 @@ const make = Effect.gen(function* () {
                     }),
                 })
                 .pipe(
-                  Effect.map((created) => ({
-                    path: created.taskFolder.projectPath,
-                    refName: created.branch,
-                  })),
+                  Effect.map((created) => {
+                    // A repository added later can check out a branch the user already had.
+                    launchRepositories = new Set([
+                      created.taskFolder.projectRoot,
+                      ...created.taskFolder.repositories.map((entry) => entry.repositoryPath),
+                    ]);
+                    if (created.existingBranchIn?.size) {
+                      launchRepositories = launchRepositories.difference(created.existingBranchIn);
+                    }
+                    return {
+                      path: created.taskFolder.projectPath,
+                      refName: created.branch,
+                    };
+                  }),
                   Effect.mapError(mapError(input, "provision-worktree", threadId)),
                 );
         worktreePath = worktree.path;
@@ -1014,36 +1080,42 @@ const make = Effect.gen(function* () {
             : Fiber.join(branchName);
         branchRename = yield* generatedName.pipe(
           Effect.flatMap(({ branch: newBranch, exactName }) =>
-            Effect.suspend(
-              (): Effect.Effect<
-                { readonly branch: string },
-                GitManagerServiceError | TaskFolderError
-              > =>
-                createdTaskFolder === null
-                  ? git.renameBranch({
-                      cwd: worktreeCwd,
-                      oldBranch,
-                      newBranch,
-                      ...(exactName ? { exactName: true } : {}),
-                    })
-                  : taskFolders.renameBranch({
-                      root: createdTaskFolder,
-                      oldBranch,
-                      newBranch,
-                      ...(exactName ? { exactName: true } : {}),
-                    }),
-            ).pipe(
-              // A cancel must see the renamed branch, or its cleanup deletes the old name.
-              Effect.tap((renamed) =>
-                Effect.sync(() => {
-                  createdBranch = renamed.branch;
-                }),
-              ),
-              Effect.uninterruptible,
-            ),
-          ),
-          Effect.flatMap((renamed) =>
             Effect.gen(function* () {
+              // Finish the rename and all shared thread updates before cleanup or retry.
+              // A reused task folder renames as a whole only when the thread owns all of it.
+              const existingFolder =
+                createdTaskFolder === null && input.workspaceStrategy.type === "existing_worktree"
+                  ? yield* taskFolders
+                      .find(worktreeCwd)
+                      .pipe(
+                        Effect.map((taskFolder) =>
+                          taskFolder !== null &&
+                          path.resolve(taskFolder.projectPath) === path.resolve(worktreeCwd)
+                            ? taskFolder
+                            : null,
+                        ),
+                      )
+                  : null;
+              const taskFolderRoot = createdTaskFolder ?? existingFolder?.root ?? null;
+              const renamed =
+                taskFolderRoot === null
+                  ? yield* git
+                      .renameBranch({
+                        cwd: worktreeCwd,
+                        oldBranch,
+                        newBranch,
+                        ...(exactName ? { exactName: true } : {}),
+                      })
+                      .pipe(Effect.map(({ branch }) => ({ branch, checkouts: [worktreeCwd] })))
+                  : yield* taskFolders.renameBranch({
+                      root: taskFolderRoot,
+                      oldBranch,
+                      newBranch,
+                      ...(exactName ? { exactName: true } : {}),
+                    });
+              // The rename waits for the folder, so a repository can have joined since `existingFolder`.
+              const sharedPaths = new Set([worktreeCwd, ...renamed.checkouts]);
+              createdBranch = renamed.branch;
               yield* threads
                 .dispatch({
                   type: "thread.metadata.update",
@@ -1065,10 +1137,12 @@ const make = Effect.gen(function* () {
               // Update parents first so children inherit names; reread each pass for newly updated descendants.
               const visited = new Set([threadId]);
               while (true) {
-                const snapshot = yield* threads.getShellSnapshot({ worktreePath: worktreeCwd });
-                const sharing = [...snapshot.threads, ...snapshot.archivedThreads].filter(
-                  (thread) => !visited.has(thread.id) && thread.branch === oldBranch,
+                const snapshots = yield* Effect.forEach(sharedPaths, (worktreePath) =>
+                  threads.getShellSnapshot({ worktreePath }),
                 );
+                const sharing = snapshots
+                  .flatMap((snapshot) => [...snapshot.threads, ...snapshot.archivedThreads])
+                  .filter((thread) => !visited.has(thread.id) && thread.branch === oldBranch);
                 if (sharing.length === 0) break;
                 for (const thread of sharing) {
                   visited.add(thread.id);
@@ -1079,7 +1153,7 @@ const make = Effect.gen(function* () {
                       threadId: thread.id,
                       branch: renamed.branch,
                       expectedBranch: oldBranch,
-                      expectedWorktreePath: worktreeCwd,
+                      expectedWorktreePath: thread.worktreePath,
                     })
                     .pipe(
                       Effect.catchCause((cause) =>
@@ -1091,7 +1165,7 @@ const make = Effect.gen(function* () {
                     );
                 }
               }
-            }),
+            }).pipe(Effect.uninterruptible),
           ),
           Effect.catchCause((cause) =>
             Effect.logWarning("Thread worktree branch rename failed", {
@@ -1234,8 +1308,9 @@ const make = Effect.gen(function* () {
       Effect.onError((cause) =>
         Effect.gen(function* () {
           const cancelled = Cause.hasInterruptsOnly(cause);
-          // Not yet handed to a rename, so nothing will use the name.
-          if (branchRename === null) yield* stopBranchName;
+          // Stop any in-flight branch name generation or rename before settling or retrying.
+          yield* stopBranchName;
+          if (branchRename !== null) yield* Fiber.interrupt(branchRename);
           yield* setupTracker.finish(
             threadId,
             cancelled ? "cancelled" : "failed",
@@ -1250,11 +1325,24 @@ const make = Effect.gen(function* () {
             createdWorktreePath &&
             ((cancelled && !workspaceReleased) || !workspaceRecorded)
           ) {
-            if (branchRename !== null) yield* Fiber.interrupt(branchRename);
-            yield* stopBranchName;
             const removedPath = createdWorktreePath;
             const removedBranch = createdBranch;
             const removedTaskFolder = createdTaskFolder;
+            // The user can open the worktree once the thread names it. Before that, what differs is
+            // a checkout that did not finish.
+            const keepLocalWork = workspaceRecorded;
+            const refuseLocalWork = Effect.gen(function* () {
+              if (!keepLocalWork || removedTaskFolder !== null) return;
+              const work = yield* taskFolders.checkoutWork(
+                { worktreePath: removedPath, repositoryPath: project.workspaceRoot },
+                removedBranch ?? undefined,
+              );
+              if (work !== null)
+                return yield* new TaskFolderError({
+                  operation: "remove",
+                  detail: `${removedPath} ${work}.`,
+                });
+            });
             const remove = Effect.suspend(
               (): Effect.Effect<void, GitCommandError | TaskFolderError> =>
                 removedTaskFolder === null
@@ -1284,6 +1372,8 @@ const make = Effect.gen(function* () {
                         forget: true,
                         projectCommands: projectCommandsNow,
                         deleteBranch: removedBranch ?? undefined,
+                        deleteBranchIn: launchRepositories,
+                        keepLocalWork,
                       })
                       .pipe(
                         Effect.flatMap(({ kept }) =>
@@ -1292,7 +1382,7 @@ const make = Effect.gen(function* () {
                             : Effect.fail(
                                 new TaskFolderError({
                                   operation: "remove",
-                                  detail: `Kept ${kept.map((entry) => entry.path).join(", ")}.`,
+                                  detail: `${kept.map((entry) => `${entry.path} ${entry.reason}`).join("; ")}.`,
                                 }),
                               ),
                         ),
@@ -1302,6 +1392,7 @@ const make = Effect.gen(function* () {
               // An explicit launch can bind a repository inside a task folder during setup.
               if (yield* worktreeIsShared(removedTaskFolder ?? removedPath, threadId)) return;
               // Keep the binding if removal fails so a retry can find the checkout.
+              yield* refuseLocalWork;
               yield* remove;
               yield* threads
                 .dispatch({
@@ -1314,13 +1405,29 @@ const make = Effect.gen(function* () {
                 })
                 .pipe(Effect.ignore);
             }).pipe(
+              // An in-flight repository add must record its checkout before removal reads the folder.
+              (cleanup) =>
+                removedTaskFolder === null
+                  ? cleanup
+                  : withWorkspaceLease(path.resolve(removedPath), cleanup),
               Effect.catchCause((removeCause) =>
                 Effect.logWarning("Failed to remove an abandoned thread worktree", {
                   commandId: input.commandId,
                   threadId,
                   path: removedPath,
                   cause: removeCause,
-                }),
+                }).pipe(
+                  Effect.andThen(
+                    workspaceRecorded
+                      ? recordWorktreeKept({
+                          commandId: input.commandId,
+                          threadId,
+                          runId,
+                          error: Cause.squash(removeCause),
+                        })
+                      : Effect.void,
+                  ),
+                ),
               ),
             );
           }
@@ -1611,6 +1718,9 @@ const make = Effect.gen(function* () {
                 interactionMode: input.interactionMode,
                 branch: initialBranch,
                 worktreePath: initialWorktreePath,
+                ...(input.toolOverrides === undefined
+                  ? {}
+                  : { toolOverrides: input.toolOverrides }),
                 ...(input.group === undefined ? {} : { group: input.group }),
                 ...(input.importedNativeThread === undefined
                   ? {}
@@ -1639,11 +1749,20 @@ const make = Effect.gen(function* () {
         const threadId =
           claimed.storedEvents.find((stored) => stored.event.type.startsWith("thread."))?.event
             .threadId ?? candidateThreadId;
+        const claimIncludesMessage = claimed.storedEvents.some(
+          (stored) => stored.event.type === "run.created",
+        );
+        // Only a fresh claim carrying the message owns this attempt's attachment copies.
+        const verificationError = mapError(
+          input,
+          claimIncludesMessage && !claimed.replayed ? "verify-thread" : "resolve-project",
+          threadId,
+        );
         const committedThread = yield* threads
           .getThreadShell(threadId)
-          .pipe(Effect.mapError(mapError(input, "resolve-project", threadId)));
+          .pipe(Effect.mapError(verificationError));
         if (committedThread?.projectId !== input.projectId) {
-          return yield* mapError(input, "resolve-project", threadId)("Project identity changed.");
+          return yield* verificationError("Project identity changed.");
         }
         let runId: RunId | null = null;
         let messageSequence: number | undefined;
@@ -1652,7 +1771,7 @@ const make = Effect.gen(function* () {
           // A new thread's claim carries its first message. A reused thread, or a replayed
           // claim that carried none, takes it in a command of its own.
           let accepted = claimed;
-          if (!claimed.storedEvents.some((stored) => stored.event.type === "run.created")) {
+          if (!claimIncludesMessage) {
             const messageCommandId = CommandId.make(`${input.commandId}:initial-message`);
             const messageReceipt = yield* readReceipt(input, messageCommandId);
             messageWasAlreadyAccepted = Option.isSome(messageReceipt);

@@ -1,5 +1,6 @@
 import {
   CommandId,
+  type EnvironmentId,
   linkOriginIsFenced,
   MessageId,
   type ModelSelection,
@@ -9,6 +10,7 @@ import {
   ProjectId,
   type TaskFolderError,
   type Project as ProjectRecord,
+  type RunId,
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
@@ -17,9 +19,11 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
+import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
@@ -204,6 +208,16 @@ const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
   return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
 });
 
+/**
+ * Older senders let go of a moved thread on any code but this one. Only a refusal kept for the
+ * handoff may use another: what is refused now (a missing project, a lowered mode ceiling) may
+ * not be when an earlier request of the move arrives, or the thread may have landed already.
+ */
+const unsettledImport = (error: OrchestratorMcpFailure) =>
+  HandoffImport.reasonRefusedForGood(error) === null
+    ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message })
+    : error;
+
 const access = Effect.gen(function* () {
   yield* readCaller();
   return yield* Project.ProjectService;
@@ -231,6 +245,93 @@ const withSavedProjectSettings = Effect.gen(function* () {
 // The project is already committed, so a failed Settings read must not report the create as failed.
 const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
   Effect.orElseSucceed(() => (project: ProjectRecord) => project),
+);
+
+const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * For `notifyOnCompletion`: queues one message to the caller once the launch's first run and the
+ * work it delegated end. Best effort and detached from the tool call: a restart, a lost link or
+ * any error drops it. Stable ids make a launch retry's second notice a replay.
+ */
+const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
+  function* (
+    launched: {
+      readonly callerId: ThreadId;
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId;
+      readonly runId: RunId;
+      readonly link: string | undefined;
+    },
+    environmentId?: EnvironmentId,
+  ) {
+    const { scope, threads } = yield* loadCaller();
+    const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+    const wait = { threadId: launched.threadId, runId: launched.runId };
+    const status =
+      environmentId === undefined
+        ? yield* threads
+            .waitForThread({
+              ...wait,
+              projectId: launched.projectId,
+              timeoutMs: NOTICE_WAIT_MS,
+              untilDelegatedWorkSettled: true,
+            })
+            .pipe(
+              Effect.map((result) => {
+                const run = result.timedOut ? undefined : (result.resultRun ?? result.run);
+                return run == null ? undefined : runOutcome(run);
+              }),
+            )
+        : Option.isNone(forwarding)
+          ? undefined
+          : yield* forwarding.value
+              .waitForThread(scope, environmentId, {
+                ...wait,
+                timeoutMs: 45_000,
+                untilDelegatedWorkSettled: true,
+              })
+              .pipe(
+                Effect.repeat({
+                  while: (result) => result.timedOut,
+                  schedule: Schedule.spaced("1 second"),
+                }),
+                Effect.timeoutOption(NOTICE_WAIT_MS),
+                Effect.map(
+                  Option.match({
+                    onNone: () => undefined,
+                    onSome: (result) => result.resultRun?.status ?? result.status,
+                  }),
+                ),
+              );
+    // An archived or deleted caller is not woken; loadCaller refuses a deleted one.
+    const { caller } = yield* loadCaller();
+    if (status === undefined || caller === undefined || caller.archivedAt !== null) return;
+    const key = `${environmentId ?? "here"}:${launched.threadId}:${launched.runId}`;
+    const where = environmentId === undefined ? "" : ` environmentId ${environmentId}`;
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`server:launch-notice:${key}`),
+      threadId: launched.callerId,
+      messageId: MessageId.make(`message:launch-notice:${key}`),
+      text: `The thread you launched, ${launched.link ?? launched.threadId}, ended: ${status}. Read it with t3_thread_read threadId ${launched.threadId}${where}.`,
+      notification: {
+        source: { kind: "system" },
+        outcome:
+          status === "completed" || status === "failed"
+            ? status
+            : status === "cancelled" || status === "interrupted"
+              ? "cancelled"
+              : "unknown",
+        summary: `Launched thread ${status}`,
+      },
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  },
+  (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
 );
 
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
@@ -500,6 +601,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             modelSelection,
             runtimeMode: startedRuntimeMode,
             interactionMode,
+            ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
             workspaceStrategy: strategy ?? { type: "root" },
             ...(input.message === undefined && attachments.length === 0
               ? {}
@@ -566,9 +668,18 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
               SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
             );
+          const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
+          if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
+            yield* notifyWhenLaunchEnds({
+              callerId: caller.id,
+              threadId: thread.id,
+              projectId: thread.projectId,
+              runId: run.id,
+              link,
+            });
           return {
             threadId: thread.id,
-            link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),
+            link,
             projectId: thread.projectId,
             modelSelection: thread.modelSelection,
             runId: run?.id ?? null,
@@ -582,6 +693,17 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       Effect.gen(function* () {
         const { scope, threads, caller } = yield* loadCaller();
         const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+        if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+          yield* notifyWhenLaunchEnds(
+            {
+              callerId: caller.id,
+              threadId: launched.threadId,
+              projectId: launched.projectId,
+              runId: launched.runId,
+              link: launched.link,
+            },
+            environmentId,
+          );
         // A task or a workflow step there belongs to its run here, not to a group.
         if (
           caller === undefined ||
@@ -617,98 +739,107 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "capability_denied",
             message: "Only a linked environment moving a thread here can import one.",
           });
-        if (input.messages.some((message) => Option.isNone(DateTime.make(message.createdAt))))
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "Every message needs a createdAt that is a date.",
-          });
-        const projects = yield* access;
-        const project = yield* projects
-          .getById(input.projectId)
-          .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
-        if (project === undefined)
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "The project was not found.",
-          });
-        if (input.worktreePath !== undefined && input.bundle !== undefined)
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "A bundle lands in a new worktree; omit worktreePath.",
-          });
-        const worktreePath =
-          input.worktreePath === undefined
-            ? undefined
-            : yield* projectWorktreePath(project.workspaceRoot, input.worktreePath);
-        const cwd = worktreePath ?? project.workspaceRoot;
-        const registry = yield* ProviderRegistry.ProviderRegistry;
-        const { instanceId, options } = input.modelSelection;
-        let providers = yield* registry.getProviders;
-        const workspaceSnapshot = providers
-          .find((candidate) => candidate.instanceId === instanceId)
-          ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
-        if (runtimeMode !== "full-access" && options?.length && workspaceSnapshot === undefined) {
-          const scanCwd = yield* projects.workspaceScanDirectory(cwd);
-          providers = yield* registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd });
-        }
-        const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
-          (candidate) => candidate.instanceId === instanceId,
-        );
-        yield* refuseAgentModePick({
-          callerRuntimeMode: runtimeMode,
-          picked: input.modelSelection.options,
-          descriptors: providerOptionDescriptors(provider),
-          held: undefined,
-        });
-        // A mode this provider does not offer steps down, so the thread shows what it runs in.
-        const offeredMode = yield* resolveRuntimeMode(runtimeMode, undefined, {
-          modelSelection: input.modelSelection,
-          supportedRuntimeModes: provider?.supportedRuntimeModes,
-        });
-        const imports = yield* ThreadImportService.ThreadImportService;
-        const handoffs = yield* HandoffImport.HandoffImport;
-        const bundle = input.bundle;
-        const workspace =
-          bundle === undefined
-            ? undefined
-            : handoffs.applyBundle({
-                projectId: input.projectId,
-                repoRoot: project.workspaceRoot,
-                handoffId: input.source.handoffId,
-                fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
-                bundle,
-                uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-              });
-        // A moved thread keeps its group only where Thread groups is on.
-        const { group, ...moved } = input;
-        return yield* imports
-          .importThread({
-            ...moved,
-            ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
-            ...(worktreePath === undefined ? {} : { worktreePath }),
-            runtimeMode: offeredMode,
-            interactionMode,
-            linkOrigin,
-            ...(workspace === undefined ? {} : { workspace }),
-          })
-          .pipe(
-            Effect.mapError((error) =>
-              error._tag === "OrchestratorMcpFailure"
-                ? error
-                : new OrchestratorMcpFailure({
-                    code:
-                      error._tag === "ThreadImportProjectMismatchError" ||
-                      error._tag === "ThreadImportProviderMissingError" ||
-                      error._tag === "ThreadImportOtherLinkError"
-                        ? "invalid_request"
-                        : "orchestration_error",
-                    message: error.message,
-                  }),
-            ),
+        return yield* Effect.gen(function* () {
+          if (input.messages.some((message) => Option.isNone(DateTime.make(message.createdAt))))
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Every message needs a createdAt that is a date.",
+            });
+          const projects = yield* access;
+          const project = yield* projects
+            .getById(input.projectId)
+            .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
+          if (project === undefined)
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "The project was not found.",
+            });
+          if (input.subagentBranches?.length && input.bundle === undefined)
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Subagent branches require a Git bundle.",
+            });
+          if (input.worktreePath !== undefined && input.bundle !== undefined)
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "A bundle lands in a new worktree; omit worktreePath.",
+            });
+          const worktreePath =
+            input.worktreePath === undefined
+              ? undefined
+              : yield* projectWorktreePath(project.workspaceRoot, input.worktreePath);
+          const cwd = worktreePath ?? project.workspaceRoot;
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const { instanceId, options } = input.modelSelection;
+          let providers = yield* registry.getProviders;
+          const workspaceSnapshot = providers
+            .find((candidate) => candidate.instanceId === instanceId)
+            ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+          if (runtimeMode !== "full-access" && options?.length && workspaceSnapshot === undefined) {
+            const scanCwd = yield* projects.workspaceScanDirectory(cwd);
+            providers = yield* registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd });
+          }
+          const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
+            (candidate) => candidate.instanceId === instanceId,
           );
+          yield* refuseAgentModePick({
+            callerRuntimeMode: runtimeMode,
+            picked: input.modelSelection.options,
+            descriptors: providerOptionDescriptors(provider),
+            held: undefined,
+          });
+          // A mode this provider does not offer steps down, so the thread shows what it runs in.
+          const offeredMode = yield* resolveRuntimeMode(runtimeMode, undefined, {
+            modelSelection: input.modelSelection,
+            supportedRuntimeModes: provider?.supportedRuntimeModes,
+          });
+          const imports = yield* ThreadImportService.ThreadImportService;
+          const handoffs = yield* HandoffImport.HandoffImport;
+          const bundle = input.bundle;
+          const workspace =
+            bundle === undefined
+              ? undefined
+              : handoffs.applyBundle({
+                  projectId: input.projectId,
+                  repoRoot: project.workspaceRoot,
+                  handoffId: input.source.handoffId,
+                  fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+                  bundle,
+                  subagentBranches: input.subagentBranches,
+                  uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
+                });
+          // A moved thread keeps its group only where Thread groups is on.
+          const { group, ...moved } = input;
+          return yield* imports
+            .importThread({
+              ...moved,
+              ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
+              ...(worktreePath === undefined ? {} : { worktreePath }),
+              runtimeMode: offeredMode,
+              interactionMode,
+              linkOrigin,
+              ...(workspace === undefined ? {} : { workspace }),
+            })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({
+                    code:
+                      error._tag === "ThreadImportRefusedError"
+                        ? "thread_not_found"
+                        : "orchestration_error",
+                    message:
+                      error._tag === "ThreadImportRefusedError"
+                        ? HandoffImport.refusedForGood(error.reason)
+                        : error.message,
+                  }),
+              ),
+            );
+        }).pipe(Effect.mapError(unsettledImport));
       }),
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
+    unsettledImport,
   ),
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

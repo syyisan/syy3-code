@@ -13,6 +13,7 @@ import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { createLocalCliMtlsFetch } from "../auth/MtlsServer.ts";
+import { outsideServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
@@ -122,6 +123,7 @@ export const changeState = Effect.fn("RunningServer.changeState")(function* <A, 
       // The lock proves the recorded server is gone; drop its record once the change lands.
       Effect.tap(() => clearPersistedServerRuntimeState(serverRuntimeStatePath)),
       Effect.scoped,
+      outsideServiceUpdate(serverRuntimeStatePath),
     );
 
   const running = yield* readLiveServerRuntimeState(serverRuntimeStatePath);

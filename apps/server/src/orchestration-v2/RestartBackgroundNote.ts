@@ -1,6 +1,8 @@
 import {
   isDeliveredProviderTurn,
+  latestProviderTurnForAttempt,
   type NodeId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderFailure,
@@ -9,6 +11,7 @@ import {
   type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
@@ -513,6 +516,65 @@ export function delegatedWakeRetryDelayMs(
     return DELEGATED_WAKE_RETRY_DELAYS_MS[failedStarts - 1] ?? [];
   });
   return delays.length === 0 ? undefined : Math.max(...delays);
+}
+
+export function restartContinuationBlockReason(
+  projection: {
+    readonly thread: Pick<
+      OrchestrationV2AppThread,
+      "archivedAt" | "deletedAt" | "settledOverride" | "snoozedUntil"
+    >;
+    readonly runtimeRequests: ReadonlyArray<
+      Pick<
+        OrchestrationV2RuntimeRequest,
+        "kind" | "responseCapability" | "status" | "providerTurnId"
+      >
+    >;
+    readonly providerTurns: ReadonlyArray<
+      Pick<OrchestrationV2ProviderTurn, "id" | "runAttemptId" | "ordinal" | "status">
+    >;
+    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  },
+  source: Pick<OrchestrationV2Run, "id" | "activeAttemptId" | "completedAt">,
+  now: DateTime.Utc,
+  settled: boolean,
+) {
+  const { thread } = projection;
+  if (thread.archivedAt !== null) return "archived";
+  if (thread.deletedAt !== null) return "deleted";
+  if (thread.settledOverride === "settled") return "settled";
+  if (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now))
+    return "snoozed";
+  const turn = latestProviderTurnForAttempt(projection.providerTurns, source.activeAttemptId);
+  if (
+    !settled &&
+    turn !== undefined &&
+    (turn.status === "completed" || turn.status === "failed" || turn.status === "interrupted")
+  )
+    return "provider-turn-ended";
+  const waitingRequest = projection.runtimeRequests.some(
+    (request) =>
+      request.kind !== "dynamic_tool_call" &&
+      request.kind !== "auth_refresh" &&
+      request.responseCapability.type !== "message" &&
+      (request.status === "pending" ||
+        ((request.status === "expired" || request.status === "cancelled") &&
+          request.responseCapability.type === "not_resumable" &&
+          turn !== undefined &&
+          turn.id === request.providerTurnId)),
+  );
+  if (waitingRequest) return "runtime-request";
+  const waitingSecret = projection.turnItems.some(
+    (item) =>
+      item.type === "secret_request" &&
+      item.runId === source.id &&
+      (item.secretStatus === "pending" ||
+        (item.secretStatus === "cancelled" &&
+          item.completedAt !== null &&
+          source.completedAt !== null &&
+          DateTime.Equivalence(item.completedAt, source.completedAt))),
+  );
+  if (waitingSecret) return "secret-request";
 }
 
 export function isRestartContinuationSource(

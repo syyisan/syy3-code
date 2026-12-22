@@ -3,10 +3,15 @@ import { VcsProcessExitError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Redacted from "effect/Redacted";
 
+import * as TanStackSourceApi from "./TanStackSourceApi.ts";
 import * as TanStackSourceCredentials from "./TanStackSourceCredentials.ts";
 
 const processOutput = TestSourceControlHost.processOutput;
@@ -127,6 +132,48 @@ describe("TanStackSourceCredentials", () => {
       const disabled = yield* Effect.flip(credentials.get(HOST));
       assert.strictEqual(disabled._tag, "TanStackSourceHostDisabledError");
       assert.deepStrictEqual(calls, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("a late refusal of one account's token keeps the account picked since", () => {
+    const { layer, calls } = harness((input) =>
+      Effect.succeed(processOutput(`tsp_${input.args.at(-1)}\n`)),
+    );
+    return Effect.gen(function* () {
+      const credentials = yield* TanStackSourceCredentials.TanStackSourceCredentials;
+      const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
+      const pick = (account: string) =>
+        settings.update({
+          sourceControlHosts: { "tanstack-source": { hosts: { [HOST]: { account } } } },
+        });
+      const sent = yield* Deferred.make<void>();
+      const refuse = yield* Deferred.make<void>();
+      const api = yield* TanStackSourceApi.make.pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Deferred.succeed(sent, undefined).pipe(
+              Effect.andThen(Deferred.await(refuse)),
+              Effect.as(HttpClientResponse.fromWeb(request, new Response("{}", { status: 401 }))),
+            ),
+          ),
+        ),
+      );
+      yield* pick("old");
+      const request = yield* api
+        .request({ operation: "test", host: HOST, path: "/user" })
+        .pipe(Effect.exit, Effect.forkChild);
+      yield* Deferred.await(sent);
+      yield* pick("new");
+      yield* credentials.get(HOST);
+      yield* Deferred.succeed(refuse, undefined);
+      assert.strictEqual((yield* Fiber.join(request))._tag, "Failure");
+
+      assert.strictEqual(Redacted.value((yield* credentials.get(HOST)).token), "tsp_new");
+      assert.strictEqual(calls.length, 2);
+      yield* pick("old");
+      yield* credentials.get(HOST);
+      assert.strictEqual(calls.length, 3);
     }).pipe(Effect.provide(layer));
   });
 });

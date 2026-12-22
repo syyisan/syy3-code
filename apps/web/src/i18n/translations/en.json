@@ -2786,6 +2786,8 @@
   "96adc8bf3106015d": "Unpin ({count})",
   "ae7ca1b255c0177f": "Pending Approval",
   "a28d4938d473c33f": "Awaiting Input",
+  "d25661576338fcf0": "Needs you",
+  "55453b9c2e043859": "Needs you",
   "c7c6c2345a741768": "Guest Request",
   "c37d2b47b70c3f7c": "Connecting",
   "6cced6a88a19f1f2": "Reconnecting",
@@ -4476,6 +4478,7 @@
   "aae1e87a3919b642": "It may be short on memory. Force stop kills its processes.",
   "e9d48e7c2bae2f68": "Force stopping...",
   "b9a547b1936fb658": "Force stop",
+  "b1ce6149856a7fd3": "Waiting on you",
   "7100c70090280026": [
     "Waiting · ",
     {
@@ -8229,6 +8232,9 @@
   "2d8c72d1fbb24ccd": "Could not remove {command}",
   "5231206d848f0f51": "Could not add {command} to PATH",
   "682177c3ed2673dc": "Another {command} at {path} runs first in a new terminal. Remove it to use {appName}''s.",
+  "4bbb97073057fa58": "Run {appName}''s CLI as `{command}` from any terminal in WSL ({distro}).",
+  "37f7b28a945a6f0d": "Installed in WSL ({distro}) at {path}. Open a new WSL terminal to use it.",
+  "e040a833260fd8d3": "Installed in WSL ({distro}) at {path}, which is not on your PATH yet. Add its folder to your PATH to run `{command}`.",
   "665a69b9a0441671": "Run {appName}''s CLI as `{command}` from any terminal.",
   "4f6e93011ef2da6f": "Installed at {path}. Open a new terminal to use it.",
   "371ca438cf467125": "Installed at {path} and added to PATH in {file}. Open a new terminal to use it.",
@@ -13809,5 +13815,31 @@
   "56a3cb02e961194c": "No subagents yet",
   "1e9cf63de547c202": "Open subagents, pull requests, and changes panels proactively",
   "449872dfc1f22692": "Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
-  "da7a9bcc43e8bc8b": "proactive automatically open subagents agents diff pull request pr right panel agent completion"
+  "da7a9bcc43e8bc8b": "proactive automatically open subagents agents diff pull request pr right panel agent completion",
+  "efc4127b64404c03": "Thread tools",
+  "724baefb1716842b": "MCP servers",
+  "82750bfcaef60d24": "On",
+  "9cdfedc994c0ca0f": "Default ({state})",
+  "9dd3b942d946bb0e": "Setting for {name}",
+  "88c13f63be5d0297": "Thread tools",
+  "d8874e5448f2f7da": "Changes apply to the next turn.",
+  "290ce02417cab111": "Loading tools…",
+  "f86098ac09f86ab6": "No tools are available for this thread.",
+  "52105deef609b50b": "Server name",
+  "1c051a3812c8e58f": "Server configuration (JSON)",
+  "e1119b705ebb40df": [
+    "Use ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "sensitive: true"
+    },
+    " for secrets. Leave a saved secret blank to keep its value."
+  ],
+  "6ccd5305dfbd28c8": "Check the server name and JSON configuration.",
+  "97a404bf39c56660": "This thread's agent can't use these MCP servers.",
+  "459c68de81a9c09e": "This thread's agent can't turn skills off.",
+  "421e06dd252c6ea0": "Enter the value again for {names}. A saved secret is kept only under the same name, with sensitive and valueRedacted left as they are.",
+  "293fe7c9a789337a": "Changes apply when an agent's next session starts.",
+  "cbb1dea26e476497": "model context protocol tools add remove stdio http command url headers secrets agent"
 }

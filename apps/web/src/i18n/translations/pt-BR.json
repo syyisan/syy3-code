@@ -2786,6 +2786,8 @@
   "96adc8bf3106015d": "Desafixar ({count})",
   "ae7ca1b255c0177f": "Aprovação pendente",
   "a28d4938d473c33f": "Aguardando resposta",
+  "d25661576338fcf0": "Precisa de você",
+  "55453b9c2e043859": "Precisa de você",
   "c7c6c2345a741768": "Pedido de convidado",
   "c37d2b47b70c3f7c": "Conectando",
   "6cced6a88a19f1f2": "Reconectando",
@@ -4475,6 +4477,7 @@
   "aae1e87a3919b642": "Talvez esteja com pouca memória. Forçar parada encerra os processos dele.",
   "e9d48e7c2bae2f68": "Forçando a parada...",
   "b9a547b1936fb658": "Forçar parada",
+  "b1ce6149856a7fd3": "Aguardando você",
   "7100c70090280026": [
     "Aguardando · ",
     {
@@ -8221,6 +8224,9 @@
   "2d8c72d1fbb24ccd": "Não foi possível remover o {command}",
   "5231206d848f0f51": "Não foi possível adicionar o {command} ao PATH",
   "682177c3ed2673dc": "Another {command} at {path} runs first in a new terminal. Remove it to use {appName}''s.",
+  "4bbb97073057fa58": "Execute o CLI do {appName} como `{command}` em qualquer terminal no WSL ({distro}).",
+  "37f7b28a945a6f0d": "Instalado no WSL ({distro}) em {path}. Abra um novo terminal do WSL para usá-lo.",
+  "e040a833260fd8d3": "Instalado no WSL ({distro}) em {path}, que ainda não está no seu PATH. Adicione a pasta dele ao PATH para executar `{command}`.",
   "665a69b9a0441671": "Run {appName}''s CLI as `{command}` from any terminal.",
   "4f6e93011ef2da6f": "Instalado em {path}. Abra um novo terminal para usá-lo.",
   "371ca438cf467125": "Instalado em {path} e adicionado ao PATH em {file}. Abra um novo terminal para usá-lo.",
@@ -13798,5 +13804,31 @@
   "56a3cb02e961194c": "Nenhum subagente ainda",
   "1e9cf63de547c202": "Abrir os painéis de subagentes, pull requests e alterações proativamente",
   "449872dfc1f22692": "Abre primeiro os subagentes ativos e os pull requests vinculados. Caso contrário, abre Alterações para edições em pelo menos 3 arquivos ou 50 linhas.",
-  "da7a9bcc43e8bc8b": "proativo abrir automaticamente subagentes agentes diff pull request pr painel direito agente conclusão"
+  "da7a9bcc43e8bc8b": "proativo abrir automaticamente subagentes agentes diff pull request pr painel direito agente conclusão",
+  "efc4127b64404c03": "Ferramentas da conversa",
+  "724baefb1716842b": "Servidores MCP",
+  "82750bfcaef60d24": "Ativado",
+  "9cdfedc994c0ca0f": "Padrão ({state})",
+  "9dd3b942d946bb0e": "Configuração de {name}",
+  "88c13f63be5d0297": "Ferramentas da conversa",
+  "d8874e5448f2f7da": "As alterações se aplicam a partir do próximo turno.",
+  "290ce02417cab111": "Carregando ferramentas…",
+  "f86098ac09f86ab6": "Nenhuma ferramenta está disponível para esta conversa.",
+  "52105deef609b50b": "Nome do servidor",
+  "1c051a3812c8e58f": "Configuração do servidor (JSON)",
+  "e1119b705ebb40df": [
+    "Use ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "sensitive: true"
+    },
+    " para segredos. Deixe um segredo salvo em branco para manter seu valor."
+  ],
+  "6ccd5305dfbd28c8": "Verifique o nome do servidor e a configuração JSON.",
+  "97a404bf39c56660": "O agente desta conversa não pode usar estes servidores MCP.",
+  "459c68de81a9c09e": "O agente desta conversa não pode desativar skills.",
+  "421e06dd252c6ea0": "Insira novamente o valor de {names}. Um segredo salvo só é mantido com o mesmo nome e sem alterar sensitive e valueRedacted.",
+  "293fe7c9a789337a": "As alterações valem quando a próxima sessão de um agente começar.",
+  "cbb1dea26e476497": "model context protocol ferramentas adicionar remover stdio http comando url cabeçalhos segredos agente"
 }

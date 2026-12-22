@@ -23,6 +23,7 @@ import {
   formatSessionList,
 } from "../cliAuthFormat.ts";
 import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
+import { outsideServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
 import * as ServerConfig from "../config.ts";
 import { authScopesFlag } from "./authScopes.ts";
 import {
@@ -56,6 +57,14 @@ const runWithEnvironmentAuth = Effect.fn("auth.runWithEnvironmentAuth")(function
     ),
   );
 });
+
+/** New credentials are written beside a running server, not through it. */
+const issueLocally = <A, E, R>(issue: Effect.Effect<A, E, R>) =>
+  ServerConfig.ServerConfig.pipe(
+    Effect.flatMap(({ serverRuntimeStatePath }) =>
+      issue.pipe(outsideServiceUpdate(serverRuntimeStatePath)),
+    ),
+  );
 
 /** Access changes go through a running server, which applies them to its open connections. */
 const changeAccess = <A, E, R, E2, R2>(change: {
@@ -117,12 +126,14 @@ const pairingCreateCommand = Command.make("create", {
       flags,
       (environmentAuth) =>
         Effect.gen(function* () {
-          const issued = yield* environmentAuth.createPairingLink({
-            scopes: flags.scopes,
-            subject: "one-time-token",
-            ...(Option.isSome(flags.ttl) ? { ttl: flags.ttl.value } : {}),
-            ...(Option.isSome(flags.label) ? { label: flags.label.value } : {}),
-          });
+          const issued = yield* issueLocally(
+            environmentAuth.createPairingLink({
+              scopes: flags.scopes,
+              subject: "one-time-token",
+              ...(Option.isSome(flags.ttl) ? { ttl: flags.ttl.value } : {}),
+              ...(Option.isSome(flags.label) ? { label: flags.label.value } : {}),
+            }),
+          );
           const output = formatIssuedPairingCredential(issued, {
             json: flags.json,
             ...(Option.isSome(flags.baseUrl) ? { baseUrl: flags.baseUrl.value.href } : {}),
@@ -312,12 +323,14 @@ const sessionIssueCommand = Command.make("issue", {
       flags,
       (environmentAuth) =>
         Effect.gen(function* () {
-          const issued = yield* environmentAuth.issueSession({
-            scopes: flags.scopes,
-            ...(Option.isSome(flags.ttl) ? { ttl: flags.ttl.value } : {}),
-            ...(Option.isSome(flags.label) ? { label: flags.label.value } : {}),
-            ...(Option.isSome(flags.subject) ? { subject: flags.subject.value } : {}),
-          });
+          const issued = yield* issueLocally(
+            environmentAuth.issueSession({
+              scopes: flags.scopes,
+              ...(Option.isSome(flags.ttl) ? { ttl: flags.ttl.value } : {}),
+              ...(Option.isSome(flags.label) ? { label: flags.label.value } : {}),
+              ...(Option.isSome(flags.subject) ? { subject: flags.subject.value } : {}),
+            }),
+          );
           yield* Console.log(
             formatIssuedSession(issued, {
               json: flags.json,

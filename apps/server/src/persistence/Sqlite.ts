@@ -6,10 +6,15 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
+import {
+  databaseNameCount,
+  findLinkedIncompatibleBackup,
+} from "@t3tools/shared/databaseBackupNames";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
+import { outsideServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
@@ -51,6 +56,47 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     }),
   });
 
+const refuseDatabaseWithTwoNames = Effect.fn("SqlitePersistence.refuseDatabaseWithTwoNames")(
+  function* (dbPath: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    // Without a V2 database, the V1 one is read to create it.
+    const file = (yield* fs.exists(dbPath))
+      ? dbPath
+      : path.join(path.dirname(dbPath), "state.sqlite");
+    const fail = (message: string, cause?: unknown) =>
+      new SqlError.SqlError({
+        reason: new SqlError.UnknownError({ cause, operation: "open", message }),
+      });
+    const backup = yield* Effect.try({
+      try: () => findLinkedIncompatibleBackup(file),
+      catch: (cause) => fail(`Could not check whether ${file} is safe to open.`, cause),
+    });
+    if (backup === undefined) {
+      if (file === dbPath) return;
+      // The V2 database is copied from this one. Another name, which can be anywhere, may hold
+      // newer rows in its own log, and the copy would then be kept as V2 without them.
+      const names = yield* Effect.try({
+        try: () => databaseNameCount(file),
+        catch: (cause) => fail(`Could not check whether ${file} is safe to copy.`, cause),
+      });
+      if (names === undefined || names === 1n) return;
+      // Some file systems report no link count, which says nothing about other names.
+      if (names === 0n) {
+        return yield* fail(
+          `The drive that holds the ${APP_NAME} database at ${file} does not report whether the file also has another name, so ${APP_NAME} cannot tell whether it holds all your data and does not copy it to ${dbPath}. Keep the file on a drive that reports this, such as the computer's internal drive, and start ${APP_NAME} again.`,
+        );
+      }
+      return yield* fail(
+        `The ${APP_NAME} database at ${file} is also another file name, so ${APP_NAME} cannot tell whether it holds all your data and does not copy it to ${dbPath}. Quit every app that uses this file, find its other name, then keep one copy of the file, with any -wal, -shm and -journal files next to it, at ${file} and start ${APP_NAME} again.`,
+      );
+    }
+    return yield* fail(
+      `The ${APP_NAME} database at ${file} is the same file as ${backup}, left by a move that did not finish. Opening it could damage the data, so ${APP_NAME} cannot start. Open the ${APP_NAME} desktop app to finish the move, or quit every app that uses these files and move both, with any -wal, -shm and -journal files next to them, into one new folder without renaming them.`,
+    );
+  },
+);
+
 // CLI commands open the server's database from another process; migrating behind its owner changes the schema it runs on.
 const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* () {
   // With nothing pending, runMigrations only validates the recorded history and writes nothing.
@@ -61,9 +107,11 @@ const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")
       ServerAlreadyRunningError: ({ stateDir }) =>
         Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
     }),
+    Effect.andThen(runMigrations()),
+    Effect.scoped,
+    outsideServiceUpdate(serverRuntimeStatePath),
   );
-  yield* runMigrations();
-}, Effect.scoped);
+});
 
 const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
   Layer.effectDiscard(
@@ -148,6 +196,7 @@ const makeLayerConfig = <E, R>(
   Layer.unwrap(
     Effect.gen(function* () {
       const { dbPath } = yield* ServerConfig.ServerConfig;
+      yield* refuseDatabaseWithTwoNames(dbPath);
       yield* initializeV2Database(dbPath);
       return fromPath(dbPath);
     }),

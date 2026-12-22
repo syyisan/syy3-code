@@ -27,6 +27,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
@@ -69,6 +70,13 @@ const clientLaunchHarness = (input: {
   readonly hostedAppUrl?: string;
   /** The orchestrator refuses the new thread's mode, as under a managed ceiling. */
   readonly refusedByCeiling?: true;
+  /** A thread making the call, instead of a client. */
+  readonly callerThread?: OrchestrationV2ThreadShell;
+  /** The launched thread's first run ends with this status as soon as something waits for it. */
+  readonly firstRunEnds?: "completed" | "failed";
+  readonly onDispatch?: (
+    command: Parameters<ThreadManagement.ThreadManagementServiceShape["dispatch"]>[0],
+  ) => Effect.Effect<void>;
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -112,20 +120,39 @@ const clientLaunchHarness = (input: {
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
       environmentId: EnvironmentId.make("environment"),
       requestNamespace: "client:session-1",
-      thread: undefined,
-      client: {
-        sessionId: "session-1",
-        label: "Claude Code",
-        access: input.runtimeModeCeiling,
-        ...(input.linked ? { linked: true } : {}),
-        hostedAppUrl: input.hostedAppUrl,
-      },
+      thread:
+        input.callerThread === undefined
+          ? undefined
+          : {
+              threadId: input.callerThread.id,
+              providerSessionId: "provider-session-caller",
+              providerInstanceId: input.callerThread.modelSelection.instanceId,
+            },
+      client:
+        input.callerThread === undefined
+          ? {
+              sessionId: "session-1",
+              label: "Claude Code",
+              access: input.runtimeModeCeiling,
+              ...(input.linked ? { linked: true } : {}),
+              hostedAppUrl: input.hostedAppUrl,
+            }
+          : undefined,
       issuedAt: 0,
       capabilities: new Set(["orchestration" as const]),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
+      waitForThread: ({ threadId, runId }) =>
+        Effect.succeed({
+          threadId,
+          run: { id: runId, status: input.firstRunEnds },
+          timedOut: false,
+        } as unknown as ThreadManagement.ThreadManagementWaitResult),
+      dispatch: (command) =>
+        (input.onDispatch?.(command) ?? Effect.void).pipe(Effect.as({} as never)),
       // A thread exists once a launch started it.
       getThreadShell: (threadId) => {
+        if (input.callerThread?.id === threadId) return Effect.succeed(input.callerThread);
         const launch = input.launched.find((candidate) => candidate.threadId === threadId);
         return Effect.succeed(
           launch === undefined
@@ -169,7 +196,16 @@ const clientLaunchHarness = (input: {
               title: launch.title,
               modelSelection: launch.modelSelection,
             },
-            runs: [],
+            runs:
+              input.firstRunEnds === undefined
+                ? []
+                : [
+                    {
+                      id: `run:${launch.threadId}`,
+                      userMessageId: launch.initialMessage?.messageId,
+                      status: "running",
+                    },
+                  ],
           },
           resumed: false,
         } as unknown as ThreadLaunch.ThreadLaunchResult);
@@ -383,6 +419,42 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
 
     const offered = yield* launchPi("approval-required");
     expect(offered.launched[0]?.runtimeMode).toBe("approval-required");
+  }),
+);
+
+it.effect("a worker launched by a thread starts with that thread's tool overrides", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const toolOverrides = { mcpServers: { github: true }, skills: { "grill-me": false } };
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched,
+      callerThread: {
+        id: ThreadId.make("thread:bot"),
+        projectId: ProjectId.make("project:client-target"),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        toolOverrides,
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        activeRunId: "run:bot",
+        archivedAt: null,
+        deletedAt: null,
+      } as unknown as OrchestrationV2ThreadShell,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    yield* toolkit
+      .handle("t3_thread_launch", { projectId, title: "Worker", modelSelection })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+    expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
   }),
 );
 
@@ -642,6 +714,59 @@ it.effect("only a full-access client may pick the agent's own mode at launch", (
     expect(fullAccess.launched.map((launch) => launch.modelSelection.options)).toEqual([
       [{ id: "_t3/session-mode", value: "yolo" }],
     ]);
+  }),
+);
+
+it.effect("a launch wakes its caller when the first run ends only if it asked for that", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const woken = yield* Queue.unbounded<unknown>();
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched,
+      firstRunEnds: "failed",
+      onDispatch: (command) => Queue.offer(woken, command).pipe(Effect.asVoid),
+      callerThread: {
+        id: ThreadId.make("thread:bot"),
+        projectId: ProjectId.make("project:client-target"),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        activeRunId: "run:bot",
+        archivedAt: null,
+        deletedAt: null,
+      } as unknown as OrchestrationV2ThreadShell,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const launch = (title: string, notifyOnCompletion?: boolean) =>
+      toolkit
+        .handle("t3_thread_launch", {
+          projectId,
+          title,
+          modelSelection,
+          message: "Fix the bug",
+          ...(notifyOnCompletion === undefined ? {} : { notifyOnCompletion }),
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    yield* launch("Quiet");
+    yield* launch("Reports back", true);
+
+    expect(yield* Queue.take(woken)).toMatchObject({
+      type: "message.dispatch",
+      threadId: "thread:bot",
+      text: expect.stringContaining(`t3_thread_read threadId ${launched[1]?.threadId}`),
+      notification: { outcome: "failed" },
+      dispatchMode: { type: "queue_after_active" },
+    });
+    expect(yield* Queue.size(woken)).toBe(0);
   }),
 );
 
@@ -1176,6 +1301,69 @@ it.effect("a client that is not a linked environment cannot import a thread", ()
       );
     expect(result.at(-1)?.result).toMatchObject({ code: "capability_denied" });
   }),
+);
+
+it.effect(
+  "an import above a lowered mode ceiling does not tell an older sender it was refused",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "approval-required",
+        launched,
+        linked: true,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const imported: Array<unknown> = [];
+      const result = yield* toolkit
+        .handle("t3_thread_import", {
+          source: {
+            environmentId: EnvironmentId.make("elsewhere"),
+            threadId: ThreadId.make("thread-there"),
+            handoffId: "handoff-1",
+          },
+          projectId: ProjectId.make("project:client-target"),
+          title: "Moved",
+          modelSelection,
+          runtimeMode: "full-access",
+          messages: [],
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provide(
+            Layer.mergeAll(
+              dependencies,
+              Layer.mock(ThreadImportService.ThreadImportService)({
+                importThread: (input) => Effect.sync(() => imported.push(input)) as never,
+              }),
+              Layer.mock(HandoffImport.HandoffImport)({}),
+            ),
+          ),
+        );
+      // An earlier request may have landed the thread before the ceiling was lowered.
+      expect(result.at(-1)?.result).toMatchObject({
+        code: "orchestration_error",
+        message: expect.stringContaining("full-access"),
+      });
+      expect(imported).toEqual([]);
+
+      const launch = yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "Fix",
+          projectId: ProjectId.make("project:client-target"),
+          runtimeMode: "full-access",
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(launch.at(-1)?.result).toMatchObject({ code: "runtime_mode_escalation_denied" });
+      expect(launched).toEqual([]);
+    }),
 );
 
 it.effect("a retried worktree launch replays after its base ref is gone", () =>

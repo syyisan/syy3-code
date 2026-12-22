@@ -241,6 +241,24 @@ describe("searchSettings", () => {
     expect(ids(true)).toContain("welcome-page");
   });
 
+  it("finds MCP servers only where a connected server has them", () => {
+    const availability = {
+      hasCloudPublicConfig: false,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: false,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+    };
+    const results = (hasAgentToolsEnvironment: boolean) =>
+      searchSettings(
+        "mcp servers",
+        filterAvailableSettingsSearchItems({ ...availability, hasAgentToolsEnvironment }),
+      );
+    expect(results(false).map((item) => item.id)).not.toContain("mcp-servers");
+    expect(results(true)[0]).toMatchObject({ id: "mcp-servers", to: "/settings/providers" });
+  });
+
   it("finds keybinding commands by label, command id, and default key", () => {
     expect(searchSettings("toggle sidebar")[0]?.id).toBe("keybinding-sidebar.toggle");
     expect(searchSettings("sidebar.toggle")[0]?.id).toBe("keybinding-sidebar.toggle");

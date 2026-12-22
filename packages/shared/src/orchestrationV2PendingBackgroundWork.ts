@@ -107,6 +107,13 @@ export function backgroundWorkHoldsCompletion(
   );
 }
 
+/** The agent waits on work only a person can finish, such as a sign-in link, so the thread asks for input. */
+export function backgroundWorkNeedsUserAction(
+  tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "needsUserAction">>,
+): boolean {
+  return tasks.some((task) => task.needsUserAction === true);
+}
+
 // Commands and monitors are as often a dev server or its watchdog as a wait, so they hold
 // only when the agent marks them awaited.
 function backgroundWorkKindHoldsCompletion(kind: PendingBackgroundWorkTask["kind"]): boolean {
@@ -293,7 +300,19 @@ export function derivePendingBackgroundWork(input: {
 
   for (const providerThread of providerThreads) {
     for (const task of providerThread.pendingBackgroundTasks ?? []) {
-      if (task.taskId.length === 0 || byTaskId.has(task.taskId)) {
+      if (task.taskId.length === 0) {
+        continue;
+      }
+      const existing = byTaskId.get(task.taskId);
+      if (existing !== undefined) {
+        if (
+          existing.kind === "subagent" &&
+          task.kind === "subagent" &&
+          existing.childThreadId === undefined &&
+          task.childThreadId != null
+        ) {
+          byTaskId.set(task.taskId, { ...existing, childThreadId: task.childThreadId });
+        }
         continue;
       }
       const { description: rawDescription, ...named } = task;
@@ -310,7 +329,16 @@ export function derivePendingBackgroundWork(input: {
 
   for (const item of pendingBackgroundTurnItems(input)) {
     const taskId = nativeTaskIdFromTurnItem(item);
-    if (byTaskId.has(taskId)) {
+    const existing = byTaskId.get(taskId);
+    if (existing !== undefined) {
+      if (
+        existing.kind === "subagent" &&
+        item.type === "subagent" &&
+        existing.childThreadId === undefined &&
+        item.childThreadId != null
+      ) {
+        byTaskId.set(taskId, { ...existing, childThreadId: item.childThreadId });
+      }
       continue;
     }
 

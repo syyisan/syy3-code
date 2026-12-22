@@ -23,8 +23,23 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#278 スレッド一覧の読み取りを索引で軽くする](upstream-ledger/278.md)
 - [#283 最初のワークツリー送信の基準ブランチと、マシンを切り替えた下書きの作業場所](upstream-ledger/283.md)
 - [#284 WSLg でドラッグ操作が効かない不具合](upstream-ledger/284.md)
+- [#285 スレッドごとの MCP サーバーとスキル](upstream-ledger/285.md)
 - [#292 利用上限のリセット直後に拒否された自動再開の再試行](upstream-ledger/292.md)
+- [#302 ワークツリーの準備・引き継ぎとブランチの切り替えの競合](upstream-ledger/302.md)
 - [#303 大きな DB の更新と Windows サービスの修復](upstream-ledger/303.md)
+- [#304 更新の途中の終了・取り消し・再起動](upstream-ledger/304.md)
+- [#305 失効・サインアウトと同時に動く処理](upstream-ledger/305.md)
+- [#306 セッションの再開とターンの処理の不具合](upstream-ledger/306.md)
+- [#307 再起動後の続行、待機の解除、スレッド整理の競合](upstream-ledger/307.md)
+- [#308 予約タスクとワークフローの実行の抜けとずれ](upstream-ledger/308.md)
+- [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
+- [#384 巻き戻しで無視対象のファイルが消える経路](upstream-ledger/syy3-384.md)
+- [#409 予約タスクとワークフローの実行の、停止や同時の編集で抜ける・ずれる残りの経路](upstream-ledger/409.md)
+- [#410 Node.js の 2026 年 12 月の脆弱性](upstream-ledger/syy3-410.md)
+- [#426 組み込みブラウザーの Chrome 159.0.8154.112](upstream-ledger/426.md)
+- [#427 Windows 更新時のフォルダー消失と WSL・WSLg・SnapShot の不具合](upstream-ledger/427.md)
+- [#428 Windows のパスの解決、PowerShell の端末リンク、CRLF の扱い](upstream-ledger/428.md)
+- [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
 
 ## 台帳の書き方
 

@@ -40,6 +40,35 @@ export const pendingUpdateHandoffExists = Effect.gen(function* () {
   return !stopping;
 });
 
+/**
+ * Whether this shutdown makes way for a replacement server. Leaves the marker for
+ * `desktopUpdateRestartPending`. A marker older than this server belongs to the restart that
+ * started it, not to this shutdown.
+ */
+export const plannedRestartPending = Effect.fn("updateHandoff.plannedRestartPending")(function* (
+  serverStartedAt: number,
+) {
+  if (yield* pendingUpdateHandoffExists) return true;
+  const config = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const marker = yield* fs
+    .stat(path.join(config.baseDir, "runtime", DESKTOP_UPDATE_RESTART_MARKER_FILE))
+    .pipe(Effect.option);
+  const now = yield* Clock.currentTimeMillis;
+  return marker.pipe(
+    Option.flatMap((info) => info.mtime),
+    Option.exists((mtime) => {
+      const writtenAt = mtime.getTime();
+      return (
+        writtenAt >= serverStartedAt &&
+        writtenAt <= now &&
+        now - writtenAt < Duration.toMillis(DESKTOP_UPDATE_RESTART_MARKER_TTL)
+      );
+    }),
+  );
+});
+
 // Reading consumes it, so shutdown checks it first.
 export const desktopUpdateRestartPending = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
