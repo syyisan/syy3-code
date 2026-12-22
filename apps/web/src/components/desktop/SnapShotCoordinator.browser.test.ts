@@ -118,8 +118,9 @@ describe("open question delivery", () => {
     id: "12345678-1234-1234-1234-123456789abc",
     name: "window.png",
     mimeType: "image/png" as const,
-    sizeBytes: 3,
-    dataUrl: "data:image/png;base64,AQID",
+    sizeBytes: 68,
+    dataUrl:
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP4/x8AAwAB//wl3FEAAAAASUVORK5CYII=",
     source: {
       kind: "snap-shot" as const,
       capturedAt: "2026-09-01T00:00:00.000Z",
@@ -132,6 +133,19 @@ describe("open question delivery", () => {
     const bridge = { readSnapShot, acknowledgeSnapShot } as unknown as DesktopBridge;
     return { bridge, acknowledgeSnapShot };
   };
+
+  it("reports an empty capture as unreadable, not too large", async () => {
+    using _env = setup();
+    const { bridge, acknowledgeSnapShot } = makeBridge(async () => ({
+      ...capture,
+      dataUrl: "data:image/png;base64,",
+    }));
+
+    await expect(deliverSnapShot(bridge, capture, () => first)).rejects.toThrow(
+      "could not be read as an image",
+    );
+    expect(acknowledgeSnapShot).not.toHaveBeenCalled();
+  });
 
   it("attaches a capture to the open question draft and leaves the thread draft alone", async () => {
     using _env = setup();
@@ -219,8 +233,9 @@ describe("durable snapshot delivery", () => {
         id: "12345678-1234-1234-1234-123456789abc",
         name: "window.png",
         mimeType: "image/png" as const,
-        sizeBytes: 3,
-        dataUrl: "data:image/png;base64,AQID",
+        sizeBytes: 68,
+        dataUrl:
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP4/x8AAwAB//wl3FEAAAAASUVORK5CYII=",
         source: {
           kind: "snap-shot" as const,
           capturedAt: "2026-09-01T00:00:00.000Z",

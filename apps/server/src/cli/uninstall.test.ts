@@ -236,7 +236,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
         yield* fs.writeFileString(upstreamM3File, "m3 sqlite");
         yield* fs.writeFileString(
           upstreamShim,
-          "#!/bin/sh\n# Written by M3 Code: runs the desktop app's bundled t3 CLI.\n",
+          "#!/bin/sh\n# Written by syy3code: runs the desktop app's bundled t3 CLI.\n",
         );
         yield* fs.writeFileString(upstreamCacheFile, "m3 cache");
         yield* fs.writeFileString(upstreamProfileFile, "{}");
