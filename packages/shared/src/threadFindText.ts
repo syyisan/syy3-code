@@ -6,6 +6,7 @@ import {
   type InlineSkill,
 } from "./inlineSkills.ts";
 import { renderCodexInlineDirectivesAsMarkdown } from "./codexMarkdownDirectives.ts";
+import { blankCodexQuestionFences } from "./codexQuestionBlocks.ts";
 import {
   artifactTemplateFromHastProperties,
   codexArtifactTemplatePresentationLabel,
@@ -405,7 +406,8 @@ export function searchableMessageSegments(
     });
   }
   if (message.role !== "assistant") return null;
-  return markdownThreadFindText(message.text || (message.streaming ? "" : "(empty response)"), {
+  const text = message.text || (message.streaming ? "" : "(empty response)");
+  return markdownThreadFindText(blankCodexQuestionFences(text), {
     cwd,
     skills,
     lineBreaks: shouldPreserveAssistantLineBreaks(message.text),
