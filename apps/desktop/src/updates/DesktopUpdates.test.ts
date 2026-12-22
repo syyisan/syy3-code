@@ -58,8 +58,8 @@ const semver = requireFromUpdater("semver") as { parse: (version: string) => Run
 
 const releaseTitle = (version: string) =>
   version.includes("-nightly.")
-    ? `M3 Code Nightly ${version} (0123456789ab)`
-    : `M3 Code v${version}`;
+    ? `syy3code Nightly ${version} (0123456789ab)`
+    : `syy3code v${version}`;
 
 const releaseFeed = (...versions: ReadonlyArray<string>) =>
   parseXml(

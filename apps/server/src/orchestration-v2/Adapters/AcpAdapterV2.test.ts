@@ -5797,7 +5797,7 @@ describe("AcpAdapterV2", () => {
         results: [{ url: "https://example.com/streamed_(detail)" }],
       });
       assert.deepEqual(webItem("grok-web-fetch", "completed")?.results, [
-        { url: "https://t3.codes", snippet: "M3 Code page" },
+        { url: "https://t3.codes", snippet: "syy3code page" },
       ]);
       const completedCompaction = items.find(
         (item) =>

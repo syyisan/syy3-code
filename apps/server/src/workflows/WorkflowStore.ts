@@ -216,14 +216,16 @@ export class WorkflowStore extends Context.Service<
     readonly runTitle: (runId: string, title: string) => Effect.Effect<void>;
     /** The run's tags from now on, in place of any it had. */
     readonly runTags: (runId: string, tags: ReadonlyArray<string>) => Effect.Effect<void>;
-    /** Marks the step running and returns how many times it has now been started. */
+    /**
+     * Marks the step running and returns how many times it has now been started. With
+     * `cutOffIsNoTry`, a start over one still marked running is not counted: that one was cut off.
+     */
     readonly stepStarted: (
       runId: string,
       name: string,
       kind: WorkflowStep["kind"],
+      cutOffIsNoTry?: boolean,
     ) => Effect.Effect<number>;
-    /** Takes back the start of a step that something outside it cut off: it was no try. */
-    readonly stepCutOff: (runId: string, name: string) => Effect.Effect<void>;
     readonly stepEnded: (
       runId: string,
       name: string,
@@ -308,6 +310,8 @@ export class WorkflowStore extends Context.Service<
       ReadonlyArray<
         RunRow & {
           readonly end_attempts: number | bigint | null;
+          readonly end_status: string | null;
+          readonly end_started_at: string | null;
           readonly end_ended_at: string | null;
         }
       >
@@ -629,27 +633,26 @@ export const make = Effect.gen(function* () {
         sql`UPDATE workflow_runs SET tags_json = ${jsonText([...tags])} WHERE run_id = ${runId}`,
       );
     }),
-    stepStarted: Effect.fn("WorkflowStore.stepStarted")(function* (runId, name, kind) {
+    stepStarted: Effect.fn("WorkflowStore.stepStarted")(function* (
+      runId,
+      name,
+      kind,
+      cutOffIsNoTry = false,
+    ) {
       const at = yield* now;
       const rows = yield* sql<{ attempts: number | bigint }>`
         INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at)
         VALUES (${runId}, ${name}, ${kind}, 'running', 1, ${at})
         ON CONFLICT (run_id, name) DO UPDATE
-        SET status = 'running', attempts = attempts + 1, detail = NULL, ended_at = NULL,
+        SET status = 'running',
+            attempts = attempts + CASE WHEN ${cutOffIsNoTry ? 1 : 0} = 1 AND status = 'running'
+              THEN 0 ELSE 1 END,
+            detail = NULL, ended_at = NULL,
             started_at = excluded.started_at
         RETURNING attempts
       `.pipe(Effect.orDie);
       yield* PubSub.publish(changes, runId);
       return Number(rows[0]?.attempts ?? 1);
-    }),
-    stepCutOff: Effect.fn("WorkflowStore.stepCutOff")(function* (runId, name) {
-      yield* write(
-        runId,
-        sql`
-          UPDATE workflow_steps SET attempts = attempts - 1
-          WHERE run_id = ${runId} AND name = ${name} AND status = 'running' AND attempts > 0
-        `,
-      );
     }),
     stepEnded: Effect.fn("WorkflowStore.stepEnded")(function* (runId, name, status, detail) {
       const at = yield* now;
@@ -922,13 +925,20 @@ export const make = Effect.gen(function* () {
     }),
     runsToEnd: Effect.fn("WorkflowStore.runsToEnd")(function* (step, tries) {
       return yield* sql<
-        RunRow & { end_attempts: number | bigint | null; end_ended_at: string | null }
+        RunRow & {
+          end_attempts: number | bigint | null;
+          end_status: string | null;
+          end_started_at: string | null;
+          end_ended_at: string | null;
+        }
       >`
-        SELECT r.*, s.attempts AS end_attempts, s.ended_at AS end_ended_at
+        SELECT r.*, s.attempts AS end_attempts, s.status AS end_status,
+          s.started_at AS end_started_at, s.ended_at AS end_ended_at
         FROM workflow_runs r
         LEFT JOIN workflow_steps s ON s.run_id = r.run_id AND s.name = ${step}
         WHERE r.status = 'cancelled'
-          AND (s.status IS NULL OR (s.status != 'completed' AND s.attempts < ${tries}))
+          AND (s.status IS NULL OR s.status = 'running'
+            OR (s.status != 'completed' AND s.attempts < ${tries}))
       `.pipe(Effect.orDie);
     }),
     cancelsCutShort: Effect.fn("WorkflowStore.cancelsCutShort")(function* (except) {

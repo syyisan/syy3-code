@@ -129,7 +129,8 @@ with `syy3code update` and remove it with `syy3code uninstall`.
 Choose a WSL distro in **Settings → Sharing & access** to run agents and projects
 there. Install the provider CLIs inside that distro. syy3code installs its own
 server runtime there automatically; the first launch after an app update can
-take longer.
+take longer. With **WSL only** on, the `syy3code` command installs inside that
+distro, where it uses the same server and data as the app.
 
 ### Open a project from a terminal
 

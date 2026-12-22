@@ -8224,6 +8224,9 @@
   "2d8c72d1fbb24ccd": "Não foi possível remover o {command}",
   "5231206d848f0f51": "Não foi possível adicionar o {command} ao PATH",
   "682177c3ed2673dc": "Another {command} at {path} runs first in a new terminal. Remove it to use {appName}''s.",
+  "4bbb97073057fa58": "Execute o CLI do {appName} como `{command}` em qualquer terminal no WSL ({distro}).",
+  "37f7b28a945a6f0d": "Instalado no WSL ({distro}) em {path}. Abra um novo terminal do WSL para usá-lo.",
+  "e040a833260fd8d3": "Instalado no WSL ({distro}) em {path}, que ainda não está no seu PATH. Adicione a pasta dele ao PATH para executar `{command}`.",
   "665a69b9a0441671": "Run {appName}''s CLI as `{command}` from any terminal.",
   "4f6e93011ef2da6f": "Instalado em {path}. Abra um novo terminal para usá-lo.",
   "371ca438cf467125": "Instalado em {path} e adicionado ao PATH em {file}. Abra um novo terminal para usá-lo.",
@@ -13827,5 +13830,6 @@
   "459c68de81a9c09e": "O agente desta conversa não pode desativar skills.",
   "421e06dd252c6ea0": "Insira novamente o valor de {names}. Um segredo salvo só é mantido com o mesmo nome e sem alterar sensitive e valueRedacted.",
   "293fe7c9a789337a": "As alterações valem quando a próxima sessão de um agente começar.",
-  "cbb1dea26e476497": "model context protocol ferramentas adicionar remover stdio http comando url cabeçalhos segredos agente"
+  "cbb1dea26e476497": "model context protocol ferramentas adicionar remover stdio http comando url cabeçalhos segredos agente",
+  "48a4b48971d65728": "A imagem colada ainda não terminou de ser copiada. Cole novamente em instantes."
 }

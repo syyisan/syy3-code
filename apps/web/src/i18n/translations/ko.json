@@ -8197,6 +8197,9 @@
   "2d8c72d1fbb24ccd": "{command}를 제거할 수 없습니다",
   "5231206d848f0f51": "{command}를 PATH에 추가할 수 없습니다",
   "682177c3ed2673dc": "Another {command} at {path} runs first in a new terminal. Remove it to use {appName}''s.",
+  "4bbb97073057fa58": "WSL ({distro})의 어느 터미널에서나 {appName}의 CLI를 `{command}`로 실행합니다.",
+  "37f7b28a945a6f0d": "WSL ({distro})의 {path}에 설치되었습니다. 사용하려면 새 WSL 터미널을 여세요.",
+  "e040a833260fd8d3": "WSL ({distro})의 {path}에 설치되었지만 아직 PATH에 없습니다. `{command}`를 실행하려면 해당 폴더를 PATH에 추가하세요.",
   "665a69b9a0441671": "Run {appName}''s CLI as `{command}` from any terminal.",
   "4f6e93011ef2da6f": "{path}에 설치되었습니다. 사용하려면 새 터미널을 여세요.",
   "371ca438cf467125": "{path}에 설치되었고 {file}에서 PATH에 추가되었습니다. 사용하려면 새 터미널을 여세요.",
@@ -13774,5 +13777,6 @@
   "459c68de81a9c09e": "이 스레드의 에이전트는 스킬을 끌 수 없습니다.",
   "421e06dd252c6ea0": "{names} 값을 다시 입력하세요. 저장된 비밀 값은 이름이 같고 sensitive와 valueRedacted를 바꾸지 않았을 때만 유지됩니다.",
   "293fe7c9a789337a": "변경 사항은 에이전트의 다음 세션이 시작될 때 적용됩니다.",
-  "cbb1dea26e476497": "model context protocol mcp 도구 추가 제거 stdio http 명령 url 헤더 비밀 에이전트"
+  "cbb1dea26e476497": "model context protocol mcp 도구 추가 제거 stdio http 명령 url 헤더 비밀 에이전트",
+  "48a4b48971d65728": "붙여넣은 이미지가 아직 복사되지 않았습니다. 잠시 후 다시 붙여넣으세요."
 }

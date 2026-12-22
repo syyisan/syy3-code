@@ -30,4 +30,8 @@ describe("imageMimeTypeFromBytes", () => {
     expect(imageMimeTypeFromBytes(new TextEncoder().encode("RIFF\0\0\0\0WAVE"))).toBeNull();
     expect(imageMimeTypeFromBytes(new TextEncoder().encode("<svg"))).toBeNull();
   });
+
+  it("reads the legacy image/jpg label as JPEG", () => {
+    expect(imageMimeType({ name: "photo", mimeType: "image/jpg" })).toBe("image/jpeg");
+  });
 });

@@ -11,6 +11,7 @@ import {
   type AuthMcpTokenResult,
   type AuthMcpClientAccess,
   type AuthEnvironmentScope,
+  type AuthSessionId,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   MCP_PEER_LINK_SOFTWARE_ID,
@@ -18,7 +19,7 @@ import {
   parseMcpApprovalCode,
   type RuntimeMode,
 } from "@t3tools/contracts";
-import { APP_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
+import { APP_HOME_DIR_NAME, APP_NAME } from "@t3tools/shared/appIdentity";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import * as Clock from "effect/Clock";
@@ -88,7 +89,7 @@ export const protectedResourceMetadata = (
   authorization_servers: [urls.issuer],
   scopes_supported: MCP_OAUTH_SCOPES,
   bearer_methods_supported: ["header"],
-  resource_name: "M3 Code",
+  resource_name: APP_NAME,
 });
 
 export const authorizationServerMetadata = (
@@ -151,7 +152,7 @@ const ClientIdPayload = Schema.Struct({
   v: Schema.Literal(1),
   n: Schema.String,
   r: Schema.Array(Schema.String),
-  /** Registered as another M3 Code environment's peer link. */
+  /** Registered as another syy3code environment's peer link. */
   p: Schema.optionalKey(Schema.Literal(1)),
 });
 const decodeClientIdPayload = Schema.decodeUnknownOption(Schema.fromJsonString(ClientIdPayload));
@@ -200,6 +201,8 @@ interface PendingCode {
   readonly resource: string;
   readonly access: AuthMcpClientAccess;
   readonly approvedAtRevocationCount: number;
+  /** Absent when a pairing code approved the sign-in. */
+  readonly approverSessionId: AuthSessionId | undefined;
   readonly expiresAtMs: number;
 }
 
@@ -221,7 +224,11 @@ export class McpOAuth extends Context.Service<
       request: HttpServerRequest.HttpServerRequest,
       authorization: AuthorizationRequest,
     ) => Effect.Effect<
-      | { readonly csrfToken: string; readonly scopes: ReadonlyArray<AuthEnvironmentScope> }
+      | {
+          readonly sessionId: AuthSessionId;
+          readonly csrfToken: string;
+          readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
+        }
       | undefined
     >;
     readonly approve: (input: {
@@ -443,7 +450,13 @@ const make = Effect.gen(function* () {
                 ? session.sessionId
                 : `dpop:${session.proofKeyThumbprint}`,
               authorization,
-            ).pipe(Effect.map((token) => ({ csrfToken: token, scopes: session.scopes })))
+            ).pipe(
+              Effect.map((token) => ({
+                sessionId: session.sessionId,
+                csrfToken: token,
+                scopes: session.scopes,
+              })),
+            )
           : Effect.undefined,
       ),
       Effect.orElseSucceed(() => undefined),
@@ -453,6 +466,7 @@ const make = Effect.gen(function* () {
     authorization: AuthorizationRequest,
     access: AuthMcpClientAccess,
     approvedAtRevocationCount: number,
+    approverSessionId: AuthSessionId | undefined,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const code = Buffer.from(yield* random.randomBytes(32)).toString("base64url");
@@ -467,6 +481,7 @@ const make = Effect.gen(function* () {
         resource: authorization.resource,
         access,
         approvedAtRevocationCount,
+        approverSessionId,
         expiresAtMs: now + AUTHORIZATION_CODE_TTL_MS,
       });
       return next;
@@ -483,6 +498,7 @@ const make = Effect.gen(function* () {
     // it lands before the check or after the code is handed out.
     const approvedAtRevocationCount = yield* environmentAuth.otherSessionRevocationCount;
     let access = decision.access;
+    let approverSessionId: AuthSessionId | undefined;
     if (decision._tag === "pairing-code") {
       // An approval code is for one app's sign-in, never for linking another environment.
       if (input.authorization.client.peerLink && parseMcpApprovalCode(decision.code)) {
@@ -516,8 +532,14 @@ const make = Effect.gen(function* () {
           description: "Your session cannot approve this request. Enter a pairing code instead.",
         });
       }
+      approverSessionId = session.sessionId;
     }
-    const code = yield* mintCode(input.authorization, access, approvedAtRevocationCount);
+    const code = yield* mintCode(
+      input.authorization,
+      access,
+      approvedAtRevocationCount,
+      approverSessionId,
+    );
     yield* Effect.logInfo("Approved an MCP client sign-in.", {
       client: input.authorization.client.name,
       access,
@@ -584,6 +606,9 @@ const make = Effect.gen(function* () {
           peerLink: pending.peerLink,
           client: deriveAuthClientMetadata({ request }),
           approvedAtRevocationCount: pending.approvedAtRevocationCount,
+          ...(pending.approverSessionId === undefined
+            ? {}
+            : { approverSessionId: pending.approverSessionId }),
         })
         .pipe(
           Effect.catch((cause) =>

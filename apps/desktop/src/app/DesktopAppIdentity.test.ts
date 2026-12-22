@@ -21,9 +21,9 @@ const defaultEnvironmentInput = {
   platform: "darwin",
   processArch: "arm64",
   appVersion: "1.2.3",
-  appPath: "/Applications/M3 Code.app/Contents/Resources/app.asar",
+  appPath: "/Applications/syy3code Beta.app/Contents/Resources/app.asar",
   isPackaged: true,
-  resourcesPath: "/Applications/M3 Code.app/Contents/Resources",
+  resourcesPath: "/Applications/syy3code Beta.app/Contents/Resources",
   runningUnderArm64Translation: false,
 } satisfies DesktopEnvironment.MakeDesktopEnvironmentInput;
 
@@ -40,7 +40,7 @@ interface ElectronAppCalls {
 const layerElectronApp = (calls: ElectronAppCalls) =>
   Layer.succeed(ElectronApp.ElectronApp, {
     metadata: Effect.die("unexpected metadata read"),
-    name: Effect.succeed("M3 Code"),
+    name: Effect.succeed("syy3code"),
     systemLocale: Effect.succeed("en-US"),
     preferredSystemLanguages: Effect.succeed(["en-US"]),
     whenReady: Effect.void,

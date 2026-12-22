@@ -187,7 +187,7 @@ it.layer(NodeServices.layer)("t3 install", (it) => {
       const windows = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         provide(effect.pipe(Effect.provideService(HostProcess.Platform, "win32")));
       const desktopShim =
-        '@echo off\r\nrem Written by M3 Code\r\n"C:\\M3 Code\\M3 Code.exe" "x" %*\r\n';
+        '@echo off\r\nrem Written by syy3code Beta\r\n"C:\\syy3code Beta\\syy3code Beta.exe" "x" %*\r\n';
       yield* fs.writeFileString(shim, desktopShim);
       const foreignShim = yield* windows(installCli()).pipe(Effect.flip);
       assert.include(foreignShim.message, `Another ${APP_CLI_COMMAND} is already at`);
@@ -224,6 +224,61 @@ it.layer(NodeServices.layer)("t3 install", (it) => {
       );
       yield* windows(installCli());
       assert.equal(yield* fs.readFileString(shim), `@echo off\r\n"${executable}" %*`);
+      // A junction to binDir on PATH is still this install; another syy3code still shadows it.
+      const binJunction = path.join(root, "bin-junction");
+      yield* fs.symlink(path.join(root, "bin"), binJunction);
+      const otherWinBin = path.join(root, "other-win-bin");
+      yield* fs.makeDirectory(otherWinBin);
+      yield* fs.writeFileString(path.join(otherWinBin, "syy3code.exe"), "");
+      const windowsOnPath = (PATH: string) =>
+        provide(installCli().pipe(Effect.provideService(HostProcess.Platform, "win32")), { PATH });
+      const viaJunction = yield* windowsOnPath(`${binJunction};${otherWinBin}`);
+      assert.isTrue(viaJunction.onPath);
+      assert.isUndefined(viaJunction.shadowedBy);
+      const viaJunctionCased = yield* provide(
+        installCli().pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            realPath: (target) =>
+              target === path.join(binJunction, "syy3code.cmd")
+                ? fs.realPath(target).pipe(Effect.map((real) => real.toUpperCase()))
+                : fs.realPath(target),
+          }),
+        ),
+        { PATH: `${binJunction};${otherWinBin}` },
+      );
+      assert.isTrue(viaJunctionCased.onPath);
+      assert.isUndefined(viaJunctionCased.shadowedBy);
+      const shadowedWin = yield* windowsOnPath(`${otherWinBin};${binJunction}`);
+      assert.isFalse(shadowedWin.onPath);
+      // A Windows host matches PATHEXT's case first; its file system ignores case.
+      assert.equal(
+        shadowedWin.shadowedBy?.toLowerCase(),
+        path.join(otherWinBin, "syy3code.exe").toLowerCase(),
+      );
+      // A higher-precedence syy3code.exe in binDir (direct or junctioned) still shadows syy3code.cmd.
+      const directBinDir = path.join(root, "bin");
+      const sameDirExe = path.join(directBinDir, "syy3code.exe");
+      yield* fs.writeFileString(sameDirExe, "");
+      for (const candidateDir of [binJunction, directBinDir]) {
+        const shadowedSameDir = yield* windowsOnPath(`${candidateDir};${otherWinBin}`);
+        assert.isFalse(shadowedSameDir.onPath);
+        assert.equal(
+          shadowedSameDir.shadowedBy?.toLowerCase(),
+          path.join(candidateDir, "syy3code.exe").toLowerCase(),
+        );
+        const cmdFirst = yield* provide(
+          installCli().pipe(Effect.provideService(HostProcess.Platform, "win32")),
+          { PATH: `${candidateDir};${otherWinBin}`, PATHEXT: ".CMD;.EXE" },
+        );
+        assert.isTrue(cmdFirst.onPath);
+        assert.isUndefined(cmdFirst.shadowedBy);
+      }
+      yield* fs.remove(sameDirExe);
+      const directNoExe = yield* windowsOnPath(`${directBinDir};${otherWinBin}`);
+      assert.isTrue(directNoExe.onPath);
+      assert.isUndefined(directNoExe.shadowedBy);
       const unrunnable = yield* windows(
         installCli().pipe(
           Effect.provideService(

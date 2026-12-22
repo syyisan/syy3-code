@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests use Node's glob matcher to verify electron-builder exclusions.
+// @effect-diagnostics nodeBuiltinImport:off - Tests use Node's glob matcher and module resolution to inspect electron-builder.
 import * as NodeCrypto from "node:crypto";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -251,7 +252,7 @@ const makePackagedAppFixture = Effect.fn("test.makePackagedAppFixture")(function
   const stageDistDir = path.join(tempDir, "dist");
   const resourcesDir = path.join(
     stageDistDir,
-    input.resourcesPath ?? "mac-arm64/M3 Code.app/Contents/Resources",
+    input.resourcesPath ?? "mac-arm64/syy3code Beta.app/Contents/Resources",
   );
   yield* fs.makeDirectory(resourcesDir, { recursive: true });
   yield* Effect.promise(() =>
@@ -791,6 +792,43 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           `allowBuilds names a missing tarball: ${key}`,
         );
       }
+    }),
+  );
+
+  // StdUtils 1.14 frees msvcrt's argv at exit, so any installer or uninstaller that parses its
+  // arguments through it dies with 0xC0000374 where heap termination is on.
+  it.effect("keeps StdUtils argument parsing out of the Windows installer scripts", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const requireFromDesktop = NodeModule.createRequire(
+        NodePath.join(import.meta.dirname, "../apps/desktop/package.json"),
+      );
+      const requireFromBuilder = NodeModule.createRequire(
+        requireFromDesktop.resolve("electron-builder"),
+      );
+      const generatorPath = requireFromBuilder.resolve(
+        "app-builder-lib/out/targets/nsis/nsisScriptGenerator.js",
+      );
+      const { NsisScriptGenerator } = requireFromBuilder(generatorPath) as {
+        NsisScriptGenerator: new () => { flags(names: string[]): void; build(): string };
+      };
+      const generator = new NsisScriptGenerator();
+      generator.flags(["updated"]);
+      const templatesDir = NodePath.join(
+        NodePath.dirname(generatorPath),
+        "../../../templates/nsis",
+      );
+      const scripts: Record<string, string> = { "generated flags": generator.build() };
+      for (const file of yield* fs.readDirectory(templatesDir, { recursive: true })) {
+        if (!/\.(?:nsh|nsi)$/.test(file) || NodePath.basename(file) === "StdUtils.nsh") continue;
+        scripts[file] = yield* fs.readFileString(NodePath.join(templatesDir, file));
+      }
+      const argvParsing = /\$\{StdUtils\.(?:Get|Test)Parameter\}|StdUtils::(?:Get|Test)Parameter\b/;
+      assert.isAbove(Object.keys(scripts).length, 10);
+      assert.deepStrictEqual(
+        Object.keys(scripts).filter((name) => argvParsing.test(scripts[name] ?? "")),
+        [],
+      );
     }),
   );
 
@@ -1687,7 +1725,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const stageDistDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mac-payload-test-" });
-        yield* fs.makeDirectory(`${stageDistDir}/mac-arm64/M3 Code.app/Contents/Resources`, {
+        yield* fs.makeDirectory(`${stageDistDir}/mac-arm64/syy3code Beta.app/Contents/Resources`, {
           recursive: true,
         });
         const error = yield* validateMacPackagedPayload({ stageDistDir }).pipe(Effect.flip);
@@ -2145,7 +2183,7 @@ it.effect("preserves packaged app directories from the dir target", () =>
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-dir-artifact-" });
     const stage = path.join(root, "stage");
     const output = path.join(root, "output");
-    const app = path.join("mac-arm64", "M3 Code.app", "Contents");
+    const app = path.join("mac-arm64", "syy3code Beta.app", "Contents");
     yield* fs.makeDirectory(path.join(stage, app), { recursive: true });
     yield* fs.writeFileString(path.join(stage, app, "Info.plist"), "built-app");
     yield* fs.writeFileString(path.join(stage, "builder-debug.yml"), "debug");
@@ -2175,7 +2213,7 @@ it.effect.skipIf(!symlinksSupported)("preserves relative links when replacing di
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-dir-artifact-links-" });
     const stage = path.join(root, "stage");
     const output = path.join(root, "output");
-    const app = path.join("mac-arm64", "M3 Code.app", "Contents");
+    const app = path.join("mac-arm64", "syy3code Beta.app", "Contents");
     yield* fs.makeDirectory(path.join(stage, app), { recursive: true });
     yield* fs.writeFileString(path.join(stage, app, "Info.plist"), "built-app");
     yield* fs.symlink("Info.plist", path.join(stage, app, "Current"));

@@ -73,38 +73,60 @@ export function CliCommandSettingsRow() {
           },
         ),
       )
-    : !installed
-      ? resolve(
-          msg("Run {appName}''s CLI as `{command}` from any terminal.", {
-            appName: APP_BASE_NAME,
-            command: APP_CLI_COMMAND,
-          }),
-        )
-      : state.onPath
+    : state.wslDistro !== undefined
+      ? !installed
         ? resolve(
-            msg("Installed at {path}. Open a new terminal to use it.", {
-              path: state.installedPath,
+            msg("Run {appName}''s CLI as `{command}` from any terminal in WSL ({distro}).", {
+              appName: APP_BASE_NAME,
+              command: APP_CLI_COMMAND,
+              distro: state.wslDistro,
             }),
           )
-        : state.pathSetup?.added
+        : state.onPath
           ? resolve(
+              msg("Installed in WSL ({distro}) at {path}. Open a new WSL terminal to use it.", {
+                distro: state.wslDistro,
+                path: state.installedPath,
+              }),
+            )
+          : resolve(
               msg(
-                "Installed at {path} and added to PATH in {file}. Open a new terminal to use it.",
-                { path: state.installedPath, file: state.pathSetup.file },
+                "Installed in WSL ({distro}) at {path}, which is not on your PATH yet. Add its folder to your PATH to run `{command}`.",
+                { distro: state.wslDistro, path: state.installedPath, command: APP_CLI_COMMAND },
               ),
             )
-          : state.pathSetup
+      : !installed
+        ? resolve(
+            msg("Run {appName}''s CLI as `{command}` from any terminal.", {
+              appName: APP_BASE_NAME,
+              command: APP_CLI_COMMAND,
+            }),
+          )
+        : state.onPath
+          ? resolve(
+              msg("Installed at {path}. Open a new terminal to use it.", {
+                path: state.installedPath,
+              }),
+            )
+          : state.pathSetup?.added
             ? resolve(
-                msg("Installed at {path}, which is not on your PATH yet.", {
-                  path: state.installedPath,
-                }),
-              )
-            : resolve(
                 msg(
-                  "Installed at {path}, which is not on your PATH yet. Add its folder to your PATH to run `{command}`.",
-                  { path: state.installedPath, command: APP_CLI_COMMAND },
+                  "Installed at {path} and added to PATH in {file}. Open a new terminal to use it.",
+                  { path: state.installedPath, file: state.pathSetup.file },
                 ),
-              );
+              )
+            : state.pathSetup
+              ? resolve(
+                  msg("Installed at {path}, which is not on your PATH yet.", {
+                    path: state.installedPath,
+                  }),
+                )
+              : resolve(
+                  msg(
+                    "Installed at {path}, which is not on your PATH yet. Add its folder to your PATH to run `{command}`.",
+                    { path: state.installedPath, command: APP_CLI_COMMAND },
+                  ),
+                );
 
   return (
     <SettingsRow

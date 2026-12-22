@@ -8240,6 +8240,9 @@
   "2d8c72d1fbb24ccd": "无法移除 {command}",
   "5231206d848f0f51": "无法将 {command} 添加到 PATH",
   "682177c3ed2673dc": "Another {command} at {path} runs first in a new terminal. Remove it to use {appName}''s.",
+  "4bbb97073057fa58": "在 WSL ({distro}) 的任意终端通过 `{command}` 运行 {appName} 的 CLI。",
+  "37f7b28a945a6f0d": "已安装在 WSL ({distro}) 的 {path}。打开新的 WSL 终端即可使用。",
+  "e040a833260fd8d3": "已安装在 WSL ({distro}) 的 {path}，但它尚未在你的 PATH 中。请将其所在文件夹添加到 PATH 以运行 `{command}`。",
   "665a69b9a0441671": "Run {appName}''s CLI as `{command}` from any terminal.",
   "4f6e93011ef2da6f": "已安装在 {path}。打开新终端即可使用。",
   "371ca438cf467125": "已安装在 {path}，并已在 {file} 中添加到 PATH。打开新终端即可使用。",
@@ -13846,5 +13849,6 @@
   "459c68de81a9c09e": "此线程的智能体无法关闭技能。",
   "421e06dd252c6ea0": "请重新输入 {names} 的值。只有名称相同且 sensitive 和 valueRedacted 保持不变时，才会保留已保存的机密。",
   "293fe7c9a789337a": "更改会在智能体的下一个会话开始时生效。",
-  "cbb1dea26e476497": "model context protocol mcp 工具 添加 删除 stdio http 命令 url 标头 机密 智能体"
+  "cbb1dea26e476497": "model context protocol mcp 工具 添加 删除 stdio http 命令 url 标头 机密 智能体",
+  "48a4b48971d65728": "粘贴的图片尚未复制完成。请稍后再粘贴一次。"
 }

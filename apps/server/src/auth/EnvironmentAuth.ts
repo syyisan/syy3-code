@@ -102,7 +102,7 @@ export interface McpClientSession {
   readonly sessionId: AuthSessionId;
   readonly label: string;
   readonly access: AuthMcpClientAccess;
-  /** Another M3 Code environment's link, whose work here stays within it. */
+  /** Another syy3code environment's link, whose work here stays within it. */
   readonly peerLink: boolean;
   /** When a peer link's session ends unless it is used again; the linking side keeps this. */
   readonly linkExpiresAt?: DateTime.Utc;
@@ -679,6 +679,8 @@ export class EnvironmentAuth extends Context.Service<
        * refused when "revoke all others" has run since.
        */
       readonly approvedAtRevocationCount?: number;
+      /** The session that approved the sign-in. The session is refused once it is no longer active. */
+      readonly approverSessionId?: AuthSessionId;
     }) => Effect.Effect<
       {
         readonly sessionId: AuthSessionId;
@@ -1789,10 +1791,17 @@ export const make = Effect.gen(function* () {
         })),
         Effect.mapError((cause) => new ServerAuthSessionTokenIssueError({ cause })),
       );
+    // Checked under the lock revokeSession takes, so a revoke cannot land between check and issue.
+    const issueWhileApproverActive =
+      input.approverSessionId === undefined
+        ? issue
+        : sessions
+            .verifyActive(input.approverSessionId)
+            .pipe(mapSessionVerificationErrors, Effect.andThen(issue));
     return (
       input.approvedAtRevocationCount === undefined
-        ? issue
-        : issueUnlessOthersRevokedSince(input.approvedAtRevocationCount, issue)
+        ? issueWhileApproverActive.pipe(connectTrustLock.withPermits(1))
+        : issueUnlessOthersRevokedSince(input.approvedAtRevocationCount, issueWhileApproverActive)
     ).pipe(Effect.withSpan("EnvironmentAuth.issueMcpClientSession"));
   };
 

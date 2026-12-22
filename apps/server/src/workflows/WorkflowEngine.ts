@@ -14,6 +14,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -82,6 +83,11 @@ const WATCH_SETTLE = Duration.millis(100);
 const END_TRIES = 5;
 // How long a cancelled run's cleanup rests after each failed try before the sweep tries again.
 const END_AFTER = ["5 minutes", "20 minutes", "80 minutes", "5 hours"] as const;
+// A try a restart cut off rests as long as the cleanup had gone on when it started, within these.
+const END_CUT_OFF_REST = {
+  minimum: Duration.fromInputUnsafe(END_AFTER[0]),
+  maximum: Duration.fromInputUnsafe(END_AFTER[END_AFTER.length - 1]!),
+};
 // An ended run's engine journal only answers replays that will not come; the run's own rows stay.
 const PRUNE_AFTER = Duration.hours(1);
 const PRUNE_BATCH = 100;
@@ -266,6 +272,49 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     if (wait !== undefined) yield* seeTurn(wait);
   });
 
+  // A start cut off between its row and the engine left a run nothing executes. Executing one
+  // the engine has is a no-op.
+  const dispatch = (row: WorkflowStore.RunRow) => {
+    const engine = byTag.get(row.engine_tag);
+    if (engine === undefined || row.input_json === null) return Effect.void;
+    return withEngine(
+      engine.execute(
+        { idempotencyKey: row.idempotency_key, input: WorkflowStore.jsonValue(row.input_json) },
+        { discard: true },
+      ),
+    );
+  };
+  const dispatched = new Set<string>();
+  const handingOver = new Map<string, Deferred.Deferred<void>>();
+  // A cancel's interrupt finds nothing the engine has not got yet, so a cancel waits for a
+  // hand-off in flight, and a run being cancelled or ended since its row was read is not handed
+  // over. Checked and marked with no yield between, as `cancel` marks and checks.
+  const handOver = Effect.fn("WorkflowEngine.handOver")(function* <E, R>(
+    runId: string,
+    execute: Effect.Effect<unknown, E, R>,
+  ) {
+    return yield* Effect.uninterruptibleMask((restore) => {
+      if (cancelling.has(runId) || handingOver.has(runId)) return Effect.succeed(false);
+      const handedOver = Deferred.makeUnsafe<void>();
+      handingOver.set(runId, handedOver);
+      return restore(
+        Effect.gen(function* () {
+          const now = yield* store.run(runId);
+          if (now === undefined || now.ended_at !== null) return false;
+          yield* execute;
+          return true;
+        }),
+      ).pipe(
+        Effect.ensuring(
+          Effect.suspend(() => {
+            handingOver.delete(runId);
+            return Deferred.succeed(handedOver, undefined);
+          }),
+        ),
+      );
+    });
+  });
+
   const start: Workflows["Service"]["start"] = Effect.fn("Workflows.start")(
     function* (name, input, options) {
       // A parent written against one version of a child must not get another one's payload.
@@ -294,20 +343,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             problem: `Run ${earlier.run_id} of ${name} was started by something else under this key, so it cannot be invoked. Give the invoke a key of its own.`,
           });
         }
-        // A start cut off between its row and the engine left a run nothing executes. Executing
-        // one the engine has is a no-op.
-        const its = byTag.get(earlier.engine_tag);
-        if (earlier.ended_at === null && its !== undefined && earlier.input_json !== null) {
-          yield* withEngine(
-            its.execute(
-              {
-                idempotencyKey: earlier.idempotency_key,
-                input: WorkflowStore.jsonValue(earlier.input_json),
-              },
-              { discard: true },
-            ),
-          );
-        }
+        if (earlier.ended_at === null) yield* handOver(earlier.run_id, dispatch(earlier));
         return { runId: earlier.run_id };
       });
       const earlier = yield* store.runByKey(name, options.idempotencyKey);
@@ -344,7 +380,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // The key is unique, so the row holding it is the run, even one another version started.
       const holder = yield* store.runByKey(name, options.idempotencyKey);
       if (holder !== undefined && holder.run_id !== runId) return yield* other(holder);
-      yield* withEngine(engine.execute(payload, { discard: true }));
+      yield* handOver(runId, withEngine(engine.execute(payload, { discard: true })));
       if (options.parent !== undefined) {
         // The key named a run that someone else started: it would never tell this parent.
         const row = yield* store.run(runId);
@@ -688,6 +724,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     if (engine === undefined) return;
     const result = yield* withEngine(engine.poll(row.run_id));
     if (resuming.has(row.run_id)) return;
+    // No result may be a start cut off before the engine got it: once a process is enough,
+    // but a dispatch that failed is tried again by the next sweep.
+    if (Option.isNone(result) && !dispatched.has(row.run_id)) {
+      if (yield* handOver(row.run_id, dispatch(row))) dispatched.add(row.run_id);
+      return;
+    }
     if (Option.isNone(result) || result.value._tag !== "Suspended") return;
     if (result.value.failed !== true) return;
     if (resuming.has(row.run_id)) return;
@@ -745,14 +787,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           store.stepEnded(row.run_id, END_STEP, "failed", text(Cause.squash(cause))),
       }),
     );
-    // A shutdown cuts the cleanup off without a failure. That start is given back, or a few
-    // restarts mid-cleanup would use up its tries and leave it running.
-    yield* Effect.uninterruptibleMask((restore) =>
-      Effect.andThen(
-        store.stepStarted(row.run_id, END_STEP, "step"),
-        restore(cleanup).pipe(Effect.onInterrupt(() => store.stepCutOff(row.run_id, END_STEP))),
-      ),
-    ).pipe(Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))));
+    // Still running here, it was cut off by a shutdown or a killed process, neither a failure.
+    // Counted at the next start, since a kill runs no handler, or a few restarts mid-cleanup
+    // would use up its tries and leave it running. The sweep spaces out those starts.
+    yield* Effect.andThen(store.stepStarted(row.run_id, END_STEP, "step", true), cleanup).pipe(
+      Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))),
+    );
   });
 
   const prune = Effect.fn("WorkflowEngine.prune")(function* (at: DateTime.Utc) {
@@ -818,8 +858,20 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const at = yield* DateTime.now;
     // A run with a step still going is ended by its cancel, which waits for that step.
     for (const row of yield* store.runsToEnd(END_STEP, END_TRIES)) {
+      if (ending.has(row.run_id)) continue;
       const rest = END_AFTER[Number(row.end_attempts ?? 0) - 1];
-      if (row.end_ended_at !== null && rest !== undefined) {
+      if (row.end_status === "running" && row.end_started_at !== null) {
+        // Cut off by a restart, which is not a try. A cleanup that brings the process down would
+        // do so again at every start, so the rests between its starts double. A server that was
+        // off for a while tries it at once. Capping them would need a count of cut-offs.
+        const started = DateTime.makeUnsafe(row.end_started_at);
+        const gone = DateTime.distance(
+          DateTime.makeUnsafe(row.ended_at ?? row.end_started_at),
+          started,
+        );
+        const due = DateTime.addDuration(started, Duration.clamp(gone, END_CUT_OFF_REST));
+        if (DateTime.isLessThan(at, due)) continue;
+      } else if (row.end_ended_at !== null && rest !== undefined) {
         const due = DateTime.addDuration(
           DateTime.makeUnsafe(row.end_ended_at),
           Duration.fromInputUnsafe(rest),
@@ -828,12 +880,23 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }
       if (!link.inFlight.busy(row.run_id)) yield* endCancelled(row);
     }
-    for (const row of yield* store.everyRun("running")) yield* reconcile(row);
-    for (const row of yield* store.everyRun("waiting")) yield* reconcile(row);
-    for (const row of yield* store.everyRun("paused")) {
-      const due = resumesAt(row);
-      if (due === undefined || DateTime.isLessThan(at, due)) continue;
-      yield* Effect.ignore(resumeRun(row.run_id, row));
+    const possiblyEnded = new Set(dispatched);
+    for (const status of ["running", "waiting", "paused"] as const) {
+      for (const row of yield* store.everyRun(status)) {
+        possiblyEnded.delete(row.run_id);
+        if (status !== "paused") {
+          yield* reconcile(row);
+          continue;
+        }
+        const due = resumesAt(row);
+        if (due === undefined || DateTime.isLessThan(at, due)) continue;
+        yield* Effect.ignore(resumeRun(row.run_id, row));
+      }
+    }
+    // A run can move between statuses during these reads, so confirm it has ended.
+    for (const runId of possiblyEnded) {
+      const row = yield* store.run(runId);
+      if (row === undefined || row.ended_at !== null) dispatched.delete(runId);
     }
     yield* prune(at);
   }).pipe(Effect.withSpan("Workflows.sweep"));
@@ -1048,6 +1111,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const engine = byTag.get(row.engine_tag);
       cancelling.add(runId);
       yield* Effect.gen(function* () {
+        const handedOver = handingOver.get(runId);
+        if (handedOver !== undefined) yield* Deferred.await(handedOver);
         // Ended first, so nothing the run still does can be recorded as its outcome. A run that
         // finished in the meantime keeps its own ending, and its cleanup is its own. Not cut off
         // midway: the engine would go on with a cancelled run, or its parent wait forever.
