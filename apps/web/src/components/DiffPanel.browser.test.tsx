@@ -49,6 +49,7 @@ const state = vi.hoisted(() => ({
   remoteRefs: null as unknown as ResultAtom<VcsListRefsResult>,
   commits: null as unknown as ResultAtom<ReviewBranchCommitsResult>,
   checkpoints: [] as unknown[],
+  threadStructure: null as unknown,
   checkpointDiff: null as Partial<OrchestrationGetTurnDiffResult> | null,
 }));
 
@@ -80,7 +81,7 @@ vi.mock("~/state/entities", () => ({
   useProject: () => state.project,
   useThreadCheckpointSummaries: () => state.checkpoints,
   useQuietThreadVisibleTurnItems: () => [],
-  useQuietThreadProjection: () => null,
+  useQuietThreadProjection: () => state.threadStructure,
 }));
 vi.mock("~/state/filesystem", () => ({
   useFilesystemReadAccess: () => ({ canReadFiles: true, isPending: false, error: null }),
@@ -114,7 +115,11 @@ vi.mock("./diffs/DiffFileTree", () => ({ DiffFileTree: () => null }));
 vi.mock("./DiffFilePathCopyButton", () => ({ DiffFilePathCopyButton: () => null }));
 
 import DiffPanel from "./DiffPanel";
-import { useDiffPanelSessionStore, useDiffPanelStore } from "~/diffPanelStore";
+import {
+  selectThreadDiffPanelSelection,
+  useDiffPanelSessionStore,
+  useDiffPanelStore,
+} from "~/diffPanelStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 
 const cwd = "/project-worktree";
@@ -157,6 +162,7 @@ function setup(failedBaseRef: string | null) {
   state.taskFolder = null;
   state.toolCallItem = null;
   state.checkpoints = [];
+  state.threadStructure = null;
   state.checkpointDiff = null;
   const patch = Atom.make<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>(
     AsyncResult.initial(),
@@ -571,6 +577,54 @@ it.each([
   await expect
     .element(screen.getByRole("button", { name: `Collapse ${name}`, exact: true }))
     .toHaveAttribute("aria-expanded", "true");
+});
+
+it("moves off a selected turn a rewind discarded", async () => {
+  using context = setup("main");
+  const checkpoint = (turn: number) => ({
+    runId: RunId.make(`run-${turn}`),
+    checkpointTurnCount: turn,
+    checkpointRef: CheckpointRef.make(`ref-${turn}`),
+    status: "ready",
+    files: [],
+    assistantMessageId: null,
+    completedAt: `2026-01-01T00:00:0${turn}Z`,
+  });
+  const panel = () => (
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>
+  );
+  const selection = () =>
+    selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, context.threadRef);
+  useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run-2"));
+
+  // The thread has not loaded, so its missing turns say nothing about a rewind.
+  await using screen = await render(panel());
+  expect(selection()).toMatchObject({ kind: "turn", turnId: "run-2" });
+
+  state.threadStructure = {
+    projection: { checkpoints: [], checkpointScopes: [], runs: [], subagents: [] },
+  };
+  state.checkpoints = [checkpoint(1), checkpoint(2), checkpoint(3)];
+  await screen.rerender(panel());
+  await expect.element(screen.getByText("Turn 2", { exact: true }).first()).toBeVisible();
+  expect(selection()).toMatchObject({ kind: "turn", turnId: "run-2" });
+
+  state.checkpoints = [checkpoint(1)];
+  await screen.rerender(panel());
+  await expect.element(screen.getByText("Latest turn", { exact: true }).first()).toBeVisible();
+  expect(selection()).toMatchObject({ kind: "turn", turnId: "run-1" });
+
+  state.checkpoints = [];
+  await screen.rerender(panel());
+  await expect.element(screen.getByText("Changes", { exact: true }).first()).toBeVisible();
+  expect(selection()).toEqual({ kind: "branch", baseRef: "main" });
 });
 
 it("opens a file from a tool call's diff by the path its agent recorded", async () => {

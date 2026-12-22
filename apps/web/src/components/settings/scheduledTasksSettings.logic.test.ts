@@ -8,6 +8,10 @@ import {
   type ScheduledTask,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  cannotInheritWebhookSettings,
+  parseWebhookFilterDrafts,
+} from "@t3tools/client-runtime/scheduled-task-webhook";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type {
@@ -268,7 +272,7 @@ describe("webhook scheduled tasks", () => {
       ...webhookTask,
       schedule: { type: "webhook", signature: null, dedupe },
     });
-    expect(scheduleFromDraft(draft)).toMatchObject({ dedupe });
+    expect(scheduleFromDraft(draft)).not.toHaveProperty("dedupe");
     expect(
       scheduleFromDraft({
         ...draft,
@@ -303,13 +307,11 @@ describe("webhook scheduled tasks", () => {
       type: "webhook",
       signature,
       maxDeliveryAgeMinutes: null,
-      dedupe: {},
     });
     expect(scheduleFromDraft({ ...draft, signatureSecret: " new " })).toEqual({
       type: "webhook",
       signature: { ...signature, secret: "new" },
       maxDeliveryAgeMinutes: null,
-      dedupe: {},
     });
   });
 
@@ -323,12 +325,50 @@ describe("webhook scheduled tasks", () => {
     for (const blank of ["", "  "]) {
       expect(scheduleFromDraft({ ...draft, maxDeliveryAgeMinutes: blank })).toMatchObject({
         maxDeliveryAgeMinutes: null,
-        dedupe: {},
       });
     }
     for (const invalid of ["0", "-5", "1.5", "abc", "1441"]) {
       expect(scheduleFromDraft({ ...draft, maxDeliveryAgeMinutes: invalid })).toBeNull();
     }
+  });
+
+  it("omits untouched dedupe settings when renaming a webhook", () => {
+    const dedupe = {
+      replayKey: "{{headers.delivery-id}}",
+      coalesceKey: "{{body.id}}",
+      coalesceWindowSeconds: 120,
+    };
+    const draft = taskToDraft({
+      ...webhookTask,
+      schedule: { type: "webhook", signature, dedupe },
+    });
+    expect(scheduleFromDraft({ ...draft, title: "Renamed" })).toStrictEqual({
+      type: "webhook",
+      signature,
+      maxDeliveryAgeMinutes: null,
+    });
+    expect(scheduleFromDraft({ ...draft, coalesceWindowSeconds: "240" })).toMatchObject({
+      dedupe: { ...dedupe, coalesceWindowSeconds: 240 },
+    });
+    expect(
+      scheduleFromDraft({ ...draft, replayKey: "", coalesceKey: "", coalesceWindowSeconds: "" }),
+    ).toStrictEqual({ type: "webhook", signature, maxDeliveryAgeMinutes: null, dedupe: {} });
+  });
+
+  it("sends untouched filters and dedupe whole when the server has none to keep", () => {
+    const dedupe = { replayKey: "{{body.id}}" };
+    const filters = [{ path: "body.action", op: "exists" }] as const;
+    const draft = taskToDraft({
+      ...webhookTask,
+      schedule: { type: "webhook", signature, dedupe, filters },
+    });
+    const inherited = scheduleFromDraft(draft, cannotInheritWebhookSettings("webhook", "webhook"));
+    expect(inherited).not.toHaveProperty("filters");
+    expect(inherited).not.toHaveProperty("dedupe");
+    // Another client switched the task to an interval while the form was open.
+    expect(
+      scheduleFromDraft(draft, cannotInheritWebhookSettings("webhook", "interval")),
+    ).toMatchObject({ dedupe, filters });
   });
 
   it("sends filters only when the form changed them", () => {
@@ -354,6 +394,34 @@ describe("webhook scheduled tasks", () => {
         filters: [{ id: "f1", path: "body.action", op: "in", value: " , " }],
       }),
     ).toBeNull();
+  });
+
+  it.each(["body.action.", "body..action", "query."])(
+    "says the filter path %s has an empty part",
+    (path) => {
+      const parsed = parseWebhookFilterDrafts([{ id: "f1", path, op: "exists", value: "" }]);
+      expect(parsed).toEqual({ error: expect.stringContaining("empty part in its path") });
+    },
+  );
+
+  it("keeps untouched legacy filter paths when editing other fields, but rejects submitting them", () => {
+    const draft = taskToDraft({
+      ...webhookTask,
+      schedule: {
+        type: "webhook",
+        signature,
+        filters: [{ path: "body.action.", op: "exists" }],
+      },
+    });
+    expect(scheduleFromDraft({ ...draft, title: "Renamed" })).not.toHaveProperty("filters");
+    expect(scheduleFromDraft({ ...draft, title: "Renamed" }, true)).toBeNull();
+    expect(
+      scheduleFromDraft({
+        ...draft,
+        filters: [...draft.filters, { id: "f2", path: "body.repo", op: "exists", value: "" }],
+      }),
+    ).toBeNull();
+    expect(scheduleFromDraft({ ...draft, filters: [] })).toMatchObject({ filters: [] });
   });
 });
 

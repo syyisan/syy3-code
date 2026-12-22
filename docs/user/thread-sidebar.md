@@ -304,7 +304,16 @@ automatic branch links do not appear.
 On web and desktop, right-click a pull request link in a thread and choose
 **Link to thread** to select a different PR. Use **Unlink from thread** on the
 same link to return to the branch PR, if one exists.
-The linked pull request participates in automatic settlement.
+
+Merging or closing a PR can settle the thread if you opened it there, checked it out there, or linked
+it yourself. This also applies to other PRs in the same stack. If the agent links an unrelated PR, you
+can track its status without its merge or closure settling the thread. While any linked PR is open,
+merging or closing another PR cannot settle the thread.
+
+An agent can also launch a dedicated thread to review a PR. That PR is linked to the new thread from
+the start, so merging it settles the review thread, even in a separate worktree. **Un-settle thread**
+brings the thread back. A fork of that thread keeps the PR link but not the review role, and asking
+for a review in an existing thread does not give it one.
 
 ## Find and reference work
 

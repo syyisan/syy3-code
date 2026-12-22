@@ -4,6 +4,9 @@
 import {
   type AssetCreateUrlResult,
   AuthStandardClientScopes,
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
   EnvironmentId,
   EventId,
   ExecutionEnvironmentDescriptor,
@@ -252,6 +255,7 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+  readonly checkpoints?: OrchestrationV2ThreadProjection["checkpoints"];
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -279,6 +283,27 @@ export function threadWithHistory(
     );
   }
   return { id, title: `Thread ${name}`, modelSelection, runs, items };
+}
+
+/** Gives every run a ready checkpoint, so the diff panel lists its turn. */
+export function withReadyCheckpoints(thread: FakeThread): FakeThread {
+  return {
+    ...thread,
+    checkpoints: thread.runs.map((run) => ({
+      id: CheckpointId.make(`${run.id}-checkpoint`),
+      threadId: thread.id,
+      scopeId: CheckpointScopeId.make(`${thread.id}-scope`),
+      runId: run.id,
+      nodeId: NodeId.make(`${run.id}-node`),
+      parentCheckpointId: null,
+      ordinalWithinScope: run.ordinal,
+      appRunOrdinal: run.ordinal,
+      ref: CheckpointRef.make(`refs/t3/${run.id}`),
+      status: "ready",
+      files: [],
+      capturedAt: AT,
+    })),
+  };
 }
 
 /** A one-turn thread whose agent waits on an answer to one question. */
@@ -417,7 +442,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     plans: [],
     turnItems: [...thread.items],
     checkpointScopes: [],
-    checkpoints: [],
+    checkpoints: [...(thread.checkpoints ?? [])],
     contextHandoffs: [],
     contextTransfers: [],
     visibleTurnItems,

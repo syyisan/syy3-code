@@ -167,6 +167,7 @@
   "05ca8007a6b0c810": "empieza por",
   "bb4fc62e86e58898": "existe",
   "d2d9554583bf2e13": "Usa como máximo {max} filtros.",
+  "3e9b809eeade9e05": "La ruta del filtro {number} tiene una parte vacía. Quita el \".\" sobrante o añade el nombre que falta.",
   "0cb7a36802fe8089": "El filtro {number} necesita una ruta dentro de body, headers o query.",
   "1fa38fb049c6b56e": "El filtro {number} necesita una ruta dentro de body, headers o query, y al menos un valor.",
   "31ec02bdcb3920d1": "El filtro {number} necesita una ruta dentro de body, headers o query, y un valor.",
