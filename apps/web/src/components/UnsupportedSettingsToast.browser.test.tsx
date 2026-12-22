@@ -1,11 +1,11 @@
 import type { ServerConfig } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 const mocks = vi.hoisted(() => ({
   configs: null as unknown as import("effect/reactivity").Atom.Writable<
     ReadonlyMap<string, unknown>
   >,
-  addToast: vi.fn<(toast: { description?: unknown; onClose?: () => void }) => void>(),
 }));
 
 vi.mock(import("../state/server"), async () => {
@@ -17,9 +17,10 @@ vi.mock(import("../state/presentation"), async () => {
   const { Atom } = await import("effect/reactivity");
   return { environmentSummaries: { identitiesAtom: Atom.make([]) } } as never;
 });
-vi.mock(import("./ui/toast"), () => ({ toastManager: { add: mocks.addToast } }) as never);
 
+import { render } from "../../test/render";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { ToastProvider } from "./ui/toast";
 import { startUnsupportedSettingsToasts } from "./UnsupportedSettingsToast";
 
 const configWith = (...paths: ReadonlyArray<string>) =>
@@ -33,24 +34,25 @@ const configWith = (...paths: ReadonlyArray<string>) =>
     ],
   ]);
 
-it("shows each copy until the user closes its toast, across reloads", () => {
-  const start = (...paths: ReadonlyArray<string>) => {
-    mocks.addToast.mockClear();
+it("shows each copy until the user closes its toast, across reloads", async () => {
+  /** What a freshly loaded page shows for these copies. */
+  const load = (...paths: ReadonlyArray<string>) => {
     appAtomRegistry.set(mocks.configs, configWith(...paths));
     const stop = startUnsupportedSettingsToasts();
     // A reconnect sends the same snapshot again.
     appAtomRegistry.set(mocks.configs, configWith(...paths));
     stop();
-    return mocks.addToast.mock.calls.map(([toast]) => toast);
   };
+  const toasts = page.getByText("Some settings on Desk are not supported");
 
-  const [toast, ...others] = start("/data/first.json");
-  expect(others).toEqual([]);
-  expect(toast?.description).toContain("environmentName");
-  expect(toast?.description).toContain("/data/first.json");
-  expect(start("/data/first.json")).toHaveLength(1);
+  await using _screen = await render(<ToastProvider>{null}</ToastProvider>);
+  load("/data/first.json");
+  await expect.element(toasts).toBeVisible();
+  await expect.element(page.getByText(/environmentName.*\/data\/first\.json/)).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss notification" }).click();
+  await expect.element(toasts).not.toBeInTheDocument();
 
-  toast?.onClose?.();
-  expect(start("/data/first.json")).toEqual([]);
-  expect(start("/data/first.json", "/data/second.json")).toHaveLength(1);
+  load("/data/first.json", "/data/second.json");
+  await expect.element(page.getByText(/\/data\/second\.json/)).toBeVisible();
+  expect(page.getByText(/\/data\/first\.json/).elements()).toEqual([]);
 });
