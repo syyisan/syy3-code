@@ -454,7 +454,7 @@ export const layerExecutor: Layer.Layer<
                     const messageId = effect.request.messageId;
                     const projection = yield* threads.getThreadRecords(
                       effect.threadId,
-                      ["messages", "runs"],
+                      ["messages"],
                       { messageIds: [effect.request.messageId] },
                     );
                     const message = projection.messages.find((row) => row.id === messageId);
@@ -476,15 +476,19 @@ export const layerExecutor: Layer.Layer<
                     ) {
                       return yield* error;
                     }
-                    const projection = yield* threads.getThreadRecords(
-                      effect.threadId,
-                      ["messages", "runs"],
-                      { messageIds: [effect.request.messageId] },
-                    );
                     const messageId = effect.request.messageId;
-                    const message = projection.messages.find((item) => item.id === messageId);
-                    const run = projection.runs.find((item) => item.id === message?.runId);
-                    if (message === undefined || run === undefined) return yield* error;
+                    const { messages } = yield* threads.getThreadRecords(
+                      effect.threadId,
+                      ["messages"],
+                      { messageIds: [messageId] },
+                    );
+                    const message = messages.find((item) => item.id === messageId);
+                    if (message === undefined || message.runId === null) return yield* error;
+                    const { runs } = yield* threads.getThreadRecords(effect.threadId, ["runs"], {
+                      runIds: [message.runId],
+                    });
+                    const run = runs.find((item) => item.id === message.runId);
+                    if (run === undefined) return yield* error;
                     // The end of the turn already requeued this steer as its own run.
                     if (run.userMessageId === message.id) return;
                     // A turn can complete while Stop is in flight. Keep the source run so the
