@@ -12,7 +12,7 @@ vi.mock(import("../../hooks/useTheme"), async (original) => ({
 }));
 
 import { buildFileDiffEntries, getRenderablePatch } from "../../lib/diffRendering";
-import { getDiffHeaderClickAction } from "./diffHeaderClick";
+import { getDiffHeaderClickAction, getDiffHeaderFileKey } from "./diffHeaderClick";
 import { StyledDiffCodeView } from "./StyledDiffCodeView";
 
 /** Records each worker pool's initialization so the test can wait for highlighting. */
@@ -237,4 +237,20 @@ it("replaces a very long wrapped line with a note for screen readers", async () 
   await vi.waitFor(() => expect(row(1)).toEqual(["true", "note", note]));
   await screen.rerender(view(100, "wrap", 3));
   await vi.waitFor(() => expect(row(1)).toEqual([null, null, null]));
+});
+
+it("finds a header's file when its shadow root belongs to a pop-out's window", () => {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  using _frame = { [Symbol.dispose]: () => frame.remove() };
+  const view = frame.contentWindow as Window & typeof globalThis;
+  const host = document.createElement("div");
+  host.innerHTML = '<button data-diff-file-key="a.ts"></button>';
+  const header = document.createElement("div");
+  const root = host.attachShadow({ mode: "open" });
+  root.append(header);
+  // After a garbage collection, a pop-out's event recreates the root as its own window's class.
+  Object.setPrototypeOf(root, view.ShadowRoot.prototype);
+
+  expect(getDiffHeaderFileKey(header)).toBe("a.ts");
 });
