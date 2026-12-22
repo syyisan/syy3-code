@@ -271,7 +271,7 @@ export function makeAntigravityAcpAdapterFlavor(
       let startupDone = false;
       let cancels = 0;
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
-      const diagnoseExit = <A, E, R>(prompt: Effect.Effect<A, E, R>) =>
+      const diagnoseExit = (prompt: ReturnType<typeof runtime.prompt>) =>
         prompt.pipe(
           Effect.catchTags({
             AcpProcessExitedError: (error) =>
