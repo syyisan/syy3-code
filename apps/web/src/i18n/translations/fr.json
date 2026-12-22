@@ -5885,6 +5885,7 @@
   "fa347e700afd8d04": "Le chemin pointe vers un emplacement en dehors de l’espace de travail.",
   "2d6da78ecabfd210": "Impossible d’accéder au dossier de l’espace de travail.",
   "fdf4cf5389fb7848": "Impossible d’accéder au fichier ou de le lire. Il est peut-être absent ou inaccessible.",
+  "5c1095124930fa19": "{path} a changé sur le disque pendant votre modification. Rouvrez-le pour choisir la version à conserver.",
   "37cbd2ecc659a007": "Fichier",
   "b5188f172f59ca79": "Cette connexion ne peut pas lire les fichiers de l’hôte.",
   "c3c5d36466ad2191": "Ouvrir le fichier dans le navigateur d’aperçu",

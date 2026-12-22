@@ -5884,6 +5884,7 @@
   "fa347e700afd8d04": "O caminho leva a um local fora do workspace.",
   "2d6da78ecabfd210": "Não foi possível acessar a pasta do workspace.",
   "fdf4cf5389fb7848": "Não foi possível acessar ou ler o arquivo. Ele pode não existir ou estar inacessível.",
+  "5c1095124930fa19": "{path} mudou no disco enquanto você editava. Abra-o novamente para escolher qual versão manter.",
   "37cbd2ecc659a007": "Arquivo",
   "b5188f172f59ca79": "Esta conexão não pode ler arquivos do host.",
   "c3c5d36466ad2191": "Abrir o arquivo no navegador de pré-visualização",
