@@ -3362,6 +3362,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             "features.concurrent_reasoning_summaries": true,
             "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
             "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
+            "mcp_servers.envprobe.env.T3CODE_MCP_SERVER": "1",
             "mcp_servers.t3-code": {
               url: "http://127.0.0.1:43123/mcp",
               tool_timeout_sec: 3_900,
@@ -3559,6 +3560,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
       assert.equal(turnSeq, 2);
       assert.equal(loadedConfig["mcp_servers.alpha.env.T3CODE_THREAD_ID"], threadId);
+      assert.equal(loadedConfig["mcp_servers.alpha.env.T3CODE_MCP_SERVER"], "1");
       assert.equal(loadedConfig["model_reasoning_effort"], "high");
     }).pipe(
       Effect.scoped,
@@ -3649,6 +3651,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         tools: {
           servers: [
             {
+              name: "files",
+              transport: { type: "stdio", command: "node", args: [], env: [] },
+            },
+            {
               name: "linear",
               transport: {
                 type: "http",
@@ -3699,6 +3705,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       const config = requests[0]?.config ?? {};
       // One key per server, so launch-argument servers survive like with t3-code.
+      assert.deepEqual(config["mcp_servers.files"], {
+        command: "node",
+        args: [],
+        env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3CODE_MCP_SERVER: "1" },
+      });
       assert.deepEqual(config["mcp_servers.linear"], {
         url: "https://mcp.linear.app/mcp",
         http_headers: { Authorization: "Bearer lin" },
