@@ -608,7 +608,7 @@ it("moves off a selected turn a rewind discarded", async () => {
     </RegistryContext.Provider>
   );
   const selection = () =>
-    selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, context.threadRef);
+    selectThreadDiffPanelSelection(useDiffPanelStore.getState(), context.threadRef);
   useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run-2"));
 
   // The thread has not loaded, so its missing turns say nothing about a rewind.
@@ -839,6 +839,15 @@ it("hides Latest turn and the Turn submenu in the diff scope menu until a turn c
   await expect.element(latestTurnItem).toBeVisible();
   await expect.element(page.getByRole("menuitem", { name: "Turn", exact: true })).toBeVisible();
   await userEvent.click(latestTurnItem);
+  await expect
+    .element(screen.getByRole("button", { name: "Diff scope: Latest turn" }))
+    .toBeVisible();
+
+  // A thread without its own pick opens on the scope picked last.
+  await act(async () => useDiffPanelStore.getState().removeThread(context.threadRef));
+  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), context.threadRef)).toEqual({
+    kind: "latest-turn",
+  });
   await expect
     .element(screen.getByRole("button", { name: "Diff scope: Latest turn" }))
     .toBeVisible();

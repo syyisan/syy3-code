@@ -353,6 +353,22 @@ it.effect("truncates a storage-cut UTF-8 character without replacement text", ()
   }).pipe(Effect.provide(layer));
 });
 
+it.effect("counts no lines for a PDF that Git diffs as text", () => {
+  const header = "diff --git a/report.pdf b/report.pdf\nindex 1111111..2222222 100644\n";
+  const layer = layerFor({
+    projection: Effect.succeed(makeProjection()),
+    diffCheckpoints: () =>
+      Effect.succeed(
+        `${header}--- a/report.pdf\n+++ b/report.pdf\n@@ -1 +1 @@\n-%PDF-1.4 old\n+%PDF-1.4 new\n`,
+      ),
+  });
+  return Effect.gen(function* () {
+    const query = yield* CheckpointDiffQuery.CheckpointDiffQuery;
+    const result = yield* query.getTurnDiff({ threadId, fromTurnCount: 0, toTurnCount: 2 });
+    assert.strictEqual(result.diff, `${header}Binary files a/report.pdf and b/report.pdf differ\n`);
+  }).pipe(Effect.provide(layer));
+});
+
 it.effect("preserves an exact-fit filtered patch across batches without a marker", () => {
   const ownPaths = Array.from({ length: 1_000 }, (_, index) => `src/module-${index}/file.ts`);
   const patches = ["é".repeat(3_000_000), "x".repeat(4_000_000)];
