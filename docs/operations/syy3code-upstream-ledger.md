@@ -32,6 +32,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#306 セッションの再開とターンの処理の不具合](upstream-ledger/306.md)
 - [#307 再起動後の続行、待機の解除、スレッド整理の競合](upstream-ledger/307.md)
 - [#308 予約タスクとワークフローの実行の抜けとずれ](upstream-ledger/308.md)
+- [#312 巻き戻しと差分で元のファイルと履歴を保つ](upstream-ledger/312.md)
 - [#319 添付を含む入力を、編集中と送信のときに保つ](upstream-ledger/syy3-319.md)
 - [#323 プロバイダーの再開で別のセッションを干渉させない](upstream-ledger/syy3-323.md)
 - [#324 サブエージェントの起動・停止・完了を親に反映する](upstream-ledger/syy3-324.md)
