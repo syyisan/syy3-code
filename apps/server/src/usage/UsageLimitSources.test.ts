@@ -493,6 +493,56 @@ it.effect("keeps an account's last good reading when the hub's next read of it i
   );
 });
 
+it.effect("the background poll reads a hub every 5 minutes, and a refresh reads it at once", () => {
+  let reads = 0;
+  return Effect.gen(function* () {
+    const sources = yield* UsageLimitSources.make;
+    yield* sources.streamChanges.pipe(
+      Stream.filter((rows) => rows.length > 0),
+      Stream.runHead,
+    );
+    expect(reads).toBe(1);
+    yield* TestClock.adjust("4 minutes");
+    expect(reads).toBe(1);
+    yield* TestClock.adjust("2 minutes");
+    expect(reads).toBe(2);
+    yield* sources.refresh;
+    expect(reads).toBe(3);
+  }).pipe(
+    Effect.provide([
+      ServerSettings.layerTest({
+        backgroundActivity: { profile: "performance", schemaVersion: 1, overrides: {} },
+        usageLimitSources: {
+          [UsageLimitSourceId.make("hub")]: {
+            kind: "cliproxy",
+            url: "http://hub.test:8317",
+            managementKey: "management-secret",
+            enabled: true,
+          },
+        },
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(true),
+      }),
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            if (new URL(request.url).pathname.endsWith("/auth-files")) reads += 1;
+            return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
+          }),
+        ),
+      ),
+      NodeCrypto.layer,
+    ]),
+  );
+});
+
 const NOW = Date.parse("2026-11-13T12:00:00.000Z");
 const at = (hours: number) => DateTime.formatIso(DateTime.makeUnsafe(NOW + hours * 3_600_000));
 const spent = (id: string, hours: number): ServerProviderUsageWindow => ({
