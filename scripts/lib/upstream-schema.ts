@@ -166,23 +166,30 @@ export function listedMigrations(source: string): Migration[] {
 export interface Declaration {
   /** Printed without comments, so an edit to a comment is not a change. */
   readonly code: string;
+  /** Top-level names it uses. */
   readonly uses: ReadonlySet<string>;
   /** Modules it imports while it runs. */
   readonly loads: ReadonlySet<string>;
+}
+
+/** A name in another module; `*` stands for all of it. No module means this one. */
+interface Source {
+  readonly from?: string;
+  readonly name: string;
 }
 
 export interface ModuleOutline {
   /** The whole module, for what cannot be traced to one name. */
   readonly whole: Declaration;
   readonly declarations: ReadonlyMap<string, Declaration>;
-  /** The statements that run when the module loads, whichever name was wanted from it. */
-  readonly statements: Declaration | undefined;
-  /** Local or re-exported name to where it comes from; `*` stands for a whole module. */
-  readonly imports: ReadonlyMap<string, { readonly from: string; readonly name: string }>;
-  /** Modules imported only to run them. */
-  readonly runs: ReadonlyArray<string>;
+  /** Everything that runs when the module loads, whichever name was wanted from it. */
+  readonly onLoad: Declaration;
+  readonly imports: ReadonlyMap<string, Source>;
+  readonly exports: ReadonlyMap<string, Source>;
   /** Modules behind `export * from`. */
   readonly stars: ReadonlyArray<string>;
+  /** Every module that loads with this one. */
+  readonly modules: ReadonlyArray<string>;
 }
 
 const printer = ts.createPrinter({ removeComments: true });
@@ -193,6 +200,28 @@ const boundNames = (name: ts.BindingName): string[] =>
     : name.elements.flatMap((element) =>
         ts.isOmittedExpression(element) ? [] : boundNames(element.name),
       );
+
+/** Whether evaluating `node` can do more than make a value: it calls or assigns something. */
+const canAct = (node: ts.Node): boolean =>
+  ts.isCallExpression(node) ||
+  ts.isNewExpression(node) ||
+  ts.isTaggedTemplateExpression(node) ||
+  ts.isAwaitExpression(node) ||
+  ts.isDeleteExpression(node) ||
+  ts.isDecorator(node) ||
+  ts.isClassStaticBlockDeclaration(node) ||
+  ts.isPostfixUnaryExpression(node) ||
+  (ts.isPrefixUnaryExpression(node) &&
+    (node.operator === ts.SyntaxKind.PlusPlusToken ||
+      node.operator === ts.SyntaxKind.MinusMinusToken)) ||
+  (ts.isBinaryExpression(node) &&
+    node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+    node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
+  (!ts.isFunctionLike(node) && ts.forEachChild(node, canAct) === true);
+
+const hasModifier = (node: ts.Node, kind: ts.SyntaxKind) =>
+  ts.canHaveModifiers(node) &&
+  ts.getModifiers(node)?.some((modifier) => modifier.kind === kind) === true;
 
 export function outlineModule(source: string): ModuleOutline {
   const file = parse(source);
@@ -220,63 +249,82 @@ export function outlineModule(source: string): ModuleOutline {
     loads: new Set(parts.flatMap(({ loads }) => [...loads])),
   });
   const declarations = new Map<string, Declaration>();
-  // Overloads, and an enum or namespace declared in parts, share one name.
-  const declare = (name: string, node: ts.Node) => {
-    const earlier = declarations.get(name);
-    declarations.set(name, earlier ? joined([earlier, outline(node)]) : outline(node));
-  };
-  const statements: Declaration[] = [];
-  const imports = new Map<string, { from: string; name: string }>();
-  const runs: string[] = [];
+  const imports = new Map<string, Source>();
+  const exports = new Map<string, Source>();
   const stars: string[] = [];
+  const modules: string[] = [];
+  const onLoad: Declaration[] = [];
+  const declare = (statement: ts.Statement, node: ts.Node, names: ReadonlyArray<string>) => {
+    const part = outline(node);
+    if (canAct(node)) onLoad.push(part);
+    for (const name of names) {
+      // Overloads, and an enum or namespace declared in parts, share one name.
+      const earlier = declarations.get(name);
+      declarations.set(name, earlier ? joined([earlier, part]) : part);
+      if (!hasModifier(statement, ts.SyntaxKind.ExportKeyword)) continue;
+      const isDefault = hasModifier(statement, ts.SyntaxKind.DefaultKeyword);
+      exports.set(isDefault ? "default" : name, { name });
+    }
+  };
   for (const statement of file.statements) {
+    if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) continue;
     if (ts.isVariableStatement(statement)) {
       for (const entry of statement.declarationList.declarations) {
-        for (const name of boundNames(entry.name)) declare(name, entry);
+        declare(statement, entry, boundNames(entry.name));
       }
-    } else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) {
-      const isDefault = statement.modifiers?.some(
-        ({ kind }) => kind === ts.SyntaxKind.DefaultKeyword,
-      );
-      if (statement.name) declare(statement.name.text, statement);
-      if (isDefault) declare("default", statement);
-    } else if (ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) {
-      declare(statement.name.text, statement);
-    } else if (ts.isExportAssignment(statement)) {
-      declare("default", statement);
-    } else if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) {
-      const from = statement.moduleSpecifier;
-      if (from === undefined || !ts.isStringLiteralLike(from)) continue;
-      const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined;
-      if ((ts.isImportDeclaration(statement) ? clause : statement)?.isTypeOnly) continue;
-      if (clause?.name) imports.set(clause.name.text, { from: from.text, name: "default" });
-      const bindings = ts.isImportDeclaration(statement)
-        ? clause?.namedBindings
-        : statement.exportClause;
+    } else if (
+      ts.isFunctionDeclaration(statement) ||
+      ts.isClassDeclaration(statement) ||
+      ts.isEnumDeclaration(statement) ||
+      ts.isModuleDeclaration(statement)
+    ) {
+      declare(statement, statement, [statement.name?.text ?? "default"]);
+    } else if (ts.isImportDeclaration(statement)) {
+      const clause = statement.importClause;
+      if (clause?.isTypeOnly || !ts.isStringLiteralLike(statement.moduleSpecifier)) continue;
+      const from = statement.moduleSpecifier.text;
+      modules.push(from);
+      if (clause?.name) imports.set(clause.name.text, { from, name: "default" });
+      const bindings = clause?.namedBindings;
+      if (bindings === undefined) continue;
+      if (ts.isNamespaceImport(bindings)) {
+        imports.set(bindings.name.text, { from, name: "*" });
+        continue;
+      }
+      for (const { name, propertyName, isTypeOnly } of bindings.elements) {
+        if (!isTypeOnly) imports.set(name.text, { from, name: (propertyName ?? name).text });
+      }
+    } else if (ts.isExportDeclaration(statement)) {
+      if (statement.isTypeOnly) continue;
+      const specifier = statement.moduleSpecifier;
+      const from = specifier && ts.isStringLiteralLike(specifier) ? { from: specifier.text } : {};
+      if (from.from !== undefined) modules.push(from.from);
+      const bindings = statement.exportClause;
       if (bindings === undefined) {
-        if (ts.isExportDeclaration(statement)) stars.push(from.text);
-        else if (clause === undefined) runs.push(from.text);
-        continue;
+        if (from.from !== undefined) stars.push(from.from);
+      } else if (ts.isNamespaceExport(bindings)) {
+        exports.set(bindings.name.text, { ...from, name: "*" });
+      } else {
+        for (const { name, propertyName, isTypeOnly } of bindings.elements) {
+          if (!isTypeOnly) exports.set(name.text, { ...from, name: (propertyName ?? name).text });
+        }
       }
-      if (ts.isNamespaceImport(bindings) || ts.isNamespaceExport(bindings)) {
-        imports.set(bindings.name.text, { from: from.text, name: "*" });
-        continue;
-      }
-      for (const element of bindings.elements) {
-        if (element.isTypeOnly) continue;
-        const name = (element.propertyName ?? element.name).text;
-        imports.set(element.name.text, { from: from.text, name });
-      }
-    } else if (!ts.isInterfaceDeclaration(statement) && !ts.isTypeAliasDeclaration(statement)) {
-      statements.push(outline(statement));
+    } else {
+      // `export default <value>`, and any statement that is not a declaration.
+      const part = outline(statement);
+      onLoad.push(part);
+      if (!ts.isExportAssignment(statement)) continue;
+      declarations.set("default", part);
+      exports.set("default", { name: "default" });
     }
   }
   return {
     whole: outline(file),
     declarations,
-    statements: statements.length === 0 ? undefined : joined(statements),
+    onLoad: joined(onLoad),
     imports,
-    runs,
+    exports,
     stars,
+    modules,
   };
 }

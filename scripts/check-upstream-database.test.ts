@@ -178,6 +178,34 @@ describe("checkUpstreamDatabase", () => {
       "an import while running",
       (value) => ({ "search.ts": `${search}import("./strip.ts");`, "strip.ts": stripped(value) }),
     ],
+    [
+      "a statement of a module that only passes a name on",
+      (value) => ({
+        "search.ts": `export { indexed } from "./strip.ts";\nglobalThis.mode = "${value}";`,
+        "strip.ts": `${search}text;`,
+      }),
+    ],
+    [
+      "an import for its effects in a module that only passes names on",
+      (value) => ({
+        "search.ts": 'import "./setup.ts";\nexport * from "./strip.ts";',
+        "setup.ts": `globalThis.mode = "${value}";`,
+        "strip.ts": `${search}text;`,
+      }),
+    ],
+    [
+      "an export * after a module that only imports the name",
+      (value) => ({
+        "search.ts": 'export * from "./user.ts";\nexport * from "./strip.ts";',
+        "user.ts": 'import { indexed } from "./other.ts";\nexport const own = () => indexed;',
+        "other.ts": "export const indexed = 0;",
+        "strip.ts": `export const indexed = "${value}";`,
+      }),
+    ],
+    [
+      "a variable nothing uses, set by a call",
+      (value) => ({ "search.ts": `const _init = register("${value}");\n${search}text;` }),
+    ],
   ])("reports a change behind %s", ([, files]) =>
     Effect.gen(function* () {
       const { report } = yield* checkChange(

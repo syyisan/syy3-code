@@ -105,7 +105,7 @@ git fetch --no-tags https://github.com/pingdotgg/t3code.git main
 node scripts/check-upstream-database.ts FETCH_HEAD
 ```
 
-終了コードは、変化なしが 0、変化ありが 2、確かめられなかったときが 1。報告するのは、登録していない migration、番号・名前・中身（呼び出すコードを含む）が変わった migration、フォークにないイベントと turn item の種類。`@t3tools/contracts` の中の変更は、migration の中身の比較には含めない。
+終了コードは、変化なしが 0、変化ありが 2、確かめられなかったときが 1。報告するのは、登録していない migration、番号・名前・中身（呼び出すコードと、使うモジュールの読み込み時に動くコードを含む）が変わった migration、フォークにないイベントと turn item の種類。`@t3tools/contracts` の中の変更は、migration の中身の比較には含めない。
 
 基準は、テスト用の DB（`apps/server/src/persistence/testkit/upstreamDatabases/`）のうちいちばん新しいものを作った上流のコミットで、ほかに更新する値はない。migration を登録したのに DB を作り直していないときは「基準が古い」と報告する。
 
