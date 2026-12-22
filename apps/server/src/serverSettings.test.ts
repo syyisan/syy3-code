@@ -269,9 +269,9 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
 /** The real file system, except that no copy of unsupported settings can be created. */
 const layerCopiesRefused = Layer.effect(
   FileSystem.FileSystem,
-  Effect.map(FileSystem.FileSystem, (fs) => ({
+  Effect.map(FileSystem.FileSystem, (fs): FileSystem.FileSystem => ({
     ...fs,
-    open: (path: string, options?: FileSystem.OpenFileOptions) =>
+    open: (path, options) =>
       path.includes("settings.unsupported-")
         ? Effect.fail(
             PlatformError.systemError({
