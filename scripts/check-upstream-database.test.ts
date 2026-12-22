@@ -173,11 +173,27 @@ describe("declaredTypes", () => {
     assert.deepEqual(declaredTypes(source!, "OrchestrationV2TurnItem"), ["card", "error"]);
   });
 
-  it("refuses a member whose type it cannot read", () => {
-    assert.throws(
-      () =>
-        declaredTypes("const Items = Schema.Union([Schema.Struct({ ...makeCard() })]);", "Items"),
-      /without a type/,
-    );
+  it("reads every member of a union inside the union", () => {
+    const source = `const Inner = Schema.Union([Schema.Struct({ type: Schema.Literal("b") }), Schema.Struct({ type: Schema.Literals(["c", "d"]) })]);
+const Items = Schema.Union([Schema.Struct({ ...Base.fields, type: Schema.Literal("a") }), Inner]);`;
+    assert.deepEqual(declaredTypes(source, "Items"), ["a", "b", "c", "d"]);
+  });
+
+  it.each([
+    ["a spread it cannot follow", "Schema.Struct({ ...makeCard() })"],
+    [
+      "a spread that can replace the type",
+      'Schema.Struct({ type: Schema.Literal("a"), ...makeCard() })',
+    ],
+    ["mapFields", 'Schema.Struct({ type: Schema.Literal("a") }).mapFields(addTypes)'],
+    ["a transformed member", 'Schema.Struct({ type: Schema.Literal("a") }).pipe(orOther)'],
+    [
+      "a combined type",
+      'Schema.Struct({ type: Schema.Union([Schema.Literal("a"), Schema.Literal("b")]) })',
+    ],
+    ["an imported member", "Imported"],
+    ["a list built elsewhere", "...members"],
+  ])("refuses %s", (_, member) => {
+    assert.throws(() => declaredTypes(`const Items = Schema.Union([${member}]);`, "Items"));
   });
 });

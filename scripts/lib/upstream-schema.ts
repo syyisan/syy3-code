@@ -27,50 +27,92 @@ function find<A>(node: ts.Node, match: (node: ts.Node) => A | undefined): A | un
   return match(node) ?? ts.forEachChild(node, (child) => find(child, match));
 }
 
-/** The first argument of the first `Schema.<name>(...)` call at or below `node`. */
+const unreadable = (node: ts.Node) =>
+  new Error(`Unrecognized schema: ${node.getText().replaceAll(/\s+/g, " ").slice(0, 80)}`);
+
+/** The argument of `node` when it is itself `Schema.<name>(argument)`. */
 const schemaArgument = (node: ts.Node, name: string): ts.Expression | undefined =>
-  find(node, (current) =>
-    ts.isCallExpression(current) &&
-    ts.isPropertyAccessExpression(current.expression) &&
-    current.expression.name.text === name &&
-    current.expression.expression.getText() === "Schema"
-      ? current.arguments[0]
-      : undefined,
-  );
+  ts.isCallExpression(node) &&
+  ts.isPropertyAccessExpression(node.expression) &&
+  node.expression.name.text === name &&
+  node.expression.expression.getText() === "Schema" &&
+  node.arguments[0] !== undefined
+    ? unwrap(node.arguments[0])
+    : undefined;
 
 function literals(node: ts.Node): string[] {
   const values = schemaArgument(node, "Literals");
   const elements =
-    values === undefined
-      ? [schemaArgument(node, "Literal")]
-      : ts.isArrayLiteralExpression(unwrap(values))
-        ? (unwrap(values) as ts.ArrayLiteralExpression).elements
-        : [undefined];
+    values !== undefined && ts.isArrayLiteralExpression(values)
+      ? values.elements
+      : [schemaArgument(node, "Literal")];
   return elements.map((element) => {
-    if (element === undefined || !ts.isStringLiteralLike(element)) {
-      throw new Error(`Expected string literals in: ${node.getText().slice(0, 80)}`);
-    }
+    if (element === undefined || !ts.isStringLiteralLike(element)) throw unreadable(node);
     return element.text;
   });
 }
 
-/** The `type` literals of a struct's fields, following fields spread from another constant. */
-function fieldTypes(file: ts.SourceFile, node: ts.Node): string[] {
-  const fields = ts.isObjectLiteralExpression(node) ? node : schemaArgument(node, "Struct");
-  if (fields === undefined || !ts.isObjectLiteralExpression(fields)) return [];
-  return fields.properties.flatMap((property) => {
-    if (ts.isPropertyAssignment(property)) {
-      return property.name.getText() === "type" ? literals(property.initializer) : [];
+/**
+ * The `type` literals of a struct's fields, following fields spread from another constant.
+ * Undefined when nothing here sets `type`, "hidden" when a spread this cannot read might.
+ */
+function fieldTypes(file: ts.SourceFile, fields: ts.Node): string[] | "hidden" | undefined {
+  if (!ts.isObjectLiteralExpression(fields)) throw unreadable(fields);
+  let types: string[] | "hidden" | undefined;
+  for (const property of fields.properties) {
+    if (ts.isSpreadAssignment(property)) {
+      const spread = unwrap(property.expression);
+      const isFields = ts.isPropertyAccessExpression(spread) && spread.name.text === "fields";
+      const source = isFields ? unwrap(spread.expression) : spread;
+      const target = ts.isIdentifier(source) ? declaration(file, source.text) : undefined;
+      const spreadFields = target && isFields ? schemaArgument(target, "Struct") : target;
+      types =
+        spreadFields !== undefined && ts.isObjectLiteralExpression(spreadFields)
+          ? (fieldTypes(file, spreadFields) ?? types)
+          : "hidden";
+      continue;
     }
-    if (!ts.isSpreadAssignment(property)) return [];
-    const spread =
-      ts.isPropertyAccessExpression(property.expression) &&
-      property.expression.name.text === "fields"
-        ? property.expression.expression
-        : property.expression;
-    const target = ts.isIdentifier(spread) ? declaration(file, spread.text) : undefined;
-    return target === undefined ? [] : fieldTypes(file, target);
-  });
+    const { name } = property;
+    if (name === undefined || ts.isComputedPropertyName(name)) throw unreadable(property);
+    if (name.text !== "type") continue;
+    if (!ts.isPropertyAssignment(property)) throw unreadable(property);
+    types = literals(unwrap(property.initializer));
+  }
+  return types;
+}
+
+/** The `type` values of one union member, which can itself be a union. */
+function memberTypes(file: ts.SourceFile, node: ts.Node): string[] {
+  if (ts.isIdentifier(node)) {
+    const target = declaration(file, node.text);
+    if (target === undefined) throw unreadable(node);
+    return memberTypes(file, target);
+  }
+  const members = schemaArgument(node, "Union");
+  if (members !== undefined) {
+    if (!ts.isArrayLiteralExpression(members)) throw unreadable(node);
+    return members.elements.flatMap((member) => memberTypes(file, unwrap(member)));
+  }
+  const fields = schemaArgument(node, "Struct");
+  if (fields === undefined) throw unreadable(node);
+  const types = fieldTypes(file, fields);
+  if (types === undefined || types === "hidden") {
+    throw new Error(`A member without a type: ${node.getText().slice(0, 80)}`);
+  }
+  return types;
+}
+
+/** What a local function returns, when it has a single `return`. */
+function returned(builder: ts.Node): ts.Expression {
+  if (ts.isArrowFunction(builder) && !ts.isBlock(builder.body)) return unwrap(builder.body);
+  const found: ts.Expression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isReturnStatement(node) && node.expression) found.push(unwrap(node.expression));
+    if (!ts.isFunctionLike(node)) ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(builder, visit);
+  if (found.length !== 1) throw unreadable(builder);
+  return found[0]!;
 }
 
 /**
@@ -81,22 +123,13 @@ export function declaredTypes(source: string, name: string): string[] {
   const file = parse(source);
   const node = declaration(file, name);
   if (node === undefined) throw new Error(`${name} is not declared.`);
+  if (schemaArgument(node, "Literals") ?? schemaArgument(node, "Literal")) return literals(node);
   // A union a local function builds: `turnItemSchema(Schema.DateTimeUtc)`.
   const builder =
     ts.isCallExpression(node) && ts.isIdentifier(node.expression)
       ? declaration(file, node.expression.text)
       : undefined;
-  const members = schemaArgument(builder ?? node, "Union");
-  if (members === undefined) return literals(node);
-  if (!ts.isArrayLiteralExpression(members)) throw new Error(`${name} is not a union of a list.`);
-  return members.elements.flatMap((member) => {
-    const target = ts.isIdentifier(member) ? declaration(file, member.text) : member;
-    const types = target === undefined ? [] : fieldTypes(file, target);
-    if (types.length === 0) {
-      throw new Error(`${name} has a member without a type: ${member.getText().slice(0, 80)}`);
-    }
-    return types;
-  });
+  return memberTypes(file, builder === undefined ? node : returned(builder));
 }
 
 /** The migrations listed in `Migrations.ts`, with each file's path as the loader imports it. */
