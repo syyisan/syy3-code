@@ -10699,15 +10699,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           return run;
         });
       yield* dispatch("prompt", false);
-      yield* dispatch("queued", false);
       yield* dispatch("early-wake", true);
-      yield* orchestrator.dispatch({
-        type: "queued-run.reorder",
-        commandId: CommandId.make("runtime-layer-wake-work-start-reorder"),
-        threadId,
-        runId: (yield* runFor("queued")).id,
-        beforeRunId: null,
-      });
+      yield* dispatch("queued", false);
+      // Wakes and messages interleave by request time, and a tie favors the wake.
+      yield* TestClock.adjust("1 second");
       yield* dispatch("late-wake", true);
       assert.isUndefined((yield* runFor("early-wake")).workStartedAt);
 
