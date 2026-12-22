@@ -5826,6 +5826,7 @@
   "7b59c33b71a30c4a": "{start}–{end} de {total}",
   "64f827cea3a00075": "Próximas linhas",
   "1075d98b9f496359": "{count, plural, one {{formatted} coluna} other {{formatted} colunas}}",
+  "80e0f2d19b37db16": "{count, plural, one {[blob: {count} byte]} other {[blob: {count} bytes]}}",
   "79321f7e39f66a3e": "… colunas",
   "5bda64bd514640e3": "Itens do arquivo compactado",
   "9d4119a99c21a0ed": "Pré-visualização limitada ao primeiro 1 MB.",

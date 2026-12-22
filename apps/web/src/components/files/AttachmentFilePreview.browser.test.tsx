@@ -462,6 +462,37 @@ describe("bounded binary previews", () => {
     }
   });
 
+  it("shows the size of SQLite blobs without mistaking numbers for them", async () => {
+    const [{ default: initSqlJs }, { default: wasmUrl }] = await Promise.all([
+      import("sql.js"),
+      import("sql.js/dist/sql-wasm.wasm?url"),
+    ]);
+    const SQL = await initSqlJs({ locateFile: () => wasmUrl });
+    const database = new SQL.Database();
+    database.run(
+      "CREATE TABLE files (one BLOB, many BLOB, size INTEGER, name TEXT); INSERT INTO files VALUES (x'00', x'000102', 3, NULL)",
+    );
+    const src = URL.createObjectURL(new Blob([new Uint8Array(database.export())]));
+    database.close();
+    try {
+      await using screen = await render(
+        <BinaryViewer src={src} name="files.sqlite" kind="sqlite" />,
+      );
+      await vi.waitFor(
+        () =>
+          expect([...screen.container.querySelectorAll("td")].map((x) => x.textContent)).toEqual([
+            "[blob: 1 byte]",
+            "[blob: 3 bytes]",
+            "3",
+            "NULL",
+          ]),
+        10_000,
+      );
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  });
+
   it.each([320, 1280])(
     "shows generated SQLite columns and retains picker focus at %i px",
     async (width) => {
