@@ -13,7 +13,7 @@ import type { ComposerFileAttachment, ComposerImageAttachment } from "../../comp
 import { m, type MessageResolver } from "../../i18n/messages";
 import { isHeicImageFile } from "../../lib/imageCompression";
 import { isVideoAttachment, videoMimeType } from "../../types";
-import { GENERIC_MIME_TYPES, isSvgAttachment } from "@t3tools/shared/image";
+import { GENERIC_MIME_TYPES, imageMimeType, isSvgAttachment } from "@t3tools/shared/image";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 
 type ComposerAttachmentFileKind = "image" | "file" | "unsupported-image";
@@ -24,32 +24,16 @@ interface FileAttachmentCapabilityState {
   readonly maxFileAttachmentBytes: number | null;
 }
 
-const IMAGE_MIME_TYPE_BY_EXTENSION = new Map([
-  ["gif", "image/gif"],
-  ["jpeg", "image/jpeg"],
-  ["jpg", "image/jpeg"],
-  ["png", "image/png"],
-  ["webp", "image/webp"],
-]);
-
 /**
  * Some sources (drags from other apps, files piped through a shell) hand over a
  * `File` with an empty, generic, or legacy MIME type.
  */
-function inferImageMimeTypeFromName(name: string): string | null {
-  const dotIndex = name.lastIndexOf(".");
-  if (dotIndex <= 0) {
-    return null;
-  }
-  return IMAGE_MIME_TYPE_BY_EXTENSION.get(name.slice(dotIndex + 1).toLowerCase()) ?? null;
-}
-
 function composerImageMimeTypeOverride(file: Pick<File, "name" | "type">): string | null {
   const mimeType = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (mimeType !== "" && !GENERIC_MIME_TYPES.has(mimeType) && mimeType !== "image/jpg") {
     return null;
   }
-  return inferImageMimeTypeFromName(file.name);
+  return imageMimeType({ name: file.name, mimeType });
 }
 
 export function normalizeComposerImageFileMimeType(file: File): File {

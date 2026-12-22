@@ -132,6 +132,12 @@ describe("composer attachment files", () => {
     }
   });
 
+  it.each(["clipboard", "fake.png"])("trusts an image/jpg label on %s over its name", (name) => {
+    const file = new File(["jpeg"], name, { type: "image/jpg" });
+    expect(classifyComposerAttachmentFile(file)).toBe("image");
+    expect(normalizeComposerImageFileMimeType(file).type).toBe("image/jpeg");
+  });
+
   it("sends a JPEG labelled image/jpg as image/jpeg", () => {
     const file = new File(["jpeg"], "photo.jpg", { type: "image/jpg" });
     expect(classifyComposerAttachmentFile(file)).toBe("image");

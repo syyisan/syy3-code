@@ -679,6 +679,15 @@ function layerReceiptThreads(name: string) {
   );
 }
 
+/** An upload the client still names after its file left the server. */
+const expiredUpload = () => ({
+  type: "image" as const,
+  id: ChatAttachmentId.make(createPendingAttachmentId()!),
+  name: "expired.png",
+  mimeType: "image/png",
+  sizeBytes: 3,
+});
+
 it.effect(
   "a retried attachment send reports the original rejection, not a request id conflict",
   () =>
@@ -686,7 +695,7 @@ it.effect(
       const now = yield* DateTime.now;
       const thread = makeThread(ThreadId.make("thread-rejected-send"), now);
       const commandId = CommandId.make("send-rejected");
-      const result = yield* Effect.gen(function* () {
+      const rejections = yield* Effect.gen(function* () {
         const sink = yield* EventSink.EventSinkV2;
         yield* sink.write({
           events: [threadCreatedEvent("intake:rejected-send:thread", thread, now)],
@@ -700,77 +709,84 @@ it.effect(
           error: "The original reason.",
         });
         const send = yield* ThreadMessageIntake.makeAttachmentSender;
-        return yield* send({
+        const input = {
           retryable: true,
           projectId: thread.projectId,
           threadId: thread.id,
           commandId,
           messageId: MessageId.make("message-rejected-send"),
           text: "",
-          attachments: [],
           mode: "auto",
           createdBy: "agent",
           creationSource: "mcp",
-        }).pipe(Effect.flip);
+        } as const;
+        return yield* Effect.forEach([[], [expiredUpload()]], (attachments) =>
+          send({ ...input, attachments }).pipe(Effect.flip),
+        );
       }).pipe(Effect.provide(layerReceiptThreads("thread-message-intake-rejected-send")));
 
-      expect(result._tag).not.toBe("AttachmentSendConflictError");
-      expect(result.message).toContain("The original reason.");
+      expect(rejections.map((rejection) => rejection.message)).toEqual([
+        expect.stringContaining("The original reason."),
+        expect.stringContaining("The original reason."),
+      ]);
     }).pipe(Effect.provide(layerIntakeTest)),
 );
 
-it.effect("replays an accepted queued-run.edit receipt even after its pending upload expires", () =>
-  Effect.gen(function* () {
-    const now = yield* DateTime.now;
-    const thread = makeThread(ThreadId.make("thread-edit-replay"), now);
-    const commandId = CommandId.make("edit-replay-pending");
-    const pendingUpload = {
-      type: "image" as const,
-      id: ChatAttachmentId.make(createPendingAttachmentId()!),
-      name: "expired.png",
-      mimeType: "image/png",
-      sizeBytes: 3,
-    };
-    const { replayed, missing } = yield* Effect.gen(function* () {
-      const sink = yield* EventSink.EventSinkV2;
-      yield* sink.write({
-        events: [threadCreatedEvent("intake:edit-replay:thread", thread, now)],
-      });
-      yield* sink.commitCommand({
-        commandId,
-        commandType: "queued-run.edit",
-        threadId: thread.id,
-        acceptedAt: now,
-        effects: [],
-        events: [
-          {
-            id: EventId.make("intake:edit-replay:event"),
-            type: "thread.metadata-updated",
-            threadId: thread.id,
-            occurredAt: now,
-            payload: thread,
-          },
-        ],
-      });
-      const edit = (id: CommandId) =>
-        dispatchCommand({
-          type: "queued-run.edit",
-          commandId: id,
-          threadId: thread.id,
-          runId: RunId.make("queued-edit-replay"),
-          text: "edited",
-          attachments: [pendingUpload],
+it.effect.each(["queued-run.edit", "message.dispatch"] as const)(
+  "replays an accepted %s receipt even after its pending upload expires",
+  (commandType) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const thread = makeThread(ThreadId.make("thread-edit-replay"), now);
+      const commandId = CommandId.make("edit-replay-pending");
+      const pendingUpload = expiredUpload();
+      const { replayed, missing } = yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        yield* sink.write({
+          events: [threadCreatedEvent("intake:edit-replay:thread", thread, now)],
         });
-      return {
-        replayed: yield* edit(commandId),
-        missing: yield* edit(CommandId.make("edit-missing-pending")).pipe(Effect.flip),
-      };
-    }).pipe(Effect.provide(layerReceiptThreads("thread-message-intake-edit-replay")));
+        yield* sink.commitCommand({
+          commandId,
+          commandType,
+          threadId: thread.id,
+          acceptedAt: now,
+          effects: [],
+          events: [
+            {
+              id: EventId.make("intake:edit-replay:event"),
+              type: "thread.metadata-updated",
+              threadId: thread.id,
+              occurredAt: now,
+              payload: thread,
+            },
+          ],
+        });
+        const send = (id: CommandId) =>
+          dispatchCommand({
+            commandId: id,
+            threadId: thread.id,
+            text: "edited",
+            attachments: [pendingUpload],
+            ...(commandType === "queued-run.edit"
+              ? { type: commandType, runId: RunId.make("queued-edit-replay") }
+              : {
+                  type: commandType,
+                  messageId: MessageId.make("message-replay"),
+                  createdBy: "user",
+                  creationSource: "web",
+                  dispatchMode: { type: "start_immediately" },
+                }),
+          });
+        return {
+          replayed: yield* send(commandId),
+          missing: yield* send(CommandId.make("edit-missing-pending")).pipe(Effect.flip),
+        };
+      }).pipe(Effect.provide(layerReceiptThreads("thread-message-intake-edit-replay")));
 
-    expect(replayed.replayed).toBe(true);
-    expect(replayed.storedEvents.map((entry) => entry.event.id)).toEqual([
-      EventId.make("intake:edit-replay:event"),
-    ]);
-    expect(missing._tag).toBe("AttachmentClaimError");
-  }).pipe(Effect.provide(layerIntakeTest)),
+      expect(replayed.replayed).toBe(true);
+      expect(replayed.storedEvents.map((entry) => entry.event.id)).toEqual([
+        EventId.make("intake:edit-replay:event"),
+      ]);
+      expect(missing._tag).toBe("AttachmentClaimError");
+    }).pipe(Effect.provide(layerIntakeTest)),
 );
