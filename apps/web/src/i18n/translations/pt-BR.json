@@ -4427,7 +4427,6 @@
       "v": "v"
     }
   ],
-  "ded43a280aed9f20": "Abrir thread",
   "7635dd64bbbe10ec": "Abrir automação",
   "3e903a446c979cfb": "Rota SSH encontrada",
   "b028c9ac0d586abf": "Ainda sem rota SSH",
@@ -4799,8 +4798,6 @@
   "9996d9dac573001a": "Abrir em {label}",
   "15a601a94893277f": "Não foi possível abrir a thread principal",
   "5eb43f554a5b7a58": "A thread principal foi excluída",
-  "d1f659af28eca0ed": "Delegada de {label}. Conecte-se a ele para abrir a thread principal.",
-  "3b1f3d0fcd1c9fd7": "Delegada de um ambiente vinculado. Conecte-se a ele para abrir a thread principal.",
   "96fc2108d6a798dc": "Abrir o agente principal em {label}",
   "bc5f7c6821578b8f": "Agentes anteriores",
   "8bcded34eb7e7f09": "Não foi possível mesclar de volta",
@@ -14154,5 +14151,34 @@
   "1e29e5c97d73c8eb": "Intervalo de atualização de uso por agentes",
   "bc3f191764da4bf1": "limites de uso cota agente reler espera minutos",
   "169640874766a9b7": "limites de uso cota automático segundo plano consulta temporizador",
-  "095cc989ec10d2aa": "O Tailscale está em execução sem o MagicDNS, então o host não tem um nome de tailnet para oferecer. Ative o MagicDNS no console de administração do Tailscale."
+  "095cc989ec10d2aa": "O Tailscale está em execução sem o MagicDNS, então o host não tem um nome de tailnet para oferecer. Ative o MagicDNS no console de administração do Tailscale.",
+  "54ab11b8c14f1fbf": "Abrir a execução do workflow: {title}",
+  "00fcdba5017ad845": "Thread de origem",
+  "73580242b63c12fb": "Fork de {title}",
+  "8675ad397bb2cf28": "Iniciada por {title}",
+  "2025fc2a5f89a7fb": "Abrir a thread {title}",
+  "7ff1ee304a1429ab": "Abrir o agente principal em um ambiente vinculado",
+  "69744bc492c68cb2": "Abrir a thread original",
+  "4da66b2dadc99889": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "respondida por"
+    },
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "e81410ff3d09c895": [
+    "Agendada por",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ]
 }

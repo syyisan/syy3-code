@@ -52,7 +52,9 @@ function setup() {
 
 it("shows a failed decision and clears the error when the user retries", async () => {
   const thread = setup();
-  await using screen = await render(<ChildThreadApprovals threadRef={thread} />);
+  await using screen = await render(
+    <ChildThreadApprovals threadRef={thread} onOpenThread={() => {}} />,
+  );
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.element(screen.getByRole("alert")).toHaveTextContent("Child environment offline");
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
@@ -81,7 +83,9 @@ it("shows the runtime mode reset hint beside thread-scoped approval options", as
       },
     },
   ]);
-  await using screen = await render(<ChildThreadApprovals threadRef={thread} />);
+  await using screen = await render(
+    <ChildThreadApprovals threadRef={thread} onOpenThread={() => {}} />,
+  );
   await expect.element(screen.getByText("git status")).toBeVisible();
   await screen.getByRole("button", { name: "More approval options" }).click();
   await expect
@@ -120,7 +124,9 @@ it.each([true, false])(
         },
       },
     ]);
-    await using screen = await render(<ChildThreadApprovals threadRef={thread} />);
+    await using screen = await render(
+      <ChildThreadApprovals threadRef={thread} onOpenThread={() => {}} />,
+    );
     await screen.getByRole("button", { name: "More approval options" }).click();
     await expect
       .element(screen.getByRole("menuitem", { name: "Allow for this session" }))

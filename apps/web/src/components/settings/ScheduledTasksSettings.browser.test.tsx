@@ -431,6 +431,23 @@ describe("ScheduledTasksSettings", () => {
     await expect.element(screen.getByText("Succeeded", { exact: true })).toBeVisible();
   });
 
+  it("links the thread whose agent scheduled a task, unless the task runs in it", async () => {
+    setup();
+    const createdFrom = { threadId: ThreadId.make("scheduler"), title: "Release lead" };
+    state.tasks = [{ ...task, createdFrom }];
+    await using screen = await render(<ScheduledTasksSettings />, {
+      router: "/settings/scheduled-tasks",
+    });
+    await expect.element(screen.getByText(/Scheduled by/)).toBeVisible();
+    await expect
+      .element(screen.getByRole("link", { name: "Release lead" }))
+      .toHaveAttribute("href", `/${environmentId}/scheduler`);
+
+    state.tasks = [{ ...task, createdFrom: { ...createdFrom, threadId: task.threadId! } }];
+    await screen.rerender(<ScheduledTasksSettings />);
+    await expect.element(screen.getByText(/Scheduled by/)).not.toBeInTheDocument();
+  });
+
   it("waits for every machine before saying there are no tasks", async () => {
     setup();
     state.secondary = true;

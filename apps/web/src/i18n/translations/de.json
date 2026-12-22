@@ -4430,7 +4430,6 @@
       "v": "v"
     }
   ],
-  "ded43a280aed9f20": "Thread öffnen",
   "7635dd64bbbe10ec": "Automatisierung öffnen",
   "3e903a446c979cfb": "SSH-Route gefunden",
   "b028c9ac0d586abf": "Weiterhin keine SSH-Route",
@@ -4802,8 +4801,6 @@
   "9996d9dac573001a": "Auf {label} öffnen",
   "15a601a94893277f": "Der übergeordnete Thread konnte nicht geöffnet werden",
   "5eb43f554a5b7a58": "Der übergeordnete Thread wurde gelöscht",
-  "d1f659af28eca0ed": "Delegiert von {label}. Verbinde dich damit, um den übergeordneten Thread zu öffnen.",
-  "3b1f3d0fcd1c9fd7": "Delegiert von einer verknüpften Umgebung. Verbinde dich damit, um den übergeordneten Thread zu öffnen.",
   "96fc2108d6a798dc": "Übergeordneten Agenten auf {label} öffnen",
   "bc5f7c6821578b8f": "Frühere Agenten",
   "8bcded34eb7e7f09": "Zurückführen fehlgeschlagen",
@@ -14155,5 +14152,34 @@
   "1e29e5c97d73c8eb": "Aktualisierungsintervall für die Agentennutzung",
   "bc3f191764da4bf1": "nutzungslimits kontingent agent erneut lesen wartezeit minuten",
   "169640874766a9b7": "nutzungslimits kontingent automatisch hintergrund abfrage timer",
-  "095cc989ec10d2aa": "Tailscale läuft ohne MagicDNS, daher kann der Host keinen Tailnet-Namen anbieten. Aktiviere MagicDNS in der Tailscale-Verwaltungskonsole."
+  "095cc989ec10d2aa": "Tailscale läuft ohne MagicDNS, daher kann der Host keinen Tailnet-Namen anbieten. Aktiviere MagicDNS in der Tailscale-Verwaltungskonsole.",
+  "54ab11b8c14f1fbf": "Workflow-Ausführung öffnen: {title}",
+  "00fcdba5017ad845": "Quell-Thread",
+  "73580242b63c12fb": "Geforkt von {title}",
+  "8675ad397bb2cf28": "Gestartet von {title}",
+  "2025fc2a5f89a7fb": "Thread {title} öffnen",
+  "7ff1ee304a1429ab": "Übergeordneten Agenten in einer verknüpften Umgebung öffnen",
+  "69744bc492c68cb2": "Ursprünglichen Thread öffnen",
+  "4da66b2dadc99889": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "beantwortet von"
+    },
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "e81410ff3d09c895": [
+    "Geplant von",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ]
 }

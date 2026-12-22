@@ -611,11 +611,16 @@ it("shows a delegated-from thread's full title in its tooltip even when its envi
     expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(longTitle),
   );
   expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(
-    "Delegated from a linked environment. Connect to it to open the parent thread.",
+    "Open parent agent on a linked environment",
   );
 
+  // Not connected there, it opens read-only through the environment this thread is on.
   await row.click({ force: true });
-  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(
+      "/linked/environment/parent-env/parent-thread",
+    ),
+  );
 });
 
 it("hides a deleted fork and keeps unloaded and archived forks with their current titles", async () => {
