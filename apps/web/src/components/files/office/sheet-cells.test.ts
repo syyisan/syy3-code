@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { selectionAt, selectionKeyReducer } from "@betteroffice/xlsx/headless";
 
-import { coverMerges, skipHidden } from "./sheet-cells";
+import { coverMerges, isSignedNumberDisplay, skipHidden } from "./sheet-cells";
 
 describe("coverMerges", () => {
   it.each([false, true])("expands a long merge chain (reversed: %s)", (reversed) => {
@@ -63,4 +63,19 @@ describe("skipHidden", () => {
     expect(jump("ArrowRight", { rows: [], columns: lastHidden })).toEqual(a1);
     expect(jump("ArrowDown", { rows: lastHidden, columns: [] })).toEqual(a1);
   });
+});
+
+it("copies signed numbers as numbers unless their text could run as a formula", () => {
+  const numbers = [
+    "-12.50",
+    "-€.50",
+    "-1 234,50 €",
+    "-50 %",
+    "-1.2E5",
+    "+1.5e+3",
+    "-1.E5",
+    "-5 kg",
+  ];
+  const formulas = ["=1+1", "+1+1", "-A1", "-$E1", "+Budget", "- Budget", "-1-SUM(1)", "-1!A1"];
+  expect([...numbers, ...formulas].filter(isSignedNumberDisplay)).toEqual(numbers);
 });
