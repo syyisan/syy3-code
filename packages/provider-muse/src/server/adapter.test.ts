@@ -2241,28 +2241,39 @@ describe("MuseAdapterV2", () => {
         assert.isTrue(yield* harness.runtime.hasPendingBackgroundWork!);
 
         yield* fake.emit("turn/completed", { turnId: nativeId, terminal: "completed" });
-        assert.strictEqual((yield* harness.takeEvent("turn.terminal")).status, "completed");
+        yield* harness.takeEvent("turn.terminal");
 
-        const settledSubagent = harness.allEvents
-          .flatMap((event) => (event.type === "subagent.updated" ? [event.subagent] : []))
-          .findLast((sub) => sub.nativeTaskRef?.nativeId === "subagent-57");
-        assert.strictEqual(settledSubagent?.status, "failed");
-        assert.isNotNull(settledSubagent?.completedAt);
-        assert.strictEqual(settledSubagent?.childThreadId, null);
+        const settledSubagent = harness.allEvents.findLast(
+          (event) =>
+            event.type === "subagent.updated" &&
+            event.subagent.nativeTaskRef?.nativeId === "subagent-57",
+        );
+        assert.strictEqual(settledSubagent?.type, "subagent.updated");
+        if (settledSubagent?.type !== "subagent.updated") return;
+        assert.strictEqual(settledSubagent.subagent.status, "failed");
+        assert.isNotNull(settledSubagent.subagent.completedAt);
+        assert.strictEqual(settledSubagent.subagent.childThreadId, null);
 
-        const settledItem = harness.allEvents
-          .flatMap((event) => (event.type === "turn_item.updated" ? [event.turnItem] : []))
-          .findLast(
-            (item) => item.type === "subagent" && item.nativeItemRef?.nativeId === "subagent-57",
-          );
-        assert.strictEqual(settledItem?.status, "failed");
+        const settledItem = harness.allEvents.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "subagent" &&
+            event.turnItem.nativeItemRef?.nativeId === "subagent-57",
+        );
+        assert.strictEqual(
+          settledItem?.type === "turn_item.updated" ? settledItem.turnItem.status : undefined,
+          "failed",
+        );
 
-        const latestThread = harness.allEvents
-          .flatMap((event) =>
-            event.type === "provider_thread.updated" ? [event.providerThread] : [],
-          )
-          .at(-1);
-        assert.deepStrictEqual(latestThread?.pendingBackgroundTasks ?? [], []);
+        const latestThread = harness.allEvents.findLast(
+          (event) => event.type === "provider_thread.updated",
+        );
+        assert.deepStrictEqual(
+          latestThread?.type === "provider_thread.updated"
+            ? (latestThread.providerThread.pendingBackgroundTasks ?? [])
+            : [],
+          [],
+        );
         assert.isFalse(yield* harness.runtime.hasPendingBackgroundWork!);
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );

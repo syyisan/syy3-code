@@ -1111,6 +1111,58 @@ function failedTimelineRunIds(
   return failed;
 }
 
+const RICH_STRUCTURE_RE = /(?:^#{1,6}\s+\S|^```|^\|.+\|\s*$)/m;
+const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+\.)\s+\S/gm;
+const INTERIM_NARRATION_START_RE =
+  /^(?:now )?(?:let me|i(?:['’]ll| will| am|['’]m) (?:now |going to )?(?:check|read|look|inspect|run|search|edit|update|fix|test|verify|start|open|create|write|build|investigate|fetch|pull|push|commit|wait|watch|review|compare|trace|find|grep|scan|query|continue|proceed|try|clean|kill|stop)|i(?:['’]m| am) (?:now |still |currently )?(?:checking|reading|looking|inspecting|running|searching|editing|updating|fixing|testing|verifying|starting|opening|creating|writing|building|investigating|fetching|pulling|pushing|committing|waiting|watching|reviewing|comparing|tracing|finding|grepping|scanning|querying|continuing|proceeding|trying|cleaning|killing|stopping))\b/i;
+// "Let me" also opens answers and sign-offs, such as "Let me be clear: ..." or "Let me know ...".
+const ANSWER_OPENER_RE =
+  /^(?:now )?let me\s+(?:just |briefly )?(?:take a (?:moment|second) to )?(?:know|be (?:clear|honest|direct|upfront|explicit)|summari[sz]e|explain|clarify|recap|answer|restate|reiterate)\b/i;
+
+/** A reply long enough to be an answer rather than first-person narration between tool calls. */
+function isSubstantiveReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 120) return false;
+  const shortNarration =
+    trimmed.length < 320 &&
+    !trimmed.includes("\n\n") &&
+    !RICH_STRUCTURE_RE.test(trimmed) &&
+    !trimmed.match(LIST_ITEM_RE) &&
+    INTERIM_NARRATION_START_RE.test(trimmed) &&
+    !ANSWER_OPENER_RE.test(trimmed);
+  return !shortNarration;
+}
+
+/** The answer each folded wake run followed, which the fold keeps beside the wake's own reply. */
+function answersBeforeWakes(group: {
+  readonly entries: ReadonlyArray<TimelineEntry>;
+  readonly wakeSegments: ReadonlyArray<{ readonly startIndex: number }>;
+}): ReadonlySet<string> {
+  const answers = new Set<string>();
+  for (const segment of group.wakeSegments) {
+    for (let cursor = segment.startIndex - 1; cursor >= 0; cursor -= 1) {
+      const entry = group.entries[cursor]!;
+      if (entry.kind === "work" && entry.entry.itemType === "reasoning") continue;
+      const item =
+        entry.kind === "message" && entry.projectedItem?.item.type === "assistant_message"
+          ? entry.projectedItem.item
+          : undefined;
+      if (item?.delivery === "async") continue;
+      if (
+        entry.kind === "message" &&
+        entry.message.role === "assistant" &&
+        !entry.message.streaming &&
+        item?.phase !== "commentary" &&
+        isSubstantiveReply(entry.message.text)
+      ) {
+        answers.add(entry.id);
+      }
+      break;
+    }
+  }
+  return answers;
+}
+
 function deriveTurnFolds(input: {
   timelineEntries: ReadonlyArray<TimelineEntry>;
   terminalAssistantMessageIds: ReadonlySet<string>;
@@ -1272,6 +1324,7 @@ function deriveTurnFolds(input: {
     const terminalEntryIndex = group.terminalEntry
       ? group.entries.findIndex((entry) => entry.id === group.terminalEntry?.id)
       : group.entries.length;
+    const wakeAnswerIds = answersBeforeWakes(group);
     // Folded dividers lose their place in the turn, so only the latest stays visible.
     const visibleCompactionId = group.entries.findLast(timelineEntryIsCompaction)?.id;
     for (const [index, entry] of group.entries.entries()) {
@@ -1288,7 +1341,8 @@ function deriveTurnFolds(input: {
         entry.id === visibleCompactionId ||
         timelineEntryIsPersistentResourceCard(entry) ||
         input.liveSubagentEntryIds.has(entry.id) ||
-        input.retainedAssistantReplyEntryIds.has(entry.id)
+        input.retainedAssistantReplyEntryIds.has(entry.id) ||
+        wakeAnswerIds.has(entry.id)
       ) {
         continue;
       }

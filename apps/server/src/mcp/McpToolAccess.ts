@@ -333,6 +333,26 @@ export const either = <P, A, E, R, A2, E2, R2>(
 };
 
 /**
+ * `declaration`, which also needs what `check` asks of this environment's caller.
+ * A call for a linked environment is checked here before it leaves.
+ */
+export const requiring = <P, A, E, R>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+  check: (
+    params: P,
+  ) => Effect.Effect<void, OrchestratorMcpFailure, McpInvocationContext.McpInvocationContext>,
+) => {
+  const handle = checkedHandler(declaration);
+  const remote = remoteCheckOf(declaration) as RemoteCheck<P> | undefined;
+  return declare(
+    (params: P) => check(params).pipe(Effect.andThen(handle(params))),
+    remote === undefined
+      ? undefined
+      : (params: P) => check(params).pipe(Effect.andThen(remote(params))),
+  );
+};
+
+/**
  * `declaration`, whose result from a linked environment then goes through
  * `forwarded` here, for what this environment records about the call.
  */

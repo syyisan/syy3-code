@@ -194,6 +194,133 @@ const remoteChild = {
   label: "Box",
 };
 
+/**
+ * Two remote tasks that the same run there answers. The owner's wake is queued behind a busy run,
+ * and the sibling shares the answer without a delivery of its own.
+ */
+const queueSharedAnswerWake = (name: string, siblingRun: "same" | "other") =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const parent = yield* seedLiveParent(name);
+    const now = yield* DateTime.now;
+    const seeded = (yield* orchestrator.getThreadProjection(parent.threadId)).runs.find(
+      (run) => run.id === parent.runId,
+    )!;
+    const runOf = (id: RunId, ordinal: number, status: "running" | "completed") => ({
+      ...seeded,
+      id,
+      ordinal,
+      userMessageId: MessageId.make(`message:${id}`),
+      status,
+      completedAt: status === "completed" ? now : null,
+    });
+    const siblingRunId = siblingRun === "same" ? parent.runId : RunId.make(`run:${name}:sibling`);
+    const ownerId = NodeId.make(`task:${name}:owner`);
+    const siblingId = NodeId.make(`task:${name}:sibling`);
+    const runEvent = (run: ReturnType<typeof runOf>) => ({
+      id: EventId.make(`event:run:${run.id}:${run.status}`),
+      type: "run.updated" as const,
+      threadId: parent.threadId,
+      runId: run.id,
+      providerInstanceId: instanceId,
+      occurredAt: now,
+      payload: run,
+    });
+    yield* sink.write({
+      commandId: CommandId.make(`command:seed-tasks:${name}`),
+      events: [
+        ...(siblingRun === "same" ? [] : [runEvent(runOf(siblingRunId, 2, "completed"))]),
+        ...[
+          [ownerId, parent.runId],
+          [siblingId, siblingRunId],
+        ].map(([taskId, runId]) => ({
+          id: EventId.make(`event:seed:${taskId}`),
+          type: "subagent.updated" as const,
+          threadId: parent.threadId,
+          runId: runId as RunId,
+          nodeId: taskId as NodeId,
+          occurredAt: now,
+          payload: {
+            id: taskId as NodeId,
+            threadId: parent.threadId,
+            runId: runId as RunId,
+            parentNodeId: parent.rootNodeId,
+            origin: "app_owned" as const,
+            createdBy: "agent" as const,
+            driver,
+            providerInstanceId: instanceId,
+            providerThreadId: null,
+            childThreadId: null,
+            remoteChild,
+            nativeTaskRef: null,
+            prompt: "Run the suite there.",
+            title: null,
+            model: null,
+            completionWake: "always" as const,
+            status: "running" as const,
+            result: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+          },
+        })),
+        // The parent's run ended and another run keeps it busy, so a wake queues.
+        runEvent(runOf(parent.runId, 1, "completed")),
+        runEvent(runOf(RunId.make(`run:${name}:busy`), 3, "running")),
+      ],
+    });
+    const remoteResultRunId = RunId.make(`run:${name}:answer-there`);
+    for (const taskId of [ownerId, siblingId]) {
+      yield* orchestrator.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make(`command:remote-complete:${taskId}`),
+        parentThreadId: parent.threadId,
+        taskId,
+        status: "completed",
+        result: "All green.",
+        stoppedThere: "ran-out",
+        remoteResultRunId,
+      });
+    }
+    const completed = yield* orchestrator.getThreadProjection(parent.threadId);
+    const delivery = completed.runs.find((run) => run.id === parent.runId)!.delegatedCompletion!
+      .delivery!;
+    assert.deepEqual(delivery.taskIds, [ownerId]);
+    assert.deepEqual(
+      completed.subagents.find((task) => task.id === siblingId)?.completionDelivery,
+      { state: "disposed", observedByRunId: null, sharedRemoteResult: true },
+    );
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      createdBy: "agent",
+      creationSource: "server",
+      commandId: CommandId.make(`command:wake:${name}`),
+      threadId: parent.threadId,
+      messageId: delivery.messageId,
+      text: "Delegated task completed",
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "queue_after_active" },
+      delegatedCompletion: {
+        parentRunId: parent.runId,
+        generation: delivery.generation,
+        taskIds: delivery.taskIds,
+      },
+    });
+    const wake = (yield* orchestrator.getThreadProjection(parent.threadId)).runs.find(
+      (run) => run.userMessageId === delivery.messageId,
+    )!;
+    assert.equal(wake.status, "queued");
+    const cancelWake = orchestrator.dispatch({
+      type: "queued-run.cancel",
+      commandId: CommandId.make(`command:cancel-wake:${name}`),
+      threadId: parent.threadId,
+      runId: wake.id,
+    });
+    return { parent, ownerId, siblingId, siblingRunId, wake, cancelWake };
+  });
+
 it.layer(layerTest)("a delegated task in a linked environment", (it) => {
   it.effect("is recorded on its parent without a child thread here, once", () =>
     Effect.gen(function* () {
@@ -420,5 +547,71 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       assert.equal(offered.length, 1);
       assert.equal(offered[0]?.threadId, parent.threadId);
     }),
+  );
+
+  it.effect.each(["same", "other"] as const)(
+    "a cancelled wake hands a shared answer to its sibling (sibling's parent run: %s)",
+    (siblingRun) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { parent, ownerId, siblingId, siblingRunId, cancelWake } =
+          yield* queueSharedAnswerWake(`shared-answer-${siblingRun}`, siblingRun);
+        yield* cancelWake;
+        const after = yield* orchestrator.getThreadProjection(parent.threadId);
+        const states = new Map(after.subagents.map((task) => [task.id, task.completionDelivery]));
+        assert.equal(states.get(ownerId)?.state, "disposed");
+        const sibling = states.get(siblingId);
+        assert.include(["pending", "claimed"], sibling?.state);
+        assert.isUndefined(sibling?.sharedRemoteResult);
+        if (siblingRun === "other") {
+          // Its own run reserves a wake for it, in the same transaction.
+          const siblingCohort = after.runs.find(
+            (run) => run.id === siblingRunId,
+          )?.delegatedCompletion;
+          assert.deepEqual(siblingCohort?.delivery?.taskIds, [siblingId]);
+          assert.equal(sibling?.state, "claimed");
+        } else {
+          // The owner's run stays open for it rather than settling the cohort.
+          assert.equal(
+            after.runs.find((run) => run.id === parent.runId)?.delegatedCompletion?.disposition,
+            "open",
+          );
+        }
+      }),
+  );
+
+  it.effect.each(["same", "other"] as const)(
+    "a sibling that read the shared answer is not delivered it again (sibling's parent run: %s)",
+    (siblingRun) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { parent, siblingId, siblingRunId, cancelWake } = yield* queueSharedAnswerWake(
+          `shared-answer-read-${siblingRun}`,
+          siblingRun,
+        );
+        // task_status on the sibling resolves its share of the answer.
+        yield* orchestrator.dispatch({
+          type: "delegated_task.completion-delivery.acknowledge",
+          commandId: CommandId.make(`command:read-sibling:${siblingRun}`),
+          parentThreadId: parent.threadId,
+          taskId: siblingId,
+          observedByRunId: RunId.make(`run:shared-answer-read-${siblingRun}:busy`),
+        });
+        yield* cancelWake;
+        const after = yield* orchestrator.getThreadProjection(parent.threadId);
+        assert.deepEqual(
+          after.subagents.find((task) => task.id === siblingId)?.completionDelivery,
+          { state: "disposed", observedByRunId: null },
+        );
+        for (const run of after.runs) {
+          assert.notInclude(run.delegatedCompletion?.delivery?.taskIds ?? [], siblingId, run.id);
+        }
+        if (siblingRun === "other") {
+          assert.isNull(
+            after.runs.find((run) => run.id === siblingRunId)?.delegatedCompletion?.delivery ??
+              null,
+          );
+        }
+      }),
   );
 });

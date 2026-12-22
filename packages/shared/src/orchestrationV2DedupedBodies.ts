@@ -1,5 +1,4 @@
 import {
-  OrchestrationV2CheckpointFileSummary,
   type CheckpointId,
   type MessageId,
   type NodeId,
@@ -8,7 +7,6 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import * as Schema from "effect/Schema";
 
 /**
  * For clients that opt in, the server blanks a turn item's body that its record already carries
@@ -28,9 +26,29 @@ type WithSubagentBodies = SubagentBodies & {
   readonly resultOmitted?: true;
 };
 
-const sameCheckpointFiles = Schema.toEquivalence(
-  Schema.Array(OrchestrationV2CheckpointFileSummary),
-);
+function sameCheckpointFiles(
+  left: OrchestrationV2Checkpoint["files"],
+  right: OrchestrationV2Checkpoint["files"],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const leftFile = left[index];
+    const rightFile = right[index];
+    if (leftFile === rightFile) continue;
+    if (
+      leftFile === undefined ||
+      rightFile === undefined ||
+      leftFile.path !== rightFile.path ||
+      leftFile.kind !== rightFile.kind ||
+      leftFile.additions !== rightFile.additions ||
+      leftFile.deletions !== rightFile.deletions
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /** For subagent items and for a repeated `subagent.updated`, whose `previous` was sent earlier. */
 export function dedupeSubagentBodies<T extends WithSubagentBodies>(
