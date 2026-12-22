@@ -15,6 +15,7 @@ import { isContextMenuOpen } from "../../contextMenuFallback";
 import { createCanvas, readImageColorSpace } from "../../lib/imageCanvas";
 import { encodeCanvas } from "../../lib/imageCompression";
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
+import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -385,8 +386,8 @@ export function ImageAnnotationOverlay({
       void done();
       return;
     }
-    const key = event.key.toLowerCase();
-    if (Object.hasOwn(TOOL_SHORTCUTS, key))
+    const key = surfaceShortcutKey(event);
+    if (key !== null && Object.hasOwn(TOOL_SHORTCUTS, key))
       selectTool(TOOL_SHORTCUTS[key as keyof typeof TOOL_SHORTCUTS]);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for drawing keys anywhere in the preview and moves focus to Done so Enter saves
