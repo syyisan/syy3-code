@@ -12381,6 +12381,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               event.providerTurn.status === "completed",
           ),
         );
+        const parentStillWorks = harness.runtime.hasPendingBackgroundWorkForThread!(
+          harness.providerThread,
+        );
+        assert.isTrue(yield* parentStillWorks);
         const rootTurn = codexReplaySourceTurn({
           id: "provider-turn-rollback-running-subagent",
           ordinal: 1,
@@ -12410,6 +12414,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             event.providerTurn.nativeTurnRef?.nativeId === INTERRUPT_CHILD_NATIVE_TURN,
         );
         assert.equal(childTurnUpdates.at(-1)?.providerTurn.status, "interrupted");
+        assert.isFalse(yield* parentStillWorks);
       }).pipe(
         Effect.scoped,
         Effect.provide(
