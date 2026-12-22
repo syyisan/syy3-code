@@ -1056,6 +1056,13 @@ function hasLiveRun(projection: Pick<OrchestrationV2ThreadProjection, "runs">): 
   return projection.runs.some(isLiveRun);
 }
 
+function withoutReviewTarget({
+  reviewTarget: _reviewTarget,
+  ...link
+}: ThreadPullRequestLink): ThreadPullRequestLink {
+  return link;
+}
+
 function withPullRequestWatch(
   link: ThreadPullRequestLink,
   watch: ThreadPullRequestWatch | undefined,
@@ -6111,9 +6118,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? links.map((link) =>
                   link === existing
                     ? {
-                        ...withPullRequestWatch(link, undefined),
+                        ...withoutReviewTarget(withPullRequestWatch(link, undefined)),
                         source: "stack-dismissed" as const,
-                        reviewTarget: undefined,
                       }
                     : link,
                 )

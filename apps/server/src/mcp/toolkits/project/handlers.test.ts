@@ -56,6 +56,8 @@ import { ProjectToolkit } from "./tools.ts";
 const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
   readonly pullRequests?: boolean;
+  /** Calls forwarded to a linked environment, when the test sends one there. */
+  readonly forwarded?: Array<unknown>;
   readonly linked?: boolean;
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
@@ -228,7 +230,19 @@ const clientLaunchHarness = (input: {
         ),
       workspaceScanDirectory: Effect.succeed,
     }),
-    Layer.mock(PeerForwarding.PeerForwarding)({}),
+    Layer.mock(PeerForwarding.PeerForwarding)({
+      call: (_scope, _tool, _environmentId, params) =>
+        Effect.sync(() => {
+          input.forwarded?.push(params);
+          return {
+            threadId: "thread:elsewhere",
+            projectId: "project:elsewhere",
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runId: null,
+            status: null,
+          } as never;
+        }),
+    }),
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
       namedProjectsRoot: "/projects",
       isScratchProject: () => Effect.succeed(false),
@@ -432,12 +446,15 @@ it.effect("launches a review only with PR access and a recognized URL", () =>
     const launchReview = Effect.fn("test.launchReview")(function* (
       reviewPullRequest: string,
       pullRequests: boolean,
+      environmentId?: EnvironmentId,
     ) {
+      const forwarded: Array<unknown> = [];
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
       const { projectId, modelSelection, dependencies } = clientLaunchHarness({
         runtimeModeCeiling: "full-access",
         launched,
         pullRequests,
+        forwarded,
       });
       const toolkit = yield* ProjectToolkit.pipe(
         Effect.provide(
@@ -452,14 +469,22 @@ it.effect("launches a review only with PR access and a recognized URL", () =>
           modelSelection,
           title: "Review",
           reviewPullRequest,
+          ...(environmentId === undefined ? {} : { environmentId }),
         })
         .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
-      return { result: result.at(-1)?.result, launched };
+      return { result: result.at(-1)?.result, launched, forwarded };
     });
 
     const denied = yield* launchReview(url, false);
     expect(denied.result).toMatchObject({ code: "capability_denied" });
     expect(denied.launched).toHaveLength(0);
+
+    const elsewhere = EnvironmentId.make("elsewhere");
+    const deniedElsewhere = yield* launchReview(url, false, elsewhere);
+    expect(deniedElsewhere.result).toMatchObject({ code: "capability_denied" });
+    expect(deniedElsewhere.forwarded).toHaveLength(0);
+    const sentElsewhere = yield* launchReview(url, true, elsewhere);
+    expect(sentElsewhere.forwarded).toMatchObject([{ reviewPullRequest: url }]);
 
     const notAPullRequest = yield* launchReview("https://github.com/Acme/App/issues/42", true);
     expect(notAPullRequest.result).toMatchObject({ code: "invalid_request" });

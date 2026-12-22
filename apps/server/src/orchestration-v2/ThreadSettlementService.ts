@@ -134,26 +134,41 @@ function settlementPullRequestLinks(
 
 // Agents also link PRs they handle from another checkout. A branch name alone
 // can match a different repository or a fork.
-function threadOwnsPullRequest(thread: ProjectionStore.ProjectionSettlementCandidate) {
+function threadAuthoredPullRequest(
+  thread: Pick<ProjectionStore.ProjectionSettlementCandidate, "branchPullRequest">,
+) {
   const branch = thread.branchPullRequest && legacyThreadPullRequestKey(thread.branchPullRequest);
   return (link: SettlementPullRequestLink) =>
     link.source === "created" ||
     link.source === "manual" ||
-    link.reviewTarget === true ||
     (branch != null && threadPullRequestKeysEqual(link, branch));
+}
+
+/** A review thread settles with the pull request but does not speak for its branch. */
+function threadOwnsPullRequest(thread: ProjectionStore.ProjectionSettlementCandidate) {
+  const authored = threadAuthoredPullRequest(thread);
+  return (link: SettlementPullRequestLink) => link.reviewTarget === true || authored(link);
+}
+
+/** The owned links, with the rest of any stack one of them belongs to. */
+function withStackLayers(
+  links: ReadonlyArray<SettlementPullRequestLink>,
+  owns: (link: SettlementPullRequestLink) => boolean,
+) {
+  if (!links.some(owns)) return [];
+  return links.every(owns)
+    ? links
+    : resolveThreadPullRequestChains(links).flatMap(({ layers }) =>
+        layers.some(owns) ? layers : [],
+      );
 }
 
 function latestOwnedPullRequest(
   thread: ProjectionStore.ProjectionSettlementCandidate,
   links: ReadonlyArray<SettlementPullRequestLink>,
 ) {
-  const owns = threadOwnsPullRequest(thread);
-  if (!links.some(owns)) return null;
-  const candidates = links.every(owns)
-    ? links
-    : resolveThreadPullRequestChains(links).flatMap(({ layers }) =>
-        layers.some(owns) ? layers : [],
-      );
+  const candidates = withStackLayers(links, threadOwnsPullRequest(thread));
+  if (candidates.length === 0) return null;
   return candidates.reduce((current, candidate) =>
     linkTerminalAtMs(candidate) > linkTerminalAtMs(current) ? candidate : current,
   ).snapshot;
@@ -529,21 +544,24 @@ export const make = Effect.gen(function* () {
       );
     };
     const groups = Map.groupBy(lookupCandidates, lookupKey);
-    // A thread with no link of its own does not settle from a pull request another thread links,
-    // archived threads included.
-    const explicitlyLinked = new Set(
+    // A thread with no link of its own does not settle from a pull request another thread owns,
+    // archived threads included. Reviewing it or linking it for context is not owning it.
+    const ownedElsewhere = new Set(
       groups.size === 0
         ? []
         : (yield* projections.getThreadsWithPullRequests(undefined, {
             includeArchived: true,
           })).flatMap((thread) =>
-            visibleThreadPullRequests(thread.pullRequests ?? []).map(threadPullRequestKeyOf),
+            withStackLayers(
+              visibleThreadPullRequests(thread.pullRequests ?? []),
+              threadAuthoredPullRequest(thread),
+            ).map(threadPullRequestKeyOf),
           ),
     );
     const ownedByAnotherThread = (pullRequest: GitManager.GitBranchPullRequest | null) => {
       if (pullRequest === null || pullRequest.state === "open") return false;
       const key = branchPullRequestKey(pullRequest);
-      return key !== null && explicitlyLinked.has(key);
+      return key !== null && ownedElsewhere.has(key);
     };
 
     // wouldSettle and pullRequestFor run per lookup group; the git and pull request reads they make carry the spans.
@@ -576,7 +594,7 @@ export const make = Effect.gen(function* () {
       if (
         thread.linkedPullRequest == null &&
         reference != null &&
-        explicitlyLinked.has(threadPullRequestKeyOf(legacyThreadPullRequestKey(reference)))
+        ownedElsewhere.has(threadPullRequestKeyOf(legacyThreadPullRequestKey(reference)))
       ) {
         return undefined;
       }

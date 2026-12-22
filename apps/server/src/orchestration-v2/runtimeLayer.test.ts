@@ -4785,6 +4785,86 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("an unlinked review pull request comes back without its review role", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("review-pr-unlink");
+      const projectId = ProjectId.make("review-pr-project");
+      yield* seedProject({
+        projectId,
+        title: "Review",
+        workspaceRoot: "/workspace/review-pr",
+        defaultModelSelection: null,
+        createdAt: "2026-09-17T00:00:00.000Z",
+      });
+      const pullRequest = {
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 1,
+        url: "https://github.com/pingdotgg/t3code/pull/1",
+      };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make("review-pr-create"),
+        threadId,
+        projectId,
+        title: "Review",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "review/pr-1",
+        worktreePath: null,
+        reviewPullRequest: pullRequest,
+      });
+      // The branch names the same PR, so unlinking it keeps a tombstone.
+      const snapshot = yield* orchestrator.getShellSnapshot();
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.sync",
+        commandId: CommandId.make("review-pr-discover"),
+        threadId,
+        projectId,
+        snapshotSequence: snapshot.snapshotSequence,
+        expected: {
+          workspaceRoot: "/workspace/review-pr",
+          branch: "review/pr-1",
+          worktreePath: null,
+          linkedPullRequest: null,
+          branchPullRequest: null,
+        },
+        branchPullRequest: {
+          projectId,
+          repository: pullRequest.repository,
+          number: pullRequest.number,
+          url: pullRequest.url,
+        },
+      });
+      const link = function* () {
+        return (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.map((entry) => ({
+          source: entry.source,
+          reviewTarget: entry.reviewTarget,
+        }));
+      };
+      assert.deepEqual(yield* link(), [{ source: "agent", reviewTarget: true }]);
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.unlink",
+        commandId: CommandId.make("review-pr-unlink"),
+        threadId,
+        ...pullRequest,
+      });
+      assert.deepEqual(yield* link(), [{ source: "stack-dismissed", reviewTarget: undefined }]);
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.link",
+        commandId: CommandId.make("review-pr-relink"),
+        threadId,
+        ...pullRequest,
+        source: "agent",
+      });
+      assert.deepEqual(yield* link(), [{ source: "agent", reviewTarget: undefined }]);
+    }),
+  );
+
   it.effect("keeps the branch pull request when linking another pull request", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

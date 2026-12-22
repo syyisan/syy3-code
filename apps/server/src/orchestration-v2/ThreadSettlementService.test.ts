@@ -266,6 +266,23 @@ describe("resolveAutoSettlementAt", () => {
     ).toEqual(at(-100));
   });
 
+  it("settles with a pull request the thread created", () => {
+    const thread = shell({
+      latestUserMessageAt: at(-6 * 60_000),
+      latestRunCompletedAt: at(-100),
+      pullRequests: [{ ...persistedLink("merged", at(-5 * 60_000)), source: "created" }],
+    });
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        thread,
+        pullRequest: null,
+        nowMs: NOW_MS,
+        autoSettleAfterDays: null,
+        autoSettleOnMerge: true,
+      }),
+    ).toEqual(at(-100));
+  });
+
   it("keeps a planning thread active when the agent merges a PR from another checkout", () => {
     const link = { ...persistedLink("merged", at(-5 * 60_000)), source: "agent" as const };
     const thread = shell({
@@ -2512,6 +2529,59 @@ describe("ThreadSettlementServiceV2 worker", () => {
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
+  it.effect("reviewing or linking a branch's pull request elsewhere leaves it to the branch", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const open = persistedLink("open", DateTime.makeUnsafe("2026-08-20T00:00:00.000Z"));
+      const merged = {
+        ...open,
+        source: "agent" as const,
+        snapshot: { ...open.snapshot!, state: "merged" as const, mergedAt: NOW },
+      };
+      const recent = {
+        createdAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+        latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+      };
+      const worker = makeThread("branch-worker", { branch: "feature", ...recent });
+      const cachedWorker = makeThread("cached-worker", {
+        branch: "feature",
+        ...recent,
+        branchPullRequest: {
+          projectId: PROJECT_ID,
+          repository: "owner/repository",
+          number: 42,
+          url: "https://example.test/owner/repository/pull/42",
+        },
+      });
+      const review = makeThread("review", { pullRequests: [{ ...merged, reviewTarget: true }] });
+      const planning = makeThread("planning", { pullRequests: [merged] });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([worker, cachedWorker, review, planning]),
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          sidebarAutoSettleOnMerge: true,
+          sidebarAutoSettleAfterDays: null,
+        },
+        branchPullRequest: () => Effect.succeed(makeBranchPullRequest("merged")),
+        pullRequestSummary: (input) =>
+          Effect.succeed({
+            ...makePullRequestSummary({ ...input, state: "merged" }),
+            mergedAt: NOW,
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect(
+          [
+            ...new Set((yield* Ref.get(fixture.commands)).map((command) => command.threadId)),
+          ].toSorted(),
+        ).toEqual([cachedWorker.id, review.id, worker.id].toSorted());
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("an archived thread's pull request does not settle a local thread on its branch", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
