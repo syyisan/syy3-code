@@ -138,6 +138,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
 import { WorkerPoolManager } from "@pierre/diffs/worker";
 import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
 import { render, stubGlobal } from "../../../test/render";
+import { typesIntoComposer } from "../../../test/typesIntoComposer";
 import PullRequestCodeTab from "./PullRequestCodeTab";
 
 const detail: PullRequestDetailView = {
@@ -337,6 +338,11 @@ it("scrolls to a file asked for as the tab opens", async () => {
   await using screen = await render(tab(0, { path: "early-39.ts", nonce: 1 }), { container });
 
   await expectFileHeaderShown(screen, container, "early-39.ts");
+  const diff = container.querySelector("diffs-container")!;
+  // Space pages the diff; letters still go to the composer.
+  expect(typesIntoComposer(diff, " ")).toBe(false);
+  expect(typesIntoComposer(diff, " ", true)).toBe(false);
+  expect(typesIntoComposer(diff, "a")).toBe(true);
 });
 
 it("pages forward to a file asked for that is not loaded yet, then scrolls to it", async () => {

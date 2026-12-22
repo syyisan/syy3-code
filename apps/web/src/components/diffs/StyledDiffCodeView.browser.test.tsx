@@ -200,3 +200,41 @@ it("tells a screen reader which lines were removed and which were added", async 
     expect(text).toContain("export const name = 1;Removedconst limit = 10;Addedconst limit = 20;");
   });
 });
+
+it("replaces a very long wrapped line with a note for screen readers", async () => {
+  const view = (length: number, overflow: "wrap" | "scroll", version: number) => (
+    <StyledDiffCodeView
+      className="h-[600px] w-[800px]"
+      items={[
+        {
+          type: "file",
+          id: "bundle.txt",
+          version,
+          file: { name: "bundle.txt", contents: `short\n${"a".repeat(length)}\n` },
+        },
+      ]}
+      options={{ theme: "pierre-dark", overflow }}
+    />
+  );
+  // This viewer fixture does not navigate or read router state.
+  await using screen = await render(view(100_001, "wrap", 0), { router: false });
+  const row = (index: number) => {
+    const root = document.querySelector("diffs-container")!.shadowRoot!;
+    const line = root.querySelectorAll<HTMLElement>("[data-line]")[index];
+    const number = root.querySelectorAll<HTMLElement>("[data-column-number]")[index];
+    return [line?.ariaHidden, number?.role, number?.ariaLabel];
+  };
+  const note = "This line is too long for screen readers. Disable line wrapping to read it.";
+  await vi.waitFor(() => {
+    expect(row(0)).toEqual([null, null, null]);
+    expect(row(1)).toEqual(["true", "note", note]);
+  });
+
+  await screen.rerender(view(100_001, "scroll", 1));
+  await vi.waitFor(() => expect(row(1)).toEqual([null, null, null]));
+
+  await screen.rerender(view(100_001, "wrap", 2));
+  await vi.waitFor(() => expect(row(1)).toEqual(["true", "note", note]));
+  await screen.rerender(view(100, "wrap", 3));
+  await vi.waitFor(() => expect(row(1)).toEqual([null, null, null]));
+});
