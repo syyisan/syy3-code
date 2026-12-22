@@ -31,7 +31,10 @@ function mountList(container: HTMLElement, names: readonly string[]) {
   };
 }
 
-// userEvent cannot hold the mouse, so `act` runs inside the real press, after the guard saw it.
+// Vitest advances fake timers while a userEvent action is pending, so a slow one outlasts the
+// guard's delay before it presses. Tests on the fake clock script their input instead.
+
+// Runs `act` inside the next press, after the guard saw it.
 function duringPress(act: () => void) {
   const listener = () => act();
   window.addEventListener("pointerdown", listener, { capture: true, once: true });
@@ -71,8 +74,8 @@ describe("sidebar shift guard", () => {
     list.remove("C");
     list.button("A").closest("ul")!.style.paddingTop = "2px";
     list.guard.update();
-    await userEvent.click(list.button("A"));
-    await userEvent.click(list.button("B"));
+    press(list.button("A"));
+    press(list.button("B"));
     expect(list.pressed).toEqual(["A", "B"]);
   });
 
@@ -84,7 +87,7 @@ describe("sidebar shift guard", () => {
     list.add("A");
     list.add("B");
     list.guard.update();
-    await userEvent.click(list.button("B"));
+    press(list.button("B"));
     expect(list.pressed).toEqual(["B"]);
   });
 
@@ -97,8 +100,8 @@ describe("sidebar shift guard", () => {
       list.guard.update();
     });
 
-    await userEvent.click(list.button("A"));
-    await userEvent.click(list.button("B"));
+    press(list.button("A"));
+    press(list.button("B"));
     expect(list.pressed).toEqual(["A", "B"]);
   });
 
@@ -109,10 +112,10 @@ describe("sidebar shift guard", () => {
 
     list.remove("A");
     list.guard.update();
-    await userEvent.keyboard("{Escape}");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     list.remove("B");
     list.guard.update();
-    await userEvent.click(list.button("C"));
+    press(list.button("C"));
     expect(list.pressed).toEqual(["C"]);
   });
 
@@ -145,8 +148,6 @@ describe("sidebar shift guard", () => {
       screen.container.dispatchEvent(new PointerEvent("pointerup", other));
       vi.advanceTimersByTime(1_000);
     });
-    // One scripted press: a real click can be sent again by the browser driver on a slow runner,
-    // and that second press, after the 1,000 ms advance above, is rightly accepted.
     press(list.button("B"));
     expect(list.pressed).toEqual([]);
   });
@@ -183,7 +184,7 @@ describe("sidebar shift guard", () => {
     list.button("B").dispatchEvent(new PointerEvent("pointerdown", touch));
     list.button("B").dispatchEvent(new PointerEvent("pointercancel", touch));
     vi.advanceTimersByTime(500);
-    await userEvent.click(list.button("B"));
+    press(list.button("B"));
     expect(list.pressed).toEqual(["B"]);
   });
 });
