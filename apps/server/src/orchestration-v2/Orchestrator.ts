@@ -2380,6 +2380,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getHandoffItems(threadId, runIds)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
+  const readProviderSwitchHistory = (threadId: ThreadId, runIds?: ReadonlyArray<RunId>) =>
+    projectionStore
+      .getProviderSwitchHistory(threadId, runIds)
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+
   // Only a thread that ran on several instances can hold a session another one compacted past,
   // and a command read keeps every run of such a thread.
   const readProviderThreadsRetiredByCompaction = (
@@ -3744,7 +3749,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     : []),
                   ...(coveredRuns.length === 0
                     ? []
-                    : yield* readHandoffItems(
+                    : yield* readProviderSwitchHistory(
                         threadId,
                         coveredRuns.map((run) => run.id),
                       )),
@@ -8562,7 +8567,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           toProviderInstanceId: input.modelSelection.instanceId,
           coveredRunOrdinals: { from: Math.max(1, contextBoundary), to: targetRun.ordinal },
           strategy: "full_thread_summary",
-          items: yield* readHandoffItems(
+          items: yield* readProviderSwitchHistory(
             input.command.threadId,
             contextBoundary === 0
               ? undefined
@@ -11247,7 +11252,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : []),
           ...(providerSwitchCoveredRuns.length === 0
             ? []
-            : yield* readHandoffItems(
+            : yield* readProviderSwitchHistory(
                 command.threadId,
                 providerSwitchCoveredRuns.map((run) => run.id),
               )),

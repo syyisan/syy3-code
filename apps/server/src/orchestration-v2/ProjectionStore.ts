@@ -959,6 +959,11 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId | null>,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2TurnItem>, ProjectionStoreV2Error>;
+  /** `getHandoffItems` without the payloads a provider switch cannot use. */
+  readonly getProviderSwitchHistory: (
+    threadId: ThreadId,
+    runIds?: ReadonlyArray<RunId>,
+  ) => Effect.Effect<ReadonlyArray<ProviderSwitchHistoryItem>, ProjectionStoreV2Error>;
   /** One page of a thread's items in `runIds`, newest first; `null` selects imported rows. */
   readonly getTurnItemTail: (
     threadId: ThreadId,
@@ -1559,6 +1564,41 @@ const HANDOFF_HISTORY_ITEM_TYPES = [
 ] as const satisfies ReadonlyArray<OrchestrationV2TurnItem["type"]>;
 
 const HANDOFF_HISTORY_ITEM_TYPES_LIST = `(${HANDOFF_HISTORY_ITEM_TYPES.map((type) => `'${type}'`).join(",")})`;
+
+/**
+ * `skipped` marks a type no handoff carries and `unread` marks history that cannot fit in one.
+ * Neither payload is read.
+ */
+export type ProviderSwitchHistoryItem =
+  | OrchestrationV2TurnItem
+  | { readonly id: TurnItemId; readonly skipped: true }
+  | { readonly id: TurnItemId; readonly unread: true };
+
+const HANDOFF_TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
+  "command_execution",
+  "file_change",
+] satisfies ReadonlyArray<(typeof HANDOFF_HISTORY_ITEM_TYPES)[number]>);
+
+// A handoff holds at most 64 KB and a message's IDs and labels alone cost over 250 bytes, so the
+// newest rows of one type can fill it. An older row could at best use leftover bytes, and reading
+// them all loads gigabytes in a long thread.
+const HANDOFF_TOOL_ITEMS_READ = 256;
+
+/** The tool rows of `rows` (oldest first) that are too old to fit in a handoff. */
+function toolRowsPastHandoff<Row extends { readonly type: string }>(
+  rows: ReadonlyArray<Row>,
+): ReadonlySet<Row> {
+  const past = new Set<Row>();
+  const read = new Map<string, number>();
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index]!;
+    if (!HANDOFF_TOOL_ITEM_TYPES.has(row.type)) continue;
+    const count = read.get(row.type) ?? 0;
+    if (count >= HANDOFF_TOOL_ITEMS_READ) past.add(row);
+    else read.set(row.type, count + 1);
+  }
+  return past;
+}
 
 // Whole inputs of a long thread can exceed the heap before the handoff budget picks any.
 const HANDOFF_COMMAND_INPUT_CHARS = 2_000;
@@ -7102,6 +7142,51 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return items;
     });
 
+    const getProviderSwitchHistory: ProjectionStoreV2Shape["getProviderSwitchHistory"] = Effect.fn(
+      "ProjectionStore.getProviderSwitchHistory",
+    )(
+      function* (threadId, runIds) {
+        if (runIds?.length === 0) return [];
+        const rows = yield* sql<{
+          readonly rowid: number;
+          readonly turn_item_id: string;
+          readonly type: string;
+          readonly eligible: number;
+          readonly bytes: number;
+        }>`
+          SELECT rowid, turn_item_id, type,
+            type IN ${sql.literal(HANDOFF_HISTORY_ITEM_TYPES_LIST)} AS eligible,
+            octet_length(payload_json) AS bytes
+          FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId}
+            ${yield* knownTurnItemsOnly(threadId)}
+            ${runIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, runIds)}
+          ORDER BY ${runIds === undefined ? sql`ordinal` : sql`+ordinal`} ASC, turn_item_id ASC
+        `;
+        const past = toolRowsPastHandoff(rows);
+        const read: OrchestrationV2TurnItem[] = [];
+        yield* visitPayloadPages(
+          rows.filter((row) => row.eligible === 1 && !past.has(row)),
+          (payload) =>
+            decodeTurnItemPayload(payload).pipe(
+              Effect.map((item) => {
+                read.push(compactHandoffItem(item));
+              }),
+            ),
+        );
+        let next = 0;
+        return rows.map((row): ProviderSwitchHistoryItem => {
+          if (row.eligible === 0) return { id: TurnItemId.make(row.turn_item_id), skipped: true };
+          if (past.has(row)) return { id: TurnItemId.make(row.turn_item_id), unread: true };
+          return read[next++]!;
+        });
+      },
+      (effect, threadId) =>
+        sql
+          .withTransaction(effect)
+          .pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
+    );
+
     const sumTurnStartHistory: ProjectionStoreV2Shape["sumTurnStartHistory"] = Effect.fn(
       "ProjectionStore.sumTurnStartHistory",
     )(function* (threadId, cost) {
@@ -12435,6 +12520,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadProjection: readOnReader(getThreadProjection),
       getTurnStartContext: readOnReader(getTurnStartContext),
       getHandoffItems: readOnReader(getHandoffItems),
+      getProviderSwitchHistory: readOnReader(getProviderSwitchHistory),
       getPullRequestThreadContext: readOnReader(getPullRequestThreadContext),
       getTurnItemTail: readOnReader(getTurnItemTail),
       sumTurnStartHistory: readOnReader(sumTurnStartHistory),

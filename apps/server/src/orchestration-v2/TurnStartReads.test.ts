@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -21,8 +22,10 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const layerDatabase = Layer.mergeAll(
@@ -820,6 +823,123 @@ it.effect("reads long handoff histories in bounded pages, oldest first", () =>
     const missing = yield* Effect.exit(store.getHandoffItems(ThreadId.make("thread:missing")));
     assert.equal(missing._tag, "Failure");
   }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("reads only the switch history that a handoff can carry", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const handoffs = yield* ContextHandoffService.ContextHandoffServiceV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:switch-history");
+    const runIds = [RunId.make("run:switch-history:1"), RunId.make("run:switch-history:2")];
+    const putItem = (
+      name: string,
+      ordinal: number,
+      runId: RunId | null,
+      fields:
+        | { readonly type: "command_execution"; readonly input: string; readonly output: string }
+        | { readonly type: "reasoning"; readonly text: string; readonly streaming: false }
+        | {
+            readonly type: "assistant_message";
+            readonly messageId: MessageId;
+            readonly text: string;
+            readonly streaming: false;
+          },
+    ) =>
+      store.apply({
+        id: EventId.make(`event:switch-history:${name}`),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make(name),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          ...fields,
+        },
+      });
+    const answer = (name: string) => ({
+      type: "assistant_message" as const,
+      messageId: MessageId.make(`message:${name}`),
+      text: `Answer ${name}`,
+      streaming: false as const,
+    });
+    yield* putItem("first", 1, runIds[0]!, answer("first"));
+    yield* putItem("thought", 2, runIds[0]!, { type: "reasoning", text: "Hm", streaming: false });
+    // One command more than a handoff can hold: the oldest keeps its place, unread.
+    const commands = Array.from({ length: 257 }, (_, index) => `command:${index}`);
+    yield* Effect.forEach(commands, (name, index) =>
+      putItem(name, 3 + index, runIds[index % 2]!, {
+        type: "command_execution",
+        input: `echo ${index}`,
+        output: "x".repeat(400),
+      }),
+    );
+    yield* putItem("last", 300, runIds[1]!, answer("last"));
+    yield* putItem("imported", 301, null, answer("imported"));
+    yield* putItem("other", 302, RunId.make("run:switch-history:other"), answer("other"));
+
+    const history = yield* store.getProviderSwitchHistory(threadId, runIds);
+    assert.deepEqual(
+      history.map((item) => item.id),
+      ["first", "thought", ...commands, "last"].map((id) => TurnItemId.make(id)),
+    );
+    assert.deepEqual(
+      history.filter((item) => !("type" in item)),
+      [
+        { id: TurnItemId.make("thought"), skipped: true },
+        { id: TurnItemId.make("command:0"), unread: true },
+      ],
+    );
+    assert.deepEqual(yield* store.getProviderSwitchHistory(threadId, []), []);
+    const whole = yield* store.getProviderSwitchHistory(threadId);
+    assert.deepEqual(whole.slice(0, history.length), history);
+    assert.deepEqual(
+      whole.slice(history.length).map((item) => item.id),
+      ["imported", "other"].map((id) => TurnItemId.make(id)),
+    );
+
+    // The handoff is the one a read of every payload prepares, omitted IDs included.
+    const instanceId = ProviderInstanceId.make("codex");
+    const prepare = (items: Parameters<typeof handoffs.prepareProviderHandoff>[0]["items"]) =>
+      handoffs.prepareProviderHandoff({
+        threadId,
+        targetRunId: RunId.make("run:switch-history:target"),
+        transferId: null,
+        fromProviderThreadIds: [],
+        toProviderThreadId: ProviderThreadId.make("provider-thread:switch-history"),
+        fromProviderInstanceId: instanceId,
+        toProviderInstanceId: ProviderInstanceId.make("claude"),
+        coveredRunOrdinals: { from: 1, to: 2 },
+        strategy: "full_thread_summary",
+        items,
+        createdAt: now,
+      });
+    const { id: _bounded, ...bounded } = yield* prepare(history);
+    const { id: _full, ...full } = yield* prepare(
+      yield* store.getTurnStartHistory(threadId, runIds),
+    );
+    assert.include(bounded.history?.omittedItemIds ?? [], TurnItemId.make("command:0"));
+    assert.deepEqual(bounded, full);
+  }).pipe(
+    Effect.provide(
+      Layer.merge(
+        layerDatabase,
+        ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer)),
+      ),
+    ),
+  ),
 );
 
 it.effect("reads only a run node's errors for the rejected-input check", () =>
