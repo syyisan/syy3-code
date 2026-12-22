@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Redacted from "effect/Redacted";
@@ -71,7 +72,7 @@ export const cascadeRebaseStack = Effect.fn("cascadeRebaseStack")(function* (inp
     GIT_CONFIG_KEY_0: `http.${remote}.extraheader`,
     GIT_CONFIG_VALUE_0: authorization,
     GIT_CONFIG_KEY_1: "user.name",
-    GIT_CONFIG_VALUE_1: "M3 Code",
+    GIT_CONFIG_VALUE_1: APP_NAME,
     GIT_CONFIG_KEY_2: "user.email",
     GIT_CONFIG_VALUE_2: "noreply@t3.codes",
   };

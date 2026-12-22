@@ -4,6 +4,7 @@ import {
   formatComposerContextReference,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
+import { flanksPunctuation, inlineMarkdownUnitMarks } from "../composer-rich-text";
 
 export interface ComposerContextReference {
   kind: ComposerContextKind;
@@ -37,8 +38,40 @@ export function stripInlineContextReferences(prompt: string): string {
   return replaceComposerContextReferences(prompt, () => "");
 }
 
-function isBoundaryWhitespace(char: string | undefined): boolean {
-  return char === undefined || char === " " || char === "\n" || char === "\t" || char === "\r";
+const STYLED_DELIMITER = /[*~`]/;
+const FENCE_LINE = /^[ \t>]*(?:`{3,}|~{3,})/;
+
+function startsInsideFence(prompt: string, lineStart: number): boolean {
+  const fences = prompt
+    .slice(0, lineStart)
+    .split("\n")
+    .filter((line) => FENCE_LINE.test(line));
+  return fences.length % 2 === 1;
+}
+
+/** The space a chip needs before it, or none where a space would break the styling it starts in. */
+export function leadingBoundary(prompt: string, start: number): "" | " " {
+  const prev = prompt[start - 1] ?? " ";
+  if (/\s/.test(prev)) return "";
+  if (!STYLED_DELIMITER.test(prev)) return " ";
+  const lineStart = prompt.lastIndexOf("\n", start - 1) + 1;
+  const lineEnd = prompt.indexOf("\n", start);
+  const marks = inlineMarkdownUnitMarks(
+    prompt.slice(lineStart, lineEnd === -1 ? undefined : lineEnd),
+  );
+  const at = start - lineStart;
+  const inner = marks[at];
+  if (marks[at - 1] !== null || !inner?.length) return " ";
+  let before = at - 1;
+  while (before >= 0 && marks[before] === null) before -= 1;
+  const outer = marks[before] ?? [];
+  // A reference starts with punctuation, so the run stays an opener only after the same flanking.
+  const beforeUnits = prompt.slice(lineStart + Math.max(0, before - 1), lineStart + before + 1);
+  return flanksPunctuation(Array.from(beforeUnits).at(-1) ?? "") &&
+    inner.some((mark) => !outer.includes(mark)) &&
+    !startsInsideFence(prompt, lineStart)
+    ? ""
+    : " ";
 }
 
 export function inlineContextReferenceReplacement(
@@ -48,11 +81,10 @@ export function inlineContextReferenceReplacement(
 ): { start: number; end: number; text: string } {
   const start = Math.max(0, Math.min(prompt.length, Math.floor(selection.start)));
   const end = Math.max(start, Math.min(prompt.length, Math.floor(selection.end)));
-  const needsLeadingSpace = !isBoundaryWhitespace(prompt[start - 1]);
   return {
     start,
     end: prompt[end] === " " ? end + 1 : end,
-    text: `${needsLeadingSpace ? " " : ""}${references.map(formatInlineContextReference).join(" ")} `,
+    text: `${leadingBoundary(prompt, start)}${references.map(formatInlineContextReference).join(" ")} `,
   };
 }
 

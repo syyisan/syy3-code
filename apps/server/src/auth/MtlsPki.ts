@@ -298,7 +298,15 @@ function normalizeCertFingerprint(fingerprint: string): string {
   return fingerprint.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
 }
 
+/** A CA written before the rename keeps "M3 Code Local"; leaves must name it exactly as it does. */
+const LOCAL_PKI_ORGANIZATION = "syy3code Local";
+
+function organizationOf(x509: NodeCrypto.X509Certificate): string {
+  return /^O=(.+)$/m.exec(x509.subject)?.[1]?.trim() || LOCAL_PKI_ORGANIZATION;
+}
+
 function signX509Certificate(input: {
+  readonly organization: string;
   readonly subjectCommonName: string;
   readonly issuerCommonName: string;
   readonly subjectPublicKey: NodeCrypto.KeyObject;
@@ -357,12 +365,12 @@ function signX509Certificate(input: {
     derIntegerBytes(serial.bytes),
     sigAlg,
     derName([
-      [OID_ORGANIZATION, "M3 Code Local"],
+      [OID_ORGANIZATION, input.organization],
       [OID_COMMON_NAME, input.issuerCommonName],
     ]),
     derSequence([derTime(input.notBefore), derTime(input.notAfter)]),
     derName([
-      [OID_ORGANIZATION, "M3 Code Local"],
+      [OID_ORGANIZATION, input.organization],
       [OID_COMMON_NAME, input.subjectCommonName],
     ]),
     spkiDer,
@@ -558,7 +566,7 @@ export const ensureLocalMtlsPki = Effect.fn("MtlsPki.ensureLocalMtlsPki")(functi
   // Backdate notBefore by 5 minutes to tolerate minor LAN clock skew.
   const notBefore = DateTime.toDateUtc(DateTime.makeUnsafe(nowMs - 5 * 60 * 1000));
   const envTag = input.environmentId ? input.environmentId.slice(0, 8) : "local";
-  const caCommonName = `M3 Code Local CA (${envTag})`;
+  const caCommonName = `syy3code Local CA (${envTag})`;
 
   let caCertPem: string;
   let caKeyPem: string;
@@ -581,6 +589,7 @@ export const ensureLocalMtlsPki = Effect.fn("MtlsPki.ensureLocalMtlsPki")(functi
       DateTime.makeUnsafe(nowMs + DEFAULT_CA_TTL_DAYS * 24 * 60 * 60 * 1000),
     );
     const signedCa = signX509Certificate({
+      organization: LOCAL_PKI_ORGANIZATION,
       subjectCommonName: caCommonName,
       issuerCommonName: caCommonName,
       subjectPublicKey: caKeys.publicKey,
@@ -639,7 +648,8 @@ export const ensureLocalMtlsPki = Effect.fn("MtlsPki.ensureLocalMtlsPki")(functi
     const issuerCnMatch = /CN=([^\n]+)/.exec(caX509.subject);
     const issuerCn = issuerCnMatch?.[1]?.trim() || caCommonName;
     const signedServer = signX509Certificate({
-      subjectCommonName: "M3 Code Local Server",
+      organization: organizationOf(caX509),
+      subjectCommonName: "syy3code Local Server",
       issuerCommonName: issuerCn,
       subjectPublicKey: serverKeys.publicKey,
       issuerPrivateKey: caPrivateKey,
@@ -718,9 +728,10 @@ export const issueMtlsClientCertificate = Effect.fn("MtlsPki.issueMtlsClientCert
     const label = input.label.trim() || clientId;
     const clientKeys = generateEcKeyPair();
     const issuerCnMatch = /CN=([^\n]+)/.exec(caX509.subject);
-    const issuerCn = issuerCnMatch?.[1]?.trim() || "M3 Code Local CA";
+    const issuerCn = issuerCnMatch?.[1]?.trim() || "syy3code Local CA";
 
     const signedClient = signX509Certificate({
+      organization: organizationOf(caX509),
       subjectCommonName: label,
       issuerCommonName: issuerCn,
       subjectPublicKey: clientKeys.publicKey,
@@ -930,9 +941,10 @@ export function issueEphemeralLocalCliClientCert(mtlsDir: string): {
   const clientKeys = generateEcKeyPair();
   const nowMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
   const issuerCnMatch = /CN=([^\n]+)/.exec(caX509.subject);
-  const issuerCn = issuerCnMatch?.[1]?.trim() || "M3 Code Local CA";
+  const issuerCn = issuerCnMatch?.[1]?.trim() || "syy3code Local CA";
   const signed = signX509Certificate({
-    subjectCommonName: "M3 Code Local CLI",
+    organization: organizationOf(caX509),
+    subjectCommonName: "syy3code Local CLI",
     issuerCommonName: issuerCn,
     subjectPublicKey: clientKeys.publicKey,
     issuerPrivateKey: caPrivateKey,

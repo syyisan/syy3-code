@@ -23,6 +23,7 @@ import {
   isMtlsClientRevoked,
   issueMtlsClientCertificate,
   listMtlsClientCertificates,
+  resolveMtlsPaths,
   revokeMtlsClientCertificate,
 } from "./MtlsPki.ts";
 import {
@@ -154,6 +155,49 @@ describe("MtlsPki", () => {
           ).toBe(true);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("MtlsPki names", () => {
+  const legacyCa = (name: string) =>
+    NodeFS.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+
+  it.effect("names a new CA, server and CLI client after syy3code", () =>
+    withTempDir((mtlsDir) =>
+      Effect.gen(function* () {
+        const materials = yield* ensureLocalMtlsPki({ mtlsDir, environmentId: "env-names-1234" });
+        const ca = new NodeCrypto.X509Certificate(materials.caCertPem);
+        const server = new NodeCrypto.X509Certificate(materials.serverCertPem);
+        expect(ca.subject).toBe("O=syy3code Local\nCN=syy3code Local CA (env-name)");
+        expect(server.subject).toBe("O=syy3code Local\nCN=syy3code Local Server");
+        expect(server.issuer).toBe(ca.subject);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps a CA written before the rename and signs under its own name", () =>
+    withTempDir((mtlsDir) =>
+      Effect.gen(function* () {
+        const paths = resolveMtlsPaths(mtlsDir);
+        NodeFS.mkdirSync(mtlsDir, { recursive: true });
+        NodeFS.writeFileSync(paths.caCertPath, legacyCa("legacy-m3-ca-cert.pem"));
+        NodeFS.writeFileSync(paths.caKeyPath, legacyCa("legacy-m3-ca-key.pem"), { mode: 0o600 });
+
+        const materials = yield* ensureLocalMtlsPki({ mtlsDir });
+        const ca = new NodeCrypto.X509Certificate(materials.caCertPem);
+        const server = new NodeCrypto.X509Certificate(materials.serverCertPem);
+        expect(ca.subject).toContain("O=M3 Code Local");
+        expect(server.issuer).toBe(ca.subject);
+        expect(server.checkIssued(ca)).toBe(true);
+        expect(server.verify(ca.publicKey)).toBe(true);
+
+        const client = new NodeCrypto.X509Certificate(
+          (yield* issueMtlsClientCertificate({ mtlsDir, label: "laptop" })).certPem,
+        );
+        expect(client.issuer).toBe(ca.subject);
+        expect(client.checkIssued(ca)).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
   );
 });
 

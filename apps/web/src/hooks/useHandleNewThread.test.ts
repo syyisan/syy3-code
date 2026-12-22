@@ -219,6 +219,9 @@ vi.mock("../composerDraftStore", () => {
     useComposerDraftStore,
   };
 });
+vi.mock("../components/chat/preparingComposerImages", () => ({
+  countPreparingComposerImages: (key: string) => (key === "draft-preparing" ? 1 : 0),
+}));
 vi.mock("../lib/chatThreadActions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/chatThreadActions")>()),
   hasExplicitComposerModelSelection: () => false,
@@ -389,6 +392,31 @@ describe.each([
 });
 
 describe("useNewThreadHandler", () => {
+  it.each(["open", "stored"])(
+    "leaves an %s draft whose only image is still preparing alone",
+    async (kind) => {
+      testState.reset(
+        kind === "stored"
+          ? {
+              draftId: "draft-preparing",
+              environmentId: "environment-ssh",
+              promotedTo: null,
+              threadId: "thread-existing",
+            }
+          : null,
+      );
+      if (kind === "open") testState.openEmptyDraft("draft-preparing");
+
+      const opened = await useNewThreadHandler()(
+        { environmentId: "environment-ssh", projectId: "project-remote" } as never,
+        { prompt: "Fix it" },
+      );
+
+      expect(opened?.draftId).toBe("draft-delayed");
+      expect(testState.draftStore.setPrompt).toHaveBeenCalledWith("draft-delayed", "Fix it");
+    },
+  );
+
   it("seeds the prompt into the empty draft that is already open", async () => {
     testState.reset(null);
     testState.openEmptyDraft("draft-open");
