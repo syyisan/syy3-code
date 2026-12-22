@@ -680,7 +680,7 @@ type MessagesTimelineRowContent =
       label: string;
       tokenCounts: ReturnType<typeof contextCompactionTokenCounts>;
       active: boolean;
-      /** Replaces "Context compacted" when M3 Code compacted without being asked. */
+      /** Replaces "Context compacted" when syy3code compacted without being asked. */
       title?: string;
       /** The compaction finished, so `title` names it. */
       compacted?: true;
@@ -1634,6 +1634,8 @@ function workShownAsFinalAnswerOnly(
     (item?.type === "approval_request" &&
       pendingApprovalRequestIds?.has(item.requestId) === true) ||
     work.questionAnswer !== undefined ||
+    // Notices such as a kept worktree tell the user what to act on; info ones are chatter.
+    (item?.type === "system_notice" && item.level !== "info") ||
     timelineEntryIsCompaction(entry) ||
     timelineEntryStartsResponse(entry) ||
     work.tone === "error" ||

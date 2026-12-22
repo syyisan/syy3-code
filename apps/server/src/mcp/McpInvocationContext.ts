@@ -42,7 +42,7 @@ export interface McpClientCaller {
   readonly label: string;
   readonly access: AuthMcpClientAccess;
   /**
-   * Another M3 Code environment's peer link. What it starts here carries its
+   * Another syy3code environment's peer link. What it starts here carries its
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).
    */
   readonly linked?: boolean | undefined;
@@ -178,7 +178,7 @@ export interface McpInvocationScope {
 }
 
 /**
- * M3 Code renders `t3-thread://` links as thread chips. Other MCP clients cannot open them, so
+ * syy3code renders `t3-thread://` links as thread chips. Other MCP clients cannot open them, so
  * they get the hosted link Copy thread copies, which opens the thread in either app or a browser.
  * A known `title` labels the chip for clients that cannot load this environment's threads.
  */

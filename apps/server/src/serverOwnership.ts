@@ -26,7 +26,9 @@ import {
   SERVICE_STATE_FILE,
   compareExactServiceVersions,
   serviceStateActiveVersion,
+  serviceStateHasPendingUpdate,
 } from "./cloud/serviceProtocol.ts";
+import { readServiceUpdate, SERVICE_UPDATE_RETRY_HINT } from "./cloud/serviceUpdateGuard.ts";
 import {
   legacyOwnerStartedBeforeRecord,
   legacyOwnerStartTimeCommand,
@@ -61,6 +63,28 @@ export class OlderBootServiceError extends Schema.TaggedError<OlderBootServiceEr
 
   override get message(): string {
     return `A ${APP_NAME} background service set up for ${this.baseDir} may still run a release without the ownership lock. On that machine, try \`${APP_CLI_COMMAND} update\` and let it restart (or run \`${APP_CLI_COMMAND} service restart\` if the update is already installed). If the older launcher cannot update, run \`${APP_CLI_COMMAND} service uninstall\`, then reinstall with \`${APP_CLI_COMMAND} service install\` from a current CLI. You can also leave the service uninstalled. Pass \`--base-dir ${this.baseDir}\` to each command. Then retry. No server was stopped.`;
+  }
+}
+
+export class BootServiceUpdatingError extends Schema.TaggedError<BootServiceUpdatingError>()(
+  "BootServiceUpdatingError",
+  { baseDir: Schema.String },
+) {
+  override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_STATE_DIR_OWNED;
+
+  override get message(): string {
+    return `The ${APP_NAME} background service for ${this.baseDir} is updating. If the update rolls back, what a server writes now would be lost, so this server did not start. ${SERVICE_UPDATE_RETRY_HINT}`;
+  }
+}
+
+export class BootServiceStateUnreadableError extends Schema.TaggedError<BootServiceStateUnreadableError>()(
+  "BootServiceStateUnreadableError",
+  { statePath: Schema.String, cause: Schema.Defect() },
+) {
+  override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_STATE_DIR_OWNED;
+
+  override get message(): string {
+    return `Could not read ${this.statePath}, so ${APP_NAME} cannot tell whether the background service is updating, and this server did not start. Check that the file is readable and valid, then retry.`;
   }
 }
 
@@ -101,16 +125,34 @@ const legacyOwnerIsLive = Effect.fn("legacyOwnerIsLive")(function* (
   );
 });
 
-// Pre-lock services become invisible when another server replaces their runtime
-// record. Unreadable configuration or an unavailable manager allows startup.
-const olderBootServiceHome = Effect.fn("olderBootServiceHome")(
+const isServiceLauncherChild = Effect.gen(function* () {
+  return (
+    (yield* ServiceLauncherHostProcess).connected &&
+    (yield* HostProcess.Environment)[SERVICE_LAUNCHER_CONTEXT_ENV] !== undefined
+  );
+});
+
+// syy3code: a stopped or removed service, and any service on Windows, resumes a pending update
+// when its launcher next runs, and a rollback then discards what this server wrote meanwhile.
+const checkPendingServiceUpdate = Effect.fn("checkPendingServiceUpdate")(function* (
+  stateDir: string,
+) {
+  if (NodePath.basename(stateDir) !== "userdata" || (yield* isServiceLauncherChild)) return;
+  const baseDir = NodePath.dirname(stateDir);
+  // A record that stays unreadable could be a pending update, so the server does not start.
+  const update = yield* readServiceUpdate(baseDir).pipe(
+    Effect.mapError(
+      ({ statePath, cause }) => new BootServiceStateUnreadableError({ statePath, cause }),
+    ),
+  );
+  if (update?.pending) return yield* new BootServiceUpdatingError({ baseDir });
+});
+
+// Unreadable configuration or an unavailable manager allows startup.
+const bootServiceForStateDir = Effect.fn("bootServiceForStateDir")(
   function* (stateDir: string) {
-    if (
-      (yield* ServiceLauncherHostProcess).connected &&
-      (yield* HostProcess.Environment)[SERVICE_LAUNCHER_CONTEXT_ENV] !== undefined
-    ) {
-      return undefined;
-    }
+    const env = yield* HostProcess.Environment;
+    if (yield* isServiceLauncherChild) return undefined;
     const platform = yield* HostProcess.Platform;
     const uid = yield* HostProcess.UserId;
     if (platform !== "linux" && (platform !== "darwin" || uid === undefined)) return undefined;
@@ -123,19 +165,33 @@ const olderBootServiceHome = Effect.fn("olderBootServiceHome")(
         ? NodePath.join(homeDir, "Library", "LaunchAgents", BOOT_SERVICE_PLIST_FILE)
         : NodePath.join(homeDir, ".config", "systemd", "user", BOOT_SERVICE_UNIT_FILE);
     const baseDir = bootServiceBaseDirOf(yield* fs.readFileString(unitPath));
+    if (baseDir === undefined) return undefined;
+    const serviceDir = NodePath.join(baseDir, "userdata");
     if (
-      baseDir === undefined ||
-      (yield* fs.realPath(NodePath.join(baseDir, "userdata"))) !== (yield* fs.realPath(stateDir))
+      serviceDir !== stateDir &&
+      (yield* fs.realPath(serviceDir)) !== (yield* fs.realPath(stateDir))
     ) {
       return undefined;
     }
-    const runtimeDir = NodePath.join(baseDir, "runtime");
-    const version = serviceStateActiveVersion(
-      yield* fs.readFileString(NodePath.join(runtimeDir, SERVICE_STATE_FILE)),
-    );
-    if (version === undefined) return undefined;
+    if (!(yield* fs.exists(NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE)))) {
+      return undefined;
+    }
+    // An SSH session without a login shell may not have the user bus in its environment.
+    const userManagerEnv =
+      platform === "linux" &&
+      !env.XDG_RUNTIME_DIR &&
+      uid !== undefined &&
+      !(uid === 0 && env.SUDO_USER)
+        ? { XDG_RUNTIME_DIR: `/run/user/${uid}` }
+        : undefined;
     const run = (command: string, args: ReadonlyArray<string>) =>
-      runner.run({ command, args, timeout: Duration.seconds(5), maxOutputBytes: 65_536 });
+      runner.run({
+        command,
+        args,
+        env: userManagerEnv,
+        timeout: Duration.seconds(5),
+        maxOutputBytes: 65_536,
+      });
     let loaded: boolean;
     if (platform === "darwin") {
       loaded =
@@ -152,22 +208,44 @@ const olderBootServiceHome = Effect.fn("olderBootServiceHome")(
       }
     } else {
       const active = yield* run("systemctl", ["--user", "is-active", BOOT_SERVICE_UNIT_FILE]);
-      // A unit waiting out its Restart= delay is activating, with exit code 3.
-      loaded = active.code === 0 || (active.code === 3 && active.stdout.trim() === "activating");
+      // A restarting unit is activating. A stopping launcher can still be finishing its backup.
+      loaded =
+        active.code === 0 ||
+        (active.code === 3 && ["activating", "deactivating"].includes(active.stdout.trim()));
       if (!loaded) {
         const enabled = yield* run("systemctl", ["--user", "is-enabled", BOOT_SERVICE_UNIT_FILE]);
         if (enabled.code !== 0 || enabled.stdout.trim() !== "enabled") return undefined;
       }
     }
-    // A deferred update names the staged runtime, not the loaded service's runtime.
-    if (loaded && (yield* fs.exists(NodePath.join(runtimeDir, SERVICE_RESTART_PENDING_FILE)))) {
-      return baseDir;
-    }
-    // Stable 0.1.0 shipped the ownership lock. Earlier lock-aware prereleases
-    // are conservatively refused because older runtimes expose no capability marker.
-    return compareExactServiceVersions(version, "0.1.0") < 0 ? baseDir : undefined;
+    return { baseDir, loaded };
   },
   Effect.orElseSucceed(() => undefined),
+);
+
+const checkBootService = Effect.fn("checkBootService")(
+  function* (service: { readonly baseDir: string; readonly loaded: boolean } | undefined) {
+    if (service === undefined) return;
+    const { baseDir, loaded } = service;
+    const fs = yield* FileSystem.FileSystem;
+    const runtimeDir = NodePath.join(baseDir, "runtime");
+    const state = yield* fs.readFileString(NodePath.join(runtimeDir, SERVICE_STATE_FILE));
+    const version = serviceStateActiveVersion(state);
+    if (version === undefined) return;
+    // Even a protocol-4 launcher can crash before discarding its backup after exit 78.
+    // A failed retry would restore that backup over writes made between children.
+    if (loaded && serviceStateHasPendingUpdate(state)) {
+      return yield* new BootServiceUpdatingError({ baseDir });
+    }
+    // A deferred update names the staged runtime, so the loaded service may still predate
+    // the ownership lock. Only stable 0.1.0 and later are known to support it.
+    if (
+      compareExactServiceVersions(version, "0.1.0") < 0 ||
+      (loaded && (yield* fs.exists(NodePath.join(runtimeDir, SERVICE_RESTART_PENDING_FILE))))
+    ) {
+      return yield* new OlderBootServiceError({ baseDir });
+    }
+  },
+  Effect.catchTags({ PlatformError: () => Effect.void }),
 );
 
 const ownershipLockPath = (stateDir: string) => NodePath.join(stateDir, "server-owner.sqlite");
@@ -244,6 +322,10 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
     .uuidV4()
     .pipe(Effect.mapError((cause) => new ServerOwnershipError({ stateDir, cause })));
   const lockPath = ownershipLockPath(stateDir);
+  // A slow service-manager probe under the lock can make the launcher's own trial exit 78.
+  yield* checkPendingServiceUpdate(stateDir);
+  const service = yield* bootServiceForStateDir(stateDir);
+  yield* checkBootService(service);
   const lock = yield* Effect.acquireRelease(openOwnershipLock(stateDir), ({ db }) =>
     readPersistedServerRuntimeState(statePath).pipe(
       Effect.flatMap((state) =>
@@ -266,10 +348,9 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
   ) {
     return yield* new ServerAlreadyRunningError({ stateDir });
   }
-  const olderServiceHome = yield* olderBootServiceHome(stateDir);
-  if (olderServiceHome !== undefined) {
-    return yield* new OlderBootServiceError({ baseDir: olderServiceHome });
-  }
+  // Recheck under the lock. A launcher can mark an update pending while we wait for its child.
+  yield* checkPendingServiceUpdate(stateDir);
+  yield* checkBootService(service);
 
   yield* Effect.gen(function* () {
     let lost = lock.replacedDuringAcquire;

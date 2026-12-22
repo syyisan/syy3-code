@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - OAuth loopback listener uses Node APIs.
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as NodeHttp from "node:http";
 import {
   ProviderSetupError,
@@ -584,7 +585,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
               ? { prompt: "consent" }
               : {}),
           }
-        : { agent_name_hint: "M3 Code" }),
+        : { agent_name_hint: APP_NAME }),
       ext_agent_host_id: hostId,
       response_type: "code",
       redirect_uri: redirectUri,

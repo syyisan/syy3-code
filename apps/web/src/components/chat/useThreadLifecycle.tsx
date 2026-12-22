@@ -78,6 +78,7 @@ import {
   useOrchestrationCommand,
 } from "../../state/use-orchestration-command";
 import {
+  attentionNowItems,
   backgroundWorkNowItems,
   childInputNowItem,
   goalNowItem,
@@ -783,10 +784,11 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
     // A Stop that went unanswered needs the user; one in progress is the thread's work.
-    attentionNow:
-      runStop?.state === "unresponsive"
-        ? runStopNow
-        : (backgroundWorkNow?.userAction ?? childInputNow),
+    attentionNow: attentionNowItems({
+      unresponsiveStop: runStop?.state === "unresponsive" ? runStopNow : null,
+      userAction: backgroundWorkNow?.userAction ?? null,
+      childInput: childInputNow,
+    }),
     workNow: runStop?.state === "stopping" ? runStopNow : (backgroundWorkNow?.background ?? null),
     childInputNow,
     goalNow,

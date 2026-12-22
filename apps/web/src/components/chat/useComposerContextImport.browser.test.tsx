@@ -1,4 +1,8 @@
-import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+import {
+  threadContextRecord,
+  collectComposerContextReferences,
+  toKindScopedComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   makeThreadRequestsResolvedAnnouncer,
@@ -10,6 +14,7 @@ import {
   type ComposerContextRecord,
   ComposerContextId,
   EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -26,7 +31,13 @@ import {
 } from "../../questionAttachments";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentThreadDetails } from "../../state/threads";
+import { toastManager } from "../ui/toast";
 import { pendingDraftWork } from "./pendingDraftWork";
+import {
+  addPreparingComposerImages,
+  cancelPreparingComposerImages,
+  countPreparingComposerImages,
+} from "./preparingComposerImages";
 import { useComposerContextImport } from "./useComposerContextImport";
 
 vi.mock("~/state/use-atom-query-runner", async (importOriginal) => ({
@@ -68,6 +79,7 @@ it.each([
   { kind: "file", edit: "switch" },
   { kind: "image", edit: "reload" },
   { kind: "file", edit: "cached" },
+  { kind: "file", edit: "marker" },
   { kind: "image", edit: "cached" },
   { kind: "file", edit: "question" },
   { kind: "image", edit: "question" },
@@ -134,6 +146,19 @@ it.each([
   using _copy = {
     [Symbol.dispose]: () => rememberCopiedComposerAttachments(sourceEnvironmentId, new Map()),
   };
+  if (edit === "marker") {
+    store.addFiles(target, [
+      {
+        type: "file",
+        id: "marker",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 5,
+        file: null,
+      },
+    ]);
+  }
+  using toast = vi.spyOn(toastManager, "add");
   const downloaded = deferred<Response>();
   const requested = deferred<void>();
   const settled = deferred<void>();
@@ -223,11 +248,13 @@ it.each([
   } satisfies ComposerContextRecord;
   const annotated = edit === "annotation" || edit === "delete-annotation";
   let pastedPrompt = "";
+  let pastedContextId: string | undefined;
   await act(async () => {
     const remapped = importer.importContextRecords(
       annotated ? [attachment, annotation] : [attachment],
       sourceEnvironmentId,
     );
+    pastedContextId = remapped.get(contextId);
     pastedPrompt = formatInlineContextReference({
       kind: annotated ? "preview-annotation" : kind,
       contextId: remapped.get(annotated ? annotation.contextId : contextId)!,
@@ -268,6 +295,7 @@ it.each([
     await settled.promise;
   });
   expect(pendingDraftWork.has(target)).toBe(false);
+  expect(toast).not.toHaveBeenCalled();
   if (
     kind === "image" &&
     (edit === "delete" || edit === "delete-annotation" || edit === "question-close")
@@ -293,6 +321,12 @@ it.each([
     edit === "delete" || edit === "delete-annotation" ? "Keep this edit" : pastedPrompt,
   );
   const attachments = kind === "file" ? draft.files : draft.images;
+  if (edit === "marker") {
+    expect(draft.files.map((file) => toKindScopedComposerContextId("file", file.id))).toEqual([
+      pastedContextId,
+    ]);
+    expect(await draft.files[0]?.file?.text()).toBe("notes");
+  }
   if (kind === "image" && edit === "retain")
     expect(draft.images[0]?.source).toEqual(
       attachment.kind === "image" ? attachment.source : undefined,
@@ -304,6 +338,7 @@ it.each([
       edit === "reload" ||
       edit === "annotation" ||
       edit === "cached" ||
+      edit === "marker" ||
       isQuestion
       ? ["notes.txt"]
       : [],
@@ -346,7 +381,7 @@ it.each(["same", "other-environment"] as const)(
           composerContextRecords: new Map([[first.contextId, { kind: "thread", record: first }]]),
           composerImages: [],
           pendingThreadImportsRef: { current: new Map() },
-          addComposerFilesToDraft: () => [],
+          addComposerFilesToDraft: () => ({ committedIds: [] }),
         }}
         ready={(value) => {
           importer = value;
@@ -371,5 +406,321 @@ it.each(["same", "other-environment"] as const)(
       expect(repeated.get(pasted.contextId)).toBe(importedId);
     });
     expect(store.getComposerDraft(target)!.threadContexts).toEqual(records);
+  },
+);
+
+it.each([
+  { kind: "file", copy: "cached" },
+  { kind: "image", copy: "download" },
+] as const)(
+  "keeps the last slot for a preparing image when a $copy copied $kind is pasted",
+  async ({ kind, copy }) => {
+    const target = DraftId.make(`clipboard-preparing-${kind}-${copy}`);
+    const store = useComposerDraftStore.getState();
+    const sourceEnvironmentId = EnvironmentId.make("clipboard-source");
+    using _draft = {
+      [Symbol.dispose]: () => {
+        store.clearComposerContent(target);
+        cancelPreparingComposerImages(target);
+        rememberCopiedComposerAttachments(sourceEnvironmentId, new Map());
+      },
+    };
+    store.addFiles(
+      target,
+      Array.from({ length: PROVIDER_SEND_TURN_MAX_ATTACHMENTS - 1 }, (_, index) => ({
+        type: "file" as const,
+        id: `held-${index}`,
+        name: `file-${index}.txt`,
+        mimeType: "text/plain",
+        sizeBytes: 1,
+        file: new File([`${index}`], `file-${index}.txt`, { type: "text/plain" }),
+      })),
+    );
+    addPreparingComposerImages(target, [
+      {
+        id: "screenshot",
+        name: "screenshot.png",
+        file: new File(["png"], "screenshot.png", { type: "image/png" }),
+        hidden: false,
+      },
+    ]);
+    const mimeType = kind === "file" ? "text/plain" : "image/png";
+    rememberCopiedComposerAttachments(
+      sourceEnvironmentId,
+      copy === "cached"
+        ? new Map([["source-attachment", new File(["notes"], "notes.txt", { type: mimeType })]])
+        : new Map(),
+    );
+    const downloaded = deferred<Response>();
+    using _fetch = stubGlobal("fetch", () => downloaded.promise);
+    using toast = vi.spyOn(toastManager, "add");
+    const settled = deferred<void>();
+    const end = pendingDraftWork.end.bind(pendingDraftWork);
+    using _settled = vi.spyOn(pendingDraftWork, "end").mockImplementation((key) => {
+      end(key);
+      settled.resolve();
+    });
+    let importer!: Importer;
+    await using _screen = await render(
+      <Harness
+        input={{
+          environmentId: EnvironmentId.make("clipboard-target"),
+          linkedEnvironments: new Map(),
+          activeThread: undefined,
+          activeThreadId: null,
+          composerDraftTarget: target,
+          attachmentDraftTarget: target,
+          attachmentTargetKey: target,
+          questionAttachmentTarget: null,
+          pendingUserInputs: [],
+          composerContextRecords: new Map(),
+          composerImages: [],
+          pendingThreadImportsRef: { current: new Map() },
+          addComposerFilesToDraft: (files) => store.addFiles(target, files),
+        }}
+        ready={(value) => {
+          importer = value;
+        }}
+      />,
+    );
+    await act(async () => {
+      const contextId = ComposerContextId.make(`${kind}_source`);
+      const fields = {
+        version: 1 as const,
+        contextId,
+        label: "notes.txt",
+        attachmentId: "source-attachment",
+        name: "notes.txt",
+        mimeType,
+        sizeBytes: 5,
+      };
+      const remapped = importer.importContextRecords(
+        [kind === "file" ? { ...fields, kind } : { ...fields, kind }],
+        sourceEnvironmentId,
+      );
+      store.setPrompt(
+        target,
+        formatInlineContextReference({
+          kind,
+          contextId: remapped.get(contextId)!,
+          label: "notes.txt",
+        }),
+      );
+      downloaded.resolve(new Response("notes", { headers: { "Content-Type": mimeType } }));
+      await settled.promise;
+    });
+    const draft = store.getComposerDraft(target)!;
+    expect(draft.files.length + draft.images.length).toBe(PROVIDER_SEND_TURN_MAX_ATTACHMENTS - 1);
+    expect(countPreparingComposerImages(target)).toBe(1);
+    expect(toast).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  { kind: "file", cached: true, concurrent: false, full: false },
+  { kind: "file", cached: false, concurrent: true, full: false },
+  { kind: "image", cached: true, concurrent: false, full: false },
+  { kind: "image", cached: false, concurrent: false, full: false },
+  { kind: "image", cached: false, concurrent: false, full: true },
+] as const)(
+  "points a re-pasted $kind chip at the held attachment (cached: $cached, concurrent: $concurrent, full: $full)",
+  async ({ kind, cached, concurrent, full }) => {
+    const target = DraftId.make(`clipboard-repaste-${kind}-${cached}-${concurrent}-${full}`);
+    const store = useComposerDraftStore.getState();
+    using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+    if (full) {
+      store.addFiles(
+        target,
+        Array.from({ length: PROVIDER_SEND_TURN_MAX_ATTACHMENTS - 1 }, (_, index) => ({
+          type: "file" as const,
+          id: `filler-${index}`,
+          name: `filler-${index}.txt`,
+          mimeType: "text/plain",
+          sizeBytes: 1,
+          file: new File(["x"], `filler-${index}.txt`, { type: "text/plain" }),
+        })),
+      );
+    }
+    const sourceEnvironmentId = EnvironmentId.make("clipboard-source");
+    const mimeType = kind === "file" ? "text/plain" : "image/png";
+    rememberCopiedComposerAttachments(
+      sourceEnvironmentId,
+      new Map(
+        cached ? [["source-attachment", new File(["notes"], "notes.txt", { type: mimeType })]] : [],
+      ),
+    );
+    using _copy = {
+      [Symbol.dispose]: () => rememberCopiedComposerAttachments(sourceEnvironmentId, new Map()),
+    };
+    using toast = vi.spyOn(toastManager, "add");
+    using _fetch = stubGlobal(
+      "fetch",
+      async () => new Response("notes", { headers: { "Content-Type": mimeType } }),
+    );
+    const input = {
+      environmentId: EnvironmentId.make("clipboard-target"),
+      linkedEnvironments: new Map(),
+      activeThread: undefined,
+      activeThreadId: null,
+      composerDraftTarget: target,
+      attachmentDraftTarget: target,
+      attachmentTargetKey: target,
+      questionAttachmentTarget: null,
+      pendingUserInputs: [],
+      composerContextRecords: new Map(),
+      composerImages: [],
+      pendingThreadImportsRef: { current: new Map() },
+      addComposerFilesToDraft: (files: Parameters<typeof store.addFiles>[1]) =>
+        store.addFiles(target, files, { appendReference: true }),
+    } satisfies ImportInput;
+    let importer!: Importer;
+    await using _screen = await render(
+      <Harness
+        input={input}
+        ready={(value) => {
+          importer = value;
+        }}
+      />,
+    );
+    const contextId = ComposerContextId.make(`${kind}_source`);
+    const fields = {
+      version: 1 as const,
+      contextId,
+      label: "notes.txt",
+      attachmentId: "source-attachment",
+      name: "notes.txt",
+      mimeType,
+      sizeBytes: 5,
+    };
+    const record = (
+      kind === "file" ? { ...fields, kind: "file" as const } : { ...fields, kind: "image" as const }
+    ) satisfies ComposerContextRecord;
+    const paste = () => {
+      const prompt = store.getComposerDraft(target)?.prompt ?? "";
+      const pasted = importer.importContextRecords([record], sourceEnvironmentId).get(contextId)!;
+      store.setPrompt(
+        target,
+        `${prompt}${formatInlineContextReference({ kind, contextId: pasted, label: "notes.txt" })} `,
+      );
+    };
+    const settle = () => vi.waitFor(() => expect(pendingDraftWork.has(target)).toBe(false));
+    await act(async () => {
+      paste();
+      if (!concurrent) await settle();
+      paste();
+      await settle();
+    });
+    const draft = store.getComposerDraft(target)!;
+    const attachments = kind === "file" ? draft.files : draft.images;
+    expect(toast).not.toHaveBeenCalled();
+    expect(attachments.map((attachment) => attachment.name)).toEqual(["notes.txt"]);
+    const held = toKindScopedComposerContextId(kind, attachments[0]!.id);
+    expect(
+      collectComposerContextReferences(draft.prompt).map((reference) => reference.contextId),
+    ).toEqual([held, held]);
+  },
+);
+
+it.each([
+  { held: "edit", cached: true },
+  { held: "edit", cached: false },
+  { held: "upload", cached: true },
+] as const)(
+  "keeps a pasted file beside a held $held of the same size (cached: $cached)",
+  async ({ held, cached }) => {
+    const target = DraftId.make(`clipboard-same-size-${held}-${cached}`);
+    const sourceEnvironmentId = EnvironmentId.make("clipboard-source");
+    const store = useComposerDraftStore.getState();
+    using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+    store.addFiles(target, [
+      {
+        type: "file",
+        id: "edited",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 5,
+        ...(held === "edit"
+          ? { file: new File(["edits"], "notes.txt", { type: "text/plain" }) }
+          : {
+              file: null,
+              uploadedAttachmentId: "other-upload",
+              uploadEnvironmentId: sourceEnvironmentId,
+            }),
+      },
+    ]);
+    rememberCopiedComposerAttachments(
+      sourceEnvironmentId,
+      new Map(
+        cached
+          ? [["source-attachment", new File(["notes"], "notes.txt", { type: "text/plain" })]]
+          : [],
+      ),
+    );
+    using _copy = {
+      [Symbol.dispose]: () => rememberCopiedComposerAttachments(sourceEnvironmentId, new Map()),
+    };
+    using toast = vi.spyOn(toastManager, "add");
+    using _fetch = stubGlobal(
+      "fetch",
+      async () => new Response("notes", { headers: { "Content-Type": "text/plain" } }),
+    );
+    const input = {
+      environmentId: EnvironmentId.make("clipboard-target"),
+      linkedEnvironments: new Map(),
+      activeThread: undefined,
+      activeThreadId: null,
+      composerDraftTarget: target,
+      attachmentDraftTarget: target,
+      attachmentTargetKey: target,
+      questionAttachmentTarget: null,
+      pendingUserInputs: [],
+      composerContextRecords: new Map(),
+      composerImages: [],
+      pendingThreadImportsRef: { current: new Map() },
+      addComposerFilesToDraft: (
+        files: Parameters<typeof store.addFiles>[1],
+        options?: { readonly allowDuplicates?: boolean },
+      ) => store.addFiles(target, files, { ...options, appendReference: true }),
+    } satisfies ImportInput;
+    let importer!: Importer;
+    await using _screen = await render(
+      <Harness
+        input={input}
+        ready={(value) => {
+          importer = value;
+        }}
+      />,
+    );
+    const contextId = ComposerContextId.make("file_source");
+    const record = {
+      version: 1,
+      kind: "file",
+      contextId,
+      label: "notes.txt",
+      attachmentId: "source-attachment",
+      name: "notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 5,
+    } satisfies ComposerContextRecord;
+    await act(async () => {
+      const pasted = importer.importContextRecords([record], sourceEnvironmentId).get(contextId)!;
+      store.setPrompt(
+        target,
+        formatInlineContextReference({ kind: "file", contextId: pasted, label: "notes.txt" }),
+      );
+      await vi.waitFor(() => expect(pendingDraftWork.has(target)).toBe(false));
+    });
+    const draft = store.getComposerDraft(target)!;
+    expect(toast).not.toHaveBeenCalled();
+    const [reference] = collectComposerContextReferences(draft.prompt);
+    const pasted = draft.files.find(
+      (file) => toKindScopedComposerContextId("file", file.id) === reference?.contextId,
+    );
+    expect(pasted?.id).not.toBe("edited");
+    expect(await pasted?.file?.text()).toBe("notes");
+    expect(await Promise.all(draft.files.map((file) => file.file?.text()))).toEqual([
+      held === "edit" ? "edits" : undefined,
+      "notes",
+    ]);
   },
 );
