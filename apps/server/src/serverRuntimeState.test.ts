@@ -353,6 +353,59 @@ describe("server ownership", () => {
     }).pipe(Effect.provide(layerOwnership)),
   );
 
+  it.effect(
+    "refuses while this home's update is pending, whether or not a service is installed",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-pending-" });
+        yield* fs.makeDirectory(path.join(baseDir, "userdata"));
+        yield* fs.makeDirectory(path.join(baseDir, "runtime"));
+        const writeState = (status: "pending" | "committed") =>
+          fs.writeFileString(
+            path.join(baseDir, "runtime", "service-state.json"),
+            JSON.stringify({
+              protocol: SERVICE_LAUNCHER_PROTOCOL,
+              activeVersion: "1.2.0",
+              update: {
+                id: "update-1",
+                fromVersion: "1.2.0",
+                targetVersion: "1.2.1",
+                dbPath: path.join(baseDir, "userdata", "statev2.sqlite"),
+                status,
+              },
+            }),
+          );
+        const statePath = path.join(baseDir, "userdata", "server-runtime.json");
+        const start = Effect.scoped(ServerOwnership.acquireServerOwnership(statePath));
+        yield* writeState("pending");
+        // No unit is installed, and Task Scheduler is never asked.
+        for (const platform of ["linux", "win32"] as const) {
+          const refused = yield* start.pipe(
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.flip,
+          );
+          assert.equal(refused._tag, "BootServiceUpdatingError");
+          assert.equal(Runtime.getErrorExitCode(refused), 78);
+          assert.include(refused.message, baseDir);
+          assert.include(refused.message, `${APP_CLI_COMMAND} service restart`);
+        }
+        // The launcher's own trial starts during the update.
+        yield* start.pipe(
+          Effect.provideService(HostProcess.Environment, { [SERVICE_LAUNCHER_CONTEXT_ENV]: "{}" }),
+          Effect.provideService(ServiceLauncherHostProcess, {
+            connected: true,
+            send: () => false,
+            on: () => undefined,
+            off: () => undefined,
+          }),
+        );
+        yield* writeState("committed");
+        yield* start;
+      }).pipe(Effect.provide(layerOwnership)),
+  );
+
   describe("beside an installed boot service", () => {
     it.effect.each([3, SERVICE_LAUNCHER_PROTOCOL] as const)(
       "reserves the home between children during a protocol %i update",
@@ -508,7 +561,6 @@ describe("server ownership", () => {
           },
           {
             platform: "linux",
-            pendingUpdateProtocol: SERVICE_LAUNCHER_PROTOCOL,
             outputs: {
               "systemctl is-active": { code: 3, stdout: "inactive\n" },
               "systemctl is-enabled": { code: 1, stdout: "disabled\n" },

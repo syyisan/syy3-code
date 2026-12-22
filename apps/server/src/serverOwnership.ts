@@ -28,6 +28,7 @@ import {
   serviceStateActiveVersion,
   serviceStateHasPendingUpdate,
 } from "./cloud/serviceProtocol.ts";
+import { SERVICE_UPDATE_RETRY_HINT } from "./cloud/serviceUpdateGuard.ts";
 import {
   legacyOwnerStartedBeforeRecord,
   legacyOwnerStartTimeCommand,
@@ -72,7 +73,7 @@ export class BootServiceUpdatingError extends Schema.TaggedError<BootServiceUpda
   override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_STATE_DIR_OWNED;
 
   override get message(): string {
-    return `The T3 Code background service for ${this.baseDir} is updating. Wait for the update to finish or roll back, then retry.`;
+    return `The ${APP_NAME} background service for ${this.baseDir} is updating. If the update rolls back, what a server writes now would be lost, so this server did not start. ${SERVICE_UPDATE_RETRY_HINT}`;
   }
 }
 
@@ -113,16 +114,33 @@ const legacyOwnerIsLive = Effect.fn("legacyOwnerIsLive")(function* (
   );
 });
 
+const isServiceLauncherChild = Effect.gen(function* () {
+  return (
+    (yield* ServiceLauncherHostProcess).connected &&
+    (yield* HostProcess.Environment)[SERVICE_LAUNCHER_CONTEXT_ENV] !== undefined
+  );
+});
+
+// syy3code: a stopped or removed service, and any service on Windows, resumes a pending update
+// when its launcher next runs, and a rollback then discards what this server wrote meanwhile.
+const checkPendingServiceUpdate = Effect.fn("checkPendingServiceUpdate")(function* (
+  stateDir: string,
+) {
+  if (NodePath.basename(stateDir) !== "userdata" || (yield* isServiceLauncherChild)) return;
+  const baseDir = NodePath.dirname(stateDir);
+  const state = yield* (yield* FileSystem.FileSystem)
+    .readFileString(NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE))
+    .pipe(Effect.option);
+  if (Option.isSome(state) && serviceStateHasPendingUpdate(state.value)) {
+    return yield* new BootServiceUpdatingError({ baseDir });
+  }
+});
+
 // Unreadable configuration or an unavailable manager allows startup.
 const bootServiceForStateDir = Effect.fn("bootServiceForStateDir")(
   function* (stateDir: string) {
     const env = yield* HostProcess.Environment;
-    if (
-      (yield* ServiceLauncherHostProcess).connected &&
-      env[SERVICE_LAUNCHER_CONTEXT_ENV] !== undefined
-    ) {
-      return undefined;
-    }
+    if (yield* isServiceLauncherChild) return undefined;
     const platform = yield* HostProcess.Platform;
     const uid = yield* HostProcess.UserId;
     if (platform !== "linux" && (platform !== "darwin" || uid === undefined)) return undefined;
@@ -293,6 +311,7 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
     .pipe(Effect.mapError((cause) => new ServerOwnershipError({ stateDir, cause })));
   const lockPath = ownershipLockPath(stateDir);
   // A slow service-manager probe under the lock can make the launcher's own trial exit 78.
+  yield* checkPendingServiceUpdate(stateDir);
   const service = yield* bootServiceForStateDir(stateDir);
   yield* checkBootService(service);
   const lock = yield* Effect.acquireRelease(openOwnershipLock(stateDir), ({ db }) =>
@@ -318,6 +337,7 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
     return yield* new ServerAlreadyRunningError({ stateDir });
   }
   // Recheck under the lock. A launcher can mark an update pending while we wait for its child.
+  yield* checkPendingServiceUpdate(stateDir);
   yield* checkBootService(service);
 
   yield* Effect.gen(function* () {

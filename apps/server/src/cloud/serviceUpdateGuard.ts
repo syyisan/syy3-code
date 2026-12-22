@@ -7,14 +7,14 @@ import * as Schema from "effect/Schema";
 
 import { SERVICE_STATE_FILE, serviceStateUpdateOf } from "./serviceProtocol.ts";
 
-const RETRY_HINT = `Wait for the update to finish or roll back, then retry. If the background service is stopped, run \`${APP_CLI_COMMAND} service restart\` to let the update finish.`;
+export const SERVICE_UPDATE_RETRY_HINT = `Wait for the update to finish or roll back, then retry. If the background service is stopped, run \`${APP_CLI_COMMAND} service restart\` to let the update finish.`;
 
 export class ServiceUpdateInProgressError extends Schema.TaggedError<ServiceUpdateInProgressError>()(
   "ServiceUpdateInProgressError",
   { baseDir: Schema.String },
 ) {
   override get message(): string {
-    return `The ${APP_NAME} background service for ${this.baseDir} is updating. If the update rolls back, a change made now would be lost, so nothing was changed. ${RETRY_HINT}`;
+    return `The ${APP_NAME} background service for ${this.baseDir} is updating. If the update rolls back, a change made now would be lost, so nothing was changed. ${SERVICE_UPDATE_RETRY_HINT}`;
   }
 }
 
