@@ -5,6 +5,7 @@
   "23be753133ae6950": "Thread",
   "0001ae5846061bb6": "Thread on {machine}",
   "eef7f4dacbc3c3f2": "Machine",
+  "695cf91fb60df98f": "Check project and base branch",
   "422ced5cda40580e": "Fetch base branch",
   "47e6147265a28164": "Check out files",
   "4735345a111c1581": "Init submodules",

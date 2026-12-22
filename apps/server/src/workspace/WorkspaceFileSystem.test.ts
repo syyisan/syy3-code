@@ -7,9 +7,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
@@ -319,6 +321,48 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         const error = yield* files.readFile({ cwd, relativePath: "short.txt" }).pipe(Effect.flip);
         expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceBinaryFileError);
       }),
+    );
+
+    it.effect("gives up on a read that never returns and still reads other files", () =>
+      Effect.gen(function* () {
+        const files = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fs = yield* FileSystem.FileSystem;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "evicted.txt", "in the cloud");
+        yield* writeTextFile(cwd, "local.txt", "here");
+        const target = yield* fs.realPath(`${cwd}/evicted.txt`);
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        const opening = Promise.withResolvers<void>();
+        const arrived = Promise.withResolvers<void>();
+        const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+          if (path === target) {
+            opening.resolve();
+            await arrived.promise;
+          }
+          return native.open(path, flags, mode);
+        });
+        // The layer is shared, so the abandoned read must give its lane back.
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            arrived.resolve();
+            open.mockImplementation(native.open);
+          }),
+        );
+
+        const stalled = yield* files
+          .readFile({ cwd, relativePath: "evicted.txt" })
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Effect.promise(() => opening.promise);
+        const local = yield* files.readFile({ cwd, relativePath: "local.txt" });
+        expect(local.contents).toBe("here");
+        yield* TestClock.adjust("10 seconds");
+        expect(yield* Fiber.join(stalled)).toMatchObject({
+          _tag: "WorkspaceFileSystemOperationError",
+          operation: "read",
+        });
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect("reads host files outside the workspace root by absolute path", () =>

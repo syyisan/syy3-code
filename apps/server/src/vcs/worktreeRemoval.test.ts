@@ -80,4 +80,41 @@ it.layer(layerTest)("removeLinkedWorktree", (it) => {
         assert.equal(yield* fileSystem.readLink(gitEntry), link);
       }),
   );
+
+  it.effect("explains in one line how to unlock a worktree whose creation was interrupted", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const command = (cwd: string, args: string[]) =>
+        git.execute({ operation: "worktree-removal-test", cwd, args });
+      const root = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-removal-" }),
+      );
+      const repo = path.join(root, "repo");
+      const worktreePath = path.join(root, "worktree");
+      yield* fileSystem.makeDirectory(repo);
+      yield* command(repo, ["init", "-b", "main"]);
+      yield* command(repo, ["config", "user.email", "removal@example.test"]);
+      yield* command(repo, ["config", "user.name", "Removal test"]);
+      yield* command(repo, ["commit", "--allow-empty", "-m", "initial"]);
+      yield* command(repo, ["worktree", "add", "-b", "interrupted", worktreePath]);
+      const reason = "t3-create-0b0f1c52-6a0e-4c0b-9d0a-5a1f6f1c2d3e";
+      yield* command(repo, ["worktree", "lock", "--reason", reason, worktreePath]);
+
+      const error = yield* removeLinkedWorktree({
+        operation: "worktree-removal-test",
+        cwd: repo,
+        worktreePath,
+        force: true,
+        execute: git.execute,
+        run: (args) => command(repo, [...args]),
+      }).pipe(Effect.flip);
+
+      const line = error.message.split("\n").find((text) => text.includes(reason));
+      assert.include(line, "cannot remove a locked working tree");
+      assert.include(line, "git worktree unlock -- .");
+      assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, ".git")));
+    }),
+  );
 });

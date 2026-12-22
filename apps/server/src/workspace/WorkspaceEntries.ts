@@ -347,7 +347,9 @@ export const make = Effect.gen(function* () {
     query: string,
     indexed: ReadonlyArray<ProjectEntry>,
   ) {
-    const relativePath = query.trim().replaceAll("\\", "/");
+    // Only Windows treats \ as a separator.
+    const trimmed = query.trim();
+    const relativePath = (yield* HostProcess.isWindows) ? trimmed.replaceAll("\\", "/") : trimmed;
     if (
       !relativePath.includes("/") ||
       relativePath.endsWith("/") ||
@@ -395,14 +397,23 @@ export const make = Effect.gen(function* () {
         ? []
         : [relativeRoot.split(path.sep).join("/")];
     });
-    const matches = yield* Effect.promise(() =>
-      Promise.all(
-        worktreeRoots.map(async (relativeRoot) => {
-          const candidate = `${relativeRoot}/${relativePath}`;
-          const stat = await NodeFSP.stat(path.join(realCwd, candidate)).catch(() => null);
-          return stat?.isFile() ? candidate : null;
-        }),
-      ),
+    const isFile = (candidate: string) =>
+      Effect.promise(async () => {
+        const stat = await NodeFSP.stat(path.join(realCwd, candidate)).catch(() => null);
+        return stat?.isFile() ? candidate : null;
+      });
+    // A pasted workspace-relative path may already name the worktree. A checkout can also
+    // hold a directory of its own name, so a miss still searches inside each worktree.
+    if (
+      worktreeRoots.some((root) => relativePath.startsWith(`${root}/`)) &&
+      (yield* isFile(relativePath)) !== null
+    ) {
+      return [{ path: relativePath, kind: "file" } satisfies ProjectEntry];
+    }
+    const matches = yield* Effect.forEach(
+      worktreeRoots,
+      (root) => isFile(`${root}/${relativePath}`),
+      { concurrency: "unbounded" },
     );
     return matches
       .filter((candidate) => candidate !== null)

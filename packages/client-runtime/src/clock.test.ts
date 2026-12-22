@@ -2,11 +2,37 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   deadlineStore,
+  durationClock,
   observeServerTime,
   recordServerClock,
   secondTick,
   toServerClock,
 } from "./clock.ts";
+
+describe("durationClock", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("ticks tenths for the first ten seconds, then whole seconds, without stepping back", () => {
+    vi.useFakeTimers({ now: 1_000_050 });
+    const startedAt = 1_000_050;
+    const clock = durationClock(startedAt);
+    const seen: number[] = [];
+    const unsubscribe = clock.subscribe(() => seen.push(clock.getSnapshot()));
+
+    vi.advanceTimersByTime(1_000);
+    expect(seen).toHaveLength(10);
+
+    vi.advanceTimersByTime(9_000);
+    seen.length = 0;
+    vi.advanceTimersByTime(3_000);
+    expect(seen.length).toBeLessThanOrEqual(4);
+    expect(seen).toEqual(seen.toSorted((a, b) => a - b));
+    unsubscribe();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe("deadlineStore", () => {
   afterEach(() => {

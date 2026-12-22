@@ -34,6 +34,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#308 予約タスクとワークフローの実行の抜けとずれ](upstream-ledger/308.md)
 - [#312 巻き戻しと差分で元のファイルと履歴を保つ](upstream-ledger/312.md)
 - [#313 会話の保存・削除・移行で復元に必要な履歴を保つ](upstream-ledger/313.md)
+- [#314 作業ツリーの準備と再試行で作業を失わない](upstream-ledger/314.md)
 - [#319 添付を含む入力を、編集中と送信のときに保つ](upstream-ledger/syy3-319.md)
 - [#323 プロバイダーの再開で別のセッションを干渉させない](upstream-ledger/syy3-323.md)
 - [#324 サブエージェントの起動・停止・完了を親に反映する](upstream-ledger/syy3-324.md)

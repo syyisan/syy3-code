@@ -79,3 +79,71 @@ it("clears held running setup when the open subscription emits null", async () =
   await expect.element(screen.getByTestId("phase")).toHaveTextContent("absent");
   registry.dispose();
 });
+
+it("keeps a finished setup that a cached subscription answers on the switch render", async () => {
+  const environmentId = EnvironmentId.make("setup-environment");
+  const firstRef: ScopedThreadRef = { environmentId, threadId: ThreadId.make("setup-first") };
+  const secondRef: ScopedThreadRef = { environmentId, threadId: ThreadId.make("setup-second") };
+  const finished: WorktreeSetupSnapshot = {
+    threadId: secondRef.threadId,
+    sequence: 1,
+    phase: "done",
+    startedAt: "2026-09-17T00:00:00.000Z",
+    endedAt: "2026-09-17T00:00:05.000Z",
+    branch: "feature",
+    baseRef: "main",
+    worktreePath: "/workspace/second",
+    setupScript: null,
+    stages: [],
+    error: null,
+  };
+  const dropped = Promise.withResolvers<null>();
+  const firstAtom = Atom.make(Stream.concat(Stream.make(null), Stream.never));
+  const secondAtom = Atom.make(
+    Stream.concat(
+      Stream.make(finished),
+      Stream.concat(Stream.fromEffect(Effect.promise(() => dropped.promise)), Stream.never),
+    ),
+  );
+  worktreeSetup
+    .mockReset()
+    .mockImplementation(({ input }: { input: { threadId: ThreadId } }) =>
+      input.threadId === secondRef.threadId ? secondAtom : firstAtom,
+    );
+  const registry = AtomRegistry.make();
+  const release = registry.mount(secondAtom);
+
+  function Probe({ threadRef }: { threadRef: ScopedThreadRef }) {
+    const { worktreeSetup: snapshot } = useWorktreeSetup({
+      routeThreadRef: threadRef,
+      ownerKey: threadRef.threadId,
+      activeThread: { id: threadRef.threadId, worktreePath: "/workspace/second" },
+      threadRef,
+      serverProjection: null,
+      activityRun: null,
+      localPreparing: false,
+      sendQueuesBehindSetup: false,
+      followUpSent: false,
+    });
+    return <div data-testid="phase">{snapshot?.phase ?? "absent"}</div>;
+  }
+  const probe = (threadRef: ScopedThreadRef) => (
+    <RegistryContext.Provider value={registry}>
+      <Probe threadRef={threadRef} />
+    </RegistryContext.Provider>
+  );
+
+  await using screen = await render(probe(firstRef), { router: false });
+  await expect.element(screen.getByTestId("phase")).toHaveTextContent("absent");
+  await screen.rerender(probe(secondRef));
+  await expect.element(screen.getByTestId("phase")).toHaveTextContent("done");
+
+  // The server drops a finished setup after a while; the card must outlive that.
+  await act(async () => {
+    dropped.resolve(null);
+  });
+  expect(registry.get(secondAtom)).toMatchObject({ _tag: "Success", value: null });
+  await expect.element(screen.getByTestId("phase")).toHaveTextContent("done");
+  release();
+  registry.dispose();
+});
