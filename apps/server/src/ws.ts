@@ -1900,7 +1900,6 @@ export const layerWsRpc = (
           auth,
           scratchWorkspaceRoot,
           lastEventLoopStall,
-          unsupportedSettings,
         } = yield* Effect.all(
           {
             keybindingsConfig: options.omitKeybindings
@@ -1912,13 +1911,14 @@ export const layerWsRpc = (
             auth: serverAuth.getDescriptor(),
             scratchWorkspaceRoot: managedFolders.scratchRoot,
             lastEventLoopStall: eventLoopMonitor.latestNoticeableStall,
-            // Names a host path and what its owner configured, for whoever can act on it.
-            unsupportedSettings: currentSession.scopes.includes(AuthSettingsWriteScope)
-              ? unsupportedSettingsCopies
-              : Effect.succeed([]),
           },
           { concurrency: "unbounded" },
         );
+        // Reading the settings makes the copies. They name a host path and what its owner configured,
+        // for whoever can act on it.
+        const unsupportedSettings = currentSession.scopes.includes(AuthSettingsWriteScope)
+          ? yield* unsupportedSettingsCopies
+          : [];
         const commandProviders = options.usageLimitsCommand
           ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
           : currentProviders;

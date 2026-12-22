@@ -70,6 +70,7 @@ export function droppedSettings(
 }
 
 // Loading the settings and saving them can copy at the same time; the second then finds the first's.
+// Listing waits, too: part of a copy names no settings, and nothing lists it again later.
 const copying = Semaphore.makeUnsafe(1);
 
 /** Where this process last found or put each content, so that it is not read or written again. */
@@ -175,4 +176,4 @@ export const listUnsupportedSettings = Effect.fn("unsupportedSettings.list")(fun
     },
   );
   return listed.filter(({ settings }) => settings.length > 0);
-});
+}, copying.withPermits(1));

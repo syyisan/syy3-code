@@ -1766,19 +1766,35 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     const inferenceChanges = yield* Queue.unbounded<ReadonlyArray<InferenceServerSnapshot>>();
     const pulled = yield* Queue.unbounded<void>();
     const responses = yield* Queue.unbounded<unknown>();
-    const layerUnsupportedSettingsCopy = Layer.effectDiscard(
+    // Loading the settings is what makes the copies, so the first config must be read after it.
+    const layerCopyingSettings = Layer.effect(
+      ServerSettings.ServerSettingsService,
       Effect.gen(function* () {
         const { settingsPath } = yield* ServerConfigModule.ServerConfig;
+        const settings = yield* ServerSettings.ServerSettingsService;
         const fs = yield* FileSystem.FileSystem;
-        yield* fs.writeFileString(
-          settingsPath.replace(/settings\.json$/, "settings.unsupported-test.json"),
-          '{ "environmentName": "private-value" }',
-        );
+        const path = yield* Path.Path;
+        const directory = path.dirname(settingsPath);
+        return {
+          ...settings,
+          getSettings: fs
+            .readDirectory(directory)
+            .pipe(
+              Effect.andThen(
+                fs.writeFileString(
+                  path.join(directory, "settings.unsupported-test.json"),
+                  '{ "environmentName": "private-value" }',
+                ),
+              ),
+              Effect.orDie,
+              Effect.andThen(settings.getSettings),
+            ),
+        };
       }),
     ).pipe(Layer.provide(layerUnusedConfigRpcServices));
     const configRpcServices = Layer.mergeAll(
       layerUnusedConfigRpcServices,
-      layerUnsupportedSettingsCopy,
+      layerCopyingSettings,
       Layer.mock(ExternalLauncher.ExternalLauncher)({
         resolveAvailableEditors: () => Effect.succeed([]),
         resolveFileManagerRevealKind: () => Effect.undefined,
