@@ -42,6 +42,7 @@ const STRIPPED_ENV_KEYS = new Set([
   "BROWSER",
   "GEMINI_HOME",
   "AGY_ACP_FORCE_FILE_STORAGE",
+  "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
   "AGY_CLI_DISABLE_AUTO_UPDATE",
   "ELECTRON_RUN_AS_NODE",
   "CHROME_CRASHPAD_PIPE_NAME",
@@ -189,8 +190,12 @@ function buildCliUsageEnvironment(input: {
     ...environment,
     HOME: input.homeDir,
     ...(input.platform === "win32" ? { USERPROFILE: input.homeDir } : {}),
+    // Read the sign-in from the linked profile, as sessions store it, not from the OS keyring.
     ...(input.authMethod === "oauth-personal"
-      ? { SSH_CONNECTION: input.baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
+      ? {
+          SSH_CONNECTION: input.baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+          AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+        }
       : {}),
     // Print mode ignores "1" and replaces the managed binary, which then fails its size check.
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",

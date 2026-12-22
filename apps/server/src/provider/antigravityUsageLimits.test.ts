@@ -245,7 +245,7 @@ describe("makeAntigravityUsageProbe", () => {
       const { probe, accountEmail } = yield* makeAntigravityUsageProbe({
         profileDirectory,
         authMethod: "oauth-personal",
-        baseEnv: { PATH: "/usr/bin", DISPLAY: ":0" },
+        baseEnv: { PATH: "/usr/bin", DISPLAY: ":0", agy_cli_force_file_token_storage: "0" },
         resolveExecutable: Effect.succeed({ executablePath: "/usr/local/bin/agy", version }),
       }).pipe(
         Effect.provideService(
@@ -262,6 +262,8 @@ describe("makeAntigravityUsageProbe", () => {
       if (capturedCommand?._tag === "StandardCommand") {
         expect(capturedCommand.args).toEqual(args);
         expect(capturedCommand.options.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+        expect(capturedCommand.options.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+        expect(capturedCommand.options.env?.agy_cli_force_file_token_storage).toBeUndefined();
       }
       expect(result.unavailable).toBeUndefined();
       expect(result.windows.map((window) => window.id)).toEqual([

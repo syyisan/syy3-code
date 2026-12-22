@@ -22,6 +22,7 @@ import {
 } from "./os-jank.ts";
 
 vi.mock("node:child_process", { spy: true });
+vi.mock("node:os", { spy: true });
 
 it("hydrates HOME independently of a blank process HOME", () => {
   const originalHome = process.env.HOME;
@@ -71,6 +72,61 @@ it("leaves SHELL unset when the account shell is a disabled login", () => {
     assert.equal(env.SHELL, undefined);
   }
 });
+
+// WSL launches the server without SHELL; the desktop handoff skips the PATH probe but not this.
+const withAccountShell = <A, E, R>(
+  use: (probe: ReturnType<typeof vi.spyOn>) => Effect.Effect<A, E, R>,
+) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => ({
+      probe: vi
+        .spyOn(NodeChildProcess, "execFileSync")
+        .mockReturnValue("__T3CODE_ENV_PATH_START__\n/opt/tools/bin\n__T3CODE_ENV_PATH_END__\n"),
+      account: vi
+        .spyOn(NodeOS, "userInfo")
+        .mockReturnValue({ shell: "/bin/zsh", homedir: "/home/wsl" } as NodeOS.UserInfo<string>),
+    })),
+    ({ probe }) => use(probe),
+    ({ probe, account }) =>
+      Effect.sync(() => {
+        probe.mockRestore();
+        account.mockRestore();
+      }),
+  );
+
+const fixPathOn = (env: NodeJS.ProcessEnv, options?: { shellEnvironmentPrepared: boolean }) =>
+  fixPath(options).pipe(
+    Effect.provideService(HostProcess.Platform, "linux"),
+    Effect.provideService(HostProcess.Environment, env),
+    Effect.provide(NodeServices.layer),
+  );
+
+effectIt.effect("fixPath fills SHELL from the account before it probes PATH", () =>
+  withAccountShell((probe) =>
+    Effect.gen(function* () {
+      const env: NodeJS.ProcessEnv = { HOME: "/home/wsl", PATH: "/usr/bin" };
+
+      yield* fixPathOn(env);
+
+      assert.equal(env.SHELL, "/bin/zsh");
+      assert.equal(probe.mock.calls[0]?.[0], "/bin/zsh");
+      assert.equal(env.PATH, "/opt/tools/bin:/usr/bin");
+    }),
+  ),
+);
+
+effectIt.effect("fixPath fills SHELL even when the desktop already prepared PATH", () =>
+  withAccountShell((probe) =>
+    Effect.gen(function* () {
+      const env: NodeJS.ProcessEnv = { HOME: "/home/wsl", PATH: "/usr/bin" };
+
+      yield* fixPathOn(env, { shellEnvironmentPrepared: true });
+
+      assert.equal(env.SHELL, "/bin/zsh");
+      assert.equal(probe.mock.calls.length, 0);
+    }),
+  ),
+);
 
 effectIt.effect("hydrates PATH when the desktop handoff is absent", () =>
   Effect.acquireUseRelease(
