@@ -93,6 +93,25 @@ bash scripts/find-upstream-picks.sh 28592454d7 origin/main
 
 履歴をまとめる前の取り込みは、このリポジトリのコミットからは分からない（上の `git cherry` と `git log --grep` にも出ない）。[upstream-watch-baselines.json](../../.github/scripts/upstream-watch-baselines.json) の `imported` を見る。スクリプトは、履歴に記録がなく `imported` にある SHA を標準エラーに表示する。
 
+## 上流の DB の変化を調べる
+
+T3 Code の DB を引き取れる状態が続いているかを、定例調査のたびに調べる。DB もネットワークも使わず、取得済みのコミットだけを読む。
+
+```sh
+git fetch --no-tags https://github.com/pingdotgg/t3code.git main
+node scripts/check-upstream-database.ts FETCH_HEAD
+```
+
+終了コードは、変化なしが 0、変化ありが 2、確かめられなかったときが 1。報告するのは、登録していない migration、番号・名前・中身（呼び出すコードを含む）が変わった migration、フォークにないイベントと turn item の種類。`@t3tools/contracts` の中の変更は、migration の中身の比較には含めない。
+
+基準は、テスト用の DB（`apps/server/src/persistence/testkit/upstreamDatabases/`）のうちいちばん新しいものを作った上流のコミットで、ほかに更新する値はない。migration を登録したのに DB を作り直していないときは「基準が古い」と報告する。
+
+変化があったら、次の順で対応する。DB を作り直すと基準が進み、報告された変化は確認済みになるので、**先に内容を確かめる**。
+
+1. 報告された変化が、引き取った DB で問題ないかを確かめる。migration は `packages/shared/src/databaseMigrationHistory.ts` に登録するか、取り込む。
+2. 確かめたことを[台帳](upstream-ledger/syy3-369.md)に書く。
+3. 台帳の「テスト用の DB」の手順で、変化を含む nightly の DB に作り直す。
+
 ## Upstream watch の基準
 
 [upstream-watch-baselines.json](../../.github/scripts/upstream-watch-baselines.json) に上流ごとの基準コミットと、その後に取り込んだ上流 SHA を記録する。基準には移行前の共通祖先を使い、その先で選択的に採用した変更は台帳、`git cherry-pick -x` の記録、著者日時と件名の照合で確認した。

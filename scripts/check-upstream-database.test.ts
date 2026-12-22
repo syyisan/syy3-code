@@ -1,0 +1,183 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import { migrationManifest } from "@t3tools/shared/databaseMigrationHistory";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+import { checkUpstreamDatabase } from "./check-upstream-database.ts";
+import { declaredTypes } from "./lib/upstream-schema.ts";
+
+const SHARED_IDS = 80;
+const PERSISTENCE = "apps/server/src/persistence";
+const FIXTURES = `${PERSISTENCE}/testkit/upstreamDatabases`;
+
+interface Upstream {
+  readonly migrations: ReadonlyArray<readonly [id: number, name: string]>;
+  readonly events: ReadonlyArray<string>;
+  readonly items: ReadonlyArray<string>;
+  /** The body of the helper migration 81 calls. */
+  readonly searchText?: string;
+  readonly unrelated?: string;
+  readonly migrationComment?: string;
+}
+
+const upstreamFiles = (upstream: Upstream): Record<string, string> => {
+  const file = (id: number, name: string) =>
+    `./Migrations/${String(id).padStart(3, "0")}_${name}.ts`;
+  return {
+    [`${PERSISTENCE}/Migrations.ts`]: `const migrationEntries = [${upstream.migrations
+      .map(([id, name]) => `[${id}, "${name}", () => import("${file(id, name)}")]`)
+      .join(",\n")}] as const;`,
+    ...Object.fromEntries(
+      upstream.migrations.map(([id, name]) => [
+        `${PERSISTENCE}/${file(id, name).slice(2)}`,
+        id === 81
+          ? `import { indexed } from "@t3tools/shared/search";\n// ${upstream.migrationComment ?? ""}\nexport default indexed("${name}");`
+          : `export default "${name}";`,
+      ]),
+    ),
+    "packages/shared/src/search.ts": `import { strip } from "./strip.ts";
+export const indexed = (text: string) => strip(text);
+export const unrelated = "${upstream.unrelated ?? ""}";`,
+    "packages/shared/src/strip.ts": `export function strip(text: string) { return ${upstream.searchText ?? "text"}; }`,
+    [`${PERSISTENCE}/OrchestrationEventStore.ts`]: `const ProjectEventType = Schema.Literals(["project.created"]);`,
+    "packages/contracts/src/orchestrationV2.ts": `
+const Card = { type: Schema.Literal("card"), nested: Schema.Struct({ type: Schema.Literal("inner") }) } as const;
+function items(time) { return Schema.Union([Schema.Struct({ ...Card }), ${upstream.items
+      .map((type) => `Schema.Struct({ type: Schema.Literal("${type}") })`)
+      .join(", ")}]); }
+export const OrchestrationV2TurnItem = items(Schema.DateTimeUtc);
+export const OrchestrationV2DomainEvent = Schema.Union([Schema.Struct({ type: Schema.Literals([${upstream.events
+      .map((type) => `"${type}"`)
+      .join(", ")}]) })]);`,
+  };
+};
+
+const shared = migrationManifest.filter(([id]) => id <= SHARED_IDS);
+const known: Upstream = {
+  migrations: [...shared, [81, "ProjectionMessageSearchText"], [82, "TurnItemConversationIndex"]],
+  events: ["thread.created"],
+  items: ["error"],
+};
+
+/** Commits `before`, takes its database as the baseline, commits `after`, and checks it. */
+const checkChange = Effect.fn(function* (before: Upstream, after: Upstream) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "upstream-database-" });
+  const git = (...args: ReadonlyArray<string>) =>
+    spawner.string(ChildProcess.make("git", [...args], { cwd: root }));
+  const write = (files: Record<string, string>) =>
+    Effect.forEach(Object.entries(files), ([name, contents]) =>
+      fs
+        .makeDirectory(path.dirname(path.join(root, name)), { recursive: true })
+        .pipe(Effect.andThen(fs.writeFileString(path.join(root, name), contents))),
+    );
+  const commit = Effect.fn(function* (upstream: Upstream) {
+    yield* write(upstreamFiles(upstream));
+    yield* git("add", "-A");
+    yield* git("commit", "-qm", "upstream", "--allow-empty");
+    return (yield* git("rev-parse", "HEAD")).trim();
+  });
+  yield* git("init", "-q");
+  yield* git("config", "user.name", "Test");
+  yield* git("config", "user.email", "test@example.invalid");
+  const baseline = yield* commit(before);
+  const ref = yield* commit(after);
+  // The files on disk stand for this fork, which knows what the baseline does.
+  yield* write(upstreamFiles(before));
+  yield* write({
+    [`${FIXTURES}/v1.sql`]: [
+      `-- The empty database upstream T3 Code v1 (${baseline.slice(0, 10)}) creates.`,
+      ...before.migrations.map(
+        ([id, name]) =>
+          `INSERT INTO "effect_sql_migrations" VALUES (${id}, '2026-01-01 00:00:00', '${name}');`,
+      ),
+    ].join("\n"),
+  });
+  return { root, ref, baseline, report: yield* checkUpstreamDatabase({ root, ref }) };
+});
+
+const provide = Effect.provide(NodeServices.layer);
+
+describe("checkUpstreamDatabase", () => {
+  it.effect("reports nothing for changes that do not reach the database", () =>
+    Effect.gen(function* () {
+      const { report } = yield* checkChange(known, {
+        ...known,
+        unrelated: "changed",
+        migrationComment: "reworded",
+      });
+      assert.equal(report.changes, 0, report.text);
+    }).pipe(Effect.scoped, provide),
+  );
+
+  it.effect("reports new migrations, edited ones, and new types", () =>
+    Effect.gen(function* () {
+      const { report } = yield* checkChange(known, {
+        migrations: [...known.migrations, [900, "NotInThisFork"]],
+        events: [...known.events, "thread.new"],
+        items: [...known.items, "new_card"],
+        searchText: "text.trim()",
+      });
+      assert.equal(report.changes, 4, report.text);
+      assert.include(report.text, "- 900_NotInThisFork");
+      assert.include(
+        report.text,
+        "- 81_ProjectionMessageSearchText: packages/shared/src/strip.ts の strip",
+      );
+      assert.include(report.text, "- イベント: thread.new");
+      assert.include(report.text, "- turn item: new_card");
+    }).pipe(Effect.scoped, provide),
+  );
+
+  it.effect("reports a renamed migration, and a registered one the baseline does not have", () =>
+    Effect.gen(function* () {
+      const { report } = yield* checkChange(known, {
+        ...known,
+        migrations: [
+          ...shared,
+          [81, "ProjectionMessageSearchText"],
+          [82, "RenamedUpstream"],
+          [83, "CommandReadIndexes"],
+        ],
+      });
+      assert.include(report.text, "- 82_TurnItemConversationIndex → 82_RenamedUpstream");
+      assert.include(report.text, "- 82_RenamedUpstream");
+      assert.match(report.text, /基準が古い）: 1 件\n- 83_CommandReadIndexes/);
+    }).pipe(Effect.scoped, provide),
+  );
+
+  it.effect("fails when the ref is older than the baseline", () =>
+    Effect.gen(function* () {
+      const { root, ref } = yield* checkChange(known, known);
+      const error = yield* Effect.flip(checkUpstreamDatabase({ root, ref: `${ref}~1^{tree}` }));
+      assert.include(error.message, "確かめられませんでした");
+      const orphan = (yield* (yield* ChildProcessSpawner.ChildProcessSpawner).string(
+        ChildProcess.make("git", ["commit-tree", `${ref}^{tree}`, "-m", "other history"], {
+          cwd: root,
+        }),
+      )).trim();
+      const other = yield* Effect.flip(checkUpstreamDatabase({ root, ref: orphan }));
+      assert.include(other.message, "より後の上流ではありません");
+    }).pipe(Effect.scoped, provide),
+  );
+});
+
+describe("declaredTypes", () => {
+  it("reads the member's own type, not one nested in a field", () => {
+    const { "packages/contracts/src/orchestrationV2.ts": source } = upstreamFiles(known);
+    assert.deepEqual(declaredTypes(source!, "OrchestrationV2TurnItem"), ["card", "error"]);
+  });
+
+  it("refuses a member whose type it cannot read", () => {
+    assert.throws(
+      () =>
+        declaredTypes("const Items = Schema.Union([Schema.Struct({ ...makeCard() })]);", "Items"),
+      /without a type/,
+    );
+  });
+});
