@@ -27,6 +27,7 @@ import {
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import {
   AuthOrchestrationOperateScope,
+  type ComposerContextRecord,
   DEFAULT_MODEL,
   type EnvironmentId,
   type ModelSelection,
@@ -67,6 +68,11 @@ import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
 import { recordPromptSent } from "../GitHubStarPrompt";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
+import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachments";
+import {
+  COMPOSER_CONTEXT_CLIPBOARD_MIME,
+  encodeComposerContextFragment,
+} from "@t3tools/shared/composerContextClipboard";
 import { newMessageId, newThreadId } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
@@ -94,7 +100,9 @@ import {
   formatInlineContextReference,
 } from "../../lib/composerContextReferences";
 import {
+  asKnownContextRecord,
   buildMessageContext,
+  copyableAttachmentContextRecord,
   previewAnnotationContextReference,
   responseContextReference,
 } from "../../lib/composerContextRecords";
@@ -442,6 +450,18 @@ export function useComposerSend(input: ComposerSendInput) {
     respondingRequestIdsRef.current = respondingRequestIds;
   }, [pendingApprovals, respondingRequestIds]);
 
+  // After a wait the composer can show another draft: another thread's, a question's answer, or a
+  // queued message opened for an edit. Then only the store takes the prompt.
+  const writeToEditor = (
+    prompt: string,
+    cursorState?: { readonly cursor: number; readonly detectTrigger: boolean },
+  ) => {
+    const composer = composerRef.current;
+    if (composer?.getAttachmentTargetKey() !== composerTargetKey(composerDraftTarget)) return false;
+    promptRef.current = prompt;
+    composer.resetCursorState({ prompt, ...cursorState });
+    return true;
+  };
   const onSend = async (
     e?: { preventDefault: () => void },
     dispatchMode: ComposerDispatchMode = "auto",
@@ -732,10 +752,7 @@ export function useComposerSend(input: ComposerSendInput) {
       // Cleared at send, like a regular message, so nothing in it can change or vanish mid-start.
       if (sendsDraft) {
         clearComposerDraftContent(composerDraftTarget);
-        if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          promptRef.current = "";
-          composerRef.current?.resetCursorState();
-        }
+        writeToEditor("");
       }
       const started = await settlePromise(async () => {
         if (!hasSendableContent) return onSideChat(undefined, modelSelection || undefined);
@@ -794,12 +811,11 @@ export function useComposerSend(input: ComposerSendInput) {
         for (const image of snapshot.images) {
           if (image.previewUrl.startsWith("blob:")) URL.revokeObjectURL(image.previewUrl);
         }
-        if (!startedOk && currentRouteThreadKeyRef.current === routeThreadKey) {
-          const prompt =
+        if (!startedOk) {
+          writeToEditor(
             useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ??
-            promptAtSend;
-          promptRef.current = prompt;
-          composerRef.current?.resetCursorState({ prompt });
+              promptAtSend,
+          );
         }
         return;
       }
@@ -954,10 +970,7 @@ export function useComposerSend(input: ComposerSendInput) {
     if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
       armFreshSession(routeThreadKey);
       clearComposerDraftContent(composerDraftTarget);
-      if (currentRouteThreadKeyRef.current === routeThreadKey) {
-        promptRef.current = "";
-        composerRef.current?.resetCursorState();
-      }
+      writeToEditor("");
       return;
     }
     // Read once: an arm made while this send is in flight belongs to the next message.
@@ -1510,12 +1523,9 @@ export function useComposerSend(input: ComposerSendInput) {
       : null;
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
-    clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: turnAttachmentsPromise });
-    // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
-    if (currentRouteThreadKeyRef.current === routeThreadKey) {
-      promptRef.current = "";
-      composerRef.current?.resetCursorState();
-    }
+    const messageSent = Promise.withResolvers<void>();
+    clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: messageSent.promise });
+    writeToEditor("");
 
     const title = deriveThreadTitleSeed(
       {
@@ -1581,6 +1591,7 @@ export function useComposerSend(input: ComposerSendInput) {
           modelSelection: ctxSelectedModelSelection,
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
+          waitForSession: true,
         },
       });
       if (compactResult._tag === "Failure") {
@@ -1664,6 +1675,8 @@ export function useComposerSend(input: ComposerSendInput) {
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
+          waitForSession: true,
+          onSent: messageSent.resolve,
         },
       });
       const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
@@ -1741,7 +1754,9 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
 
-    if (failure !== null) {
+    // A message can wait while its server is removed, which cleared the drafts of its threads.
+    const serverRemoved = readEnvironmentPresentation(environmentId) === undefined;
+    if (failure !== null && !serverRemoved) {
       if (isLocalDraftThread && draftId && draftThread) {
         restoreFailedDraftThread(
           draftId,
@@ -1765,8 +1780,56 @@ export function useComposerSend(input: ComposerSendInput) {
         )
       ) {
         // A draft typed meanwhile keeps the composer, so the failed text stays reachable here.
-        const failedText = sendSnapshot.draftText;
-        const hasText = failedText.trim().length > 0;
+        const hasText = sendSnapshot.draftText.trim().length > 0;
+        // Its attachments copy as context records, so pasting the message brings them back.
+        const inlineContextIds = new Set(collectInlineContextIds(sendSnapshot.draftText));
+        const failedRecords: ComposerContextRecord[] = [];
+        const screenshotContextIds = new Set<string>();
+        for (const candidate of outgoingMessageContext?.records ?? []) {
+          const record = asKnownContextRecord(candidate);
+          if (record?.kind === "image" || record?.kind === "file") continue;
+          if (!inlineContextIds.has(candidate.contextId)) continue;
+          failedRecords.push(candidate);
+          if (record?.kind === "preview-annotation" && record.screenshotContextId) {
+            screenshotContextIds.add(record.screenshotContextId);
+          }
+        }
+        const failedFiles = new Map<string, File>();
+        const standaloneReferences: string[] = [];
+        for (const attachment of composerAttachmentsSnapshot) {
+          const record = copyableAttachmentContextRecord(
+            attachment,
+            readAttachmentUpload(attachment.id),
+          );
+          if (!record) continue;
+          failedRecords.push(record);
+          if (attachment.file) failedFiles.set(record.attachmentId, attachment.file);
+          if (
+            !inlineContextIds.has(record.contextId) &&
+            !screenshotContextIds.has(record.contextId)
+          ) {
+            standaloneReferences.push(
+              formatInlineContextReference({
+                kind: record.kind,
+                contextId: record.contextId,
+                label: record.label,
+              }),
+            );
+          }
+        }
+        // Attachments sent beside the text get a chip, so the copy carries every one of them.
+        const failedText =
+          standaloneReferences.length === 0
+            ? sendSnapshot.draftText
+            : `${sendSnapshot.draftText}\n${standaloneReferences.join(" ")}`;
+        const failedFragment =
+          failedRecords.length === 0
+            ? null
+            : encodeComposerContextFragment({
+                version: 1,
+                source: { environmentId, threadId: threadIdForSend },
+                records: failedRecords,
+              });
         // An image-only message has nothing to copy, but its failure still needs a notice.
         toastManager.add(
           stackedThreadToast({
@@ -1785,13 +1848,34 @@ export function useComposerSend(input: ComposerSendInput) {
                   actionProps: {
                     children: m(msg("Copy message")),
                     onClick: () => {
-                      void writeTextToClipboard(failedText, {
-                        target: "failed message",
-                        unavailableMessage: msg(
-                          "Clipboard API is unavailable while copying failed message.",
-                        ),
-                        failureMessage: msg("Failed to copy failed message to the clipboard."),
-                      }).catch(() => undefined);
+                      if (failedFragment) {
+                        rememberCopiedComposerAttachments(environmentId, failedFiles);
+                      }
+                      // Text alone would paste chips with no attachment behind them.
+                      void writeTextToClipboard(
+                        failedText,
+                        {
+                          target: "failed message",
+                          unavailableMessage: msg(
+                            "Clipboard API is unavailable while copying failed message.",
+                          ),
+                          failureMessage: msg("Failed to copy failed message to the clipboard."),
+                        },
+                        failedFragment
+                          ? { [COMPOSER_CONTEXT_CLIPBOARD_MIME]: failedFragment }
+                          : undefined,
+                        { requireHtml: failedFragment !== null },
+                      ).catch((error: unknown) => {
+                        toastManager.add(
+                          stackedThreadToast({
+                            type: "error",
+                            title:
+                              error instanceof Error
+                                ? error.message
+                                : m(msg("Failed to copy failed message to the clipboard.")),
+                          }),
+                        );
+                      });
                     },
                   },
                 }
@@ -1800,19 +1884,14 @@ export function useComposerSend(input: ComposerSendInput) {
         );
       } else {
         const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
-        if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          promptRef.current = sendSnapshot.draftText;
+        const cursor = collapseExpandedComposerCursor(
+          sendSnapshot.draftText,
+          sendSnapshot.draftText.length,
+        );
+        if (writeToEditor(sendSnapshot.draftText, { cursor, detectTrigger: true })) {
           composerImagesRef.current = retryComposerImages;
           composerFilesRef.current = composerFilesSnapshot;
           composerTerminalContextsRef.current = composerTerminalContextsSnapshot;
-          composerRef.current?.resetCursorState({
-            cursor: collapseExpandedComposerCursor(
-              sendSnapshot.draftText,
-              sendSnapshot.draftText.length,
-            ),
-            prompt: sendSnapshot.draftText,
-            detectTrigger: true,
-          });
         }
       }
       if (!isAtomCommandInterrupted(failure)) {
@@ -1844,6 +1923,7 @@ export function useComposerSend(input: ComposerSendInput) {
         }
       }
     }
+    messageSent.resolve();
     sendInFlightRef.current = false;
     setSetupQueueSendThreadKey((current) => (current === activeThreadKey ? null : current));
     if (!turnStartSucceeded) {
