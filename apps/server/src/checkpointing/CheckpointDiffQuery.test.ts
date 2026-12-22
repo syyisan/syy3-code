@@ -14,10 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import {
-  checkpointRefForScopeOrdinal,
-  turnStartRef,
-} from "../orchestration-v2/CheckpointService.ts";
+import { checkpointRefForScopeOrdinal } from "../orchestration-v2/CheckpointService.ts";
 import { OrchestratorProjectionError } from "../orchestration-v2/Orchestrator.ts";
 import type { ProjectionCheckpointContext } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -557,24 +554,18 @@ const makeOrdinalProjection = (
 };
 
 it.effect(
-  "opens a turn diff from its start ref or materialized predecessor when the previous turn row is not ready",
+  "opens a turn diff from its materialized predecessor when the previous turn row is not ready",
   () => {
     const firstRef = CheckpointRef.make("refs/t3/test/ordinal/1");
     const nextRef = CheckpointRef.make("refs/t3/test/ordinal/2");
-    const nextStartRef = turnStartRef(nextRef);
     const calls: Array<{ readonly from: CheckpointRef; readonly to: CheckpointRef }> = [];
-    const availableRefs = new Set<CheckpointRef>([nextStartRef, firstRef]);
+    const availableRefs = new Set<CheckpointRef>([firstRef]);
 
     return Effect.gen(function* () {
       const query = yield* CheckpointDiffQuery.CheckpointDiffQuery;
       const turnTwo = query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 2 });
       yield* turnTwo;
-      availableRefs.delete(nextStartRef);
-      yield* turnTwo;
-      assert.deepEqual(calls, [
-        { from: nextStartRef, to: nextRef },
-        { from: firstRef, to: nextRef },
-      ]);
+      assert.deepEqual(calls, [{ from: firstRef, to: nextRef }]);
 
       availableRefs.delete(firstRef);
       const error = yield* turnTwo.pipe(Effect.flip);
@@ -602,7 +593,6 @@ it.effect(
 it.effect("resolves full-thread and multi-turn diffs after initializing Git mid-thread", () => {
   const firstRef = CheckpointRef.make("refs/t3/test/ordinal/1");
   const secondRef = CheckpointRef.make("refs/t3/test/ordinal/2");
-  const secondStartRef = turnStartRef(secondRef);
   const thirdRef = CheckpointRef.make("refs/t3/test/ordinal/3");
   const calls: Array<{ readonly from: CheckpointRef; readonly to: CheckpointRef }> = [];
   const availableRefs = new Set<CheckpointRef>([firstRef, secondRef, thirdRef]);
@@ -622,15 +612,6 @@ it.effect("resolves full-thread and multi-turn diffs after initializing Git mid-
       ]);
 
       availableRefs.delete(firstRef);
-      availableRefs.add(secondStartRef);
-      yield* query.getFullThreadDiff({ threadId, toTurnCount: 3 });
-      yield* query.getFullThreadDiff({ threadId, toTurnCount: 2 });
-      assert.deepEqual(calls.slice(-2), [
-        { from: secondStartRef, to: thirdRef },
-        { from: secondStartRef, to: secondRef },
-      ]);
-
-      availableRefs.delete(secondStartRef);
       const multiTurnError = yield* query
         .getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 })
         .pipe(Effect.flip);
