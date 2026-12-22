@@ -95,8 +95,10 @@ import {
   pendingRestartCancelledBackgroundWork,
   cohortWasStopped,
   pendingStoppedDelegatedTasks,
+  pendingStoppedPullRequestWatches,
   restartCancelledBackgroundWorkNote,
   stoppedDelegatedTasksNote,
+  stoppedPullRequestWatchesNote,
 } from "./RestartBackgroundNote.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 
@@ -1277,13 +1279,17 @@ export const layer: Layer.Layer<
             .getThreadRecords(threadId, ["checkpoints"], { checkpointIds: [checkpointId] })
             .pipe(Effect.orElseSucceed(() => ({ checkpoints: [] }))),
       );
-      // Opening a session does not prompt the provider, so the workspace is still unchanged.
-      const baseline = yield* runExecution.forkBaseline({
-        appThread: projection.thread,
-        run,
-        checkpointScope,
-        sourceOrdinalWithinScope,
-      });
+      // A restarted run may already have edited the checkout. Even if its initial capture
+      // timed out, keep the previous checkpoint as the fallback instead of snapshotting those edits.
+      const baseline =
+        run.startedAt !== null
+          ? Effect.void
+          : yield* runExecution.forkBaseline({
+              appThread: projection.thread,
+              run,
+              checkpointScope,
+              sourceOrdinalWithinScope,
+            });
       const brokenNativeThread = providerThread.status === "error";
       // Opened without the broken native id, a session that was not live starts fresh.
       const opensFreshSession =
@@ -1452,11 +1458,24 @@ export const layer: Layer.Layer<
                 { subagentRunIds: stoppedRunIds },
               )).subagents,
             });
+      const stoppedPullRequestWatches = compactionMessageIds().has(run.userMessageId)
+        ? []
+        : pendingStoppedPullRequestWatches({
+            providerThreadId: run.providerThreadId,
+            runs: projection.runs,
+            providerTurns: projection.providerTurns,
+            attempts: projection.attempts,
+            pullRequests: projection.thread.pullRequests,
+            compactionMessageIds: compactionMessageIds(),
+          });
       const restartNote = [
         restartCancelledWork.length === 0
           ? ""
           : restartCancelledBackgroundWorkNote(restartCancelledWork),
         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
+        stoppedPullRequestWatches.length === 0
+          ? ""
+          : stoppedPullRequestWatchesNote(stoppedPullRequestWatches),
       ]
         .filter((part) => part !== "")
         .join("\n\n");

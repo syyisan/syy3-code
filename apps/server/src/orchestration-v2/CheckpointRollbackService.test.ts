@@ -39,6 +39,7 @@ import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import { resolveCodexRollbackTurnCount } from "./Adapters/CodexAdapterV2.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
+import { isolationReads } from "./CheckpointRestoreSafety.testkit.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -112,13 +113,7 @@ it.effect.each(["initial", "waiting"])(
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread,
             getCheckpointRollbackContext,
-            getShellSnapshot: () =>
-              Effect.succeed({
-                schemaVersion: 1,
-                snapshotSequence: 0,
-                threads: [],
-                archivedThreads: [],
-              }),
+            ...isolationReads([]),
           }),
           Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ open }),
           Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: resolveRuntimePolicy }),
@@ -290,25 +285,19 @@ it.effect.each([
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
-            getShellSnapshot: () =>
-              Effect.succeed({
-                schemaVersion: 1,
-                snapshotSequence: 0,
-                threads: shared
-                  ? [
-                      {
-                        id: ThreadId.make("rollback-worktree-sharer"),
-                        projectId,
-                        worktreePath,
-                        deletedAt: null,
-                        lineage: {},
-                      },
-                    ]
-                  : [],
-                archivedThreads: [],
-              } as never),
-            getCheckpointContext: () => Effect.succeed({ checkpointScopes: [] } as never),
-            getThreadProviderContext: () => Effect.succeed({ providerSessions: [] } as never),
+            ...isolationReads(
+              shared
+                ? [
+                    {
+                      id: ThreadId.make("rollback-worktree-sharer"),
+                      projectId,
+                      worktreePath,
+                      lineage: {},
+                    },
+                  ]
+                : [],
+            ),
+            getCheckpointContext: () => Effect.succeed({ runs: [] } as never),
           }),
           Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
             open: (input) =>
@@ -484,13 +473,7 @@ it.effect.each([
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
-              getShellSnapshot: () =>
-                Effect.succeed({
-                  schemaVersion: 1,
-                  snapshotSequence: 0,
-                  threads: [],
-                  archivedThreads: [],
-                }),
+              ...isolationReads([]),
             }),
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
               open: () =>

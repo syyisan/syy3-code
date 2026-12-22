@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 
 import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
+  capProjectionCheckpointFilesForWire,
   makeLiveBodyDeduper,
   projectTurnItemForWire,
   projectTurnItemForDetail,
@@ -532,5 +533,34 @@ describe("live body deduper", () => {
   it("ships a reply whole when its message arrives after it", () => {
     const first = reply(1, "a");
     expect([first, message(2, "a")].map(makeLiveBodyDeduper())[0]).toBe(first);
+  });
+});
+
+describe("capProjectionCheckpointFilesForWire", () => {
+  const projectionOf = (visibleTurnItems: ReadonlyArray<unknown>) =>
+    ({
+      checkpoints: [],
+      turnItems: [],
+      visibleTurnItems,
+    }) as unknown as OrchestrationV2ThreadProjection;
+
+  it("still caps a visible checkpoint with no corresponding local record", () => {
+    const files = Array.from({ length: 205 }, (_, index) => ({
+      path: "src/" + index,
+      additions: 1,
+      deletions: 0,
+    }));
+    const capped = capProjectionCheckpointFilesForWire(
+      projectionOf([{ item: { type: "checkpoint", files } }]),
+    );
+    expect(capped.visibleTurnItems[0]?.item).toMatchObject({
+      filesTotal: { count: 205, additions: 205, deletions: 0 },
+    });
+    expect(files).toHaveLength(205);
+  });
+
+  it("returns a projection without checkpoints unchanged", () => {
+    const projection = projectionOf([{ item: { type: "assistant_message" } }]);
+    expect(capProjectionCheckpointFilesForWire(projection)).toBe(projection);
   });
 });
