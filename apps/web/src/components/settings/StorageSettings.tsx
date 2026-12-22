@@ -22,6 +22,7 @@ import { AnimatedHeight } from "../AnimatedHeight";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { m, type MessageResolver } from "../../i18n/messages";
 
 import { Input } from "../ui/input";
@@ -294,6 +295,7 @@ function CleanupResults({
   environmentLabel: string;
 }) {
   const gt = useGT();
+  const locale = useFormattingLocale();
   return (
     <>
       {report.entries.map((entry, index) => {
@@ -354,7 +356,7 @@ function CleanupResults({
                     entry.kind !== "worktree" && entry.files !== null
                       ? gt("{count, plural, one {{formatted} file} other {{formatted} files}}", {
                           count: entry.files,
-                          formatted: entry.files.toLocaleString(),
+                          formatted: entry.files.toLocaleString(locale),
                         })
                       : null,
                     entry.bytes !== null ? formatBytes(entry.bytes) : null,
@@ -374,7 +376,7 @@ function CleanupResults({
             {
               omitted: report.omittedCount,
               environment: environmentLabel,
-              count: report.omittedCount.toLocaleString(),
+              count: report.omittedCount.toLocaleString(locale),
             },
           )}
         </p>

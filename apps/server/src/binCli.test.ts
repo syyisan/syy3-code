@@ -11,7 +11,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { migrationManifest, runMigrations } from "./persistence/Migrations.ts";
+import { runMigrations } from "./persistence/Migrations.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -26,11 +26,8 @@ it.live("keeps migration warnings out of JSON thread output", () =>
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
-      const futureId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
-      yield* sql`
-        INSERT INTO effect_sql_migrations (migration_id, name)
-        VALUES (${futureId}, 'FutureMigration')
-      `;
+      // A V1 row under another name still opens, with a divergence warning. A newer V2 id is refused.
+      yield* sql`UPDATE effect_sql_migrations SET name = 'OtherBuildMigration' WHERE migration_id = 1`;
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: `${stateDir}/statev2.sqlite` })));
 
     const server = yield* Effect.acquireRelease(
