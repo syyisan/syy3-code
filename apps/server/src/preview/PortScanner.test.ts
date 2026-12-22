@@ -926,8 +926,8 @@ effectIt.effect.each(["linux", "darwin"] as const)(
                 processOutput(
                   input.command === "lsof"
                     ? `p4242\ncnode\nn127.0.0.1:${appPort}\np6000\ncchrome\nn127.0.0.1:${devToolsPort}\n`
-                    : `  4242 1 node server.js PATH=/usr/bin ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n` +
-                        `  6000 1 /opt/google/chrome/chrome --remote-debugging-port=0 about:blank PATH=/usr/bin ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n`,
+                    : `  4242 1 4242 node server.js PATH=/usr/bin ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n` +
+                        `  6000 1 6000 /opt/google/chrome/chrome --remote-debugging-port=0 about:blank PATH=/usr/bin ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n`,
                 ),
               ),
           }),
@@ -969,7 +969,7 @@ effectIt.effect.each(["linux", "darwin"] as const)(
       "/proc/5000/environ": "PATH=/usr/bin\0",
     };
     const procAgent: Record<string, string> = {
-      "/proc/4242/stat": "4242 (node) S 4300 4300 4300 0",
+      "/proc/4242/stat": "4242 (node) S 4300 4242 4242 0",
       "/proc/4300/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`,
       "/proc/4300/stat": `4300 (agy acp) S ${process.pid} 4300 4300 0`,
     };
@@ -1001,9 +1001,8 @@ effectIt.effect.each(["linux", "darwin"] as const)(
                     )
                   : Effect.succeed(processOutput(lsofStdout));
               }
-              // In its agent CLI's process group, so stop refuses it without signaling anything.
               if (input.args[0] === "-A") {
-                return Effect.succeed(processOutput(`4242 4300 4300\n4300 ${process.pid} 4300\n`));
+                return Effect.succeed(processOutput(`4242 4300 4242\n4300 ${process.pid} 4300\n`));
               }
               if (environmentFails) {
                 return Effect.fail(
@@ -1017,9 +1016,9 @@ effectIt.effect.each(["linux", "darwin"] as const)(
               environmentReads += 1;
               return Effect.succeed(
                 processOutput(
-                  `  4242 4300 node server.js PATH=/usr/bin ${PortScanner.AGENT_THREAD_ENV}=thread-agent HOME=/Users/dev\n` +
-                    `  4300 ${process.pid} agy acp ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n` +
-                    "  5000     1 postgres -D /data PATH=/usr/bin\n",
+                  `  4242 4300 4242 node server.js PATH=/usr/bin ${PortScanner.AGENT_THREAD_ENV}=thread-agent HOME=/Users/dev\n` +
+                    `  4300 ${process.pid} 4300 agy acp ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n` +
+                    "  5000     1 5000 postgres -D /data PATH=/usr/bin\n",
                 ),
               );
             },
@@ -1040,6 +1039,10 @@ effectIt.effect.each(["linux", "darwin"] as const)(
     );
 
     return Effect.gen(function* () {
+      const signal = vi.spyOn(ProcessGroup, "signalProcessGroup").mockImplementation(() => {
+        throw Object.assign(new Error("No such process"), { code: "ESRCH" });
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => signal.mockRestore()));
       const scanner = yield* PortScanner.PortDiscovery;
       // Startup reads listeners once. With none marked, later scans stay idle.
       expect(yield* scanner.scan()).toEqual([]);
@@ -1067,8 +1070,8 @@ effectIt.effect.each(["linux", "darwin"] as const)(
       expect(environmentReads).toBe(2);
 
       // Stop reads its target's environment again rather than trust the cache, and still finds it.
-      const stop = yield* Effect.flip(scanner.stopServer({ pid: 4242, port: agentPort }));
-      expect(stop.reason).toBe("shared-group");
+      yield* scanner.stopServer({ pid: 4242, port: agentPort });
+      expect(signal).toHaveBeenCalledExactlyOnceWith(4242, "SIGTERM");
       expect(environmentReads).toBe(3);
 
       lsofStdout = otherListener;
@@ -1077,6 +1080,223 @@ effectIt.effect.each(["linux", "darwin"] as const)(
       expect(yield* scanner.scan()).toEqual([]);
       expect(lsofCalls).toBe(lsofCallsAfterExit);
     }).pipe(Effect.provide(layer));
+  },
+);
+
+// Upstream issue `51779`.
+effectIt.effect.each(["linux", "darwin"] as const)(
+  "does not list loopback ports of stdio MCP servers the agent CLI runs on %s",
+  (platform) => {
+    // colab-mcp under agy, as the report's `ps`: one copy spawned directly, one through `uv`. Both
+    // stay in the agent CLI's process group, inherit its thread id, and open a loopback socket
+    // as soon as the MCP server initializes.
+    const missing = FileSystem.makeNoop({});
+    const procFiles: Record<string, string> = {
+      "/proc/4300/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`,
+      "/proc/4300/stat": `4300 (agy) S ${process.pid} 4300 4300 0`,
+      "/proc/4400/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`,
+      "/proc/4400/stat": "4400 (uv) S 4300 4300 4300 0",
+      "/proc/4500/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`,
+      "/proc/4500/stat": "4500 (python3) S 4300 4300 4300 0",
+      "/proc/4600/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`,
+      "/proc/4600/stat": "4600 (python) S 4400 4300 4300 0",
+    };
+    const layer = layerScanner.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          FileSystem.layerNoop({
+            readFileString: (path) => {
+              const content = procFiles[path];
+              return content === undefined ? missing.readFileString(path) : Effect.succeed(content);
+            },
+          }),
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) =>
+              Effect.succeed(
+                processOutput(
+                  input.command === "lsof"
+                    ? "p4500\ncpython3\nn[::1]:52749\nn127.0.0.1:52750\n" +
+                        "p4600\ncpython\nn[::1]:52756\nn127.0.0.1:52757\n"
+                    : input.args.includes("-E")
+                      ? `4500 4300 4300 python3 colab-mcp ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n` +
+                        `4600 4400 4300 python colab-mcp ${PortScanner.AGENT_THREAD_ENV}=thread-agent\n`
+                      : input.args.includes("pid=,ppid=")
+                        ? `4300 ${process.pid}\n`
+                        : `4300 ${process.pid} 4300\n4400 4300 4300\n4500 4300 4300\n4600 4400 4300\n`,
+                ),
+              ),
+          }),
+          Layer.succeed(HostProcess.Platform, platform),
+          FetchHttpClient.layer.pipe(
+            Layer.provide(
+              Layer.succeed(FetchHttpClient.Fetch, () =>
+                Promise.reject(new Error("not an HTTP server")),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const scanner = yield* PortScanner.PortDiscovery;
+      expect(yield* scanner.scan()).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+// Upstream issue `57211`.
+effectIt.effect.each(
+  (["linux", "darwin", "win32"] as const).flatMap((platform) =>
+    (["binary", "npm launcher"] as const).map((cli) => ({ platform, cli })),
+  ),
+)(
+  "does not pin a session on a stdio MCP server Codex starts outside its group ($platform, $cli)",
+  ({ platform, cli }) => {
+    // `codex app-server` starts each stdio MCP server as the leader of a new process group, with
+    // the thread id T3 Code passes in its env. The server opens a loopback port for itself.
+    const thread = ThreadId.make("thread-agent");
+    const missing = FileSystem.makeNoop({});
+    // From npm, `codex` is a Node launcher that runs the binary in its own group.
+    const codexParent = cli === "binary" ? process.pid : 4200;
+    // A dev server an MCP tool starts detached inherits the MCP server's whole environment.
+    const processes = new Map([
+      [4200, { parent: process.pid, group: 4200, command: "node codex.js", marked: false }],
+      [4300, { parent: codexParent, group: codexParent, command: "codex", marked: false }],
+      [4500, { parent: 4300, group: 4500, command: "node firecrawl-local mcp", marked: true }],
+      [4600, { parent: 4500, group: 4600, command: "node vite", marked: true }],
+      // Default spawn options leave a dev server in the MCP server's group.
+      [4700, { parent: 4500, group: 4500, command: "node server.js", marked: true }],
+    ]);
+    const environment = (pid: number) =>
+      processes.get(pid)?.marked
+        ? [`${PortScanner.AGENT_THREAD_ENV}=${thread}`, `${PortScanner.AGENT_MCP_SERVER_ENV}=1`]
+        : ["PATH=/usr/bin"];
+    const requestedRows = (
+      pids: string | undefined,
+      row: (pid: number, found: NonNullable<ReturnType<typeof processes.get>>) => string,
+    ) =>
+      (pids ?? "")
+        .split(",")
+        .map(Number)
+        .flatMap((pid) => {
+          const found = processes.get(pid);
+          return found === undefined ? [] : [row(pid, found)];
+        })
+        .join("\n");
+    let listeners = [4500];
+    const layer = layerScanner.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          FileSystem.layerNoop({
+            readFileString: (path) => {
+              const [, pid, file] = /^\/proc\/(\d+)\/(environ|stat)$/.exec(path) ?? [];
+              const found = processes.get(Number(pid));
+              if (found === undefined) return missing.readFileString(path);
+              return Effect.succeed(
+                file === "environ"
+                  ? `${environment(Number(pid)).join("\0")}\0`
+                  : `${pid} (${found.command}) S ${found.parent} ${found.group} ${found.group} 0`,
+              );
+            },
+          }),
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) => {
+              if (input.command === "netstat.exe") {
+                return Effect.succeed(
+                  processOutput(
+                    input.args.includes("tcpv6")
+                      ? ""
+                      : listeners
+                          .map((pid) => `  TCP    127.0.0.1:${pid}  0.0.0.0:0  LISTENING  ${pid}`)
+                          .join("\r\n"),
+                  ),
+                );
+              }
+              if (input.command.endsWith("powershell.exe")) {
+                const forMark = Buffer.from(input.args.at(-1) ?? "", "base64")
+                  .toString("utf16le")
+                  .includes(PortScanner.AGENT_MCP_SERVER_ENV);
+                return Effect.succeed(
+                  processOutput(
+                    requestedRows(input.stdin, (pid, found) =>
+                      [
+                        pid,
+                        found.parent,
+                        ...(found.marked ? [1, forMark ? "1" : thread] : [0, ""]),
+                        found.command,
+                      ].join("\t"),
+                    ),
+                  ),
+                );
+              }
+              if (input.command === "lsof") {
+                return Effect.succeed(
+                  processOutput(
+                    listeners.map((pid) => `p${pid}\ncnode\nn127.0.0.1:${pid}\n`).join(""),
+                  ),
+                );
+              }
+              const columns = input.args[input.args.indexOf("-o") + 1];
+              return Effect.succeed(
+                processOutput(
+                  requestedRows(input.args.at(-1), (pid, found) =>
+                    input.args.includes("-E")
+                      ? `${pid} ${found.parent} ${found.group} ${found.command} ${environment(pid).join(" ")}`
+                      : columns === "pid=,ppid="
+                        ? `${pid} ${found.parent}`
+                        : `${pid} ${found.parent} ${found.group}`,
+                  ),
+                ),
+              );
+            },
+          }),
+          Layer.succeed(HostProcess.Platform, platform),
+          Layer.succeed(HostProcess.Environment, {}),
+          FetchHttpClient.layer.pipe(
+            Layer.provide(
+              Layer.succeed(FetchHttpClient.Fetch, () =>
+                Promise.reject(new Error("not an HTTP server")),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const scanner = yield* PortScanner.PortDiscovery;
+      scanner.trackAgent();
+      // A pinned session is never closed, so a pending provider update waits on it forever.
+      expect(yield* scanner.hasAgentServerForThreads(new Set([thread]))).toBe(false);
+      // Windows scans list terminal servers only.
+      if (platform !== "win32") expect(yield* scanner.scan()).toEqual([]);
+
+      listeners = [4500, 4600];
+      if (platform !== "win32") {
+        expect(yield* scanner.scan()).toMatchObject([{ pid: 4600, agent: { threadId: thread } }]);
+      }
+      expect(yield* scanner.hasAgentServerForThreads(new Set([thread]))).toBe(true);
+
+      listeners = [4500, 4700];
+      if (platform !== "win32") {
+        expect(yield* scanner.scan()).toMatchObject([{ pid: 4700, agent: { threadId: thread } }]);
+      }
+      expect(yield* scanner.hasAgentServerForThreads(new Set([thread]))).toBe(true);
+
+      // The MCP server exits. Unix reparents its dev server, here to a user service manager.
+      listeners = [4600];
+      processes.delete(4500);
+      if (platform !== "win32") {
+        processes.set(4600, { ...processes.get(4600)!, parent: 900 });
+        processes.set(900, { parent: 1, group: 900, command: "systemd", marked: false });
+      }
+      expect(yield* scanner.hasAgentServerForThreads(new Set([thread]))).toBe(true);
+    }).pipe(
+      Effect.provide(layer),
+      Effect.provideService(WindowsProcessEnvironment.NativeBinding, null),
+      Effect.provideService(WindowsTcpListeners.NativeBinding, null),
+    );
   },
 );
 
@@ -1130,14 +1350,18 @@ effectIt.effect(
     let lsofStdout =
       `p4300\ncagy\nn127.0.0.1:43200\n` +
       `p4301\ncclaude\nn127.0.0.1:43199\n` +
-      `p4242\ncnode\nn127.0.0.1:${firstDevPort}\n`;
+      `p4242\ncnode\nn127.0.0.1:${firstDevPort}\n` +
+      `p4310\ncuv\nn127.0.0.1:43198\n`;
     const procFiles: Record<string, string> = {
       "/proc/4300/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agy\0`,
       "/proc/4300/stat": `4300 (agy) S ${launcherPid} 4300 4300 0`,
       "/proc/4301/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-claude\0`,
       "/proc/4301/stat": `4301 (claude) S ${process.pid} 4301 4301 0`,
       "/proc/4242/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agy\0`,
-      "/proc/4242/stat": "4242 (node) S 4300 4300 4300 0",
+      "/proc/4242/stat": "4242 (node) S 4300 4242 4242 0",
+      // A stdio MCP server stays in the group of the CLI that launched it.
+      "/proc/4310/environ": `${PortScanner.AGENT_THREAD_ENV}=thread-agy\0`,
+      "/proc/4310/stat": "4310 (uv) S 4300 4300 4300 0",
     };
     const missing = FileSystem.makeNoop({});
     const layer = layerScanner.pipe(
@@ -1153,13 +1377,7 @@ effectIt.effect(
             run: (input) =>
               input.command === "lsof"
                 ? Effect.succeed(processOutput(lsofStdout))
-                : Effect.succeed(
-                    processOutput(
-                      `${launcherPid} ${process.pid} ${process.pid}\n` +
-                        `4300 ${launcherPid} 4300\n` +
-                        "4242 4300 4300\n",
-                    ),
-                  ),
+                : Effect.succeed(processOutput("")),
           }),
           Layer.succeed(ProcessLauncher.ProcessLauncher, {
             currentPid: Effect.sync(() => launcherPid),
@@ -1177,10 +1395,6 @@ effectIt.effect(
       expect(yield* scanner.scan()).toMatchObject([
         { port: firstDevPort, pid: 4242, agent: { threadId: "thread-agy" } },
       ]);
-
-      // Refuses to stop a server sharing the ProcessLauncher-spawned agent CLI's process group.
-      const stop = yield* Effect.flip(scanner.stopServer({ pid: 4242, port: firstDevPort }));
-      expect(stop.reason).toBe("shared-group");
 
       // After ProcessLauncher restarts with a new helper PID, new agent CLIs are still excluded.
       launcherPid = 9_001;
@@ -1232,11 +1446,11 @@ effectIt.effect.each([
               );
             }
             const withEnvironment = input.args.includes("-E");
-            const withParent = input.args.includes("pid=,ppid=,command=");
+            const withParent = input.args.includes("pid=,ppid=,pgid=,command=");
             return Effect.succeed(
               processOutput(
-                `  4242${withParent ? " 4300" : ""} ${command(scenario.leader, withEnvironment)}\n` +
-                  `  4300${withParent ? " 4200" : ""} ${command(scenario.parent, withEnvironment)}\n`,
+                `  4242${withParent ? " 4300 4242" : ""} ${command(scenario.leader, withEnvironment)}\n` +
+                  `  4300${withParent ? " 4200 4300" : ""} ${command(scenario.parent, withEnvironment)}\n`,
               ),
             );
           },
@@ -1507,11 +1721,11 @@ effectIt.effect.each(["linux-proc", "linux-lsof", "darwin", "win32"] as const)(
               }
               return Effect.succeed(
                 processOutput(
-                  `  4242 1 node dev-a.js ${reused ? "PATH=/usr/bin" : `${PortScanner.AGENT_THREAD_ENV}=${threadA}`}\n` +
-                    `  4243 1 node dev-b.js ${PortScanner.AGENT_THREAD_ENV}=${threadB}\n` +
-                    "  4500 1 nginx PATH=/usr/bin\n" +
-                    `  4300 ${process.pid} claude ${PortScanner.AGENT_THREAD_ENV}=${cliThread}\n` +
-                    `  4400 4399 vite ${PortScanner.AGENT_THREAD_ENV}=${terminalThread}\n`,
+                  `  4242 1 4242 node dev-a.js ${reused ? "PATH=/usr/bin" : `${PortScanner.AGENT_THREAD_ENV}=${threadA}`}\n` +
+                    `  4243 1 4243 node dev-b.js ${PortScanner.AGENT_THREAD_ENV}=${threadB}\n` +
+                    "  4500 1 4500 nginx PATH=/usr/bin\n" +
+                    `  4300 ${process.pid} 4300 claude ${PortScanner.AGENT_THREAD_ENV}=${cliThread}\n` +
+                    `  4400 4399 4400 vite ${PortScanner.AGENT_THREAD_ENV}=${terminalThread}\n`,
                 ),
               );
             },
