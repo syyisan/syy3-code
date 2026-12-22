@@ -167,7 +167,11 @@ function ProcessNameCell({
       <span className="size-1.5 shrink-0 rounded-full bg-success/80" />
       <Tooltip>
         <TooltipTrigger
-          render={<span className="min-w-0 truncate font-medium text-foreground">{name}</span>}
+          render={
+            <span dir="ltr" className="min-w-0 truncate font-medium text-foreground">
+              {name}
+            </span>
+          }
         />
         <TooltipPopup side="top" variant="code">
           {process.command}
@@ -299,7 +303,11 @@ function ProcessDiagnosticsTable({
                 <td className="px-3 py-2 align-middle text-muted-foreground">
                   <Tooltip>
                     <TooltipTrigger
-                      render={<span className="block truncate">{process.command}</span>}
+                      render={
+                        <span dir="ltr" className="block truncate">
+                          {process.command}
+                        </span>
+                      }
                     />
                     <TooltipPopup side="top" variant="code">
                       {process.command}
@@ -363,7 +371,11 @@ function ResourceHistoryProcessNameCell({
       />
       <Tooltip>
         <TooltipTrigger
-          render={<span className="min-w-0 truncate font-medium text-foreground">{name}</span>}
+          render={
+            <span dir="ltr" className="min-w-0 truncate font-medium text-foreground">
+              {name}
+            </span>
+          }
         />
         <TooltipPopup side="top" variant="code">
           {process.command}
@@ -556,7 +568,11 @@ function ProcessResourceHistoryTable({
                 <td className="px-3 py-2 align-middle text-muted-foreground">
                   <Tooltip>
                     <TooltipTrigger
-                      render={<span className="block truncate">{process.command}</span>}
+                      render={
+                        <span dir="ltr" className="block truncate">
+                          {process.command}
+                        </span>
+                      }
                     />
                     <TooltipPopup side="top" variant="code">
                       {process.command}

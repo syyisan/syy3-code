@@ -422,6 +422,7 @@ export function AddEnvironmentDialog({
           </span>
           <Input
             data-broadcast-field
+            dir="ltr"
             value={savedBackendHost}
             onChange={(event) => handleSavedBackendHostChange(event.target.value)}
             placeholder="backend.example.com"

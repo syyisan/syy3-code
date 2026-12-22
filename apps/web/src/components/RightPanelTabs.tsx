@@ -137,6 +137,7 @@ import { observeResize } from "~/lib/observeResize";
 import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { APP_BASE_NAME } from "~/branding";
+import { textDirection } from "~/textDirection";
 
 export interface RightPanelTabsHandle {
   closeSelectedTabs: () => boolean;
@@ -1256,7 +1257,14 @@ function RightPanelTab(
                 onFocus={props.active ? undefined : () => preloadRightPanelSurface(surface.kind)}
                 onClick={(event) => onActivate(surface, event.shiftKey)}
               >
-                <span className={cn("truncate", isPreviewFileSurface(surface) && "italic")}>
+                <span
+                  className={cn("truncate", isPreviewFileSurface(surface) && "italic")}
+                  dir={
+                    sideChatShell === null && surface.kind !== "device"
+                      ? "auto"
+                      : textDirection(title)
+                  }
+                >
                   {title}
                 </span>
               </button>

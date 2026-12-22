@@ -58,6 +58,7 @@ import {
   settingsScopeProjectMachines,
 } from "./settingsScopeAxis";
 import { useRenderedSettingsPathname } from "./useRenderedSettingsPathname";
+import { textDirection } from "~/textDirection";
 
 export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/general",
@@ -188,9 +189,13 @@ function ScopeOptionLabel({
     <>
       {option.icon}
       <span className="min-w-0 flex-1">
-        <span className="block truncate">{option.label}</span>
+        <span className="block truncate" dir={textDirection(option.label)}>
+          {option.label}
+        </span>
         {option.secondary ? (
-          <span className="block truncate text-xs text-muted-foreground">{option.secondary}</span>
+          <span dir="ltr" className="block truncate text-xs text-muted-foreground">
+            {option.secondary}
+          </span>
         ) : null}
       </span>
       {option.offline ? (

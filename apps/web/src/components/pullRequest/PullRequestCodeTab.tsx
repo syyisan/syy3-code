@@ -2070,7 +2070,9 @@ function PullRequestCodeTab({
                     <Tooltip>
                       <TooltipTrigger
                         render={
-                          <p className="truncate px-3 text-xs text-muted-foreground">{path}</p>
+                          <p dir="ltr" className="truncate px-3 text-xs text-muted-foreground">
+                            {path}
+                          </p>
                         }
                       />
                       <TooltipPopup side="top">

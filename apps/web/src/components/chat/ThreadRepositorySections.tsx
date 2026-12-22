@@ -50,6 +50,7 @@ import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "./threadDetailsPanelStyles";
+import { textDirection } from "~/textDirection";
 
 interface ThreadRepositorySectionsProps {
   environmentId: EnvironmentId;
@@ -142,8 +143,10 @@ const RepositorySection = memo(function RepositorySection(props: {
             aria-hidden
           />
           <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-            <span className="min-w-0 max-w-2/3 truncate">{props.name}</span>
-            <span className="min-w-0 flex-1 truncate font-normal text-muted-foreground">
+            <span dir={textDirection(props.name)} className="min-w-0 max-w-2/3 truncate">
+              {props.name}
+            </span>
+            <span dir="ltr" className="min-w-0 flex-1 truncate font-normal text-muted-foreground">
               {detail}
             </span>
             {summary?.isRepository ? (

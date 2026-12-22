@@ -38,7 +38,7 @@ export function CommandBlock({
         className,
       )}
     >
-      <span className={cn("min-w-0", wrap ? "break-all" : "truncate")}>
+      <span dir="ltr" className={cn("min-w-0", wrap ? "break-all" : "truncate")}>
         <span className="mr-2 text-muted-foreground">{prompt}</span>
         {command}
       </span>
