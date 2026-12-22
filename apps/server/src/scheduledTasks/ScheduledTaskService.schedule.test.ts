@@ -542,6 +542,143 @@ it.effect.each([
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+/**
+ * A due run of a thread-bound task, with `duringLookup` run each time it reads the thread. Polls
+ * `polls` times and returns what had been sent, and the saved task, after each.
+ */
+const startingRun = Effect.fn(function* (
+  duringLookup: (
+    service: ScheduledTaskService.ScheduledTaskService["Service"],
+    input: Record<string, unknown>,
+  ) => Effect.Effect<void>,
+  polls = 1,
+) {
+  yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+  const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+  const lookup = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+  const sends = yield* Ref.make<
+    ReadonlyArray<{ readonly text: string; readonly creationSource: string | undefined }>
+  >([]);
+  const layerDependencies = Layer.mergeAll(
+    NodeCrypto.layer,
+    ServerSettings.layerTest(),
+    ManagedPolicy.layerTest(),
+    Layer.mock(Scheduler.Scheduler)({
+      register: (name, work) =>
+        name !== "scheduled-tasks"
+          ? Effect.void
+          : Effect.context<Effect.Services<typeof work>>().pipe(
+              Effect.flatMap((context) =>
+                Ref.set(runDueWork, work.pipe(Effect.provideContext(context), Effect.ignore)),
+              ),
+            ),
+    }),
+    Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+      namedProjectsRoot: "/projects",
+      isScratchProject: () => Effect.succeed(false),
+    }),
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      sendToThread: (input) =>
+        Ref.update(sends, (sent) => [
+          ...sent,
+          { text: input.text, creationSource: input.creationSource },
+        ]).pipe(Effect.andThen(Effect.die("sent"))),
+      getThreadRecords: () =>
+        Effect.flatten(Ref.get(lookup)).pipe(
+          Effect.as({ runs: [], messages: [], providerThreads: [] } as never),
+        ),
+      getThreadShell: () =>
+        Effect.succeed({
+          projectId: "project-starting",
+          deletedAt: null,
+          archivedAt: null,
+        } as never),
+    }),
+    Layer.mock(SecretRequests.SecretRequests)({}),
+  );
+  return yield* Effect.gen(function* () {
+    const service = yield* ScheduledTaskService.ScheduledTaskService;
+    const input = {
+      id: "scheduled-task:starting",
+      title: "Check progress",
+      prompt: "Check progress",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 60_000 },
+      projectId: "project-starting",
+      threadId: "thread:starting",
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      creationSource: "web",
+    };
+    yield* service.upsert(yield* decodeUpsertInput(input));
+    yield* TestClock.adjust("61 seconds");
+    yield* Ref.set(lookup, duringLookup(service, input));
+    return yield* Effect.forEach(Array.from({ length: polls }), () =>
+      Effect.gen(function* () {
+        yield* Effect.flatten(Ref.get(runDueWork));
+        const [saved] = (yield* service.list()).tasks;
+        return { sends: yield* Ref.get(sends), saved };
+      }),
+    );
+  }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+});
+
+it.effect.each([
+  { edit: "prompt", change: { prompt: "Check progress again" } },
+  { edit: "creation source", change: { creationSource: "mcp" } },
+] as const)(
+  "an edit saved while a due run is starting runs once with the edit ($edit)",
+  ({ change }) =>
+    Effect.gen(function* () {
+      let edited = false;
+      const [run] = yield* startingRun((service, input) =>
+        Effect.suspend(() => {
+          if (edited) return Effect.void;
+          edited = true;
+          return Effect.orDie(
+            Effect.flatMap(decodeUpsertInput({ ...input, ...change }), service.upsert),
+          );
+        }),
+      );
+      expect(run?.sends).toEqual([
+        {
+          text: "prompt" in change ? change.prompt : "Check progress",
+          creationSource: "creationSource" in change ? change.creationSource : "web",
+        },
+      ]);
+      expect(run?.saved?.runCount).toBe(1);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a due run whose task changes at every start gives up and runs at the next poll", () =>
+  Effect.gen(function* () {
+    let edits = 0;
+    // An edit at the first start and at each of its retries, then none.
+    const [first, second] = yield* startingRun(
+      (service, input) =>
+        Effect.suspend(() =>
+          edits === 4
+            ? Effect.void
+            : Effect.orDie(
+                Effect.flatMap(
+                  decodeUpsertInput({ ...input, title: `Check progress ${++edits}` }),
+                  service.upsert,
+                ),
+              ),
+        ),
+      2,
+    );
+    expect(first?.sends).toEqual([]);
+    expect(first?.saved?.lastRunStatus).toBe("never");
+    expect(first?.saved?.nextRunAt).toBe("2026-07-01T09:01:00.000Z");
+    expect(second?.sends).toEqual([{ text: "Check progress", creationSource: "web" }]);
+    expect(second?.saved?.title).toBe("Check progress 4");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a fixed-time slot missed while the server was off shows on the task", () =>
   Effect.gen(function* () {
     const at = (hour: number, minute = 0, day = 1) =>
