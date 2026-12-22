@@ -2427,6 +2427,13 @@ const submoduleWork = [
     gitmodules: false,
   },
   {
+    name: "an ignored file in its own submodule",
+    expected: /files Git ignores \(vendor\/lib\/deps\/inner\/\.env\)/,
+    write: ["vendor/lib/deps/inner/.env"],
+    gitmodules: true,
+    inner: true,
+  },
+  {
     name: "installed packages",
     expected: null,
     write: ["vendor/lib/node_modules/dep/index.js"],
@@ -2450,6 +2457,22 @@ it.live.each(submoduleWork)("looks inside a submodule with $name", (testCase) =>
       yield* fileSystem.writeFileString(path.join(lib, ".gitignore"), ".env\nnode_modules\n");
       yield* run(lib, "add", ".");
       yield* run(lib, "commit", "-m", "ignore");
+      const inner = "inner" in testCase ? yield* repository("inner") : undefined;
+      if (inner !== undefined) {
+        yield* fileSystem.writeFileString(path.join(inner, ".gitignore"), ".env\n");
+        yield* run(inner, "add", ".");
+        yield* run(inner, "commit", "-m", "ignore");
+        yield* run(
+          lib,
+          "-c",
+          "protocol.file.allow=always",
+          "submodule",
+          "add",
+          inner,
+          "deps/inner",
+        );
+        yield* run(lib, "commit", "-m", "inner");
+      }
       const shop = yield* repository("shop");
       yield* run(shop, "-c", "protocol.file.allow=always", "submodule", "add", lib, "vendor/lib");
       if (!testCase.gitmodules) yield* run(shop, "rm", "-q", "-f", ".gitmodules");
@@ -2458,6 +2481,9 @@ it.live.each(submoduleWork)("looks inside a submodule with $name", (testCase) =>
       yield* run(shop, "worktree", "add", "-q", "-b", "feature/new", worktreePath);
       if (!("empty" in testCase)) {
         yield* run(path.join(worktreePath, "vendor"), "clone", "-q", lib, "lib");
+        if (inner !== undefined) {
+          yield* run(path.join(worktreePath, "vendor/lib/deps"), "clone", "-q", inner, "inner");
+        }
       }
       for (const file of testCase.write) {
         const target = path.join(worktreePath, file);
@@ -2495,6 +2521,29 @@ it.live("keeps the branch of a checkout whose folder is gone while only it holds
       assert.isNull(yield* taskFolders.checkoutWork(checkout, "feature/absent"));
       yield* run(shop, "branch", "copy", "feature/new");
       assert.isNull(yield* taskFolders.checkoutWork(checkout, "feature/new"));
+    }),
+  ),
+);
+
+it.live("does not take a checkout it cannot look at for one that is gone", () =>
+  withState(() =>
+    Effect.gen(function* () {
+      const { fileSystem, path, repository, tmp } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = yield* repository("shop");
+      const closed = path.join(tmp, "closed");
+      yield* fileSystem.makeDirectory(closed);
+      yield* Effect.acquireRelease(fileSystem.chmod(closed, 0o000), () =>
+        fileSystem.chmod(closed, 0o700).pipe(Effect.orDie),
+      );
+      const worktreePath = path.join(closed, "checkout");
+      // Windows ignores the mode, and root reads through it: nothing to see there.
+      if (Exit.isSuccess(yield* Effect.exit(fileSystem.exists(worktreePath)))) return;
+      const work = yield* taskFolders.checkoutWork(
+        { repositoryPath: shop, worktreePath },
+        undefined,
+      );
+      assert.match(work ?? "", /could not be checked/);
     }),
   ),
 );

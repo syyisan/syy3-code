@@ -952,7 +952,7 @@ const make = Effect.gen(function* () {
       cwd,
       args: ["-c", "core.quotePath=false", "ls-files", "--stage"],
       // Read line by line: the whole listing of a large repository is past any buffer.
-      maxOutputBytes: 1,
+      maxOutputBytes: 64 * 1024,
       appendTruncationMarker: true,
       keepLineCallbacksAfterTruncation: true,
       progress: {
@@ -976,8 +976,9 @@ const make = Effect.gen(function* () {
     Effect.fnUntraced(function* (cwd, nested, prefix) {
       for (const link of yield* gitlinks(cwd)) {
         const name = `${prefix}${link}`;
-        // Git quotes a name it cannot print on one line.
-        if (link.startsWith('"')) return `has a submodule that could not be checked (${name})`;
+        // Quoted names and names that are not valid UTF-8 are not the path on disk.
+        if (link.startsWith('"') || link.includes("\uFFFD"))
+          return `has a submodule that could not be checked (${name})`;
         const folder = path.resolve(cwd, link);
         if (nested.has(checkoutKey(folder))) continue;
         // Removing a link leaves what it points to.
@@ -1082,7 +1083,8 @@ const make = Effect.gen(function* () {
     deleteBranch: string | undefined,
     nested: ReadonlySet<string>,
   ) =>
-    exists(checkout.worktreePath).pipe(
+    // Not `exists`: a folder that cannot be looked at is not known to be gone.
+    fileSystem.exists(checkout.worktreePath).pipe(
       Effect.flatMap((present) =>
         present
           ? readCheckoutWork(checkout, deleteBranch, nested)
