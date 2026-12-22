@@ -4,6 +4,7 @@ import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ProjectId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1763,7 +1764,7 @@ it.effect("a cancelled run's cleanup cut off by restarts runs again each time an
         Effect.andThen(Deferred.await(at), Stream.runHead(cleanupOf(runId))),
         [slow],
       );
-      // Started again at once, and the try the restart cut off is not counted.
+      // Started again after a rest, and the try the restart cut off is not counted.
       assert.equal(Option.getOrThrow(step)?.attempts, 1);
     }
     const cleaned = yield* boot(
@@ -1774,66 +1775,78 @@ it.effect("a cancelled run's cleanup cut off by restarts runs again each time an
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
-it.effect("a cancelled run's cleanup cut off by killed processes keeps its tries", () =>
-  Effect.gen(function* () {
-    const started = Array.from({ length: 6 }, () => Deferred.makeUnsafe<void>());
-    let tries = 0;
-    const slow = workflow(
-      "killedCleanup",
-      {
-        version: 1,
-        payload: Schema.Struct({}),
-        onEnd: () =>
-          Effect.suspend(() => {
-            const at = started[tries++];
-            return at === undefined
-              ? Effect.void
-              : Effect.andThen(Deferred.succeed(at, undefined), Effect.never);
-          }),
-      },
-      () => Effect.asVoid(wait("hold", { returns: Schema.Null })),
-    );
-    let killed = false;
-    const { boot } = yield* harness(killableStore(() => killed));
-    const killedAfter = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      Effect.tap(effect, () => Effect.sync(() => (killed = true)));
-    const cleanupOf = (runId: string) =>
-      Stream.unwrap(
-        Effect.map(Workflows.Workflows, (workflows) =>
-          workflows.watch.pipe(
-            Stream.mapEffect(() => workflows.get(runId)),
-            Stream.map((run) => run.steps.find((step) => step.name === "onEnd")),
-          ),
-        ),
+it.effect(
+  "a cancelled run's cleanup cut off by killed processes keeps its tries and rests longer each time",
+  () =>
+    Effect.gen(function* () {
+      const started = Array.from({ length: 6 }, () => Deferred.makeUnsafe<void>());
+      const startedAt: Array<number> = [];
+      let tries = 0;
+      const slow = workflow(
+        "killedCleanup",
+        {
+          version: 1,
+          payload: Schema.Struct({}),
+          onEnd: () =>
+            Effect.gen(function* () {
+              startedAt.push(yield* Clock.currentTimeMillis);
+              const at = started[tries++];
+              if (at !== undefined) {
+                yield* Deferred.succeed(at, undefined);
+                return yield* Effect.never;
+              }
+            }),
+        },
+        () => Effect.asVoid(wait("hold", { returns: Schema.Null })),
       );
-    const runId = yield* boot(
-      killedAfter(
-        Effect.gen(function* () {
-          const workflows = yield* Workflows.Workflows;
-          const { runId } = yield* workflows.start("killedCleanup", {}, { idempotencyKey: "k" });
-          yield* workflows.waitFor(runId, status("waiting"));
-          yield* workflows.cancel(runId, "not needed");
-          yield* Deferred.await(started[0]!);
-          return runId;
-        }),
-      ),
-      [slow],
-    );
-    for (const at of started.slice(1)) {
-      killed = false;
-      const step = yield* boot(
-        killedAfter(Effect.andThen(Deferred.await(at), Stream.runHead(cleanupOf(runId)))),
+      let killed = false;
+      const { boot } = yield* harness(killableStore(() => killed));
+      const killedAfter = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.tap(effect, () => Effect.sync(() => (killed = true)));
+      const cleanupOf = (runId: string) =>
+        Stream.unwrap(
+          Effect.map(Workflows.Workflows, (workflows) =>
+            workflows.watch.pipe(
+              Stream.mapEffect(() => workflows.get(runId)),
+              Stream.map((run) => run.steps.find((step) => step.name === "onEnd")),
+            ),
+          ),
+        );
+      const runId = yield* boot(
+        killedAfter(
+          Effect.gen(function* () {
+            const workflows = yield* Workflows.Workflows;
+            const { runId } = yield* workflows.start("killedCleanup", {}, { idempotencyKey: "k" });
+            yield* workflows.waitFor(runId, status("waiting"));
+            yield* workflows.cancel(runId, "not needed");
+            yield* Deferred.await(started[0]!);
+            return runId;
+          }),
+        ),
         [slow],
       );
-      assert.equal(Option.getOrThrow(step)?.attempts, 1);
-    }
-    killed = false;
-    const cleaned = yield* boot(
-      Stream.runHead(Stream.filter(cleanupOf(runId), (step) => step?.status === "completed")),
-      [slow],
-    );
-    assert.equal(Option.getOrThrow(cleaned)?.attempts, 1);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+      for (const at of started.slice(1)) {
+        killed = false;
+        const step = yield* boot(
+          killedAfter(Effect.andThen(Deferred.await(at), Stream.runHead(cleanupOf(runId)))),
+          [slow],
+        );
+        assert.equal(Option.getOrThrow(step)?.attempts, 1);
+      }
+      killed = false;
+      const cleaned = yield* boot(
+        Stream.runHead(Stream.filter(cleanupOf(runId), (step) => step?.status === "completed")),
+        [slow],
+      );
+      assert.equal(Option.getOrThrow(cleaned)?.attempts, 1);
+      // A cleanup that took the process down with it would do so at every start: each start
+      // rests as long as the cleanup had gone on at the one before, from 5 minutes up.
+      const minutesApart = startedAt.slice(1).map((at, i) => (at - startedAt[i]!) / 60_000);
+      assert.deepStrictEqual(
+        minutesApart.map((minutes) => Math.floor(minutes)),
+        [5, 5, 10, 20, 40, 80],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect.each(["stopped", "killed"] as const)(
@@ -1903,6 +1916,8 @@ it.effect.each(["stopped", "killed"] as const)(
         [lastTry],
       );
       killed = false;
+      // Off past the rest a try cut off this long after the cancel takes.
+      yield* TestClock.adjust("5 hours");
       const cleaned = yield* boot(
         Stream.runHead(Stream.filter(cleanupOf(runId), (step) => step?.status === "completed")),
         [lastTry],
