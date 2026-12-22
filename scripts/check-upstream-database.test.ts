@@ -21,6 +21,8 @@ interface Upstream {
   readonly searchText?: string;
   readonly unrelated?: string;
   readonly migrationComment?: string;
+  /** Replaces files of `packages/shared/src`. */
+  readonly shared?: Record<string, string>;
 }
 
 const upstreamFiles = (upstream: Upstream): Record<string, string> => {
@@ -42,6 +44,12 @@ const upstreamFiles = (upstream: Upstream): Record<string, string> => {
 export const indexed = (text: string) => strip(text);
 export const unrelated = "${upstream.unrelated ?? ""}";`,
     "packages/shared/src/strip.ts": `export function strip(text: string) { return ${upstream.searchText ?? "text"}; }`,
+    ...Object.fromEntries(
+      Object.entries(upstream.shared ?? {}).map(([name, text]) => [
+        `packages/shared/src/${name}`,
+        text,
+      ]),
+    ),
     [`${PERSISTENCE}/OrchestrationEventStore.ts`]: `const ProjectEventType = Schema.Literals(["project.created"]);`,
     "packages/contracts/src/orchestrationV2.ts": `
 const Card = { type: Schema.Literal("card"), nested: Schema.Struct({ type: Schema.Literal("inner") }) } as const;
@@ -131,6 +139,53 @@ describe("checkUpstreamDatabase", () => {
       );
       assert.include(report.text, "- イベント: thread.new");
       assert.include(report.text, "- turn item: new_card");
+    }).pipe(Effect.scoped, provide),
+  );
+
+  const search = "export const indexed = (text: string) => ";
+  const stripped = (value: string) =>
+    `export const strip = 0;\nexport const indexed = "${value}";\nglobalThis.mode = "${value}";`;
+  it.effect.each<readonly [string, (value: string) => Record<string, string>]>([
+    [
+      "export *",
+      (value) => ({ "search.ts": 'export * from "./strip.ts";', "strip.ts": stripped(value) }),
+    ],
+    [
+      "export * of export *",
+      (value) => ({
+        "search.ts": 'export * from "./middle.ts";',
+        "middle.ts": 'export * from "./strip.ts";',
+        "strip.ts": `export const indexed = "${value}";`,
+      }),
+    ],
+    ["an enum", (value) => ({ "search.ts": `enum Mode { A = "${value}" }\n${search}Mode.A;` })],
+    [
+      "destructuring",
+      (value) => ({ "search.ts": `const { a: [mode] } = { a: ["${value}"] };\n${search}mode;` }),
+    ],
+    [
+      "a statement that runs on load",
+      (value) => ({ "search.ts": `let mode = "";\nmode = "${value}";\n${search}mode;` }),
+    ],
+    [
+      "an import only for its effects",
+      (value) => ({
+        "search.ts": `import "./strip.ts";\n${search}text;`,
+        "strip.ts": stripped(value),
+      }),
+    ],
+    [
+      "an import while running",
+      (value) => ({ "search.ts": `${search}import("./strip.ts");`, "strip.ts": stripped(value) }),
+    ],
+  ])("reports a change behind %s", ([, files]) =>
+    Effect.gen(function* () {
+      const { report } = yield* checkChange(
+        { ...known, shared: files("before") },
+        { ...known, shared: files("after") },
+      );
+      assert.equal(report.changes, 1, report.text);
+      assert.include(report.text, "- 81_ProjectionMessageSearchText: packages/shared/src/");
     }).pipe(Effect.scoped, provide),
   );
 

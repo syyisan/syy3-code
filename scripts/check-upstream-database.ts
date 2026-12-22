@@ -189,28 +189,61 @@ const makeMigrationCode = Effect.fn("upstreamDatabase.makeMigrationCode")(functi
         Effect.flatMap((source) => parsed(file, () => outlineModule(source))),
       ),
   });
+  /** The module behind `file`'s `export *` that has `name`. */
+  const starSource = Effect.fnUntraced(function* (file: string, name: string) {
+    const seen = new Set([file]);
+    for (const module of seen) {
+      const { declarations, imports, stars } = yield* Cache.get(outlines, module);
+      if (module !== file && (declarations.has(name) || imports.has(name))) return module;
+      for (const star of stars) {
+        const target = importedFile(module, star);
+        if (target !== undefined) seen.add(target);
+      }
+    }
+    return undefined;
+  });
   return Effect.fn("upstreamDatabase.migrationCode")(function* (migration: Migration) {
     const code = new Map<string, string>();
-    const pending: Array<{ readonly file: string; readonly name: string }> = [
-      { file: NodePath.posix.join(PERSISTENCE, migration.path), name: "*" },
-    ];
-    for (const { file, name } of pending) {
+    const pending = new Map<string, { readonly file: string; readonly name: string }>();
+    const follow = (file: string, name: string) => pending.set(`${file} ${name}`, { file, name });
+    const followModule = (file: string, specifier: string, name = "*") => {
+      const target = importedFile(file, specifier);
+      if (target !== undefined) follow(target, name);
+    };
+    follow(NodePath.posix.join(PERSISTENCE, migration.path), "*");
+    for (const { file, name } of pending.values()) {
       const outline = yield* Cache.get(outlines, file);
-      const source = outline.declarations.has(name) ? undefined : outline.imports.get(name);
-      if (source !== undefined) {
-        const target = importedFile(file, source.from);
-        if (target !== undefined) pending.push({ file: target, name: source.name });
+      const found = outline.declarations.get(name);
+      const source = outline.imports.get(name);
+      if (found === undefined && source !== undefined) {
+        followModule(file, source.from, source.name);
         continue;
       }
-      // A name this cannot find, such as one behind `export *`, stands for its whole module.
-      const found = outline.declarations.get(name);
-      const key = found === undefined ? file : `${file} の ${name}`;
-      if (code.has(key)) continue;
-      const { code: text, uses } = found ?? outline.whole;
-      code.set(key, text);
-      for (const used of uses) {
-        if (outline.declarations.has(used) || outline.imports.has(used)) {
-          pending.push({ file, name: used });
+      if (found === undefined && name !== "*") {
+        const star = yield* starSource(file, name);
+        if (star !== undefined) {
+          follow(star, name);
+          continue;
+        }
+      }
+      const parts =
+        found === undefined
+          ? [{ key: file, part: outline.whole }]
+          : [
+              { key: `${file} の ${name}`, part: found },
+              ...(outline.statements === undefined
+                ? []
+                : [{ key: `${file} の読み込み時の処理`, part: outline.statements }]),
+            ];
+      for (const specifier of outline.runs) followModule(file, specifier);
+      // A name this cannot find stands for its whole module, and all that module passes on.
+      if (found === undefined) for (const star of outline.stars) followModule(file, star);
+      for (const { key, part } of parts) {
+        if (code.has(key)) continue;
+        code.set(key, part.code);
+        for (const specifier of part.loads) followModule(file, specifier);
+        for (const used of part.uses) {
+          if (outline.declarations.has(used) || outline.imports.has(used)) follow(file, used);
         }
       }
     }
