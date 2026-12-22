@@ -2212,4 +2212,69 @@ describe("MuseAdapterV2", () => {
       assert.strictEqual(child.subagent.result, "budget_exhausted");
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "settles an unlaunched subagent without childSessionId as failed when its turn completes",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakeMuse();
+        const harness = yield* makeHarness(fake);
+        const { nativeId } = yield* startConversation(harness, fake);
+        yield* fake.emit("item/started", {
+          turnId: nativeId,
+          item: {
+            itemId: "failed-spawn-subagent",
+            kind: "subagent",
+            revision: 1,
+            status: "inProgress",
+            turnId: nativeId,
+            subagentId: "subagent-57",
+            objective: "Failed spawn task",
+          },
+        });
+        yield* harness.takeEvent(
+          "subagent.updated",
+          (event) =>
+            event.subagent.nativeTaskRef?.nativeId === "subagent-57" &&
+            event.subagent.status === "running",
+        );
+        assert.isTrue(yield* harness.runtime.hasPendingBackgroundWork!);
+
+        yield* fake.emit("turn/completed", { turnId: nativeId, terminal: "completed" });
+        yield* harness.takeEvent("turn.terminal");
+
+        const settledSubagent = harness.allEvents.findLast(
+          (event) =>
+            event.type === "subagent.updated" &&
+            event.subagent.nativeTaskRef?.nativeId === "subagent-57",
+        );
+        assert.strictEqual(settledSubagent?.type, "subagent.updated");
+        if (settledSubagent?.type !== "subagent.updated") return;
+        assert.strictEqual(settledSubagent.subagent.status, "failed");
+        assert.isNotNull(settledSubagent.subagent.completedAt);
+        assert.strictEqual(settledSubagent.subagent.childThreadId, null);
+
+        const settledItem = harness.allEvents.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "subagent" &&
+            event.turnItem.nativeItemRef?.nativeId === "subagent-57",
+        );
+        assert.strictEqual(
+          settledItem?.type === "turn_item.updated" ? settledItem.turnItem.status : undefined,
+          "failed",
+        );
+
+        const latestThread = harness.allEvents.findLast(
+          (event) => event.type === "provider_thread.updated",
+        );
+        assert.deepStrictEqual(
+          latestThread?.type === "provider_thread.updated"
+            ? (latestThread.providerThread.pendingBackgroundTasks ?? [])
+            : [],
+          [],
+        );
+        assert.isFalse(yield* harness.runtime.hasPendingBackgroundWork!);
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
 });
