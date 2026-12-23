@@ -6797,42 +6797,76 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         );
       }
     }
-    if (result.exitCode !== 0) {
-      const reason = classifyGitFailure(result.stderr);
-      return yield* new GitCommandError({
-        ...gitCommandContext({ operation: "GitVcsDriver.pullCurrentBranch.pull", cwd, args }),
-        ...(reason === null ? {} : { reason }),
-        detail: pullFailureDetail(result.stderr),
-        exitCode: result.exitCode,
-        stdoutLength: result.stdout.length,
-        stderrLength: result.stderr.length,
-      });
-    }
-    const afterSha = yield* runGitStdout(
-      "GitVcsDriver.pullCurrentBranch.afterSha",
-      cwd,
-      ["rev-parse", "HEAD"],
-      true,
-    ).pipe(Effect.map((stdout) => stdout.trim()));
+    // When Git cannot save its autostash (another process holds `refs/stash`), it prints the
+    // commit and may still exit 0, leaving the changes in no stash. The line is the same from
+    // Git 2.27 to 2.56.
+    const unstored = /^error: cannot store ([0-9a-f]{40,64})\b/m.exec(result.stderr)?.[1];
+    const stored =
+      unstored !== undefined &&
+      (yield* executeGit(
+        "GitVcsDriver.pullCurrentBranch.stashStore",
+        cwd,
+        [
+          // Git's own attempt gave up after 100 ms.
+          "-c",
+          "core.filesRefLockTimeout=1000",
+          "-c",
+          "reftable.lockTimeout=1000",
+          "stash",
+          "store",
+          "-m",
+          "autostash",
+          "-q",
+          unstored,
+        ],
+        { allowNonZeroExit: true },
+      ).pipe(
+        Effect.map((store) => store.exitCode === 0),
+        Effect.orElseSucceed(() => false),
+      ));
+    const afterSha =
+      result.exitCode === 0
+        ? yield* runGitStdout(
+            "GitVcsDriver.pullCurrentBranch.afterSha",
+            cwd,
+            ["rev-parse", "HEAD"],
+            true,
+          ).pipe(Effect.map((stdout) => stdout.trim()))
+        : beforeSha;
     // Git exits 0 when the changes it stashed conflict as it puts them back. Its message differs by
     // version, but it never starts a pull with unmerged files, so any left are from the stash.
-    if (pullOptions?.autostash !== false && beforeSha !== afterSha) {
-      const unmerged = yield* runGitStdoutWithOptions(
+    const conflicted =
+      pullOptions?.autostash !== false &&
+      (beforeSha !== afterSha || unstored !== undefined) &&
+      (yield* runGitStdoutWithOptions(
         "GitVcsDriver.pullCurrentBranch.unmerged",
         cwd,
         ["ls-files", "--unmerged", "--", ":/"],
         { maxOutputBytes: 1, appendTruncationMarker: true },
-      ).pipe(Effect.orElseSucceed(() => ""));
-      if (unmerged !== "") {
-        return yield* new GitCommandError({
-          ...gitCommandContext({ operation: "GitVcsDriver.pullCurrentBranch.pull", cwd, args }),
-          detail:
-            "The pull finished, but your uncommitted changes conflict with it. Resolve the conflicts; your changes are also in the Git stash.",
-          exitCode: result.exitCode,
-          stdoutLength: result.stdout.length,
-          stderrLength: result.stderr.length,
-        });
+      ).pipe(Effect.orElseSucceed(() => ""))) !== "";
+    if (result.exitCode !== 0 || conflicted || unstored !== undefined) {
+      const reason = result.exitCode === 0 ? null : classifyGitFailure(result.stderr);
+      let detail =
+        result.exitCode !== 0
+          ? pullFailureDetail(result.stderr)
+          : conflicted
+            ? "The pull finished, but your uncommitted changes conflict with it. Resolve the conflicts"
+            : "The pull finished, but Git could not put your uncommitted changes back";
+      if (unstored !== undefined && !stored) {
+        detail = `${detail.replace(/\.$/, "")}. Git could not save your uncommitted changes to the stash. They are in commit ${unstored}${conflicted ? " and in the conflict markers" : ""}. Run \`git stash store ${unstored}\` before discarding anything.`;
+      } else if (conflicted) {
+        detail = `${detail.replace(/\.$/, "")}; your changes are also in the Git stash.`;
+      } else if (unstored !== undefined) {
+        detail = `${detail.replace(/\.$/, "")}. Your uncommitted changes are in the Git stash.`;
       }
+      return yield* new GitCommandError({
+        ...gitCommandContext({ operation: "GitVcsDriver.pullCurrentBranch.pull", cwd, args }),
+        ...(reason === null ? {} : { reason }),
+        detail,
+        exitCode: result.exitCode,
+        stdoutLength: result.stdout.length,
+        stderrLength: result.stderr.length,
+      });
     }
 
     return {

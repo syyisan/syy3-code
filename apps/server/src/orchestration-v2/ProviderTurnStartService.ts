@@ -1323,28 +1323,31 @@ export const layer: Layer.Layer<
         });
         if (!repaired.committed) return;
       }
-      const sourceOrdinalWithinScope = yield* findBaselineSourceOrdinal(
-        projection.runs,
-        run,
-        (messageId) =>
-          projectionStore
-            .getTurnItem({ threadId, itemId: idAllocator.derive.userTurnItem({ messageId }) })
-            .pipe(Effect.orElseSucceed(() => null)),
-        (checkpointId) =>
-          projectionStore
-            .getThreadRecords(threadId, ["checkpoints"], { checkpointIds: [checkpointId] })
-            .pipe(Effect.orElseSucceed(() => ({ checkpoints: [] }))),
-      );
       // A restarted run may already have edited the checkout. Even if its initial capture
       // timed out, keep the previous checkpoint as the fallback instead of snapshotting those edits.
+      // A side chat never captures a baseline, since it shares its parent's checkout.
       const baseline =
-        run.startedAt !== null
+        run.startedAt !== null || projection.thread.lineage.sideChat === true
           ? Effect.void
           : yield* runExecution.forkBaseline({
               appThread: projection.thread,
               run,
               checkpointScope,
-              sourceOrdinalWithinScope,
+              sourceOrdinalWithinScope: yield* findBaselineSourceOrdinal(
+                projection.runs,
+                run,
+                (messageId) =>
+                  projectionStore
+                    .getTurnItem({
+                      threadId,
+                      itemId: idAllocator.derive.userTurnItem({ messageId }),
+                    })
+                    .pipe(Effect.orElseSucceed(() => null)),
+                (checkpointId) =>
+                  projectionStore
+                    .getThreadRecords(threadId, ["checkpoints"], { checkpointIds: [checkpointId] })
+                    .pipe(Effect.orElseSucceed(() => ({ checkpoints: [] }))),
+              ),
             });
       const brokenNativeThread = providerThread.status === "error";
       // Opened without the broken native id, a session that was not live starts fresh.

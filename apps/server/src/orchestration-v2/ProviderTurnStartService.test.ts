@@ -8,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import {
+  CheckpointId,
   CheckpointScopeId,
   CommandId,
   ContextHandoffId,
@@ -1553,6 +1554,9 @@ function makeLocalCommandHarness(input: {
   );
   const heldTurnStarts = new Set<string>();
   const heldAtBaseline: string[] = [];
+  const forkBaseline = vi.fn<RunExecutionService.RunExecutionServiceV2["Service"]["forkBaseline"]>(
+    () => Effect.succeed(Effect.sync(() => void heldAtBaseline.push(...heldTurnStarts))),
+  );
   const startRootRun = vi.fn<
     (
       input: RunExecutionService.RunExecutionServiceV2StartRootRunInput,
@@ -1631,6 +1635,9 @@ function makeLocalCommandHarness(input: {
   );
   const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>((id) =>
     Effect.succeed(id === parentThreadId ? parentRecords : projection),
+  );
+  const getTurnItem = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getTurnItem"]>(() =>
+    Effect.succeed(null),
   );
   const prepareProviderHandoff = vi.fn<
     ContextHandoffService.ContextHandoffServiceV2["Service"]["prepareProviderHandoff"]
@@ -1761,7 +1768,7 @@ function makeLocalCommandHarness(input: {
           getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
           getThreadRecords,
           getTurnStartContext,
-          getTurnItem: () => Effect.succeed(null),
+          getTurnItem,
           getRuntimeRecoveryProjection,
           getRun,
           getTurnStartHistory,
@@ -1802,8 +1809,7 @@ function makeLocalCommandHarness(input: {
         Layer.mock(ProviderAuthService.ProviderAuthService)({ tryHandlePromptCommand }),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({
           startRootRun,
-          forkBaseline: () =>
-            Effect.succeed(Effect.sync(() => void heldAtBaseline.push(...heldTurnStarts))),
+          forkBaseline,
         }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({
           resolve: resolveRuntimePolicy,
@@ -1815,6 +1821,8 @@ function makeLocalCommandHarness(input: {
     layer,
     interruptRun,
     getThreadRecords,
+    getTurnItem,
+    forkBaseline,
     getTurnStartContext,
     getRuntimeRecoveryProjection,
     getRun,
@@ -3143,6 +3151,57 @@ effectIt.effect.each([
       },
     );
     expect(source).toBe(input.source);
+  }),
+);
+
+effectIt.effect.each([
+  { label: "a first start", sources: [1], promptReads: 1, checkpointReads: 1 },
+  { label: "a restarted run", restarted: true, sources: [], promptReads: 0, checkpointReads: 0 },
+  { label: "a side chat", sideChat: true, sources: [], promptReads: 0, checkpointReads: 0 },
+])("looks for a checkpoint to reuse only when the turn captures a baseline: $label", (row) =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({ text: "Continue", recoveryAfterRollback: true });
+    const projection = harness.projection();
+    const [first, second, starting] = projection.runs;
+    const checkpointId = CheckpointId.make("checkpoint-reused-baseline");
+    harness.setProjection({
+      ...projection,
+      thread: {
+        ...projection.thread,
+        lineage: { ...projection.thread.lineage, sideChat: row.sideChat === true },
+      },
+      runs: [
+        { ...first!, checkpointId },
+        { ...second!, status: "cancelled", checkpointId: null },
+        { ...starting!, startedAt: row.restarted === true ? projection.updatedAt : null },
+      ],
+      checkpoints: [
+        {
+          id: checkpointId,
+          runId: first!.id,
+          appRunOrdinal: 1,
+          status: "ready",
+        } as OrchestrationV2Checkpoint,
+      ],
+    });
+    harness.getTurnItem.mockImplementation(() =>
+      Effect.succeed({
+        type: "user_message",
+        inputIntent: "promoted_queued_to_steer",
+        runId: first!.id,
+      } as OrchestrationV2TurnItem),
+    );
+
+    yield* harness.start;
+
+    expect(harness.startTurn).toHaveBeenCalledOnce();
+    expect(
+      harness.forkBaseline.mock.calls.map(([baseline]) => baseline.sourceOrdinalWithinScope),
+    ).toEqual(row.sources);
+    expect(harness.getTurnItem).toHaveBeenCalledTimes(row.promptReads);
+    expect(
+      harness.getThreadRecords.mock.calls.filter(([, records]) => records.includes("checkpoints")),
+    ).toHaveLength(row.checkpointReads);
   }),
 );
 
