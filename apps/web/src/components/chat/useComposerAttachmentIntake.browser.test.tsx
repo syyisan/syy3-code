@@ -10,7 +10,6 @@ import {
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
 import { expect, it, vi } from "vite-plus/test";
-import { AsyncResult } from "effect/reactivity";
 
 import { act, render } from "../../../test/render";
 import {
@@ -561,7 +560,7 @@ it.each(["thread", "session"] as const)(
     expect(getPreparingComposerImages(targetKey)).toHaveLength(0);
     expect(useComposerDraftStore.getState().getComposerDraft(target)).toBeNull();
     const undo = vi.mocked(showThreadUndoNotice).mock.calls.at(-1)![0].undo;
-    expect(AsyncResult.isSuccess(await undo())).toBe(true);
+    expect((await undo())._tag).toBe("Success");
     const restored = useComposerDraftStore.getState().getComposerDraft(target);
     expect(restored?.prompt).toBe("half-written prompt");
     expect(restored?.images).toEqual([]);

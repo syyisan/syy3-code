@@ -37,6 +37,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#314 作業ツリーの準備と再試行で作業を失わない](upstream-ledger/314.md)
 - [#315 新規スレッドと追加リポジトリの基準ブランチをそろえる](upstream-ledger/syy3-315.md)
 - [#316 スレッドの移動や分岐のあとも履歴・添付・返信先を引き継ぐ](upstream-ledger/syy3-316.md)
+- [#317 下書きの復元と送信の失敗で入力を保つ](upstream-ledger/syy3-317.md)
 - [#318 保存した入力を復元して使い直せるようにする](upstream-ledger/syy3-318.md)
 - [#319 添付を含む入力を、編集中と送信のときに保つ](upstream-ledger/syy3-319.md)
 - [#320 キューと停止・割り込みを処理して次の入力へ進む](upstream-ledger/syy3-320.md)
@@ -55,6 +56,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#333 再接続や並行操作のあとスレッドの状態を同期する](upstream-ledger/syy3-333.md)
 - [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
 - [#335 大きな差分を開き直してもスレッドが落ちないようにする](upstream-ledger/335.md)
+- [#344 ワークフローの一覧のプレビューと質問待ちを軽く読む](upstream-ledger/syy3-344.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
 - [#362 レビュー専用のスレッドを PR のマージ後に片付ける](upstream-ledger/362.md)
 - [#369 T3 Code v0.1.17 までの DB の引き取り](upstream-ledger/syy3-369.md)
@@ -80,6 +82,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#528 再起動で切れたターンの続きを、後の依頼より先に処理する](upstream-ledger/syy3-528.md)
 - [#532 差分パネルの、一覧から漏れていた修正](upstream-ledger/532.md)
 - [#538 ファイルとプレビューの、一覧から漏れていた上流の変更](upstream-ledger/538.md)
+- [#557 終わったワークフローが、期限切れの合図や残った待ちで動かないようにする](upstream-ledger/syy3-557.md)
 
 ## 台帳の書き方
 

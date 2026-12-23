@@ -2592,6 +2592,53 @@ describe("pullCurrentBranch", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each([
+    {
+      name: "diverged commits",
+      break: ({ cwd }: Effect.Success<typeof cloneBehindRemote>) =>
+        writeTextFile(cwd, "local.txt", "local\n").pipe(
+          Effect.andThen(git(cwd, ["add", "local.txt"])),
+          Effect.andThen(git(cwd, ["commit", "-m", "local commit"])),
+        ),
+      detail: "This branch and its upstream each have commits the other doesn't.",
+    },
+    {
+      name: "an untracked file in the way",
+      break: ({ cwd }: Effect.Success<typeof cloneBehindRemote>) =>
+        writeTextFile(cwd, "remote.txt", "mine\n"),
+      detail: "Untracked files are in the way of files this pull adds.",
+    },
+    {
+      name: "uncommitted changes in the way",
+      break: ({ cwd, updater, initialBranch }: Effect.Success<typeof cloneBehindRemote>) =>
+        writeTextFile(updater, "README.md", "remote\n").pipe(
+          Effect.andThen(git(updater, ["commit", "-am", "remote edit"])),
+          Effect.andThen(git(updater, ["push", "origin", initialBranch])),
+          Effect.andThen(writeTextFile(cwd, "README.md", "mine\n")),
+        ),
+      detail: "Your uncommitted changes touch files this pull updates.",
+    },
+    {
+      name: "a deleted upstream branch",
+      break: ({ cwd }: Effect.Success<typeof cloneBehindRemote>) =>
+        git(cwd, ["checkout", "-b", "gone"]).pipe(
+          Effect.andThen(git(cwd, ["push", "-u", "origin", "gone"])),
+          Effect.andThen(git(cwd, ["push", "origin", ":gone"])),
+        ),
+      detail: "The upstream branch no longer exists on the remote.",
+    },
+  ])("a failed pull names $name", (failure) =>
+    Effect.gen(function* () {
+      const clone = yield* cloneBehindRemote;
+      yield* failure.break(clone);
+      const driver = yield* makeGitVcsDriverCore();
+
+      const error = yield* driver.pullCurrentBranch(clone.cwd).pipe(Effect.flip);
+
+      assert.include(error.message, failure.detail);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("pulls projects in subfolders of one checkout at the same time", () =>
     Effect.gen(function* () {
       const { cwd, remoteHead } = yield* cloneBehindRemote;

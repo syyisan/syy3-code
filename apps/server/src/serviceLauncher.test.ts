@@ -23,6 +23,7 @@ import {
 import {
   countExtents,
   databaseBackupBlocker,
+  discardSupersededBackups,
   Launcher,
   main,
   readServiceEnvironment,
@@ -35,6 +36,7 @@ import {
   serviceLauncherIsServing,
   serviceLauncherLockPath,
   stateDirOwned,
+  supersedeDatabaseBackup,
   writeServiceState,
 } from "./serviceLauncher.ts";
 import {
@@ -829,7 +831,7 @@ process.exit(0);
 
       yield* Effect.promise(() =>
         expect(runLauncher(root)).rejects.toThrow(
-          "Selected t3@1.0.0 runtime is missing or incomplete.",
+          "Selected syy3code@1.0.0 runtime is missing or incomplete.",
         ),
       );
       assert.equal(yield* fs.readFileString(statePath), contents);
@@ -1835,6 +1837,186 @@ if (context.update?.status === "pending") {
         yield* Effect.promise(() => running);
         assert.isFalse(yield* inUse);
       }),
+  );
+
+  // Each of these would resolve to a folder other than one inside runtime/db-backup.
+  const unsafeUpdateIds = ["../../userdata", "..", ".", "nested/update"];
+  const seedUserdata = (root: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const kept = [
+        path.join(root, "userdata", "keep"),
+        path.join(root, "runtime", "db-backup", "nested", "update", "keep"),
+      ];
+      for (const file of kept) {
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        yield* fs.writeFileString(file, "keep");
+      }
+      return Effect.forEach(kept, (file) => fs.readFileString(file));
+    });
+
+  it.effect.each(unsafeUpdateIds)("renames nothing for the update id %s", (updateId) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-unsafe-id-" });
+      const readKept = yield* seedUserdata(root);
+
+      yield* Effect.promise(() => supersedeDatabaseBackup(root, updateId));
+
+      assert.deepEqual(yield* readKept, ["keep", "keep"]);
+    }),
+  );
+
+  it.effect("fails a pending update whose id is not a folder name and leaves userdata alone", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-unsafe-id-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const dbPath = path.join(root, "statev2.sqlite");
+      yield* fs.writeFileString(dbPath, "database");
+      const readKept = yield* seedUserdata(root);
+      for (const version of ["1.0.0", "1.1.0"]) {
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", version),
+          `const { update } = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
+if (update?.status === "pending") process.send({ type: "prepared", updateId: update.id });
+`,
+        );
+      }
+      const pending = {
+        protocol: SERVICE_LAUNCHER_PROTOCOL,
+        activeVersion: "1.0.0",
+        update: {
+          id: "../../userdata",
+          fromVersion: "1.0.0",
+          targetVersion: "1.1.0",
+          dbPath,
+          status: "pending",
+        },
+      } as const;
+      yield* Effect.promise(() => writeServiceState(statePath, pending));
+      const started = Promise.withResolvers<void>();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          spawnHook.current = () => started.resolve();
+        }),
+        () =>
+          Effect.sync(() => {
+            spawnHook.current = undefined;
+          }),
+      );
+      const launcher = new Launcher(root, pending);
+      const running = launcher.run();
+      yield* Effect.promise(() => started.promise);
+      yield* Effect.promise(() => launcher.stop("SIGTERM"));
+      yield* Effect.promise(() => running);
+
+      const state = yield* Effect.promise(() => readServiceState(statePath));
+      assert.equal(state.activeVersion, "1.0.0");
+      assert.equal(state.update?.status, "failed");
+      assert.deepEqual(yield* readKept, ["keep", "keep"]);
+    }),
+  );
+
+  // Copied while a connection is open, so the newest event is only in the WAL and there is no -shm,
+  // which is how a pre-update copy looks.
+  const writeWalCopy = (source: string, copy: string) =>
+    Effect.sync(() => {
+      const db = new NodeSqlite.DatabaseSync(source);
+      try {
+        db.exec("PRAGMA journal_mode = WAL");
+        db.exec("PRAGMA wal_autocheckpoint = 0");
+        db.exec(
+          "CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, event_id TEXT NOT NULL)",
+        );
+        db.exec("INSERT INTO orchestration_events (event_id) VALUES ('a')");
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        db.exec("INSERT INTO orchestration_events (event_id) VALUES ('b')");
+        NodeFS.copyFileSync(source, copy);
+        NodeFS.copyFileSync(`${source}-wal`, `${copy}-wal`);
+      } finally {
+        db.close();
+      }
+    });
+  it.effect.each([
+    { name: "deletes a copy whose newest event is only in its WAL", live: ["a", "b", "c"] },
+    {
+      name: "keeps a copy of another history as it was when only its WAL tells",
+      live: ["a", "x", "c"],
+      kept: ["database", "database-wal"],
+    },
+  ])("$name", ({ live, kept }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-superseded-wal-" });
+      const backups = path.join(root, "runtime", "db-backup");
+      const copy = path.join(backups, "update-1.superseded");
+      const dbPath = path.join(root, "statev2.sqlite");
+      yield* fs.makeDirectory(copy, { recursive: true });
+      yield* writeWalCopy(path.join(root, "source.sqlite"), path.join(copy, "database"));
+      yield* writeEvents(dbPath, live);
+
+      yield* Effect.promise(() => discardSupersededBackups(root, dbPath));
+
+      assert.deepEqual(yield* fs.readDirectory(backups), kept ? ["update-1.superseded"] : []);
+      if (kept) assert.deepEqual((yield* fs.readDirectory(copy)).toSorted(), kept);
+    }),
+  );
+
+  const writeEvents = (file: string, eventIds: ReadonlyArray<string>) =>
+    Effect.sync(() => {
+      const db = new NodeSqlite.DatabaseSync(file);
+      try {
+        db.exec("PRAGMA journal_mode = WAL");
+        db.exec(
+          "CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, event_id TEXT NOT NULL)",
+        );
+        const insert = db.prepare("INSERT INTO orchestration_events (event_id) VALUES (?)");
+        for (const id of eventIds) insert.run(id);
+      } finally {
+        db.close();
+      }
+    });
+  it.effect.each([
+    {
+      name: "deletes the copies once the live database continues from them",
+      live: ["a", "b", "c"],
+    },
+    { name: "keeps a complete copy of another history", live: ["a", "x", "c"], kept: true },
+    { name: "keeps a complete copy that is newer", live: ["a"], kept: true },
+    { name: "keeps a complete copy when the live database is missing", kept: true },
+    { name: "keeps a copy it cannot read", live: ["a", "b"], unreadable: true, kept: true },
+  ])("$name", ({ live, kept = false, unreadable = false }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-superseded-" });
+      const backups = path.join(root, "runtime", "db-backup");
+      const dbPath = path.join(root, "statev2.sqlite");
+      // Only the renamed copies belong to an update that an install cleared.
+      const others = ["another-update", "another-update.retained", "another-update.staging"];
+      for (const copy of ["update-1.superseded", "update-1.staging.superseded", ...others]) {
+        yield* fs.makeDirectory(path.join(backups, copy), { recursive: true });
+        yield* fs.writeFileString(path.join(backups, copy, "database"), "partial");
+      }
+      if (!unreadable) {
+        yield* fs.remove(path.join(backups, "update-1.superseded", "database"));
+        yield* writeEvents(path.join(backups, "update-1.superseded", "database"), ["a", "b"]);
+      }
+      if (live !== undefined) yield* writeEvents(dbPath, live);
+
+      yield* Effect.promise(() => discardSupersededBackups(root, dbPath));
+
+      assert.deepEqual(
+        (yield* fs.readDirectory(backups)).toSorted(),
+        kept ? [...others, "update-1.superseded"] : others,
+      );
+    }),
   );
 
   it.effect("preserves live files when an interrupted restore lacks the main backup", () =>

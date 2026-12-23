@@ -13,6 +13,7 @@ import {
   type TaskFolder,
   TaskFolderError,
   type TaskFolderRepository,
+  type WorkspaceTaskFolderResult,
   type ThreadId,
   type VcsCreateWorktreeInput,
   type VcsCreateWorktreeResult,
@@ -227,6 +228,10 @@ export class TaskFolders extends Context.Service<
     }) => Effect.Effect<TaskFolder, TaskFolderError>;
     /** The task folder that is, or contains, `target`. */
     readonly find: (target: string) => Effect.Effect<TaskFolder | null, TaskFolderError>;
+    /** `find`, with what deleting a project folder that Git does not track would lose. */
+    readonly describe: (
+      target: string,
+    ) => Effect.Effect<WorkspaceTaskFolderResult, TaskFolderError>;
     /**
      * Removes nested checkouts before their parents. Teardown inspection must leave files in
      * place for the layout command. `forget` shrinks the record to what was kept. Otherwise
@@ -979,6 +984,22 @@ const make = Effect.gen(function* () {
         if (!(yield* holdsOnlyLinks(path.join(target, name), checkouts))) return false;
       }
       return true;
+    },
+  );
+
+  const describe: TaskFolders["Service"]["describe"] = Effect.fn("TaskFolders.describe")(
+    function* (target) {
+      const taskFolder = yield* store.findContaining(target);
+      if (taskFolder === null || taskFolder.projectIsWorktree) return { taskFolder };
+      const checkouts = new Set(
+        taskFolder.repositories.map((repository) => checkoutKey(repository.worktreePath)),
+      );
+      const onlyLinks = yield* holdsOnlyLinks(taskFolder.projectPath, checkouts).pipe(
+        Effect.option,
+      );
+      return Option.isNone(onlyLinks)
+        ? { taskFolder }
+        : { taskFolder, projectHasOwnFiles: !onlyLinks.value };
     },
   );
 
@@ -2375,6 +2396,7 @@ const make = Effect.gen(function* () {
     createForProjectFolder,
     addRepository,
     find: store.findContaining,
+    describe,
     remove,
     checkoutWork,
     removeWorktree,

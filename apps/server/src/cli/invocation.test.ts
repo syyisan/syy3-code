@@ -21,7 +21,7 @@ import {
 const windowsHost = process.platform === "win32";
 
 it.layer(NodeServices.layer)("CLI invocation", (it) => {
-  it.effect("reports the launcher or package runner used for triage", () =>
+  it.effect("names syy3code, never a package runner that would start another app", () =>
     Effect.gen(function* () {
       const command = (entry: string) =>
         resolveCliCommand("triage").pipe(
@@ -30,9 +30,9 @@ it.layer(NodeServices.layer)("CLI invocation", (it) => {
           Effect.provideService(HostProcess.Environment, {}),
         );
       expect(yield* command("/opt/syy3code/bin.mjs")).toBe(`${APP_CLI_COMMAND} triage`);
-      expect(yield* command("/tmp/_npx/123/node_modules/t3/bin.mjs")).toBe("npx t3 triage");
-      expect(yield* command("/tmp/pnpm/dlx/123/bin.mjs")).toBe("pnpm dlx t3 triage");
-      expect(yield* command("/tmp/bunx-123/bin.mjs")).toBe("bunx t3 triage");
+      expect(yield* command("/tmp/_npx/123/node_modules/t3/bin.mjs")).toBe("syy3code triage");
+      expect(yield* command("/tmp/pnpm/dlx/123/bin.mjs")).toBe("syy3code triage");
+      expect(yield* command("/tmp/bunx-123/bin.mjs")).toBe("syy3code triage");
     }),
   );
 });
@@ -68,11 +68,11 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
       Effect.gen(function* () {
         const npx = "/home/theo/.npm/_npx/abc/node_modules/t3/dist/bin.mjs";
         expect(yield* rootCommand({ node: "/usr/bin/node", entry: npx })).toBe(
-          "sudo npx t3 browser setup",
+          "sudo syy3code browser setup",
         );
         expect(
           yield* rootCommand({ node: "/home/theo/.nvm/versions/node/v24/bin/node", entry: npx }),
-        ).toBe('sudo env "PATH=$PATH" npx t3 browser setup');
+        ).toBe('sudo env "PATH=$PATH" syy3code browser setup');
         expect(
           yield* rootCommand({
             node: "/home/theo/.local/node/bin/node",

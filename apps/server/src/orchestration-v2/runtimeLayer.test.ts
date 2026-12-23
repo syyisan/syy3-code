@@ -14568,6 +14568,46 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent threads", (it) => 
       );
     }),
   );
+
+  it.effect("a stop finds a turn its thread does not have already over", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectId = ProjectId.make("workflow-gone-turn");
+      const threadId = ThreadId.make("workflow-gone-turn");
+      yield* projects.create({
+        commandId: CommandId.make(`${threadId}:project`),
+        projectId,
+        title: "Workflow gone turn",
+        workspaceRoot: "/tmp/workflow-gone-turn",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:thread`),
+        threadId,
+        projectId,
+        title: "Workflow gone turn",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const layerForge = Layer.succeed(WorkflowForge, unavailableForge);
+      const stopped = yield* Effect.flatMap(WorkflowAgents, (agents) =>
+        agents.interrupt({ threadId, turnId: "gone" }, { once: true }),
+      ).pipe(
+        Effect.provide(
+          WorkflowAgentThreads.layer.pipe(
+            Layer.provide(Layer.mergeAll(layerWorkflowAgentThreadsDependencies, layerForge)),
+          ),
+        ),
+      );
+      assert.equal(stopped, "ended");
+    }),
+  );
 });
 
 it.layer(layerSharedApplicationDataPlaneTest)("pending provider interruption", (it) => {

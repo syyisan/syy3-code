@@ -62,7 +62,7 @@ const state = vi.hoisted(() => ({
   commands: [] as Array<readonly [label: string | undefined, input: unknown]>,
   permitted: true,
   detailError: null as string | null,
-  /** Runs the list leaves out, as the server reads one on its own. */
+  /** Runs the list leaves out or sends cut short, as the server reads one on its own. */
   unlisted: {} as Record<string, unknown>,
   linked: [] as ReadonlyArray<string>,
 }));
@@ -126,7 +126,7 @@ vi.mock(import("../../state/query"), async (original) => ({
       };
     }
     return answered({
-      run: known,
+      run: state.unlisted[runId] ?? known,
       steps: state.steps[runId] ?? [],
       references: state.references[runId] ?? [],
       children: Object.values(state.unlisted).filter(
@@ -308,6 +308,23 @@ describe("WorkflowRunsView", () => {
 
     await expect.element(screen.getByRole("button", { name: "Ship", exact: true })).toBeDisabled();
     await expect.element(screen.getByRole("button", { name: "Hold", exact: true })).toBeDisabled();
+  });
+
+  it("shows the whole result of a run whose result the list sends cut short", async () => {
+    const ended = {
+      runId: "sync",
+      title: "Sync labels",
+      status: "completed",
+      endedAt: at(5),
+    } as const;
+    setup({ runs: [run({ ...ended, result: { summary: "Added 3 labels" } })], questions: [] });
+    state.unlisted = {
+      sync: run({ ...ended, result: { summary: "Added 3 labels", log: "Renamed bug to defect" } }),
+    };
+    await using _desktop = await desktop();
+    await using screen = await render(page("sync"));
+
+    await expect.element(screen.getByText("Renamed bug to defect")).toBeVisible();
   });
 
   it("says why a run paused at the step that failed, and resumes it", async () => {

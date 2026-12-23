@@ -349,8 +349,6 @@ const INDEXES_UPSTREAM_CHANGED = [
   "orchestration_v2_projection_turn_items_provider_turn_idx",
   // 137_EffectClaimIndex
   "orchestration_v2_effect_outbox_claim_idx",
-  // 158_WorkflowRunsParentWaitIndex
-  "workflow_runs_parent",
 ];
 
 const indexes = Effect.gen(function* () {

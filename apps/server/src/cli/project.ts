@@ -336,6 +336,7 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel);
   const minimumLogLevel = config.logLevel;
+  yield* RunningServer.awaitStartingServer(config.serverRuntimeStatePath);
 
   return yield* Effect.gen(function* () {
     const output = yield* RunningServer.changeState({

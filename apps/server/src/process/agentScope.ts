@@ -102,10 +102,12 @@ function parseCgroupCounter(text: string, key: string): number | undefined {
 // Delegation lets rootless containers (Podman, kind) manage their own cgroups.
 const SCOPE_OPTIONS = ["--property=TimeoutStopSec=10s", "--property=Delegate=yes"];
 // An emptied OOMPolicy=continue scope unloads as a success and takes memory.events with it.
-// This sleeper keeps it loaded until stop() has read the count. System directories come
-// first so a hung mount in the inherited PATH cannot stall the launch.
+// This sleeper keeps it loaded until stop() has read the count. It ends with the server ($1),
+// so a killed server leaves no scope behind; only GNU tail can watch a PID. System directories
+// come first so a hung mount in the inherited PATH cannot stall the launch.
 const HOLD_SCRIPT = [
-  "PATH=/usr/bin:/bin${PATH:+:$PATH} setsid sleep 2147483647 </dev/null >/dev/null 2>&1 &",
+  'PATH=/usr/bin:/bin${PATH:+:$PATH} setsid sh -c \'tail --pid="$1" -s 5 -f /dev/null || exec sleep 2147483647\' t3-hold "$1" </dev/null >/dev/null 2>&1 &',
+  "shift",
   'exec "$@"',
 ].join("\n");
 // SD_MESSAGE_UNIT_OOMD_KILL, which the user manager logs for a unit systemd-oomd killed.
@@ -692,7 +694,10 @@ export const make = Effect.gen(function* () {
       return {
         ...agentScopeCommand({
           ...(owned && continuing
-            ? { command: "/bin/sh", args: ["-c", HOLD_SCRIPT, "t3-agent", executable, ...args] }
+            ? {
+                command: "/bin/sh",
+                args: ["-c", HOLD_SCRIPT, "t3-agent", String(process.pid), executable, ...args],
+              }
             : { command: executable, args }),
           scope: systemdScope,
         }),

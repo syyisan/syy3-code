@@ -871,6 +871,38 @@ function fetchFailureDetail(stderr: string): string | undefined {
   return undefined;
 }
 
+// Git lists the blocking file paths, so these replace its text instead of quoting it.
+const PULL_FAILURE_DETAILS: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /^fatal: Not possible to fast-forward\b/m,
+    "This branch and its upstream each have commits the other doesn't. Merge or rebase them on the server, then pull again.",
+  ],
+  [
+    /^error: Your local changes to the following files would be overwritten by merge:/m,
+    "Your uncommitted changes touch files this pull updates. Commit, stash, or discard them, then pull again.",
+  ],
+  [
+    /^error: The following untracked working tree files would be overwritten by merge:/m,
+    "Untracked files are in the way of files this pull adds. Move or delete them, then pull again.",
+  ],
+  [
+    /^(?:error: Pulling is not possible because you have unmerged files|(?:fatal|error): You have not concluded your merge)\b/m,
+    "A merge is still in progress. Resolve its conflicts and commit, or abort it, then pull again.",
+  ],
+  [
+    /^Your configuration specifies to merge with the ref /m,
+    "The upstream branch no longer exists on the remote. Set another upstream or switch branches, then pull again.",
+  ],
+];
+
+function pullFailureDetail(stderr: string): string {
+  return (
+    fetchFailureDetail(stderr) ??
+    PULL_FAILURE_DETAILS.find(([pattern]) => pattern.test(stderr))?.[1] ??
+    "git pull failed. Pull from a terminal on the server to see Git's message."
+  );
+}
+
 // Git 2.53+ reports ref races as fetching-ref failures; older versions say cannot lock ref.
 function isRefLockFailure(stderr: string): boolean {
   return stderr
@@ -6765,7 +6797,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return yield* new GitCommandError({
         ...gitCommandContext({ operation: "GitVcsDriver.pullCurrentBranch.pull", cwd, args }),
         ...(reason === null ? {} : { reason }),
-        detail: fetchFailureDetail(result.stderr) ?? "git pull failed",
+        detail: pullFailureDetail(result.stderr),
         exitCode: result.exitCode,
         stdoutLength: result.stdout.length,
         stderrLength: result.stderr.length,

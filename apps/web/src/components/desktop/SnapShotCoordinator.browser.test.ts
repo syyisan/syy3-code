@@ -1,13 +1,29 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { type DesktopBridge, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  type DesktopBridge,
+  type DesktopSnapShotEvent,
+  type DesktopSnapShotId,
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { createElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { act, render, stubGlobal } from "../../../test/render";
 import {
+  COMPOSER_DRAFT_STORAGE_KEY,
   DraftId,
   hydrateImagesFromPersisted,
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import * as imageCompression from "../../lib/imageCompression";
+import { useHandleNewThread } from "../../hooks/useHandleNewThread";
+import {
+  __resetClientSettingsPersistenceForTests,
+  __setClientSettingsForTests,
+} from "../../hooks/useSettings";
 import {
   questionAttachmentDraftId,
   trackOpenQuestionAttachmentDraft,
@@ -19,6 +35,7 @@ import {
   resolveExistingSnapShotTarget,
   resolveSnapShotAttachmentTarget,
   resolveSnapShotDeliveryTarget,
+  SnapShotCoordinator,
 } from "./SnapShotCoordinator";
 import {
   beginSnapShotAnimation,
@@ -282,6 +299,49 @@ describe("durable snapshot delivery", () => {
       }
     },
   );
+
+  it("retains a capture whose save was deferred by a failed storage read", async () => {
+    using _env = setup();
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(scopeThreadRef(environmentId, ThreadId.make("existing")), "existing draft");
+    window.dispatchEvent(new Event("beforeunload"));
+    const target = scopeThreadRef(environmentId, ThreadId.make("deferred-thread"));
+    const capture = {
+      id: "12345678-1234-1234-1234-123456789abd",
+      name: "window.png",
+      mimeType: "image/png" as const,
+      sizeBytes: 68,
+      dataUrl:
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP4/x8AAwAB//wl3FEAAAAASUVORK5CYII=",
+      source: {
+        kind: "snap-shot" as const,
+        capturedAt: "2026-09-01T00:00:00.000Z",
+        appName: "Editor",
+        windowTitle: "main.ts",
+      },
+    };
+    const acknowledgeSnapShot = vi.fn(async () => undefined);
+    const bridge = {
+      readSnapShot: async () => capture,
+      acknowledgeSnapShot,
+    } as unknown as DesktopBridge;
+    const read = storage.getItem;
+    let failNextDraftRead = true;
+    vi.spyOn(storage, "getItem").mockImplementation((key) => {
+      if (key === COMPOSER_DRAFT_STORAGE_KEY && failNextDraftRead) {
+        failNextDraftRead = false;
+        throw new Error("Storage temporarily unavailable");
+      }
+      return read(key);
+    });
+
+    await expect(deliverSnapShot(bridge, capture, () => target)).rejects.toThrow(
+      "could not be saved",
+    );
+    expect(acknowledgeSnapShot).not.toHaveBeenCalled();
+    await deliverSnapShot(bridge, capture, () => target);
+    expect(acknowledgeSnapShot).toHaveBeenCalledExactlyOnceWith(capture.id);
+  });
 });
 
 describe("snapshot destination ownership", () => {
@@ -313,4 +373,73 @@ describe("snapshot destination ownership", () => {
       );
     },
   );
+
+  it("keeps a pending capture with its conversation after the first message is sent", async () => {
+    using _env = setup();
+    using _settings = { [Symbol.dispose]: __resetClientSettingsPersistenceForTests };
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      snapShotEnabled: true,
+      snapShotAnimations: false,
+      snapShotPlaySound: false,
+    });
+    const projectRef = scopeProjectRef(environmentId, ProjectId.make("snapshot-project"));
+    const draftId = DraftId.make("snapshot-draft");
+    const threadId = ThreadId.make("snapshot-thread");
+    const threadRef = scopeThreadRef(environmentId, threadId);
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    const capture = {
+      id: "12345678-1234-1234-1234-123456789abc" as DesktopSnapShotId,
+      name: "window.png",
+      dataUrl:
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP4DwQACfsD/Wj6HMwAAAAASUVORK5CYII=",
+      mimeType: "image/png" as const,
+      sizeBytes: 68,
+      source: { kind: "snap-shot" as const, capturedAt: "2026-09-01T00:00:00.000Z" },
+    };
+    let routeIsDraft = true;
+    vi.mocked(useHandleNewThread).mockImplementation(() => ({
+      activeDraftThread: routeIsDraft ? store.getDraftSession(draftId) : null,
+      activeThread: null,
+      defaultProjectRef: projectRef,
+      defaultProjectFallbackReady: true,
+      handleNewThread: async () => null,
+      routeDraftId: routeIsDraft ? draftId : null,
+      routeThreadRef: routeIsDraft ? null : threadRef,
+    }));
+    let pending = false;
+    let receive: ((event: DesktopSnapShotEvent) => void) | undefined;
+    using _bridge = stubGlobal("desktopBridge", {
+      onSnapShotEvent: (listener: (event: DesktopSnapShotEvent) => void) => {
+        receive = listener;
+        return () => {
+          receive = undefined;
+        };
+      },
+      listPendingSnapShots: async () => (pending ? [capture] : []),
+      readSnapShot: async () => capture,
+      acknowledgeSnapShot: async () => {
+        pending = false;
+      },
+    });
+    await using screen = await render(createElement(SnapShotCoordinator));
+    await act(async () => receive?.({ type: "requested", id: capture.id }));
+
+    store.clearComposerContent(draftId);
+    store.markDraftThreadPromoting(draftId, threadRef);
+    store.finalizePromotedDraftThread(draftId);
+    routeIsDraft = false;
+    await screen.rerender(createElement(SnapShotCoordinator));
+    await act(async () => {
+      pending = true;
+      receive?.({ type: "ready", id: capture.id });
+    });
+
+    await vi.waitFor(() =>
+      expect(store.getComposerDraft(threadRef)?.images.map(({ name }) => name) ?? []).toEqual([
+        "window.png",
+      ]),
+    );
+  });
 });

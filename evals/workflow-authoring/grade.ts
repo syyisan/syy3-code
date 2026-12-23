@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 
 import WorkflowsMigration from "../../apps/server/src/persistence/Migrations/133_Workflows.ts";
 import WorkflowRunTagsMigration from "../../apps/server/src/persistence/Migrations/138_WorkflowRunTags.ts";
+import WorkflowRunResultPreviewsMigration from "../../apps/server/src/persistence/Migrations/172_WorkflowRunResultPreviews.ts";
 import type { WorkflowDefinition } from "../../apps/server/src/workflows/workflow.ts";
 import {
   type AgentResult,
@@ -79,7 +80,12 @@ const world = Effect.fn("gradeWorkflow.world")(function* (
   const path = yield* Path.Path;
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-workflow-eval-" });
   const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
-  yield* Effect.provide(Effect.andThen(WorkflowsMigration, WorkflowRunTagsMigration), database);
+  yield* Effect.provide(
+    Effect.andThen(WorkflowsMigration, WorkflowRunTagsMigration).pipe(
+      Effect.andThen(WorkflowRunResultPreviewsMigration),
+    ),
+    database,
+  );
   const turns: Array<AgentTurnInput> = [];
   const asked = new Map<string, AgentTurnInput>();
   const agents = WorkflowAgents.of({
