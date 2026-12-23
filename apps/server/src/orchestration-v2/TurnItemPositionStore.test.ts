@@ -1,5 +1,11 @@
 import { assert, it } from "@effect/vitest";
-import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  NodeId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -75,6 +81,50 @@ it.effect("places a run-start item ahead of the run's items, then appends once t
     assert.isAbove(recovery, 1_999_999);
     assert.equal(yield* allocate("item:retry-recovery", "run_start"), message + 1);
     assert.equal(yield* allocate("item:reply"), message + 2);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("places a request with no run after the newest run that left the queue", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const threadId = ThreadId.make("thread:background-approval");
+    for (const [ordinal, status] of [
+      [1, "completed"],
+      [2, "running"],
+      [3, "queued"],
+    ] as const) {
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, status, provider, requested_at, payload_json
+        ) VALUES (
+          ${`run:${ordinal}`}, ${threadId}, ${ordinal}, ${status}, 'claudeAgent',
+          '2026-01-01T00:00:00.000Z', '{}'
+        )
+      `;
+    }
+    const message = yield* positions.allocate({
+      threadId,
+      turnItemId: TurnItemId.make("item:message"),
+      runId: RunId.make("run:2"),
+    });
+    const request = {
+      id: TurnItemId.make("item:approval"),
+      threadId,
+      runId: null,
+      nodeId: NodeId.make("node:approval"),
+      type: "approval_request",
+      status: "waiting",
+      ordinal: 1,
+    } as OrchestrationV2TurnItem;
+    const placed = yield* positions.normalize(request);
+    assert.equal(placed.ordinal, message + 1);
+    // Answering it later leaves it where it was asked.
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'running' WHERE ordinal = 3`;
+    assert.equal(
+      (yield* positions.normalize({ ...placed, status: "completed" })).ordinal,
+      placed.ordinal,
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

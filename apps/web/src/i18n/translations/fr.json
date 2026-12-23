@@ -5885,6 +5885,7 @@
   "fa347e700afd8d04": "Le chemin pointe vers un emplacement en dehors de l’espace de travail.",
   "2d6da78ecabfd210": "Impossible d’accéder au dossier de l’espace de travail.",
   "fdf4cf5389fb7848": "Impossible d’accéder au fichier ou de le lire. Il est peut-être absent ou inaccessible.",
+  "5c1095124930fa19": "{path} a changé sur le disque pendant votre modification. Rouvrez-le pour choisir la version à conserver.",
   "37cbd2ecc659a007": "Fichier",
   "b5188f172f59ca79": "Cette connexion ne peut pas lire les fichiers de l’hôte.",
   "c3c5d36466ad2191": "Ouvrir le fichier dans le navigateur d’aperçu",
@@ -13837,5 +13838,7 @@
   "421e06dd252c6ea0": "Saisissez à nouveau la valeur de {names}. Un secret enregistré n'est conservé que sous le même nom, sans modifier sensitive ni valueRedacted.",
   "293fe7c9a789337a": "Les modifications s'appliquent au démarrage de la prochaine session d'un agent.",
   "cbb1dea26e476497": "model context protocol outils ajouter supprimer stdio http commande url en-têtes secrets agent",
-  "48a4b48971d65728": "L’image collée n’a pas fini d’être copiée. Collez-la à nouveau dans un instant."
+  "48a4b48971d65728": "L’image collée n’a pas fini d’être copiée. Collez-la à nouveau dans un instant.",
+  "359def75ca302c76": "Certains réglages de {environment} ne sont pas pris en charge",
+  "c8d2cfcd9423e495": "{appName} ne dispose pas de ces réglages et les retire de settings.json à l’enregistrement : {settings}. Ils ont été copiés dans {path}, qui peut contenir des mots de passe ou des clés."
 }

@@ -5884,6 +5884,7 @@
   "fa347e700afd8d04": "O caminho leva a um local fora do workspace.",
   "2d6da78ecabfd210": "Não foi possível acessar a pasta do workspace.",
   "fdf4cf5389fb7848": "Não foi possível acessar ou ler o arquivo. Ele pode não existir ou estar inacessível.",
+  "5c1095124930fa19": "{path} mudou no disco enquanto você editava. Abra-o novamente para escolher qual versão manter.",
   "37cbd2ecc659a007": "Arquivo",
   "b5188f172f59ca79": "Esta conexão não pode ler arquivos do host.",
   "c3c5d36466ad2191": "Abrir o arquivo no navegador de pré-visualização",
@@ -13837,5 +13838,7 @@
   "421e06dd252c6ea0": "Insira novamente o valor de {names}. Um segredo salvo só é mantido com o mesmo nome e sem alterar sensitive e valueRedacted.",
   "293fe7c9a789337a": "As alterações valem quando a próxima sessão de um agente começar.",
   "cbb1dea26e476497": "model context protocol ferramentas adicionar remover stdio http comando url cabeçalhos segredos agente",
-  "48a4b48971d65728": "A imagem colada ainda não terminou de ser copiada. Cole novamente em instantes."
+  "48a4b48971d65728": "A imagem colada ainda não terminou de ser copiada. Cole novamente em instantes.",
+  "359def75ca302c76": "Algumas configurações em {environment} não são compatíveis",
+  "c8d2cfcd9423e495": "O {appName} não tem estas configurações e as remove do settings.json ao salvar: {settings}. Elas foram copiadas para {path}, que pode conter senhas ou chaves."
 }

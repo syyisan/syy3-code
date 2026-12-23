@@ -5886,6 +5886,7 @@
   "fa347e700afd8d04": "The path resolves to a location outside the workspace.",
   "2d6da78ecabfd210": "The workspace folder could not be accessed.",
   "fdf4cf5389fb7848": "The file could not be accessed or read. It may be missing or inaccessible.",
+  "5c1095124930fa19": "{path} changed on disk while you were editing. Open it again to choose which version to keep.",
   "37cbd2ecc659a007": "File",
   "b5188f172f59ca79": "This connection cannot read host files.",
   "c3c5d36466ad2191": "Open file in preview browser",
@@ -13848,5 +13849,7 @@
   "421e06dd252c6ea0": "Enter the value again for {names}. A saved secret is kept only under the same name, with sensitive and valueRedacted left as they are.",
   "293fe7c9a789337a": "Changes apply when an agent's next session starts.",
   "cbb1dea26e476497": "model context protocol tools add remove stdio http command url headers secrets agent",
-  "48a4b48971d65728": "The pasted image has not finished copying. Paste again in a moment."
+  "48a4b48971d65728": "The pasted image has not finished copying. Paste again in a moment.",
+  "359def75ca302c76": "Some settings on {environment} are not supported",
+  "c8d2cfcd9423e495": "{appName} does not have these settings and removes them from settings.json when it saves: {settings}. They were copied to {path}, which can contain passwords or keys."
 }

@@ -76,7 +76,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { projectTurnItemForDetail } from "./WireProjection.ts";
-import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
+import { cancelledBeforeStart, neverStarted } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1207,6 +1207,7 @@ const make = Effect.gen(function* () {
     let targetRunId = selectedRun.id;
     // Work counts from the run that answers, so sends queued after it are left out.
     let anchorRun = selectedRun;
+    const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
     const outcome = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
       const requestedId = input.runId ?? targetRunId;
       const found = runs.find((candidate) => candidate.id === requestedId);
@@ -1230,21 +1231,16 @@ const make = Effect.gen(function* () {
       }
       targetRunId = current.id;
       const run = latestRestartContinuation(chain, current);
-      const pending =
-        isTerminalRunStatus(run.status) && (yield* orchestrator.restartContinuationPending(run));
+      const terminal = isTerminalRunStatus(run.status);
+      const pending = terminal && (yield* orchestrator.restartContinuationPending(run));
       if (pending) watchContinuation(run);
-      const owesOutput =
-        input.untilOutput === true &&
-        run.status === "completed" &&
-        run.outputSchema !== undefined &&
-        run.output === undefined;
-      return { run, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
-    });
-    const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
-    const delegatedWorkResult = Effect.gen(function* () {
       // The turn can end before an unread steer is requeued. Check ownership last so
       // a requeue committed during the delivery check cannot pass for a read steer.
-      if (input.runId !== undefined && anchorRun.userMessageId !== selectedRun.userMessageId) {
+      if (
+        terminal &&
+        input.runId !== undefined &&
+        anchorRun.userMessageId !== selectedRun.userMessageId
+      ) {
         const messageId = selectedRun.userMessageId;
         const afterSequence = yield* orchestrator
           .getThreadEventSequence(input.threadId)
@@ -1257,8 +1253,24 @@ const make = Effect.gen(function* () {
           Queue.offerUnsafe(steerDeliveries, { runId: anchorRun.id, afterSequence });
         }
         if (unread || (yield* messageRunId(messageId)) !== anchorRun.id) {
-          return { resultRun: undefined, runs: [] };
+          return { run, held: true, settled: false };
         }
+      }
+      const owesOutput =
+        input.untilOutput === true &&
+        run.status === "completed" &&
+        run.outputSchema !== undefined &&
+        run.output === undefined;
+      return {
+        run,
+        held: false,
+        settled: terminal && !pending && !owesOutput,
+      };
+    });
+    const delegatedWorkResult = Effect.fnUntraced(function* (answeringRun: OrchestrationV2Run) {
+      // A named run removed before it started has no work; another run's reply is not its answer.
+      if (input.runId !== undefined && neverStarted(answeringRun)) {
+        return { resultRun: answeringRun, runs: [] };
       }
       const all = yield* getProjectThreadRecords(
         input,
@@ -1281,6 +1293,21 @@ const make = Effect.gen(function* () {
             })).messages;
       const messagesByRun = Map.groupBy(laterMessages, (message) => message.runId);
       const dropped = new Set<RunId>();
+      // Work an earlier run left open is that run's, unless the answering run continues it.
+      if (input.runId !== undefined) {
+        const runsById = new Map(all.runs.map((run) => [run.id, run]));
+        const continued = new Set<RunId>();
+        for (
+          let ancestor = anchorRun.restartContinuationOfRunId;
+          ancestor !== undefined && !continued.has(ancestor);
+          ancestor = runsById.get(ancestor)?.restartContinuationOfRunId
+        ) {
+          continued.add(ancestor);
+        }
+        for (const run of all.runs) {
+          if (run.ordinal < anchorRun.ordinal && !continued.has(run.id)) dropped.add(run.id);
+        }
+      }
       for (const run of laterRuns) {
         if (run.restartContinuationOfRunId !== undefined) {
           if (dropped.has(run.restartContinuationOfRunId)) dropped.add(run.id);
@@ -1372,8 +1399,10 @@ const make = Effect.gen(function* () {
         const current = yield* outcome(snapshot);
         // Only the runs whose work holds this wait open can ask its caller a question.
         const work =
-          current.settled && untilDelegatedWorkSettled ? yield* delegatedWorkResult : undefined;
-        if (input.questionCursor !== undefined) {
+          current.settled && untilDelegatedWorkSettled
+            ? yield* delegatedWorkResult(current.run)
+            : undefined;
+        if (input.questionCursor !== undefined && !current.held) {
           const pendingQuestionRequestIds = yield* blockingQuestions(work?.runs ?? [current.run]);
           if (canonicalJsonDigest(pendingQuestionRequestIds) !== input.questionCursor) {
             return { ...current, settled: true, resultRun: undefined, pendingQuestionRequestIds };
@@ -1471,6 +1500,8 @@ const make = Effect.gen(function* () {
             untilDelegatedWorkSettled ||
             stored.event.type !== "run.updated" ||
             stored.event.payload.id === targetRunId ||
+            (input.runId !== undefined &&
+              stored.event.payload.userMessageId === selectedRun.userMessageId) ||
             stored.event.payload.restartContinuationOfRunId !== undefined,
         ),
       ),

@@ -1376,6 +1376,109 @@ it.effect("a side chat of an idle parent still starts with the framing note", ()
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
 
+it.effect.each(["completed", "rolled_back"] as const)(
+  "a side chat keeps the parent's history when its provider changes after a %s turn",
+  (sideChatRunStatus) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const parentId = ThreadId.make("side-chat-switch-parent");
+      const sideChatId = ThreadId.make("side-chat-switch-child");
+      const parentRunId = RunId.make("side-chat-switch-parent-run");
+      yield* createParent(parentId);
+      yield* writeParentRun({
+        threadId: parentId,
+        runId: parentRunId,
+        ordinal: 1,
+        status: "completed",
+        text: "PARENT_MARKER",
+        stable: true,
+      });
+      yield* forkSideChat("side-chat-switch-fork", parentId, sideChatId);
+      yield* askSideChat(sideChatId, "side-chat-switch-first-message");
+
+      // The native fork ran the first turn, then the parent rewound the turn the side chat has.
+      const now = yield* DateTime.now;
+      const asked = yield* orchestrator.getThreadProjection(sideChatId);
+      const parent = yield* orchestrator.getThreadProjection(parentId);
+      const providerThread = asked.providerThreads[0]!;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("side-chat-switch-forked"),
+            type: "provider-thread.updated",
+            threadId: sideChatId,
+            occurredAt: now,
+            payload: {
+              ...providerThread,
+              nativeThreadRef: {
+                driver: providerThread.driver,
+                nativeId: "side-chat-switch-native",
+                strength: "strong",
+              },
+            },
+          },
+          {
+            id: EventId.make("side-chat-switch-transferred"),
+            type: "context-transfer.updated",
+            threadId: sideChatId,
+            occurredAt: now,
+            payload: { ...asked.contextTransfers[0]!, status: "consumed", consumedAt: now },
+          },
+          {
+            id: EventId.make("side-chat-switch-answered"),
+            type: "run.updated",
+            threadId: sideChatId,
+            runId: asked.runs[0]!.id,
+            occurredAt: now,
+            payload: {
+              ...asked.runs[0]!,
+              status: sideChatRunStatus,
+              startedAt: now,
+              completedAt: now,
+            },
+          },
+          {
+            id: EventId.make("side-chat-switch-parent-rewound"),
+            type: "run.updated",
+            threadId: parentId,
+            runId: parentRunId,
+            occurredAt: now,
+            payload: {
+              ...parent.runs[0]!,
+              status: "rolled_back",
+              completedAt: DateTime.add(now, { seconds: 1 }),
+            },
+          },
+        ],
+      });
+
+      yield* askSideChat(
+        sideChatId,
+        "side-chat-switch-second-message",
+        forkCases[1]!.modelSelection,
+      );
+      const { contextHandoffs } = yield* orchestrator.getThreadProjection(sideChatId);
+      const history = contextHandoffs.filter(
+        (handoff) => handoff.strategy === "full_thread_summary",
+      );
+      assert.lengthOf(history, 1);
+      assert.include(history[0]!.summaryText, "PARENT_MARKER");
+      assert.equal(
+        history[0]!.summaryText.includes("What is the main thread doing?"),
+        sideChatRunStatus === "completed",
+      );
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "side-chat-switch" },
+          ProviderAdapterRegistry.layerFromAdapters(forkCases.map(({ adapter }) => adapter)),
+          { runEffectWorker: false },
+        ),
+      ),
+    ),
+);
+
 it.effect("a side chat waits for the parent's new worktree, also after its setup ended", () =>
   Effect.gen(function* () {
     for (const status of ["preparing", "failed", "interrupted"] as const) {

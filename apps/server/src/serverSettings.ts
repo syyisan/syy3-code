@@ -57,6 +57,7 @@ import {
   isModelSelectionProviderEnabled,
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import { copyUnsupportedSettings, droppedSettings } from "./unsupportedSettings.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
@@ -521,13 +522,23 @@ function readMcpServerSnippet(entry: unknown): unknown {
 const withoutUndefined = (value: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
 
-function readMcpServerSnippets(file: unknown): unknown {
+/** Snippets often name the transport their `command` or `url` already implies. */
+function withoutImpliedTransportType(entry: unknown): unknown {
+  if (!Predicate.isObject(entry) || "transport" in entry) return entry;
+  const { type, ...rest } = entry;
+  const implied =
+    typeof entry.command === "string"
+      ? type === "stdio"
+      : typeof entry.url === "string" &&
+        (type === "http" || type === "streamable-http" || type === "streamableHttp");
+  return implied ? rest : entry;
+}
+
+function readMcpServerSnippets(file: unknown, readEntry = readMcpServerSnippet): unknown {
   if (!Predicate.isObject(file)) return file;
   const servers = (value: unknown) =>
     Predicate.isObject(value)
-      ? Object.fromEntries(
-          Object.entries(value).map(([name, entry]) => [name, readMcpServerSnippet(entry)]),
-        )
+      ? Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, readEntry(entry)]))
       : value;
   const projects = file.projectSettingsOverrides;
   return withoutUndefined({
@@ -543,6 +554,68 @@ function readMcpServerSnippets(file: unknown): unknown {
           ]),
         )
       : projects,
+  });
+}
+
+const encodePersistedServerSettingsExit = Schema.encodeUnknownExit(PersistedServerSettings);
+
+const keptFileSettings = (file: unknown) => {
+  const decoded = decodePersistedServerSettingsExit(
+    readMcpServerSnippets(readInstanceBinaryPaths(file)),
+  );
+  return Exit.isFailure(decoded)
+    ? undefined
+    : Option.getOrUndefined(Exit.getSuccess(encodePersistedServerSettingsExit(decoded.value)));
+};
+
+/** What a save would silently remove from a file this server can read. */
+function unsupportedFileSettings(raw: string): Readonly<Record<string, unknown>> | undefined {
+  const parsed = decodeSettingsFileJsonExit(raw);
+  if (Exit.isFailure(parsed) || !Predicate.isObject(parsed.value)) return undefined;
+  // Retired keys whose values move into current settings on load.
+  const {
+    providers: _providers,
+    bitbucket: _bitbucket,
+    github: _github,
+    ...current
+  } = parsed.value;
+  const withoutKnownNulls = (values: Record<string, unknown>, known: object) =>
+    Object.fromEntries(
+      Object.entries(values).filter(([key, value]) => value !== null || !Object.hasOwn(known, key)),
+    );
+  // Null is how a client clears a setting, and some settings are then saved by leaving them out.
+  const settings = withoutKnownNulls(current, PersistedServerSettings.fields);
+  const { projectSettingsOverrides: projects } = settings;
+  const stored = readMcpServerSnippets(
+    Predicate.isObject(projects)
+      ? {
+          ...settings,
+          projectSettingsOverrides: Object.fromEntries(
+            Object.entries(projects).map(([id, overrides]) => [
+              id,
+              Predicate.isObject(overrides)
+                ? withoutKnownNulls(overrides, ProjectSettingsOverrides.fields)
+                : overrides,
+            ]),
+          ),
+        }
+      : settings,
+    withoutImpliedTransportType,
+  );
+  const kept = keptFileSettings(stored);
+  if (kept === undefined) return undefined;
+  return droppedSettings(stored, kept, {
+    read: (file) => {
+      const settings = keptFileSettings(file);
+      return settings === undefined ? undefined : JSON.stringify(settings);
+    },
+    // A model selection's `provider` is the older name of its `instanceId`, which wins.
+    isReplaced: (container, key, keptContainer) =>
+      key === "provider" &&
+      typeof container.provider === "string" &&
+      Predicate.isObject(keptContainer) &&
+      typeof keptContainer.instanceId === "string" &&
+      typeof keptContainer.model === "string",
   });
 }
 
@@ -952,7 +1025,28 @@ const make = Effect.gen(function* () {
     return Exit.isSuccess(parsed) ? parsed.value : undefined;
   });
 
-  const writeSettingsAtomically = Effect.fnUntraced(
+  const keepUnsupportedSettings = Effect.fnUntraced(
+    function* (raw: string) {
+      const dropped = unsupportedFileSettings(raw);
+      if (dropped !== undefined) yield* copyUnsupportedSettings(settingsPath, dropped);
+    },
+    // Logged and not passed on: the cause names the copy, and any client can get to see the error.
+    Effect.catch((cause) =>
+      Effect.logWarning("failed to copy settings this version does not support", { cause }).pipe(
+        Effect.andThen(
+          new ServerSettingsError({
+            settingsPath,
+            operation: "write-file",
+            unsupportedSettingsNotCopied: true,
+          }),
+        ),
+      ),
+    ),
+    Effect.provideService(FileSystem.FileSystem, fs),
+    Effect.provideService(Path.Path, pathService),
+  );
+
+  const replaceSettingsFile = Effect.fnUntraced(
     function* (settings: ServerSettings) {
       const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
       const sparseSettingsJson = yield* encodeServerSettingsJson(
@@ -980,6 +1074,12 @@ const make = Effect.gen(function* () {
         }),
     ),
   );
+
+  const writeSettingsAtomically = Effect.fnUntraced(function* (settings: ServerSettings) {
+    // Fails the save when the copy fails, because the save would lose what it could not copy.
+    if (yield* readConfigExists) yield* keepUnsupportedSettings(yield* readRawConfig);
+    yield* replaceSettingsFile(settings);
+  });
 
   const moveInlineSettingsSecrets = Effect.fn("serverSettings.moveInlineSettingsSecrets")(
     function* (settings: ServerSettings) {
@@ -1039,6 +1139,11 @@ const make = Effect.gen(function* () {
       if (file.legacy !== undefined) {
         legacyProviders = file.legacy.providers;
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
+      }
+      // Before any save, so the first client to connect already hears about it. A rejected file is
+      // never saved over, so it keeps everything.
+      if (file.failure === undefined) {
+        yield* keepUnsupportedSettings(rawConfig).pipe(Effect.ignore);
       }
       const parsedFile = decodeSettingsFileJsonExit(rawConfig);
       settings =
@@ -1155,9 +1260,18 @@ const make = Effect.gen(function* () {
       (settingsFileTrusted && legacyProviders !== undefined) ||
       hasLegacySourceControl
     ) {
-      yield* writeSettingsAtomically(migrated);
-      for (const move of sourceControlMigration.secretMoves) {
-        yield* secretStore.remove(move.from).pipe(Effect.ignore);
+      const written = yield* writeSettingsAtomically(migrated).pipe(
+        Effect.as(true),
+        // The file keeps the older shapes, and the next load moves them again.
+        Effect.catchIf(
+          (error) => error.unsupportedSettingsNotCopied === true,
+          () => Effect.succeed(false),
+        ),
+      );
+      if (written) {
+        for (const move of sourceControlMigration.secretMoves) {
+          yield* secretStore.remove(move.from).pipe(Effect.ignore);
+        }
       }
     }
     return { settings: migrated, parseFailure };

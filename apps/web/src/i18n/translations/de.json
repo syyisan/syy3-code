@@ -5885,6 +5885,7 @@
   "fa347e700afd8d04": "Der Pfad verweist auf einen Ort außerhalb des Arbeitsbereichs.",
   "2d6da78ecabfd210": "Auf den Arbeitsbereichsordner konnte nicht zugegriffen werden.",
   "fdf4cf5389fb7848": "Auf die Datei konnte nicht zugegriffen werden, oder sie konnte nicht gelesen werden. Sie fehlt möglicherweise oder ist nicht zugänglich.",
+  "5c1095124930fa19": "„{path}“ wurde auf der Festplatte geändert, während du die Datei bearbeitet hast. Öffne sie erneut, um zu wählen, welche Version bleibt.",
   "37cbd2ecc659a007": "Datei",
   "b5188f172f59ca79": "Diese Verbindung kann keine Host-Dateien lesen.",
   "c3c5d36466ad2191": "Datei im Vorschaubrowser öffnen",
@@ -13836,5 +13837,7 @@
   "421e06dd252c6ea0": "Gib den Wert für {names} erneut ein. Ein gespeichertes Geheimnis bleibt nur unter demselben Namen erhalten, wenn sensitive und valueRedacted unverändert sind.",
   "293fe7c9a789337a": "Änderungen gelten, sobald die nächste Sitzung eines Agenten startet.",
   "cbb1dea26e476497": "model context protocol tools werkzeuge hinzufügen entfernen stdio http befehl url header geheimnisse agent",
-  "48a4b48971d65728": "Das eingefügte Bild ist noch nicht vollständig kopiert. Füge es gleich noch einmal ein."
+  "48a4b48971d65728": "Das eingefügte Bild ist noch nicht vollständig kopiert. Füge es gleich noch einmal ein.",
+  "359def75ca302c76": "Einige Einstellungen auf {environment} werden nicht unterstützt",
+  "c8d2cfcd9423e495": "{appName} kennt diese Einstellungen nicht und entfernt sie beim Speichern aus settings.json: {settings}. Sie wurden nach {path} kopiert. Diese Datei kann Passwörter oder Schlüssel enthalten."
 }

@@ -5885,6 +5885,7 @@
   "fa347e700afd8d04": "Sökvägen leder till en plats utanför arbetsytan.",
   "2d6da78ecabfd210": "Det gick inte att komma åt arbetsytans mapp.",
   "fdf4cf5389fb7848": "Det gick inte att komma åt eller läsa filen. Den kan saknas eller vara otillgänglig.",
+  "5c1095124930fa19": "{path} ändrades på disken medan du redigerade. Öppna filen igen för att välja vilken version du vill behålla.",
   "37cbd2ecc659a007": "Fil",
   "b5188f172f59ca79": "Den här anslutningen kan inte läsa värdens filer.",
   "c3c5d36466ad2191": "Öppna filen i förhandsvisningens webbläsare",
@@ -13845,5 +13846,7 @@
   "421e06dd252c6ea0": "Ange värdet för {names} igen. En sparad hemlighet behålls bara under samma namn när sensitive och valueRedacted är oförändrade.",
   "293fe7c9a789337a": "Ändringar gäller när en agents nästa session startar.",
   "cbb1dea26e476497": "model context protocol verktyg lägg till ta bort stdio http kommando url rubriker hemligheter agent",
-  "48a4b48971d65728": "Den inklistrade bilden har inte kopierats klart. Klistra in igen om en stund."
+  "48a4b48971d65728": "Den inklistrade bilden har inte kopierats klart. Klistra in igen om en stund.",
+  "359def75ca302c76": "Vissa inställningar på {environment} stöds inte",
+  "c8d2cfcd9423e495": "{appName} har inte de här inställningarna och tar bort dem från settings.json när den sparar: {settings}. De kopierades till {path}, som kan innehålla lösenord eller nycklar."
 }
