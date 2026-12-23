@@ -539,10 +539,7 @@ describe("t3 pair", () => {
           if (Exit.isFailure(exit)) {
             const pathArg =
               HostProcess.Platform.defaultValue() === "win32" ? `"${baseDir}"` : baseDir;
-            assert.include(
-              String(Cause.squash(exit.cause)),
-              `t3@0.0.45 pair --base-dir ${pathArg}`,
-            );
+            assert.include(String(Cause.squash(exit.cause)), `syy3code pair --base-dir ${pathArg}`);
           }
         }),
       "127.0.0.1",

@@ -156,28 +156,11 @@ export const resolveServerInstallation = Effect.gen(function* () {
   return { kind: "npm-global", prefix } satisfies ServerInstallation;
 }).pipe(Effect.orElseSucceed(() => null));
 
-/** The original package spec is unavailable at startup; infer its channel from the version. */
-function suggestedPackageSpec(version: string): string {
-  const channel = /^[^-+]+-(nightly|preview)\./.exec(version)?.[1];
-  return channel === undefined ? "t3" : `t3@${channel}`;
-}
-
-function formatCliCommand(input: {
-  readonly subcommand: string;
-  readonly entryPath: string;
-  readonly version: string;
-}): string {
-  const runner = detectCliRunner(input.entryPath);
-  if (runner === null) {
-    return `${APP_CLI_COMMAND} ${input.subcommand}`;
-  }
-  return `${runner} ${suggestedPackageSpec(input.version)} ${input.subcommand}`;
-}
+/** Never a package runner: syy3code is not on npm, and `npx t3` runs T3 Code. */
+const formatCliCommand = (subcommand: string) => `${APP_CLI_COMMAND} ${subcommand}`;
 
 export const resolveCliCommand = (subcommand: string) =>
-  Effect.map(resolveEntryPath, (entryPath) =>
-    formatCliCommand({ subcommand, entryPath, version: packageJson.version }),
-  );
+  Effect.succeed(formatCliCommand(subcommand));
 
 const shellWord = (value: string) =>
   /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -205,7 +188,7 @@ const resolveInstallLauncher = Effect.gen(function* () {
 });
 
 /**
- * Uses this install's `syy3code` on PATH, the originating runner, or its absolute launcher path.
+ * Uses this install's `syy3code` on PATH, or its absolute launcher path.
  * Arguments are quoted for POSIX shells or PowerShell on Windows.
  */
 export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand")(function* (
@@ -216,14 +199,7 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
   const withArgs = (prefix: string) =>
     // An empty subcommand names the root command.
     [prefix.trimEnd(), ...args.map((arg) => hostShellWord(platform, arg))].join(" ");
-  const entryPath = yield* resolveEntryPath;
-  const command = formatCliCommand({
-    subcommand,
-    entryPath,
-    version: packageJson.version,
-  });
-  if (command !== `${APP_CLI_COMMAND} ${subcommand}`)
-    return { command: withArgs(command), launcher: false };
+  const command = formatCliCommand(subcommand);
   const onPath = yield* resolveCommandPath(APP_CLI_COMMAND);
   if (onPath !== null) {
     const path = yield* Path.Path;
