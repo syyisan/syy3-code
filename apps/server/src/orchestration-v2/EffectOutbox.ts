@@ -264,6 +264,10 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
     messageIds: ReadonlyArray<MessageId>,
   ) => Effect.Effect<ReadonlyMap<MessageId, OrchestrationEffectV2>, EffectOutboxError>;
+  /** Steers retired without an answer, kept for SETTLED_EFFECT_RETENTION. */
+  readonly listCancelledSteers: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
     readonly threadId: ThreadId;
     readonly threadIds?: ReadonlyArray<ThreadId>;
@@ -600,6 +604,27 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "first-steer", cause }),
           ),
         ),
+      listCancelledSteers: Effect.fn("EffectOutbox.listCancelledSteers")(
+        (threadId) =>
+          sql<EffectRow>`
+            SELECT *
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status = 'cancelled'
+              AND effect_type = 'provider-turn.steer'
+            ORDER BY created_at ASC, effect_id ASC
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.flatMap((rows) => decodeRows("list-cancelled-steers", rows)),
+            Effect.mapError((cause) =>
+              isEffectOutboxError(cause)
+                ? cause
+                : new EffectOutboxError({ operation: "list-cancelled-steers", cause }),
+            ),
+          ),
+      ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
         function* ({ threadId, threadIds, effectTypes, effectIds, reason }) {
           const targetThreadIds = Array.from(new Set(threadIds ?? [threadId]));

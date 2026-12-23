@@ -27,6 +27,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import {
   expandAssistantCitationsForProvider,
@@ -51,6 +52,7 @@ import * as EventSink from "./EventSink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1746,6 +1748,13 @@ it.effect.each(declinedSteerTimings)(
     }),
 );
 
+const steerNotices = (projection: OrchestrationV2ThreadProjection) =>
+  projection.turnItems.flatMap((item) =>
+    item.type === "system_notice" && item.title === "Steer delivery not confirmed"
+      ? [item.message]
+      : [],
+  );
+
 it.effect.each([
   "fails",
   "is force-stopped",
@@ -1916,6 +1925,15 @@ it.effect.each([
           after.checkpoints.some((checkpoint) => checkpoint.runId === first.runId),
           "the ended run lost its checkpoint",
         );
+        // The requeued steer runs; every other one is reported once, never resent.
+        assert.deepEqual(
+          steerNotices(after),
+          requeuesSteer
+            ? []
+            : [
+                `The agent did not confirm reading your steer before ${stopsNormally ? "Stop" : "its turn ended"}. It may not have been delivered. Resend it if needed: "steer"`,
+              ],
+        );
       }).pipe(Effect.provide(layer));
     }),
 );
@@ -1923,6 +1941,7 @@ it.effect.each([
 it.effect.each([
   "never answers",
   "never answers and reports it unread",
+  "never answers and reports it read",
   "accepts it late",
   "rejects it late",
 ] as const)("a run that completes while the provider %s keeps the thread moving", (answer) =>
@@ -1978,7 +1997,7 @@ it.effect.each([
 
       const before = yield* orchestrator.getThreadProjection(threadId);
       const turn = before.providerTurns[0]!;
-      if (answer === "never answers and reports it unread") {
+      if (answer.startsWith("never answers and")) {
         const steer = before.turnItems.find(
           (item) =>
             item.type === "user_message" && item.messageId === MessageId.make("message:steer"),
@@ -1986,8 +2005,17 @@ it.effect.each([
         yield* Queue.offer(events, {
           type: "turn_item.updated",
           driver,
-          turnItem: { ...steer, status: "pending", startedAt: null, completedAt: null },
+          turnItem: { ...steer, status: "pending", completedAt: null },
         });
+        if (answer === "never answers and reports it read") {
+          yield* TestClock.adjust("1 second");
+          const readAt = yield* DateTime.now;
+          yield* Queue.offer(events, {
+            type: "turn_item.updated",
+            driver,
+            turnItem: { ...steer, completedAt: readAt, updatedAt: readAt },
+          });
+        }
       }
       const completed = yield* watch(
         (event) =>
@@ -2049,6 +2077,58 @@ it.effect.each([
         started.map((input) => input.message.text),
         ["first", requeued ? "steer" : "next"],
       );
+      assert.deepEqual(steered, ["steer"]);
+      assert.deepEqual(
+        steerNotices(yield* orchestrator.getThreadProjection(threadId)),
+        answer === "never answers"
+          ? [
+              'The agent did not confirm reading your steer before its turn ended. It may not have been delivered. Resend it if needed: "steer"',
+            ]
+          : [],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("reports a steer that a server restart cut before the provider answered", () =>
+  Effect.gen(function* () {
+    const steerReached = yield* Deferred.make<void>();
+    const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "steering-unanswered-restart",
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      () => Deferred.succeed(steerReached, undefined).pipe(Effect.andThen(Effect.never)),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const threadId = yield* startFirstTurn;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("steer"),
+        threadId,
+        messageId: MessageId.make("message:steer"),
+        text: "steer",
+        attachments: [],
+        dispatchMode: { type: "steer_active", targetRunId: started[0]!.runId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain().pipe(Effect.forkScoped);
+      yield* Deferred.await(steerReached);
+      yield* recovery.reconcile("startup");
+      // Each start repeats the recovery; the steer is reported once and never sent again.
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverDelegatedTasks;
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(steerNotices(after), [
+        'The agent did not confirm reading your steer before its turn ended. It may not have been delivered. Resend it if needed: "steer"',
+      ]);
+      assert.isFalse(after.runs.some((run) => run.status === "queued"));
       assert.deepEqual(steered, ["steer"]);
     }).pipe(Effect.provide(layer));
   }),

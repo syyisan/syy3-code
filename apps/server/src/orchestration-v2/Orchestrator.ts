@@ -4211,12 +4211,117 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const reportUnconfirmedSteer = Effect.fn("Orchestrator.reportUnconfirmedSteer")(
+    function* (input: {
+      readonly threadId: ThreadId;
+      readonly item: OrchestrationV2TurnItem;
+      readonly run: OrchestrationV2Run;
+      readonly message: OrchestrationV2ConversationMessage;
+      readonly end: "Stop" | "its turn ended";
+    }) {
+      const { threadId, item, run, message, end } = input;
+      const now = yield* DateTime.now;
+      const event = {
+        type: "turn-item.updated" as const,
+        threadId,
+        runId: run.id,
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+      };
+      yield* writeSystemEvents([
+        {
+          ...event,
+          payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
+        },
+        {
+          ...event,
+          payload: {
+            id: idAllocator.derive.runSignalTurnItem({
+              runId: run.id,
+              signal: `unread-steer:${message.id}`,
+            }),
+            threadId,
+            runId: run.id,
+            nodeId: item.nodeId,
+            providerThreadId: item.providerThreadId ?? null,
+            providerTurnId: item.providerTurnId ?? null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: item.ordinal,
+            type: "system_notice" as const,
+            status: "completed" as const,
+            title: "Steer delivery not confirmed",
+            message: `The agent did not confirm reading your steer before ${end}. It may not have been delivered. Resend it if needed: "${message.text}"`,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        },
+      ]);
+    },
+  );
+
+  // A steer retired without an answer may have reached the agent, so it is reported, not resent.
+  const reportCancelledSteers = Effect.fn("Orchestrator.reportCancelledSteers")(function* (
+    threadId: ThreadId,
+    runIds?: ReadonlyArray<RunId>,
+  ) {
+    const steers = (yield* effectOutbox.listCancelledSteers(threadId)).flatMap(({ request }) =>
+      request.type === "provider-turn.steer" ? [request] : [],
+    );
+    if (steers.length === 0) return;
+    const projection = yield* projectionStore.getThreadRecords(threadId, ["runs", "messages"], {
+      messageIds: steers.map((steer) => steer.messageId),
+    });
+    for (const steer of steers) {
+      const message = projection.messages.find((candidate) => candidate.id === steer.messageId);
+      const run = projection.runs.find((candidate) => candidate.id === message?.runId);
+      if (
+        message === undefined ||
+        run === undefined ||
+        (runIds !== undefined && !runIds.includes(run.id)) ||
+        isActiveRun(run) ||
+        (yield* awaitsCheckpointCapture(run))
+      ) {
+        continue;
+      }
+      const item = yield* projectionStore.getTurnItem({
+        threadId,
+        itemId: idAllocator.derive.userTurnItem({ messageId: message.id }),
+      });
+      if (
+        item?.type !== "user_message" ||
+        item.runId !== run.id ||
+        item.providerTurnId !== steer.providerTurnId ||
+        // The item starts completed; any later update is the provider reporting on the steer.
+        item.status !== "completed" ||
+        !DateTime.Equivalence(item.updatedAt, message.createdAt)
+      ) {
+        continue;
+      }
+      const stopped = yield* projectionStore.hasRunInterruptRequest(threadId, run.id);
+      yield* reportUnconfirmedSteer({
+        threadId,
+        item,
+        run,
+        message,
+        end: stopped ? "Stop" : "its turn ended",
+      });
+    }
+  });
+
   // A steer still pending after its run ended was never read: the provider marks one it read
   // completed, and one Stop dropped cancelled. It runs next, in its place among waiting messages.
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
   ) {
+    yield* reportCancelledSteers(threadId, runIds).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to report a steer without an answer", { threadId, cause }),
+      ),
+    );
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["user_message"],
       turnItemStatuses: ["pending"],
@@ -4250,47 +4355,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       // Stop drops a steer it reached; say so, as the adapter does for steers it still held.
       if (yield* projectionStore.hasRunInterruptRequest(threadId, run.id)) {
-        const now = yield* DateTime.now;
-        yield* writeSystemEvents([
-          {
-            type: "turn-item.updated",
-            threadId,
-            runId: run.id,
-            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-            providerInstanceId: run.providerInstanceId,
-            occurredAt: now,
-            payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
-          },
-          {
-            type: "turn-item.updated",
-            threadId,
-            runId: run.id,
-            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-            providerInstanceId: run.providerInstanceId,
-            occurredAt: now,
-            payload: {
-              id: idAllocator.derive.runSignalTurnItem({
-                runId: run.id,
-                signal: `unread-steer:${message.id}`,
-              }),
-              threadId,
-              runId: run.id,
-              nodeId: item.nodeId,
-              providerThreadId: item.providerThreadId ?? null,
-              providerTurnId: item.providerTurnId ?? null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: item.ordinal,
-              type: "system_notice" as const,
-              status: "completed" as const,
-              title: "Steer delivery not confirmed",
-              message: `The agent did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${message.text}"`,
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-            },
-          },
-        ]);
+        yield* reportUnconfirmedSteer({ threadId, item, run, message, end: "Stop" });
         continue;
       }
       // The message's first steer effect recorded which runs were queued before it was sent; a
@@ -19935,7 +20000,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       ),
     );
-    // Recovery leaves a steer the provider had not read pending, and no run update follows it.
+    // Recovery leaves a steer the provider had not read pending and cancels one it had not
+    // answered, and no run update follows either.
     yield* projectionStore.getRecoveryThreadIds("unread-steers").pipe(
       Effect.flatMap((threadIds) =>
         Effect.forEach(
