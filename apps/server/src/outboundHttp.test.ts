@@ -40,6 +40,65 @@ A+Ke/q0rNPya3fjQa9O5B+kCIQC1SfmdNaFcNJ4JINlus4FfrRnfKiADS2MIJR9f
 -----END CERTIFICATE-----
 `;
 
+// Non-secret chain for 127.0.0.1: a root and leaf valid until 2126, and two certificates for one
+// intermediate key, a valid one the server sends and one that expired in 2001.
+const CHAIN_ROOT = `-----BEGIN CERTIFICATE-----
+MIIBtDCCAVmgAwIBAgIUNYewn5+s6e8r35ZFwBVWs2qONHUwCgYIKoZIzj0EAwIw
+JjEkMCIGA1UEAwwbdDNjb2RlIGV4cGlyZWQgQ0EgdGVzdCByb290MCAXDTI2MTIy
+MzAwMzUwMloYDzIxMjYxMTI5MDAzNTAyWjAmMSQwIgYDVQQDDBt0M2NvZGUgZXhw
+aXJlZCBDQSB0ZXN0IHJvb3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARIozrG
+pMqj0kvBTESLQwfRPjJaH8TsqQC9jFvJfdN1DYGvh0tIv4zWjiFvERQyYVFkXRmj
+qZbLikUu+9Q2UmJHo2MwYTAdBgNVHQ4EFgQUg3WMovbmngczPrK4tgQuxWmYXY8w
+HwYDVR0jBBgwFoAUg3WMovbmngczPrK4tgQuxWmYXY8wDwYDVR0TAQH/BAUwAwEB
+/zAOBgNVHQ8BAf8EBAMCAgQwCgYIKoZIzj0EAwIDSQAwRgIhAPGkgSfRsq8Fau/f
+DAEMupeegAmMhaZMVMXefCO6Ve4CAiEApzDlMhUFRSpDFIDvvSXNBrbRut7Emyi6
+hHIKvfBxyh0=
+-----END CERTIFICATE-----
+`;
+const CHAIN_INTERMEDIATE = `-----BEGIN CERTIFICATE-----
+MIIBujCCAWGgAwIBAgIUOgdCTr12GXWw2gl+WJejjMFp/lYwCgYIKoZIzj0EAwIw
+JjEkMCIGA1UEAwwbdDNjb2RlIGV4cGlyZWQgQ0EgdGVzdCByb290MCAXDTI2MTIy
+MzAwMzUwMloYDzIxMjYxMTI5MDAzNTAyWjAuMSwwKgYDVQQDDCN0M2NvZGUgZXhw
+aXJlZCBDQSB0ZXN0IGludGVybWVkaWF0ZTBZMBMGByqGSM49AgEGCCqGSM49AwEH
+A0IABFqJ9+gh4cp+xdniAzmPWJqmSJgwvRhCc5PajIy7sN9DE/ZGtNDQNc71pHgq
+TnIYx8suUWem4swmAHxODJc7UP+jYzBhMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P
+AQH/BAQDAgIEMB0GA1UdDgQWBBRsZuZ/PKxYzqPj7aEpE2r3WV8ZFDAfBgNVHSME
+GDAWgBSDdYyi9uaeBzM+sri2BC7FaZhdjzAKBggqhkjOPQQDAgNHADBEAiBMUW2n
+5KvzdX8A56746aSkFhVmFjzff2xP4Kbvmx12fwIgYbRAPiM64RPupYCfz53gGBVU
+9y6NQS9y0teV0yUpa1Q=
+-----END CERTIFICATE-----
+`;
+const CHAIN_EXPIRED_INTERMEDIATE = `-----BEGIN CERTIFICATE-----
+MIIBpzCCAUygAwIBAgIBATAKBggqhkjOPQQDAjAmMSQwIgYDVQQDDBt0M2NvZGUg
+ZXhwaXJlZCBDQSB0ZXN0IHJvb3QwHhcNMDAwMTAxMDAwMDAwWhcNMDEwMTAxMDAw
+MDAwWjAuMSwwKgYDVQQDDCN0M2NvZGUgZXhwaXJlZCBDQSB0ZXN0IGludGVybWVk
+aWF0ZTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABFqJ9+gh4cp+xdniAzmPWJqm
+SJgwvRhCc5PajIy7sN9DE/ZGtNDQNc71pHgqTnIYx8suUWem4swmAHxODJc7UP+j
+YzBhMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMB0GA1UdDgQWBBRs
+ZuZ/PKxYzqPj7aEpE2r3WV8ZFDAfBgNVHSMEGDAWgBSDdYyi9uaeBzM+sri2BC7F
+aZhdjzAKBggqhkjOPQQDAgNJADBGAiEAzipYNvzj5+FOdOxyYi589+Avg2iq99fF
+bmJeoMTP4ooCIQCy75D4N4uEtp4xtw0U45xp8N8g0p7mZ4IwezUafgNing==
+-----END CERTIFICATE-----
+`;
+const CHAIN_LEAF = `-----BEGIN CERTIFICATE-----
+MIIBpTCCAUqgAwIBAgIUAkAz6XAR6cnLeG/76hsZpc+1cr8wCgYIKoZIzj0EAwIw
+LjEsMCoGA1UEAwwjdDNjb2RlIGV4cGlyZWQgQ0EgdGVzdCBpbnRlcm1lZGlhdGUw
+IBcNMjYxMjIzMDAzNTAyWhgPMjEyNjExMjkwMDM1MDJaMBQxEjAQBgNVBAMMCTEy
+Ny4wLjAuMTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMvagYOI/CYyqcYMCF+3
+IcOj4isZo/mwHwxL/H5eFG/tQI8Inyc25D37uBmcBsWL9faPyCFTygV6KstAKXnK
+U7CjXjBcMA8GA1UdEQQIMAaHBH8AAAEwCQYDVR0TBAIwADAfBgNVHSMEGDAWgBRs
+ZuZ/PKxYzqPj7aEpE2r3WV8ZFDAdBgNVHQ4EFgQUaxWz0X7C8Tnynw7kVAr8rAMc
+vKIwCgYIKoZIzj0EAwIDSQAwRgIhAO6ItYzw2vzezU44KLV7jwTQ6SndrMDgkpzn
+wtIT39aGAiEA9iBm5x7qlL3xHvhNhHjGddw0Wb3cIQYz+XzXZd+OHWY=
+-----END CERTIFICATE-----
+`;
+const CHAIN_LEAF_KEY = `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgHRPsc4q83fzHRJMj
+PguWF8jDBoFGQ59OyQR5UrRqr0ChRANCAATL2oGDiPwmMqnGDAhftyHDo+IrGaP5
+sB8MS/x+XhRv7UCPCJ8nNuQ9+7gZnAbFi/X2j8ghU8oFeirLQCl5ylOw
+-----END PRIVATE KEY-----
+`;
+
 const server = NodeHttp2.createSecureServer(
   { allowHTTP1: true, key: TEST_KEY, cert: TEST_CERT },
   (request, response) => response.end(request.httpVersion),
@@ -123,6 +182,46 @@ describe("trustSystemCertificates", () => {
       vi.useRealTimers();
     }
   });
+
+  it.effect("keeps a valid chain working when the store holds its expired issuer", () =>
+    Effect.gen(function* () {
+      const previous = NodeTls.getCACertificates("default");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeTls.setDefaultCACertificates(previous)),
+      );
+      NodeTls.setDefaultCACertificates([CHAIN_ROOT]);
+      const chainServer = yield* Effect.acquireRelease(
+        Effect.promise(async () => {
+          const server = NodeTls.createServer(
+            { key: CHAIN_LEAF_KEY, cert: CHAIN_LEAF + CHAIN_INTERMEDIATE },
+            (socket) => socket.end(),
+          );
+          await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+          return server;
+        }),
+        (server) => Effect.promise(() => new Promise((resolve) => server.close(resolve))),
+      );
+      const { port } = chainServer.address() as NodeNet.AddressInfo;
+
+      trustSystemCertificates({
+        getCACertificates: (type) =>
+          type === "system" ? [CHAIN_EXPIRED_INTERMEDIATE] : NodeTls.getCACertificates(type),
+        setDefaultCACertificates: NodeTls.setDefaultCACertificates,
+      });
+
+      const handshake = yield* Effect.promise(
+        () =>
+          new Promise<string>((resolve) => {
+            const socket = NodeTls.connect({ host: "127.0.0.1", port }, () => {
+              socket.end();
+              resolve("trusted");
+            });
+            socket.on("error", (error: NodeJS.ErrnoException) => resolve(String(error.code)));
+          }),
+      );
+      expect(handshake).toBe("trusted");
+    }).pipe(Effect.scoped),
+  );
 
   it.effect.each([
     { path: "Node TLS", fallback: false },
