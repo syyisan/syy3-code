@@ -1051,6 +1051,36 @@ it.effect("reads the project's own repository when the server inherited GIT_DIR"
   ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("starts a worktree from a branch that shares its name with a tag", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const cwd = yield* makeTmpDir();
+      const { initialBranch } = yield* initRepoWithCommit(cwd);
+      yield* git(cwd, ["switch", "-c", "release"]);
+      yield* git(cwd, ["commit", "--allow-empty", "-m", "release work"]);
+      yield* git(cwd, ["switch", initialBranch]);
+      yield* git(cwd, ["tag", "release", initialBranch]);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "feature");
+
+      yield* driver.createWorktree({
+        cwd,
+        path: worktreePath,
+        refName: "release",
+        baseRefName: "release",
+        newRefName: "feature",
+      });
+
+      assert.equal(
+        yield* git(worktreePath, ["rev-parse", "HEAD"]),
+        yield* git(cwd, ["rev-parse", "refs/heads/release"]),
+      );
+      assert.equal(yield* driver.readBranchBase(cwd, "feature"), "release");
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("reads a branch whose name starts with a parenthesis as attached", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -9236,6 +9266,30 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("still names the branch after 101 earlier runs left the same name behind", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        // A recurring scheduled task generates the same name on every run; each run's worktree is
+        // removed but its renamed branch, with no worktree and no commits of its own, stays behind.
+        yield* git(cwd, ["branch", "t3/run-nightly-sync"]);
+        for (let suffix = 1; suffix <= 100; suffix += 1) {
+          yield* git(cwd, ["branch", `t3/run-nightly-sync-${suffix}`]);
+        }
+        yield* git(cwd, ["checkout", "-b", "t3/5d81e54a"]);
+
+        const renamed = yield* driver.renameBranch({
+          cwd,
+          oldBranch: "t3/5d81e54a",
+          newBranch: "t3/run-nightly-sync",
+        });
+
+        assert.match(renamed.branch, /^t3\/run-nightly-sync/);
+        assert.equal(yield* git(cwd, ["branch", "--show-current"]), renamed.branch);
+      }),
+    );
+
     it.effect.each(["t3", "T3"])("flattens a generated name when parent %s blocks it", (parent) =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -9277,31 +9331,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.equal(renamed.branch, "t3-fix-login-1");
           assert.equal(yield* git(cwd, ["branch", "--show-current"]), "t3-fix-login-1");
         }),
-    );
-
-    it.effect("refuses exhausted automatic suffixes without changing existing branches", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-        const oid = yield* git(cwd, ["rev-parse", "HEAD"]);
-        yield* gitWithStdin(
-          cwd,
-          ["update-ref", "--stdin"],
-          Array.from(
-            { length: 101 },
-            (_, index) => `create refs/heads/${index === 0 ? "topic" : `topic-${index}`} ${oid}\n`,
-          ).join(""),
-        );
-        const result = yield* driver
-          .renameBranch({ cwd, oldBranch: initialBranch, newBranch: "topic" })
-          .pipe(Effect.result);
-        assert.isTrue(Result.isFailure(result));
-        if (Result.isFailure(result))
-          assert.include(result.failure.detail, "Could not find an available branch name");
-        assert.equal(yield* git(cwd, ["branch", "--show-current"]), initialBranch);
-        assert.equal((yield* driver.listLocalBranchNames(cwd)).length, 102);
-      }),
     );
 
     it.effect.each(["rename", "createWorktree"] as const)(
@@ -14123,6 +14152,36 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* driver.fetchRemote({ cwd, remoteName: "origin", refName: "local-only" });
         assert.isTrue(
           yield* driver.remoteBranchExists({ cwd, remoteName: "origin", refName: "unrelated" }),
+        );
+      }),
+    );
+
+    it.effect("uses the fetched commit when a local branch shadows the remote-tracking name", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-remote-");
+        yield* initRepoWithCommit(cwd);
+        yield* initRepoWithCommit(remote);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["branch", "origin/topic"]);
+        yield* git(remote, ["checkout", "-b", "topic"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        for (const message of ["first commit", "updated head"]) {
+          yield* git(remote, ["commit", "--allow-empty", "-m", message]);
+          yield* driver.fetchRemoteBranch({
+            cwd,
+            remoteName: "origin",
+            remoteBranch: "topic",
+            localBranch: "review",
+          });
+          assert.equal(
+            yield* git(cwd, ["rev-parse", "review"]),
+            yield* git(remote, ["rev-parse", "HEAD"]),
+          );
+        }
+        assert.equal(
+          yield* git(cwd, ["rev-parse", "--symbolic-full-name", "review@{upstream}"]),
+          "refs/remotes/origin/topic",
         );
       }),
     );
