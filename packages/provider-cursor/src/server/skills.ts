@@ -224,9 +224,7 @@ const discoverSkillsInRoot = Effect.fn("discoverCursorSkillsInRoot")(function* (
         return;
       }
       input.budget.remainingEntries -= 1;
-      // Keep the alias for skill paths, but track ordinary children by their resolved parent.
-      const knownChildPath = type === "Directory" ? path.join(resolvedDirectory, entry) : undefined;
-      yield* visit(child, depth + 1, knownChildPath);
+      yield* visit(child, depth + 1);
     }
   });
 
