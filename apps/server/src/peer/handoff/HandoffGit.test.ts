@@ -1924,6 +1924,65 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("detaches a thread on a moved subagent branch that is checked out here", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir, root } = yield* repos;
+        const branch = "t3code/moved/earlier/1-sub-bisect";
+        const other = "t3code/moved/earlier/2-other";
+        yield* sh(laptop, ["checkout", "--quiet", "-b", other]);
+        yield* sh(laptop, ["commit", "--quiet", "--allow-empty", "-m", "other subagent"]);
+        yield* sh(laptop, ["checkout", "--quiet", "-b", branch, "main"]);
+        yield* fileSystem.writeFileString(path.join(laptop, "more.md"), "more\n");
+        yield* sh(laptop, ["add", "more.md"]);
+        yield* sh(laptop, ["commit", "--quiet", "-m", "thread work on the subagent branch"]);
+        const packed = yield* handoff.pack({
+          cwd: laptop,
+          handoffId: "h-overlap",
+          outDir,
+          extras: [{ branch }, { branch: other }],
+        });
+        const [same, separate] = packed.extras.map((extra) => extra.commit!);
+        assert.equal(packed.branch, branch);
+        assert.equal(same, packed.tip);
+
+        const holder = path.join(root, "box-holder");
+        yield* sh(box, ["worktree", "add", "--quiet", "-b", branch, holder, "main"]);
+        yield* sh(holder, ["commit", "--quiet", "--allow-empty", "-m", "box-only work"]);
+        const held = yield* sh(box, ["rev-parse", branch]);
+        const applyWith = (name: string, commit: string) =>
+          handoff.apply({
+            repoRoot: box,
+            worktreePath: path.join(root, name),
+            handoffId: "h-overlap",
+            bundlePath: packed.bundlePath,
+            branch: packed.branch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+            extras: [
+              { branch, commit },
+              { branch: other, commit: separate! },
+            ],
+          });
+        // A commit the detached checkout would not hold is refused rather than dropped.
+        const refused = yield* Effect.flip(applyWith("box-refused", separate!));
+        assert.equal(refused._tag, "HandoffBranchCheckedOutError");
+        assert.equal(yield* sh(box, ["branch", "--list", other]), "");
+
+        const applied = yield* applyWith("box-worktree", same!);
+        assert.isNull(applied.branch);
+        const worktree = path.join(root, "box-worktree");
+        assert.equal(yield* sh(worktree, ["rev-parse", "HEAD"]), packed.tip);
+        assert.equal(yield* sh(worktree, ["branch", "--show-current"]), "");
+        assert.equal(yield* sh(box, ["rev-parse", branch]), held);
+        assert.equal(yield* sh(box, ["rev-parse", other]), separate);
+      }),
+    ),
+  );
+
   it.effect("moves a branch that is behind forward, and undoes it when a later step fails", () =>
     Effect.scoped(
       Effect.gen(function* () {

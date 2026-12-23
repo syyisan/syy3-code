@@ -2370,9 +2370,15 @@ const make = Effect.gen(function* () {
             });
             const previous = existing.exitCode === 0 ? existing.stdout.trim() : null;
             if (!(yield* branchAvailable)) {
-              if (name === targetBranch) {
+              if (name === input.branch) {
                 targetBranch = null;
-                continue;
+                // A subagent's copy of the branch must already be part of the thread's own commit.
+                if (
+                  commit === input.tip ||
+                  (yield* ok(repoRoot, ["merge-base", "--is-ancestor", commit, input.tip]))
+                ) {
+                  continue;
+                }
               }
               if (previous === commit) continue;
               return yield* new HandoffBranchCheckedOutError({ branch: name });
