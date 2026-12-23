@@ -41,6 +41,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#322 失敗・停止したターンの結果と状態をそろえる](upstream-ledger/syy3-322.md)
 - [#323 プロバイダーの再開で別のセッションを干渉させない](upstream-ledger/syy3-323.md)
 - [#324 サブエージェントの起動・停止・完了を親に反映する](upstream-ledger/syy3-324.md)
+- [#325 予約タスクを予定どおり一度だけ起動する](upstream-ledger/syy3-325.md)
 - [#327 Webhook のフィルター・埋め込み・重複判定の食い違いと、設定の保存](upstream-ledger/syy3-327.md)
 - [#328 選択した変更のステージとコミット](upstream-ledger/328.md)
 - [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
@@ -64,6 +65,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#504 送信に失敗したメッセージのコピーと、再接続中の送信](upstream-ledger/504.md)
 - [#506 「今すぐ送信」で動いた追加の依頼の待機](upstream-ledger/506.md)
 - [#510 開いたファイルの保存で、エージェントの変更を上書きしない](upstream-ledger/syy3-510.md)
+- [#515 チェックポイントのスナップショット待ち、submodule の索引、差分の上限](upstream-ledger/515.md)
+- [#516 期限切れのシステム CA・SSH の Include の循環・CLI の設定書き込みの競合](upstream-ledger/syy3-516.md)
 
 ## 台帳の書き方
 
