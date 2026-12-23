@@ -6278,7 +6278,6 @@
   "9d82ebf35bfb4043": "这里还没有任何动态。",
   "b5ddadeb0810688c": "状态",
   "93c1fc19d9bf1db0": "参与方式",
-  "d5a8b335d88b65bc": "已隐藏 {hidden} 个",
   "2160067266a61dd8": "任意",
   "cd4ec4acf33c65b9": "{count, plural, other {{count} 个标签}}",
   "bfd20acb8b7dee6b": "任何人",
@@ -14163,5 +14162,6 @@
     "”的搜索"
   ],
   "9eed6b8050b41f7a": "目前已加载的 pull request 中没有匹配项。加载更多 pull request 以搜索较早的内容，或尝试更少的关键词。",
-  "c0bfb4787415f8b3": "上下文已合并回来。你的下一条消息会包含它。"
+  "c0bfb4787415f8b3": "上下文已合并回来。你的下一条消息会包含它。",
+  "6df97d753d16fa67": "{hidden, plural, one {已隐藏 {hidden} 个} other {已隐藏 {hidden} 个}}"
 }

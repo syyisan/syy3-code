@@ -6273,7 +6273,6 @@
   "9d82ebf35bfb4043": "Rien ne s’est encore passé ici.",
   "b5ddadeb0810688c": "État",
   "93c1fc19d9bf1db0": "Participation",
-  "d5a8b335d88b65bc": "{hidden} masqués",
   "2160067266a61dd8": "Tous",
   "cd4ec4acf33c65b9": "{count, plural, one {{count} libellé} other {{count} libellés}}",
   "bfd20acb8b7dee6b": "N’importe qui",
@@ -14143,5 +14142,6 @@
     " »"
   ],
   "9eed6b8050b41f7a": "Aucune pull request chargée jusqu’ici ne correspond. Chargez plus de pull requests pour chercher dans les plus anciennes, ou essayez moins de mots.",
-  "c0bfb4787415f8b3": "Contexte fusionné. Votre prochain message l’inclura."
+  "c0bfb4787415f8b3": "Contexte fusionné. Votre prochain message l’inclura.",
+  "6df97d753d16fa67": "{hidden, plural, one {{hidden} masqué} other {{hidden} masqués}}"
 }

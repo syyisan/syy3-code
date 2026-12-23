@@ -6273,7 +6273,6 @@
   "9d82ebf35bfb4043": "Hier ist noch nichts passiert.",
   "b5ddadeb0810688c": "Status",
   "93c1fc19d9bf1db0": "Beteiligung",
-  "d5a8b335d88b65bc": "{hidden} ausgeblendet",
   "2160067266a61dd8": "Beliebig",
   "cd4ec4acf33c65b9": "{count, plural, one {{count} Label} other {{count} Labels}}",
   "bfd20acb8b7dee6b": "Beliebig",
@@ -14144,5 +14143,6 @@
     "“ konnte nicht abgeschlossen werden"
   ],
   "9eed6b8050b41f7a": "Bisher passt keiner der geladenen Pull Requests. Lade weitere Pull Requests, um ältere zu durchsuchen, oder versuche weniger Wörter.",
-  "c0bfb4787415f8b3": "Kontext zurückgeführt. Deine nächste Nachricht enthält ihn."
+  "c0bfb4787415f8b3": "Kontext zurückgeführt. Deine nächste Nachricht enthält ihn.",
+  "6df97d753d16fa67": "{hidden, plural, one {{hidden} ausgeblendet} other {{hidden} ausgeblendet}}"
 }
