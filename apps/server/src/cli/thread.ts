@@ -6,6 +6,7 @@ import {
   OrchestratorMcpThreadWaitResult,
   ProjectId,
   RunId,
+  NonNegativeInt,
   RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
