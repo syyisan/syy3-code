@@ -1,9 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Runs before the CLI's Effect runtime loads.
 import * as NodeFS from "node:fs";
-import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSea from "node:sea";
+import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { enableRuntimeCompileCache } from "../../../scripts/lib/compile-cache.ts";
 
 export function enableCliCompileCache(): void {
   try {
@@ -13,7 +14,8 @@ export function enableCliCompileCache(): void {
       process.env.XDG_CACHE_HOME ||
       // oxlint-disable-next-line t3code/no-global-process-runtime -- Runs before the CLI's Effect runtime loads.
       (process.platform === "linux" ? NodePath.join(NodeOS.homedir(), ".cache") : NodeOS.tmpdir());
-    const directory = NodePath.join(cacheRoot, "t3code", "compile-cache");
+    // The name must be this app's own: old caches in it are deleted, and upstream uses "t3code".
+    const directory = NodePath.join(cacheRoot, APP_NAME, "compile-cache");
     if (process.env.APPIMAGE) {
       // AppImage paths change each launch. Older shims cached anyway, filling Node's engine folders.
       for (const entry of NodeFS.readdirSync(directory, { withFileTypes: true })) {
@@ -23,6 +25,6 @@ export function enableCliCompileCache(): void {
       }
       return;
     }
-    NodeModule.enableCompileCache(directory);
+    enableRuntimeCompileCache(directory);
   } catch {}
 }

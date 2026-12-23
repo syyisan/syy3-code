@@ -25,6 +25,7 @@ import {
 } from "./claudeResumePoint.ts";
 import {
   CLAUDE_WORKFLOW_TASK_TYPE,
+  failedClaudeWorkflowAttempts,
   hasClaudeWorkflowSnapshot,
   mergeClaudeWorkflowProgress,
   parseClaudeWorkflowRunHandles,
@@ -92,7 +93,7 @@ import {
   MCP_APP_OUTPUT_KEY,
   mcpAppToolResourceUri,
 } from "@t3tools/shared/mcpApp";
-import { AgentScope } from "@t3tools/shared/AgentScope";
+import { AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
@@ -456,7 +457,7 @@ const CLAUDE_GROUP_WATCH_SCRIPT = [
  */
 export function spawnClaudeProcessGroup(
   options: ClaudeSpawnOptions,
-  onExit?: () => void,
+  onExit?: (sigkill: boolean) => void,
   onStderr: (text: string) => void = () => {},
   onStderrClose: () => void = () => {},
   register?: (pid: number) => () => void,
@@ -484,14 +485,14 @@ export function spawnClaudeProcessGroup(
   let forget: (() => void) | undefined;
   // Always drained, so a chatty CLI never blocks on a full stderr pipe.
   child.stderr?.setEncoding("utf8").on("data", onStderr).once("close", onStderrClose);
-  child.once("exit", () => {
+  child.once("exit", (_code, signal) => {
     try {
       signalProcessGroup(child.pid ?? 0, "SIGKILL");
     } catch {}
     try {
       forget?.();
     } catch {}
-    onExit?.();
+    onExit?.(signal === "SIGKILL");
   });
   const gate = child.stdio[4];
   const release = (pid: number) => {
@@ -1831,7 +1832,9 @@ export const layerQueryRunner: Layer.Layer<
               executableArgs: [...launch.args, ...(queryOptions.executableArgs ?? [])],
             };
       const unit = launch?.unit;
-      const stopScope = unit === undefined ? undefined : () => void runFork(agentScope.stop(unit));
+      const stopper = createScopeStopper(agentScope, unit);
+      const stopScope =
+        unit === undefined ? undefined : (sigkill: boolean) => void runFork(stopper.stop(sigkill));
       // Only a CLI that fails before its first message explains itself on
       // stderr. The known root refusal becomes a curated failure; any other
       // stderr can hold private text, so it stays out of turn failures.
@@ -1862,7 +1865,11 @@ export const layerQueryRunner: Layer.Layer<
               providerProcesses.register,
               launchChild,
             );
-            if (unit === undefined) {
+            if (unit !== undefined) {
+              const hold = (pid: number) => runFork(agentScope.hold(unit, pid));
+              if (child.pid !== undefined) hold(child.pid);
+              else child.once("spawn", () => child.pid !== undefined && hold(child.pid));
+            } else {
               const track = (pid: number) => {
                 const tracker = trackDescendants(pid, `${CLAUDE_CLI_MARKER_ENV}=${cliId}`);
                 child.once("exit", () => runFork(tracker.stop));
@@ -1904,7 +1911,7 @@ export const layerQueryRunner: Layer.Layer<
             const hold = (pid: number) => runFork(agentScope.hold(unit, pid));
             if (child.pid !== undefined) hold(child.pid);
             else child.once("spawn", () => child.pid !== undefined && hold(child.pid));
-            child.once("exit", stopScope);
+            child.once("exit", () => stopScope(false));
           }
           child.stderr.setEncoding("utf8").on("data", (chunk: string) => options.stderr?.(chunk));
           return child;
@@ -2013,7 +2020,8 @@ export const layerQueryRunner: Layer.Layer<
               }),
             ).pipe(
               Effect.onError(() =>
-                Queue.shutdown(promptQueue).pipe(
+                Effect.sync(stopper.beginTeardown).pipe(
+                  Effect.andThen(Queue.shutdown(promptQueue)),
                   // SDK disposal can return before process exit; await the owned child's exit before retrying.
                   Effect.andThen(
                     Effect.tryPromise({
@@ -2319,6 +2327,7 @@ export const layerQueryRunner: Layer.Layer<
         ),
         // A job started since the last poll is recorded before the CLI is told to exit.
         close: Effect.suspend(() => {
+          stopper.beginTeardown();
           // A Stop waits for its own CLI, and a forced Stop gives it up. The first close decides,
           // because the SDK then rejects every interrupt.
           if (processExit && sessionId && !stopped && !closed) noteClosing(sessionId, processExit);
@@ -6023,6 +6032,25 @@ function isClaudeTranscriptConversationLine(
   );
 }
 
+/** Folds transcript lines into the closing reply: the text of the last message, unless other work follows it. */
+function claudeTranscriptReply(
+  reply: { readonly messageId: unknown; readonly text: string } | undefined,
+  line: unknown,
+) {
+  if (!isClaudeTranscriptConversationLine(line)) return reply;
+  const text = line.type === "assistant" ? textFromClaudeContent(line.message.content) : "";
+  if (line.type !== "assistant" || text.length === 0) return undefined;
+  const messageId: unknown = line.message.id;
+  // Claude writes the blocks of one message as separate lines.
+  return {
+    messageId,
+    text:
+      typeof messageId === "string" && messageId === reply?.messageId
+        ? `${reply.text}\n${text}`
+        : text,
+  };
+}
+
 interface PendingClaudeSubagentLaunch {
   readonly model?: string;
   readonly effort?: string;
@@ -6752,6 +6780,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               readonly agentId: string | undefined;
               readonly transcriptCursor: WorkflowAgentTranscriptCursor;
               readonly transcriptMetadata: WorkflowAgentMetadata;
+              // Kept only while more of the transcript can still be read.
+              readonly reusedReply: ReturnType<typeof claudeTranscriptReply>;
               readonly nextItemOrdinal: number;
               readonly toolCalls: Map<string, ActiveClaudeToolCall>;
               readonly textShown: boolean;
@@ -6947,8 +6977,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           string,
           Deferred.Deferred<ProviderAdapter.ProviderAdapterV2SubagentOutcome>
         >();
-        // Claude reports a stopped workflow's members as failed; this is the only evidence it was Stop.
-        const workflowStopRequestedAt = new Map<string, number>();
+        // Older Claude versions report a stopped workflow's members as plain failures; a local Stop is then the only evidence.
+        const workflowStops = new Map<
+          string,
+          {
+            readonly requestedAt: number;
+            readonly failedBefore: ReadonlySet<string>;
+            accepted: boolean;
+          }
+        >();
+        // A rejected Stop ends nothing, so it counts only once Claude took it or the run ended stopped.
+        const failedBeforeWorkflowStop = (taskId: string, endedStopped = false) => {
+          const stop = workflowStops.get(taskId);
+          return stop !== undefined && (stop.accepted || endedStopped)
+            ? stop.failedBefore
+            : undefined;
+        };
         // Buffered idle outcomes must not settle a resumed child again.
         const appliedSubagentOutcomes = new WeakSet<SDKMessage>();
         // A forked skill's frames arrive only after its task_notification; hold that until they are in.
@@ -8766,17 +8810,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               return;
             const memberKey = `${input.coordinator.childThreadId}:agent:${member.index}`;
             const previous = seen.get(memberKey);
-            const stopRequestedAt = workflowStopRequestedAt.get(taskId);
+            const stopRequestedAt = workflowStops.get(taskId)?.requestedAt;
             const status =
               (member.state === "queued" || member.state === "running") &&
               input.coordinator.task.status !== "running"
                 ? input.coordinator.task.status
                 : member.state === "queued"
                   ? "pending"
-                  : member.state === "failed" &&
-                      stopRequestedAt !== undefined &&
-                      // lastProgressAt (completedAt) is the last tick, often before Stop for a blocked tool.
-                      previous?.status !== "failed"
+                  : member.stopped === true
                     ? "cancelled"
                     : member.state;
             const settled = status !== "pending" && status !== "running";
@@ -8807,6 +8848,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               previous?.prompt !== prompt ||
               previous?.model !== model;
             const agentId = member.agentId;
+            // A reused answer's transcript is the earlier run's: its lines derive that run's item ids, so only the closing reply is taken.
+            const ownsTranscript = member.cached !== true;
             const readTranscript =
               settled &&
               transcriptDir !== undefined &&
@@ -8815,7 +8858,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ? (restarted ? 0 : (previous?.transcriptReadAttempts ?? 0)) < 3
                 : restarted || previous?.finalTranscriptRead !== true);
             const readLiveTranscript =
-              status === "running" && transcriptDir !== undefined && agentId !== undefined;
+              ownsTranscript &&
+              status === "running" &&
+              transcriptDir !== undefined &&
+              agentId !== undefined;
             if (!changed && !readTranscript && !readLiveTranscript) continue;
 
             const nodeId = idAllocator.derive.nodeFromProviderItem({
@@ -8972,6 +9018,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   (DateTime.toEpochMillis(at) - DateTime.toEpochMillis(completedAt));
             // Drain capped reads; settled replies can lie beyond the cap.
             let transcriptDrained = true;
+            // The reply folds across reads: Claude can write a message's later blocks after the first was shown.
+            const shownReply =
+              previous === undefined || restarted || previous.agentId !== agentId
+                ? undefined
+                : previous.reusedReply;
+            let reusedReply = shownReply;
             if (
               (readTranscript || readLiveTranscript) &&
               transcriptDir !== undefined &&
@@ -9000,6 +9052,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     return false;
                   if (Option.isNone(read)) break;
                   transcriptRead = true;
+                  // A replaced or shortened file is read again from zero, so its reply starts over.
+                  if (read.value.startOffset < transcriptCursor.offset) reusedReply = undefined;
                   const advanced = read.value.cursor.offset !== transcriptCursor.offset;
                   transcriptCursor = read.value.cursor;
                   transcriptMetadata = mergeWorkflowAgentMetadata(
@@ -9007,7 +9061,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     transcriptMetadata,
                   );
                   for (const line of read.value.lines) {
-                    if (yield* projectSubagentTranscriptLine(target, line)) textShown = true;
+                    if (!ownsTranscript) reusedReply = claudeTranscriptReply(reusedReply, line);
+                    else if (yield* projectSubagentTranscriptLine(target, line)) textShown = true;
                     turnEnded = isClaudeTranscriptTurnEnd(line);
                   }
                   // A line longer than the cap can't advance; stop rather than spin.
@@ -9017,11 +9072,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               });
               if (!(yield* drain())) return;
               // The coordinator sends no more frames; wait out the transcript flush before using the excerpt.
+              // A reused reply waits without an excerpt too: only its transcript carries the closing block.
               const waitLeft = flushWindowLeft(lastReadAt);
               if (
                 input.coordinator.task.status !== "running" &&
                 awaitingReply() &&
-                member.result !== undefined &&
+                (member.result !== undefined || !ownsTranscript) &&
                 waitLeft > 0
               ) {
                 yield* Effect.sleep(waitLeft);
@@ -9042,25 +9098,39 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (settled) {
               // Open calls receive no results after their member settles.
               yield* endOpenToolCalls();
+              // A read that adds nothing to the reply leaves the shown message alone.
+              const reply = reusedReply?.text === shownReply?.text ? undefined : reusedReply?.text;
               if (
-                !textShown &&
-                !resultShown &&
-                member.result !== undefined &&
-                (!transcriptRead || flushWindowLeft(lastReadAt) <= 0)
+                reply !== undefined ||
+                (!textShown &&
+                  !resultShown &&
+                  member.result !== undefined &&
+                  (!transcriptRead || flushWindowLeft(lastReadAt) <= 0))
               ) {
+                // This id is the member's own, so a reused reply never takes the earlier thread's message.
                 yield* emitSubagentConversationMessage({
                   nativeItemId: `${memberKey}:result:${attempt}`,
                   threadId: childThreadId,
                   rootNodeId: childRootNodeId,
                   role: "assistant",
-                  text: `Partial answer from workflow progress:\n\n${member.result}`,
+                  text: reply ?? `Partial answer from workflow progress:\n\n${member.result}`,
                   ordinal: target.nextOrdinal(),
                   now,
                 });
-                resultShown = true;
+                if (reply === undefined) resultShown = true;
+                else textShown = true;
               }
             }
 
+            // A reused reply is final only at its turn end, so a block written after this read is still taken.
+            const finalTranscriptRead =
+              (!restarted && previous?.finalTranscriptRead === true) ||
+              (readTranscript &&
+                transcriptRead &&
+                transcriptDrained &&
+                textShown &&
+                (ownsTranscript || turnEnded) &&
+                input.coordinator.task.status !== "running");
             yield* Ref.update(workflowMemberStates, (current) =>
               new Map(current).set(memberKey, {
                 status,
@@ -9073,15 +9143,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 transcriptReadAttempts:
                   (restarted ? 0 : (previous?.transcriptReadAttempts ?? 0)) +
                   (readTranscript ? 1 : 0),
-                finalTranscriptRead:
-                  (!restarted && previous?.finalTranscriptRead === true) ||
-                  (readTranscript &&
-                    transcriptRead &&
-                    transcriptDrained &&
-                    textShown &&
-                    input.coordinator.task.status !== "running"),
+                finalTranscriptRead,
                 transcriptCursor,
                 transcriptMetadata,
+                reusedReply: finalTranscriptRead ? undefined : reusedReply,
                 nextItemOrdinal,
                 toolCalls,
                 textShown,
@@ -9319,6 +9384,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(input.workflowRunHandles === undefined
               ? {}
               : { runHandles: input.workflowRunHandles }),
+            // A Stop is evidence only about the lifecycle it was requested in.
+            failedBeforeStop: isReopen
+              ? undefined
+              : failedBeforeWorkflowStop(input.taskId, input.status === "cancelled"),
             message: input.workflowFrame,
           });
           const workflowWithThreads =
@@ -9445,6 +9514,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return [true, new Map(current).set(input.taskId, subagent)] as const;
           });
           if (!accepted) return;
+          if (isReopen) workflowStops.delete(input.taskId);
           if (input.nativeOutcome !== undefined) appliedSubagentOutcomes.add(input.nativeOutcome);
           if (existingSubagent !== undefined && input.status !== "running") {
             const openCalls = [...subagentToolCalls.values()].filter(
@@ -11472,6 +11542,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return;
           const workflow = mergeClaudeWorkflowProgress({
             previous: registered.task.workflow,
+            failedBeforeStop: failedBeforeWorkflowStop(taskId),
             message,
           });
           if (workflow === undefined) return;
@@ -11568,16 +11639,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             message.subtype === "task_started"
           ) {
             const now = yield* DateTime.now;
-            isResumedSubagentTaskStarted = yield* Ref.modify(
+            const reopenedTerminalSubagent = yield* Ref.modify(
               sessionSubagentsByTaskId,
               (current) => {
                 const registered = current.get(message.task_id);
                 if (registered === undefined || registered.task.status === "running") {
-                  return [false, current] as const;
+                  return [undefined, current] as const;
                 }
                 const { progress: _staleProgress, ...priorTask } = registered.task;
                 return [
-                  registered.runToolUseId === message.tool_use_id,
+                  registered,
                   new Map(current).set(message.task_id, {
                     ...registered,
                     confirmedOutcome: undefined,
@@ -11597,6 +11668,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ] as const;
               },
             );
+            if (reopenedTerminalSubagent !== undefined) {
+              // The replayed task_started finds the task running, so the old lifecycle's Stop goes here.
+              workflowStops.delete(message.task_id);
+              isResumedSubagentTaskStarted =
+                reopenedTerminalSubagent.runToolUseId === message.tool_use_id;
+            }
           }
           const isWakeTurnStart = isClaudeTurnStartMessage(message);
           const isWakeEvidence =
@@ -16911,7 +16988,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 detail: "No running workflow task belongs to this provider thread",
               });
             }
-            workflowStopRequestedAt.set(taskId, DateTime.toEpochMillis(yield* DateTime.now));
+            const stop = workflowStops.get(taskId) ?? {
+              requestedAt: DateTime.toEpochMillis(yield* DateTime.now),
+              failedBefore: failedClaudeWorkflowAttempts(task.task.workflow),
+              accepted: false,
+            };
+            workflowStops.set(taskId, stop);
             yield* liveQuery.query.stopTask(taskId).pipe(
               Effect.mapError(
                 (cause) =>
@@ -16921,8 +17003,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     cause,
                   }),
               ),
-              Effect.onError(() => Effect.sync(() => workflowStopRequestedAt.delete(taskId))),
+              Effect.onError(() =>
+                Effect.sync(() => {
+                  // A reopened task may hold a later Stop by now; this rejection is not about that one.
+                  if (!stop.accepted && workflowStops.get(taskId) === stop) {
+                    workflowStops.delete(taskId);
+                  }
+                }),
+              ),
             );
+            stop.accepted = true;
           }),
           awaitBackgroundTasks: Effect.fn("ClaudeAdapterV2.awaitBackgroundTasks")(
             function* ({ providerThread, taskIds, awaited, needsUserAction }) {

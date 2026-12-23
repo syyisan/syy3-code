@@ -50,6 +50,7 @@ import {
   FileSurfaceFailure,
   FileSurfaceLoading,
   FileSurfaceNotice,
+  selectRenderedContentOnSelectAll,
 } from "./fileSurfaceChrome";
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
@@ -100,6 +101,17 @@ function renderedToggleLabel(
   return rendered ? resolve(msg("Show HTML source")) : resolve(msg("Show rendered page"));
 }
 
+// Removing a video leaves its download open. React can reattach the ref in the same commit.
+function cancelDetachedVideo(video: HTMLVideoElement | null) {
+  if (!video) return;
+  return () =>
+    queueMicrotask(() => {
+      if (video.isConnected) return;
+      video.removeAttribute("src");
+      video.load();
+    });
+}
+
 export function AttachmentFilePreview(props: {
   name: string;
   mimeType: string;
@@ -112,6 +124,8 @@ export function AttachmentFilePreview(props: {
         resource: Extract<AssetResource, { _tag: "media-file" | "draft-workspace-file" }>;
       };
   htmlRender?: boolean;
+  /** Shows the source only, for a host that owns the rendered view and its toggle. */
+  sourceOnly?: boolean;
   threadRef?: ScopedThreadRef;
   origin?: string;
   onAttachFile?: AttachPreviewFile | undefined;
@@ -121,8 +135,9 @@ export function AttachmentFilePreview(props: {
   const kind = filePreviewKind(props);
   const officeKind = officePreviewKind(props);
   const delimiter = filePreviewDelimiter(props);
-  const renderedMode =
-    kind === "mermaid"
+  const renderedMode = props.sourceOnly
+    ? null
+    : kind === "mermaid"
       ? "mermaid"
       : kind === "markdown"
         ? "markdown"
@@ -137,6 +152,12 @@ export function AttachmentFilePreview(props: {
   const messages = useMessages();
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     target: namedClipboardTarget(props.name),
+    onError: (error) =>
+      toastManager.add({
+        type: "error",
+        title: gt("Could not copy file"),
+        description: error.message,
+      }),
   });
   // useAssetUrlRefresh keys its callback on these objects, so they must stay cached. Parents
   // rebuild `asset` on every render, so the attachment resource derives only from its fields.
@@ -165,7 +186,8 @@ export function AttachmentFilePreview(props: {
   const [attaching, setAttaching] = useState(false);
   const [localUrl, setLocalUrl] = useState<{ file: Blob; url: string } | null>(null);
   const [remoteUrl, setRemoteUrl] = useState<string | null>(null);
-  const [rendered, setRendered] = useState(true);
+  const [renderedPreferred, setRendered] = useState(true);
+  const rendered = renderedPreferred && props.sourceOnly !== true;
   const [revision, setRevision] = useState(0);
   const [content, setContent] = useState<{ text: string; truncated: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -267,6 +289,7 @@ export function AttachmentFilePreview(props: {
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
+  const visibleContent = needsText ? content : null;
   const showsRawText =
     failure === null &&
     needsText &&
@@ -333,13 +356,18 @@ export function AttachmentFilePreview(props: {
     <FileSurfaceLoading />
   ) : needsText && content ? (
     delimiter && rendered ? (
-      <DelimitedTablePreview name={props.name} text={content.text} delimiter={delimiter} />
+      <DelimitedTablePreview
+        name={props.name}
+        text={content.text}
+        truncated={content.truncated}
+        delimiter={delimiter}
+      />
     ) : kind === "mermaid" && rendered ? (
       <Suspense fallback={<FileSurfaceLoading />}>
         <MermaidFilePreview text={content.text} />
       </Suspense>
     ) : kind === "markdown" && rendered ? (
-      <ScrollArea className="min-h-0 flex-1">
+      <ScrollArea className="min-h-0 flex-1" onKeyDown={selectRenderedContentOnSelectAll}>
         <ChatMarkdown
           text={maskMarkdownFrontmatter(content.text)}
           cwd={undefined}
@@ -398,6 +426,7 @@ export function AttachmentFilePreview(props: {
   ) : kind === "video" ? (
     <div className="flex min-h-0 flex-1 items-center justify-center bg-black">
       <video
+        ref={cancelDetachedVideo}
         controls
         playsInline
         src={url}
@@ -448,6 +477,15 @@ export function AttachmentFilePreview(props: {
             </span>
           ) : null}
         </div>
+        {showsRawText ? (
+          <FileSurfaceAction
+            label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
+            pressed={wordWrap}
+            onPress={() => setWordWrapOverride(!wordWrap)}
+          >
+            <WrapTextIcon className="size-3.5" />
+          </FileSurfaceAction>
+        ) : null}
         {renderedMode ? (
           <FileSurfaceAction
             label={renderedToggleLabel(renderedMode, rendered, messages)}
@@ -463,27 +501,18 @@ export function AttachmentFilePreview(props: {
             )}
           </FileSurfaceAction>
         ) : null}
-        {showsRawText ? (
-          <FileSurfaceAction
-            label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
-            pressed={wordWrap}
-            onPress={() => setWordWrapOverride(!wordWrap)}
-          >
-            <WrapTextIcon className="size-3.5" />
-          </FileSurfaceAction>
-        ) : null}
-        {content || streamsText ? (
+        {visibleContent || streamsText ? (
           <FileSurfaceAction
             label={
               isCopied
                 ? gt("Copied")
-                : content?.truncated
+                : visibleContent?.truncated
                   ? gt("Copy preview")
                   : gt("Copy contents")
             }
             onPress={() => {
-              if (content) {
-                void copyToClipboard(content.text, undefined);
+              if (visibleContent) {
+                void copyToClipboard(visibleContent.text, undefined);
                 return;
               }
               const copy = copyContents.current;
@@ -549,7 +578,7 @@ export function AttachmentFilePreview(props: {
           </FileSurfaceAction>
         ) : null}
       </div>
-      {content?.truncated ? (
+      {visibleContent?.truncated ? (
         <FileSurfaceNotice>
           {props.sizeBytes > 0
             ? gt(

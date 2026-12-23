@@ -3658,7 +3658,7 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
       yield* projectionStore.getThreadShell(threadId),
     );
   }
-  return { projectId, activeThreadId, forkThreadId, otherThreadId };
+  return { projectId, activeThreadId, archivedThreadId, forkThreadId, otherThreadId };
 });
 
 it.effect("finished tasks without a thread here are summarized without their history", () =>
@@ -3880,6 +3880,38 @@ it.effect("finished tasks without a thread here are summarized without their his
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "checkout candidates keep archived runs and provider subagents working without runs",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const { projectId, activeThreadId, archivedThreadId, forkThreadId } =
+        yield* assertProjectScopedShells("checkout");
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+        VALUES ('checkout-run', ${archivedThreadId}, 1, ${driver}, ${providerInstanceId},
+          'waiting', ${DateTime.formatIso(yield* DateTime.now)}, '{}')`;
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json,
+        '$.creationSource', 'provider', '$.lineage.relationshipToParent', 'subagent',
+        '$.lineage.parentThreadId', ${forkThreadId}, '$.lineage.rootThreadId', ${forkThreadId})
+        WHERE thread_id = ${activeThreadId}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_nodes
+        (node_id, thread_id, root_node_id, kind, status, payload_json)
+        VALUES ('checkout-node', ${activeThreadId}, 'checkout-node', 'root_turn', 'pending', '{}')`;
+
+      const snapshot = yield* store.getShellSnapshot({ projectId, activityCandidatesOnly: true });
+      assert.deepEqual(
+        snapshot.threads.map((t) => [t.id, t.activityRunStatus]),
+        [[activeThreadId, "starting"]],
+      );
+      assert.deepEqual(
+        snapshot.archivedThreads.map((t) => [t.id, t.activityRunStatus]),
+        [[archivedThreadId, "waiting"]],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("SQL shells read a subagent family and a worktree's threads", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -4048,6 +4080,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly settledDay: number | null;
       readonly project?: string;
       readonly subagent?: boolean;
+      readonly workflowStep?: boolean;
       readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
       readonly archived?: boolean;
       readonly snoozedUntilDay?: number;
@@ -4074,6 +4107,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
             parentThreadId: input.subagent === true ? id("b") : null,
             relationshipToParent: input.subagent === true ? "subagent" : null,
             rootThreadId: input.subagent === true ? id("b") : id(input.name),
+            ...(input.workflowStep === true ? { workflowStep: true } : {}),
           },
           delegatedFrom: input.delegatedFrom,
           forkedFrom: null,
@@ -4150,6 +4184,12 @@ it.effect("SQL list older settled threads below a cursor", () =>
       threadIds: [],
       counts: [{ projectId: ProjectId.make("project:b"), count: 1 }],
     });
+    // Thread lists hide a workflow's steps, so a settled one is neither counted nor paged in.
+    yield* createThread({ name: "step", project: "project:b", settledDay: 4, workflowStep: true });
+    const step = (yield* store.listActiveShellIndex()).find((entry) => entry.id === id("step"));
+    assert.isTrue(step?.lineage.workflowStep);
+    assert.deepEqual(yield* list(before, 0, [ProjectId.make("project:b")]), scoped);
+    assert.notInclude((yield* list(before, 10)).threadIds, id("step"));
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -4219,7 +4259,9 @@ it.effect(
 
       const bytecode = yield* sql.unsafe<{ readonly p4: string | null }>(`EXPLAIN ${query}`);
       assert.isFalse(
-        bytecode.some((op) => typeof op.p4 === "string" && op.p4.includes("$.delegatedFrom")),
+        bytecode.some(
+          (op) => typeof op.p4 === "string" && /\$\.(delegatedFrom|lineage)/.test(op.p4),
+        ),
       );
     }).pipe(Effect.provide(layerTest)),
 );

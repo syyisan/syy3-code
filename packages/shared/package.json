@@ -347,6 +347,10 @@
       "types": "./src/threadLinks.ts",
       "import": "./src/threadLinks.ts"
     },
+    "./workflowRunLinks": {
+      "types": "./src/workflowRunLinks.ts",
+      "import": "./src/workflowRunLinks.ts"
+    },
     "./composerContextReferences": {
       "types": "./src/composerContextReferences.ts",
       "import": "./src/composerContextReferences.ts"
@@ -430,6 +434,10 @@
     "./testing/longTempDir": {
       "types": "./src/testing/longTempDir.ts",
       "import": "./src/testing/longTempDir.ts"
+    },
+    "./testing/tempDirectory": {
+      "types": "./src/testing/tempDirectory.ts",
+      "import": "./src/testing/tempDirectory.ts"
     },
     "./testing/windowsSh": {
       "types": "./src/testing/windowsSh.ts",

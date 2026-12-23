@@ -2,7 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -184,6 +184,86 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
       assert.include(output, input.output);
     }),
   );
+
+  describe.skipIf(windowsHost)("with POSIX launchers", () => {
+    it.effect.each([{ database: true }, { database: false }])(
+      "removes a pre-recording install's command and leaves other data alone (database: $database)",
+      ({ database }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const home = yield* fs.makeTempDirectoryScoped({ prefix: "syy3-uninstall-cli-test-" });
+          const baseDir = path.join(home, APP_HOME_DIR_NAME);
+          const entry = (root: string, version: string) =>
+            path.join(root, "runtime/versions", version, "t3");
+          const installed = entry(baseDir, "0.1.0");
+          const otherHome = entry(path.join(home, "other-home"), "0.1.0");
+          for (const executable of [installed, entry(baseDir, packageJson.version), otherHome]) {
+            yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
+            yield* fs.writeFileString(executable, "", { mode: 0o755 });
+          }
+          const databasePath = path.join(baseDir, "userdata", "statev2.sqlite");
+          if (database) {
+            yield* fs.makeDirectory(path.dirname(databasePath));
+            yield* fs.writeFileString(databasePath, "sqlite");
+          }
+          const binDir = path.join(home, ".local/bin");
+          const otherBinDir = path.join(home, "other-bin");
+          const launcher = path.join(binDir, APP_CLI_COMMAND);
+          yield* fs.makeDirectory(binDir, { recursive: true });
+          yield* fs.makeDirectory(otherBinDir);
+          yield* fs.symlink(installed, launcher);
+          // Another home's command, and upstream's command name, are not this install's.
+          const otherLauncher = path.join(otherBinDir, APP_CLI_COMMAND);
+          const upstreamLauncher = path.join(binDir, "t3");
+          yield* fs.symlink(otherHome, otherLauncher);
+          yield* fs.symlink(installed, upstreamLauncher);
+          vi.spyOn(BootService, "layer").mockReturnValue(
+            Layer.succeed(
+              BootService.BootService,
+              BootService.BootService.of({
+                status: Effect.succeed({
+                  supported: true,
+                  installed: false,
+                  current: false,
+                  unitPath: path.join(home, `${APP_SERVICE_NAME}.service`),
+                  logPath: path.join(home, "boot-service.log"),
+                }),
+                withStopped: (operation) => operation,
+                restart: Effect.die("unexpected restart"),
+                install: () => Effect.die("unexpected install"),
+                uninstall: Effect.die("unexpected service removal"),
+              }),
+            ),
+          );
+
+          yield* Command.runWith(uninstallCommand, { version: packageJson.version })([
+            "--base-dir",
+            baseDir,
+            "--yes",
+          ]).pipe(
+            Effect.provideService(HostProcess.Environment, { PATH: `${binDir}:${otherBinDir}` }),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+            Effect.provideService(HostProcess.IsExecutable, true),
+            Effect.provideService(HostProcess.InvokedAs, entry(baseDir, packageJson.version)),
+            Effect.provide(
+              Layer.mergeAll(
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+                Layer.fresh(TestConsole.layer),
+              ),
+            ),
+          );
+
+          assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime")));
+          assert.isFalse(yield* fs.readLink(launcher).pipe(Effect.isSuccess));
+          assert.equal(yield* fs.readLink(otherLauncher), otherHome);
+          assert.equal(yield* fs.readLink(upstreamLauncher), installed);
+          assert.isTrue(yield* fs.exists(otherHome));
+          if (database) assert.equal(yield* fs.readFileString(databasePath), "sqlite");
+          else assert.isFalse(yield* fs.exists(path.dirname(databasePath)));
+        }),
+    );
+  });
 
   it.effect(
     "removes baseDir, userdata, caches, app data, and desktop CLI shim with --all --yes without touching T3/M3 paths",

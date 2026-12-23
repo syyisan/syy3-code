@@ -62,6 +62,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("LocalApi", () => {
@@ -70,5 +71,16 @@ describe("LocalApi", () => {
     const { createLocalApi } = await import("./localApi");
 
     await expect(createLocalApi().dialogs.confirm("Delete this thread?")).resolves.toBe(false);
+  });
+
+  it("rejects a link whose tab the browser blocked", async () => {
+    const open = vi.fn(() => null);
+    vi.stubGlobal("open", open);
+    const { createLocalApi } = await import("./localApi");
+
+    await expect(createLocalApi().shell.openExternal("https://example.com/")).rejects.toThrow(
+      "Unable to open link.",
+    );
+    expect(open).toHaveBeenCalledOnce();
   });
 });

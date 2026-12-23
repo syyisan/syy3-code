@@ -10,6 +10,7 @@ export {
   mediaMimeTypeFromExtension,
 } from "./mediaPreview.ts";
 import { GENERIC_MIME_TYPES } from "./image.ts";
+import { createLegacyTextEncodingDetector, type LegacyTextEncoding } from "./legacyTextEncoding.ts";
 export { createLegacyTextEncodingDetector, type LegacyTextEncoding } from "./legacyTextEncoding.ts";
 import { videoMimeType } from "./video.ts";
 
@@ -174,19 +175,33 @@ export function officePreviewKind(file: {
   return null;
 }
 
+// Hermes lacks the legacy decoders, so mobile installs a TextDecoder polyfill; any other runtime
+// without them keeps the UTF-8-only error.
+function decodeBoundedText(bounded: Uint8Array, truncated: boolean) {
+  // `stream` drops a multi-byte character the byte cap cut in half instead of failing on it.
+  const decode = (encoding: "utf-8" | LegacyTextEncoding) =>
+    new TextDecoder(encoding, { fatal: true }).decode(bounded, { stream: truncated });
+  try {
+    return decode("utf-8");
+  } catch {}
+  try {
+    const detector = createLegacyTextEncodingDetector();
+    detector.push(bounded);
+    return decode(detector.encoding());
+  } catch {
+    return null;
+  }
+}
+
 export function decodeFilePreviewText(bytes: Uint8Array, truncated = false) {
   const bounded = bytes.subarray(0, FILE_TEXT_PREVIEW_MAX_BYTES);
   if (bounded.some((byte) => byte === 0))
     throw new Error("This file contains binary data and cannot be shown as text.");
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  try {
-    return {
-      text: decoder.decode(bounded, { stream: truncated || bytes.length > bounded.length }),
-      truncated: truncated || bytes.length > bounded.length,
-    };
-  } catch {
+  const isTruncated = truncated || bytes.length > bounded.length;
+  const text = decodeBoundedText(bounded, isTruncated);
+  if (text === null)
     throw new Error("This file is not UTF-8 text. Open it in another app to view its contents.");
-  }
+  return { text, truncated: isTruncated };
 }
 
 export const WORKSPACE_BROWSER_PREVIEW_EXTENSIONS = [".htm", ".html", ".pdf"] as const;
