@@ -499,12 +499,16 @@ interface WindowsTaskSteps {
   readonly remove: Effect.Effect<void, BootServiceCommandError>;
 }
 
-/** schtasks answers in the console code page, which is unreadable here outside ASCII. */
+/**
+ * schtasks answers in the console code page, which is unreadable here outside ASCII, and exits
+ * with 1 for any refusal, so a denied access can only be named as a possible reason.
+ */
 const describeRefusedTask =
   (userId: string): DescribeStepFailure =>
   ({ stderr, stderrInvalidUtf8 }) =>
     [
       `The task is for the Windows account ${userId}.`,
+      "If it was registered from an administrator session, which includes SSH as an administrator, manage the service from an administrator terminal or over SSH.",
       ...(stderrInvalidUtf8 || stderr.trim() === "" ? [] : [stderr.trim()]),
     ].join(" ");
 
@@ -1051,6 +1055,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       exitCode: Number(changed.code),
       stdoutLength: changed.stdout.length,
       stderrLength: changed.stderr.length,
+      detail: describeRefusedTask(windowsSession.userId)(changed),
     });
   });
   // A repair can stop a launcher whose task was deleted; starting it again needs the task.

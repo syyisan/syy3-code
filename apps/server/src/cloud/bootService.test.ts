@@ -58,6 +58,8 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const WHOAMI = "D:\\WinNT\\System32\\whoami.exe";
 const SCHTASKS = "D:\\WinNT\\System32\\schtasks.exe";
+const ELEVATED_TASK_HINT =
+  "If it was registered from an administrator session, which includes SSH as an administrator, manage the service from an administrator terminal or over SSH.";
 const TASKKILL = "D:\\WinNT\\System32\\taskkill.exe";
 const POWERSHELL = "D:\\WinNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 
@@ -1913,7 +1915,7 @@ process.disconnect();
       yield* service.uninstall;
       control.failCommand = register;
       expect((yield* service.install().pipe(Effect.flip)).message).toBe(
-        `Background setup failed while registering the scheduled task (exit code 1). The task is for the Windows account ${expected.account}. ERROR: refused`,
+        `Background setup failed while registering the scheduled task (exit code 1). The task is for the Windows account ${expected.account}. ${ELEVATED_TASK_HINT} ERROR: refused`,
       );
     }),
   );
@@ -2074,6 +2076,31 @@ process.disconnect();
       launcher.close();
       expect(status).toMatchObject({ current: true, problems: [] });
     }),
+  );
+
+  // regression: a desktop session cannot change a task that an elevated SSH session registered.
+  it.effect.each(["install", "restart", "uninstall"] as const)(
+    "%s says where to manage a Windows task it may not change",
+    (operation) =>
+      Effect.gen(function* () {
+        const { service, fs, commands, control } = yield* makeHarness("win32");
+        const { unitPath } = yield* service.install();
+        commands.length = 0;
+        control.failCommand = `${SCHTASKS} /Change /TN syy3code-PC-theo /DISABLE`;
+
+        const error = yield* {
+          install: Effect.flip(service.install()),
+          restart: Effect.flip(service.restart),
+          uninstall: Effect.flip(service.uninstall),
+        }[operation];
+        expect(error.message).toBe(
+          `Background setup failed while disabling the scheduled task (exit code 1). The task is for the Windows account PC\\theo. ${ELEVATED_TASK_HINT} ERROR: refused`,
+        );
+        // The refused service is left as it was.
+        expect(commands.some((command) => /\/(End|Delete|Create) /.test(command))).toBe(false);
+        expect(control.task?.enabled).toBe(true);
+        expect(yield* fs.exists(unitPath)).toBe(true);
+      }),
   );
 
   it.effect("stops a Windows launcher by ending its task, and restarts one left disabled", () =>

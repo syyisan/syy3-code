@@ -20,6 +20,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -50,6 +52,10 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 export const ROLLBACK_FAILED_MESSAGE =
   "The provider could not roll back this conversation. Try again; if it keeps failing, check the provider and server logs.";
 
+const WORKSPACE_IN_USE_MESSAGE =
+  "Files could not be reverted because a program is still using this worktree's folder. Stop this thread's background tasks, and close terminals and apps open in the folder, then try again.";
+const RELEASED_FOR_REWIND = "Released so a file rewind can replace the worktree folder.";
+
 const SET_ASIDE_PREFIX = ".t3-replaced-";
 // Inside a set-aside folder: the old worktree folder, and the new checkout a failed rewind drops.
 const SET_ASIDE_FOLDER = "folder";
@@ -68,6 +74,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
       "provider-turn-unavailable",
       "unexpected-failure",
       "shared-workspace",
+      "workspace-in-use",
     ]),
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -87,6 +94,8 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
         return `Provider turn for rollback target ${this.checkpointId} is unavailable on provider thread ${this.providerThreadId}.`;
       case "shared-workspace":
         return SHARED_WORKSPACE_RESTORE_MESSAGE;
+      case "workspace-in-use":
+        return WORKSPACE_IN_USE_MESSAGE;
       case "unexpected-failure":
         return ROLLBACK_FAILED_MESSAGE;
     }
@@ -100,8 +109,8 @@ const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingErro
 
 /**
  * The message clients see when a rollback fails. Only a held Git index lock
- * gets its own explanation; other reasons carry internal ids or raw Git
- * output, so they fall back to the generic message.
+ * and a worktree folder in use get their own explanation; other reasons carry
+ * internal ids or raw Git output, so they fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   const message = rollbackFailureReason(error);
@@ -111,12 +120,16 @@ export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionE
 }
 
 function rollbackFailureReason(error: CheckpointRollbackExecutionError): string {
+  if (error.reason === "workspace-in-use") return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
     ? GIT_INDEX_LOCKED_DETAIL
     : ROLLBACK_FAILED_MESSAGE;
 }
+
+const isInUse = ({ reason }: PlatformError.PlatformError) =>
+  reason._tag === "PermissionDenied" || reason._tag === "Busy";
 
 export interface CheckpointRollbackServiceV2Shape {
   readonly execute: (input: {
@@ -321,6 +334,66 @@ export const layer: Layer.Layer<
       },
     );
 
+    // Windows refuses to rename a folder that is a running process's working directory, as the
+    // worktree is for the thread's provider. The provider session stops only then, and only if no
+    // work would be lost; the rewind resumes it in the new checkout.
+    const renameWorktree = Effect.fn("orchestrationV2.checkpointRollback.renameWorktree")(
+      function* (input: {
+        readonly from: string;
+        readonly to: string;
+        readonly threadId: ThreadId;
+        readonly providerSessionId: ProviderSessionId;
+      }) {
+        const { threadId, providerSessionId } = input;
+        const rename = fileSystem.rename(input.from, input.to).pipe(retryIndexPublish);
+        const releaseSession = Effect.gen(function* () {
+          if (!(yield* sessions.isLive(providerSessionId))) return false;
+          const others = yield* sessions.otherWorkingThreads({ providerSessionId, threadId });
+          if (others.length > 0) return false;
+          return yield* sessions.releaseUnlessBusy({
+            providerSessionId,
+            ownProviderThreadIds: [],
+            throughRunOrdinal: 0,
+            keepIf: projections.getThreadShell(threadId).pipe(
+              Effect.map(
+                (shell) =>
+                  shell === null ||
+                  shell.activeRunId !== null ||
+                  (shell.pendingBackgroundTasks?.length ?? 0) > 0,
+              ),
+              // An unreadable thread may still be working; never stop it unseen.
+              Effect.orElseSucceed(() => true),
+            ),
+            reason: "manual_shutdown",
+            detail: RELEASED_FOR_REWIND,
+          });
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Edit from here could not release the provider session", {
+              threadId,
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+        yield* rename.pipe(
+          Effect.catchIf(isInUse, (inUse) =>
+            Effect.flatMap(releaseSession, (released) =>
+              released
+                ? // Windows can keep the folder held for a moment after the process exits.
+                  rename.pipe(
+                    Effect.retry({
+                      while: isInUse,
+                      times: 5,
+                      schedule: Schedule.spaced("200 millis"),
+                    }),
+                  )
+                : Effect.fail(inUse),
+            ),
+          ),
+        );
+      },
+    );
+
     const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (
       input: Parameters<CheckpointRollbackServiceV2Shape["execute"]>[0],
       /** Set-aside folders that hold files of the worktree, kept current for a failure to name. */
@@ -413,6 +486,7 @@ export const layer: Layer.Layer<
       ) {
         return yield* invalidTarget();
       }
+      const { providerSessionId } = providerThread;
       if (
         providerThread.id !== context.thread.activeProviderThreadId ||
         providerThread.providerInstanceId !== context.thread.modelSelection.instanceId
@@ -547,9 +621,24 @@ export const layer: Layer.Layer<
                     .writeFileString(path.join(aside, REWIND_MARK), `${request}\n${worktreePath}`)
                     .pipe(
                       Effect.andThen(
-                        fileSystem
-                          .rename(worktreePath, path.join(aside, SET_ASIDE_FOLDER))
-                          .pipe(retryIndexPublish),
+                        renameWorktree({
+                          from: worktreePath,
+                          to: path.join(aside, SET_ASIDE_FOLDER),
+                          threadId: input.threadId,
+                          providerSessionId,
+                        }).pipe(
+                          Effect.mapError((cause) =>
+                            isInUse(cause)
+                              ? new CheckpointRollbackExecutionError({
+                                  reason: "workspace-in-use",
+                                  threadId: input.threadId,
+                                  providerThreadId: input.providerThreadId,
+                                  checkpointId: input.checkpointId,
+                                  cause,
+                                })
+                              : cause,
+                          ),
+                        ),
                       ),
                       Effect.tapError(() =>
                         removeEmptied(aside).pipe(Effect.ignore({ log: true })),

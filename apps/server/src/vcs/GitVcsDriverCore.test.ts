@@ -3288,6 +3288,97 @@ describe("pullCurrentBranch", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each(["HEAD", "branch"] as const)(
+    "branch refresh leaves a clean checkout on its branch while the %s ref stays locked",
+    (ref) =>
+      Effect.gen(function* () {
+        const { cwd, initialBranch, remoteHead } = yield* cloneBehindRemote;
+        yield* git(cwd, ["fetch", "origin", initialBranch]);
+        const headCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const name = ref === "HEAD" ? "HEAD" : `refs/heads/${initialBranch}`;
+        const lock = NodePath.join(cwd, ".git", `${name}.lock`);
+        NodeFS.writeFileSync(lock, "");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const result = yield* driver.refreshCheckedOutBranch({
+          cwd,
+          branch: initialBranch,
+          targetCommit: remoteHead,
+        });
+        NodeFS.rmSync(lock);
+
+        assert.deepStrictEqual(result, { headCommit, moved: false, onTarget: false });
+        assert.equal(yield* git(cwd, ["symbolic-ref", "HEAD"]), `refs/heads/${initialBranch}`);
+        assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), headCommit);
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("branch refresh waits for a branch ref that another process holds briefly", () =>
+    Effect.gen(function* () {
+      const { cwd, initialBranch, remoteHead } = yield* cloneBehindRemote;
+      yield* git(cwd, ["fetch", "origin", initialBranch]);
+      const lock = NodePath.join(cwd, ".git", "refs", "heads", `${initialBranch}.lock`);
+      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) => {
+            if (ChildProcess.isStandardCommand(command) && command.args.includes("update-ref")) {
+              NodeFS.writeFileSync(lock, "");
+              // Outlasts Git's own 100ms wait.
+              NodeChildProcess.spawn(
+                process.execPath,
+                ["-e", "setTimeout(() => require('node:fs').rmSync(process.argv[1]), 400)", lock],
+                { stdio: "ignore" },
+              );
+            }
+            return delegate.spawn(command);
+          }),
+        ),
+      );
+
+      const result = yield* driver.refreshCheckedOutBranch({
+        cwd,
+        branch: initialBranch,
+        targetCommit: remoteHead,
+      });
+
+      assert.deepStrictEqual(result, { headCommit: remoteHead, moved: true, onTarget: true });
+      assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("branch refresh honors a reference-transaction hook that refuses the move", () =>
+    Effect.gen(function* () {
+      const { cwd, initialBranch, remoteHead } = yield* cloneBehindRemote;
+      yield* git(cwd, ["fetch", "origin", initialBranch]);
+      const headCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+      const hooks = NodePath.join(cwd, ".git", "test-hooks");
+      NodeFS.mkdirSync(hooks);
+      NodeFS.writeFileSync(
+        NodePath.join(hooks, "reference-transaction"),
+        '#!/bin/sh\ncat >> "$(dirname "$0")/seen"\nexit 1\n',
+        { mode: 0o755 },
+      );
+      yield* git(cwd, ["config", "core.hooksPath", hooks]);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+
+      const result = yield* driver.refreshCheckedOutBranch({
+        cwd,
+        branch: initialBranch,
+        targetCommit: remoteHead,
+      });
+
+      assert.deepStrictEqual(result, { headCommit, moved: false, onTarget: false });
+      const seen = NodeFS.readFileSync(NodePath.join(hooks, "seen"), "utf8");
+      assert.match(seen, new RegExp(`${remoteHead} refs/heads/${initialBranch}\\n`));
+      assert.notMatch(seen, / HEAD\n/);
+      assert.equal(yield* git(cwd, ["symbolic-ref", "HEAD"]), `refs/heads/${initialBranch}`);
+      assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect(
     "branch refresh keeps the index on the moved files when HEAD cannot be reattached",
     () =>
@@ -3312,12 +3403,19 @@ describe("pullCurrentBranch", () => {
           ),
         );
 
-        const result = yield* Effect.exit(
-          driver.refreshCheckedOutBranch({ cwd, branch: initialBranch, targetCommit: remoteHead }),
-        );
+        const result = yield* driver.refreshCheckedOutBranch({
+          cwd,
+          branch: initialBranch,
+          targetCommit: remoteHead,
+        });
         NodeFS.rmSync(headLock, { force: true });
 
-        assert.isTrue(Exit.isFailure(result));
+        assert.deepStrictEqual(result, {
+          headCommit: remoteHead,
+          moved: true,
+          onTarget: false,
+          detachedHead: true,
+        });
         assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
         assert.equal(yield* git(cwd, ["rev-parse", initialBranch]), remoteHead);
         assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
@@ -3362,6 +3460,7 @@ describe("pullCurrentBranch", () => {
 
         assert.isTrue(raced);
         assert.isFalse(result.moved);
+        assert.isTrue(result.detachedHead);
         assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), headCommit);
         const attached = yield* GitVcsDriver.GitVcsDriver.pipe(
           Effect.flatMap((external) =>
