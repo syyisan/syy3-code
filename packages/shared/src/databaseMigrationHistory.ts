@@ -207,6 +207,14 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // task_folders.base_branch, which nothing here reads.
   [170, "TaskFolderBaseBranch"],
   [172, "PullRequestWatchCandidateIndex"],
+  [174, "DeletedThreadIndex"],
+  [175, "RunProviderInstanceIndex"],
+  // Adds a column to the active shell index that this fork names; the ones it reads are still there.
+  [176, "WorkflowStepThreadIndexes"],
+  // A provider_auto_update_releases table nothing here reads.
+  [177, "ProviderAutoUpdateReleases"],
+  // scheduled_tasks.created_from_json, null for every task saved here.
+  [178, "ScheduledTaskCreatedFrom"],
 ]);
 
 /** Recorded migrations this build has no name for, other than the upstream-only ones it tolerates. */

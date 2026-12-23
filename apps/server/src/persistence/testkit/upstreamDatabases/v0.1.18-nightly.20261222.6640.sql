@@ -1,4 +1,4 @@
--- The empty database upstream T3 Code v0.1.18-nightly.20261221.6587 (e6cb4d2b65) creates.
+-- The empty database upstream T3 Code v0.1.18-nightly.20261222.6640 (dae274ea78) creates.
 -- Written by scripts/syy3code-upstream-databases.sh; do not edit.
 CREATE TABLE "effect_sql_migrations" (
   migration_id integer PRIMARY KEY NOT NULL,
@@ -178,6 +178,11 @@ INSERT INTO "effect_sql_migrations" VALUES (170, '2026-01-01 00:00:00', 'TaskFol
 INSERT INTO "effect_sql_migrations" VALUES (171, '2026-01-01 00:00:00', 'DeletedThreadWorktreeIndex');
 INSERT INTO "effect_sql_migrations" VALUES (172, '2026-01-01 00:00:00', 'PullRequestWatchCandidateIndex');
 INSERT INTO "effect_sql_migrations" VALUES (173, '2026-01-01 00:00:00', 'RemoteResultIndex');
+INSERT INTO "effect_sql_migrations" VALUES (174, '2026-01-01 00:00:00', 'DeletedThreadIndex');
+INSERT INTO "effect_sql_migrations" VALUES (175, '2026-01-01 00:00:00', 'RunProviderInstanceIndex');
+INSERT INTO "effect_sql_migrations" VALUES (176, '2026-01-01 00:00:00', 'WorkflowStepThreadIndexes');
+INSERT INTO "effect_sql_migrations" VALUES (177, '2026-01-01 00:00:00', 'ProviderAutoUpdateReleases');
+INSERT INTO "effect_sql_migrations" VALUES (178, '2026-01-01 00:00:00', 'ScheduledTaskCreatedFrom');
 CREATE TABLE orchestration_events (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
       event_id TEXT NOT NULL UNIQUE,
@@ -593,7 +598,7 @@ CREATE TABLE scheduled_tasks (
       last_run_status TEXT NOT NULL,
       last_run_error TEXT,
       run_count INTEGER NOT NULL
-    , webhook_token TEXT, webhook_secret TEXT, last_run_webhook_delivery_id TEXT, thread_mode TEXT NOT NULL DEFAULT 'new_thread', pending_outcome_thread_id TEXT, pending_outcome_message_id TEXT, gate_script TEXT, send_mode TEXT NOT NULL DEFAULT 'queue', last_run_queued INTEGER NOT NULL DEFAULT 0);
+    , webhook_token TEXT, webhook_secret TEXT, last_run_webhook_delivery_id TEXT, thread_mode TEXT NOT NULL DEFAULT 'new_thread', pending_outcome_thread_id TEXT, pending_outcome_message_id TEXT, gate_script TEXT, send_mode TEXT NOT NULL DEFAULT 'queue', last_run_queued INTEGER NOT NULL DEFAULT 0, created_from_json TEXT);
 CREATE TABLE orchestration_v2_legacy_imports (
       thread_id TEXT PRIMARY KEY,
       source_updated_at TEXT NOT NULL,
@@ -878,6 +883,12 @@ CREATE VIRTUAL TABLE orchestration_v2_message_cjk_search USING fts5(
       content = '',
       contentless_delete = 1,
       tokenize = 'unicode61'
+    );
+CREATE TABLE provider_auto_update_releases (
+      installation TEXT PRIMARY KEY,
+      version TEXT NOT NULL,
+      install_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL
     );
 CREATE UNIQUE INDEX idx_orch_events_stream_version
     ON orchestration_events(aggregate_kind, stream_id, stream_version)
@@ -1274,27 +1285,6 @@ CREATE INDEX orchestration_v2_projection_runs_restart_continuation_idx
 CREATE INDEX orchestration_v2_effect_outbox_claim_idx
     ON orchestration_v2_effect_outbox(status, available_at, created_at, effect_id)
   ;
-CREATE INDEX orchestration_v2_projection_threads_active_shell_idx
-    ON orchestration_v2_projection_threads(
-      updated_at,
-      thread_id,
-      project_id,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.parentThreadId') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.sideChat') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.environmentId') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.threadId') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.title') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledOverride') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.pinnedAt') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.pinOrderKey') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.snoozedUntil') END,
-      CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pullRequests[0]') END
-    )
-    WHERE deleted_at IS NULL AND archived_at IS NULL
-  ;
 CREATE INDEX orchestration_v2_projection_turn_items_window_ordinal_idx
     ON orchestration_v2_projection_turn_items(
       thread_id, ordinal, turn_item_id, run_id, type, status, node_id, inline_work_output
@@ -1403,21 +1393,6 @@ CREATE INDEX orchestration_v2_projection_threads_live_run_fork_idx
     )
     WHERE deleted_at IS NULL
       AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.forkedFrom.type') END) = 'run'
-  ;
-CREATE INDEX orchestration_v2_projection_threads_project_settled_idx
-    ON orchestration_v2_projection_threads(
-      project_id,
-      deleted_at,
-      archived_at,
-      thread_id,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.sideChat') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.environmentId') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.threadId') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledOverride') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END
-    )
   ;
 CREATE INDEX orchestration_v2_projection_run_attempts_root_latest_idx
     ON orchestration_v2_projection_run_attempts(
@@ -1534,6 +1509,51 @@ CREATE INDEX orchestration_v2_projection_subagents_remote_result_idx
       json_extract(payload_json, '$.completionDelivery.sharedRemoteResult')
     )
     WHERE json_valid(payload_json) AND json_extract(payload_json, '$.remoteResultRunId') IS NOT NULL
+  ;
+CREATE INDEX orchestration_v2_projection_threads_deleted_idx
+    ON orchestration_v2_projection_threads(thread_id)
+    WHERE deleted_at IS NOT NULL
+  ;
+CREATE INDEX orchestration_v2_projection_runs_thread_instance_idx
+    ON orchestration_v2_projection_runs(thread_id, provider_instance_id)
+  ;
+CREATE INDEX orchestration_v2_projection_threads_active_shell_idx
+    ON orchestration_v2_projection_threads(
+      updated_at,
+      thread_id,
+      project_id,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.parentThreadId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.sideChat') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.workflowStep') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.environmentId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.threadId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.title') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledOverride') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.pinnedAt') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.pinOrderKey') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.snoozedUntil') END,
+      CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pullRequests[0]') END
+    )
+    WHERE deleted_at IS NULL AND archived_at IS NULL
+  ;
+CREATE INDEX orchestration_v2_projection_threads_project_settled_idx
+    ON orchestration_v2_projection_threads(
+      project_id,
+      deleted_at,
+      archived_at,
+      thread_id,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.sideChat') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.workflowStep') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.environmentId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.threadId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledOverride') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END
+    )
   ;
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert
     AFTER INSERT ON orchestration_v2_projection_turn_items
