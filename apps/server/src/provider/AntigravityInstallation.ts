@@ -1407,7 +1407,14 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
               ? HttpClientRequest.setHeader(request, "range", `bytes=${resumeFrom}-`)
               : request,
           )
-          .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+          .pipe(
+            Effect.filterOrElse(
+              ({ status }) => resumeFrom > 0 && status === 416,
+              HttpClientResponse.filterStatusOk,
+            ),
+          );
+        // Nothing follows the bytes already held; the checksum decides whether they are the file.
+        if (response.status === 416) return;
         // A server that ignores Range answers 200 with the whole file, so start over.
         const resumed =
           resumeFrom > 0 &&

@@ -818,11 +818,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     }),
   );
 
-  it.effect("resumes a download after the connection drops mid-stream", () =>
+  it.effect.each([
+    { name: "mid-stream", dropAfter: 10, resumeStatus: 206 },
+    { name: "after the last byte", dropAfter: completeArchive.byteLength, resumeStatus: 416 },
+  ])("resumes a download after the connection drops $name", ({ dropAfter, resumeStatus }) =>
     Effect.gen(function* () {
       const archive = completeArchive;
       const asset = yield* releaseAsset(archive);
-      const dropAfter = 10;
       let attempts = 0;
       const { installation } = yield* makeHarness({
         archive,
@@ -836,7 +838,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
           const response = HttpClientResponse.fromWeb(
             request,
             new Response(null, {
-              status: range ? 206 : 200,
+              status: range ? resumeStatus : 200,
               headers: {
                 "accept-ranges": "bytes",
                 etag: '"antigravity-test"',
@@ -873,6 +875,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
         phase: "succeeded",
         installedVersion: assetVersion,
       });
+      expect(attempts).toBe(2);
     }),
   );
 
