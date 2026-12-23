@@ -38,6 +38,10 @@ const PUNCTUATION = /^(?!\uFFFC)[\p{P}\p{S}]/u;
 const CJK =
   /^[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Bopomofo}\u3000-\u303F\uFF00-\uFFEF]/u;
 
+/** Whether a delimiter run with `c` on one side may still open or close before punctuation on the other. */
+export const flanksPunctuation = (c: string) =>
+  c === "" || /\s/.test(c) || PUNCTUATION.test(c) || CJK.test(c);
+
 /**
  * Starts of underscore runs that belong to a URL, path, or filename, not to emphasis.
  * A run ending the token stays a delimiter so emphasis wrapped around the token still closes.
@@ -133,8 +137,6 @@ function parseInlineMarkdownPieces(text: string): SourcePiece[] {
     const wordBefore = WORD_CHARACTER_BEFORE.test(beforeUnits);
     // A run between a word and punctuation only closes after it or opens before it, as in `2*(a+b)*c`.
     const punctuation = (c: string) => PUNCTUATION.test(c) && !CJK.test(c);
-    const flanksPunctuation = (c: string) =>
-      c === "" || /\s/.test(c) || PUNCTUATION.test(c) || CJK.test(c);
     const canClose =
       before !== "" &&
       !/\s/.test(before) &&
@@ -205,14 +207,6 @@ export function parseInlineMarkdown(text: string): RichTextSpan[] {
 
 /** Marks text the composer shows as editable Markdown source while the caret is in it. */
 export const MARKDOWN_SOURCE_MARK = "markdownSource";
-
-const PUNCTUATION = /^(?!\uFFFC)[\p{P}\p{S}]/u;
-const CJK =
-  /^[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Bopomofo}\u3000-\u303F\uFF00-\uFFEF]/u;
-
-/** Whether a delimiter run with `c` on one side may still open or close before punctuation on the other. */
-export const flanksPunctuation = (c: string) =>
-  c === "" || /\s/.test(c) || PUNCTUATION.test(c) || CJK.test(c);
 
 /** Marks for each UTF-16 unit of `text`, or null for a delimiter that parsing drops. */
 export function inlineMarkdownUnitMarks(text: string): Array<RichTextMark[] | null> {
