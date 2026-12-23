@@ -6745,23 +6745,32 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         stderrLength: result.stderr.length,
       });
     }
-    // Git exits 0 here, with conflict markers in the files and the edits still in the stash.
-    if (result.stderr.includes("Applying autostash resulted in conflicts")) {
-      return yield* new GitCommandError({
-        ...gitCommandContext({ operation: "GitVcsDriver.pullCurrentBranch.pull", cwd, args }),
-        detail:
-          "The pull finished, but your uncommitted changes conflict with it. Resolve the conflicts; your changes are also in the Git stash.",
-        exitCode: result.exitCode,
-        stdoutLength: result.stdout.length,
-        stderrLength: result.stderr.length,
-      });
-    }
     const afterSha = yield* runGitStdout(
       "GitVcsDriver.pullCurrentBranch.afterSha",
       cwd,
       ["rev-parse", "HEAD"],
       true,
     ).pipe(Effect.map((stdout) => stdout.trim()));
+    // Git exits 0 when the changes it stashed conflict as it puts them back. Its message differs by
+    // version, but it never starts a pull with unmerged files, so any left are from the stash.
+    if (pullOptions?.autostash !== false && beforeSha !== afterSha) {
+      const unmerged = yield* runGitStdoutWithOptions(
+        "GitVcsDriver.pullCurrentBranch.unmerged",
+        cwd,
+        ["ls-files", "--unmerged", "--", ":/"],
+        { maxOutputBytes: 1, appendTruncationMarker: true },
+      ).pipe(Effect.orElseSucceed(() => ""));
+      if (unmerged !== "") {
+        return yield* new GitCommandError({
+          ...gitCommandContext({ operation: "GitVcsDriver.pullCurrentBranch.pull", cwd, args }),
+          detail:
+            "The pull finished, but your uncommitted changes conflict with it. Resolve the conflicts; your changes are also in the Git stash.",
+          exitCode: result.exitCode,
+          stdoutLength: result.stdout.length,
+          stderrLength: result.stderr.length,
+        });
+      }
+    }
 
     return {
       status:

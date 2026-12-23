@@ -513,7 +513,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       const file = path.join(cwd, "tracked.txt");
 
       yield* fileSystem.writeFileString(file, "local work\n");
-      const error = yield* Effect.flip(workflow.pullCurrentBranch(cwd));
+      // The conflict is outside the project folder, as in a monorepo.
+      const project = path.join(cwd, "packages");
+      yield* fileSystem.makeDirectory(project);
+      const error = yield* Effect.flip(workflow.pullCurrentBranch(project));
       assert.include(error.message, "conflict");
       assert.notEqual(yield* git("stash", "list"), "");
 
