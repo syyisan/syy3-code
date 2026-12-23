@@ -399,11 +399,11 @@ it.effect("automatic pull backs off a project folder that is gone or not a repos
   Effect.gen(function* () {
     const attempts: string[] = [];
     // What the Git driver returns when the project folder was deleted: a success, not a failure.
-    const git = layerGitVcsDriver({
+    const git = Layer.mock(GitVcsDriver.GitVcsDriver)({
       statusDetailsRemote: (cwd: string) =>
         Effect.sync(() => {
           attempts.push(cwd);
-          return remoteStatusDetails({
+          return {
             isRepo: false,
             hasPrimaryRemote: false,
             defaultBranch: null,
@@ -411,14 +411,16 @@ it.effect("automatic pull backs off a project folder that is gone or not a repos
             branch: null,
             upstreamRef: null,
             hasUpstream: false,
-          });
+          } as never;
         }),
     });
-    const workflow = GitWorkflowService.layerGitOnly.pipe(
+    const workflow = GitWorkflowService.layer.pipe(
       Layer.provide([
         git,
-        layerStubVcsDriverRegistry,
+        Layer.mock(GitManager.GitManager)({}),
+        Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({}),
         FileSystem.layerNoop({ realPath: Effect.succeed }),
+        Path.layer,
       ]),
     );
     const pacing: ServerRuntimeStartup.AutoPullPacing = {
@@ -426,7 +428,7 @@ it.effect("automatic pull backs off a project folder that is gone or not a repos
       roots: new Map(),
     };
     const pass = ServerRuntimeStartup.autoPullProjects(
-      [{ id: ProjectId.make("/gone"), workspaceRoot: "/gone" }],
+      [{ id: ProjectId.make("/gone"), workspaceRoot: "/gone" } as never],
       { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
       pacing,
     ).pipe(Effect.provide([git, workflow]));

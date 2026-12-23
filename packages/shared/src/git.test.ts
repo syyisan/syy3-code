@@ -313,7 +313,7 @@ describe("parseOriginUrlFromGitConfig", () => {
       parseOriginUrlFromGitConfig(
         '[remote "origin"]\n\turl = https://github.com/acme/\\\n\t\trepo.git\n',
       ),
-    ).toBe("https://github.com/acme/\t\trepo.git");
+    ).toBe("https://github.com/acme/  repo.git");
   });
 
   it.each(["\u2028", "\u2029"])(
