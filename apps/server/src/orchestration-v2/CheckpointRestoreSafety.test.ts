@@ -1067,6 +1067,22 @@ it.effect.each([
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("does not take a rewind without a request id for the stopped one's rerun", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { worktreePath, written, rewind } = yield* leftoverRewind({ tracked: ["edited.txt"] });
+    const stopped = path.join(path.dirname(worktreePath), ".t3-replaced-stopped");
+    yield* writeTree(stopped, {
+      "rewind-in-progress": `\n${worktreePath}`,
+      "folder/edited.txt": "my edit\n",
+    });
+    yield* rewind(null);
+    assert.isTrue(yield* fs.exists(path.join(stopped, "folder", "edited.txt")));
+    assert.deepEqual(setAsideNotices(written), [worktreeSetAsideMessage(stopped)]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("does not put a kept file in the way of the restore when a failed one is rerun", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

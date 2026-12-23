@@ -194,7 +194,7 @@ export const layer: Layer.Layer<
           const end = mark.indexOf("\n");
           if (end === -1 || mark.slice(end + 1) !== worktreePath) continue;
           if (yield* fileSystem.exists(path.join(aside, SET_ASIDE_FOLDER))) {
-            found.push({ aside, rerun: mark.slice(0, end) === request });
+            found.push({ aside, rerun: request !== "" && mark.slice(0, end) === request });
           } else yield* removeEmptied(aside).pipe(Effect.ignore({ log: true }));
         }
         return found;
