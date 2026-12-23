@@ -227,6 +227,7 @@ export const generateSyy3codeIcons = Effect.fn("generateSyy3codeIcons")(function
   readonly sourceRoot: string;
   readonly outputRoot: string;
   readonly check: boolean;
+  readonly jobs?: ReadonlyArray<IconJob>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -238,7 +239,7 @@ export const generateSyy3codeIcons = Effect.fn("generateSyy3codeIcons")(function
   const source: IconSource = { svg: yield* read("logo.svg"), small: yield* read("logo-small.svg") };
 
   const stale: Array<string> = [];
-  for (const job of ICON_JOBS) {
+  for (const job of input.jobs ?? ICON_JOBS) {
     const generated = yield* "ico" in job ? renderIco(source, job.ico) : renderPng(source, job.png);
     const target = path.join(input.outputRoot, job.path);
     if (input.check) {
