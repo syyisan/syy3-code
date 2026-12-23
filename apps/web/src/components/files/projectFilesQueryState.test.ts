@@ -95,6 +95,10 @@ describe("project files queries", () => {
     expect(getUnsavedProjectFileQueryData(environmentId, "/repo", "convex.json")).toBeNull();
     reopened.dispose();
     drainRegistryTasks();
+    // The saved text covers a stale read for five minutes, then nothing holds it.
+    expect(appAtomRegistry.getNodes().has(optimisticFile)).toBe(true);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    drainRegistryTasks();
     expect(appAtomRegistry.getNodes().has(optimisticFile)).toBe(false);
   });
 
