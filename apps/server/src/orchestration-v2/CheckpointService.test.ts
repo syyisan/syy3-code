@@ -1129,6 +1129,79 @@ it.effect("puts back what was staged when a file rewind fails partway", () =>
   }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
+it.effect("puts a folder back that the failed restore removed", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const process = yield* VcsProcess.VcsProcess;
+    const repository = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "t3-rewind-" }),
+    );
+    const cwd = path.join(repository, "app");
+    yield* fs.makeDirectory(cwd);
+    let removeOnRestore = false;
+    const layerTest = CheckpointService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerEmptyWorkspaceFolders,
+          CheckpointStore.layer.pipe(Layer.provide(VcsDriverRegistry.layer)),
+        ),
+      ),
+      Layer.provide(
+        Layer.succeed(VcsProcess.VcsProcess, {
+          run: (input) =>
+            removeOnRestore && input.args.includes("restore")
+              ? Effect.gen(function* () {
+                  removeOnRestore = false;
+                  yield* fs.remove(cwd, { recursive: true }).pipe(Effect.orDie);
+                  return yield* new VcsProcessTimeoutError({
+                    operation: input.operation,
+                    command: "git",
+                    cwd: input.cwd,
+                    timeoutMs: 1,
+                  });
+                })
+              : process.run(input),
+        }),
+      ),
+    );
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const git = (args: ReadonlyArray<string>) =>
+      driver
+        .execute({ operation: "test", cwd: repository, args })
+        .pipe(Effect.map((result) => result.stdout));
+    yield* git(["init"]);
+    yield* git(["config", "user.email", "test@test.com"]);
+    yield* git(["config", "user.name", "Test"]);
+    yield* git(["config", "core.autocrlf", "false"]);
+    const file = path.join(cwd, "file.txt");
+    yield* fs.writeFileString(file, "committed\n");
+    yield* git(["add", "."]);
+    yield* git(["commit", "-m", "initial"]);
+    const ref = CheckpointRef.make("refs/t3/checkpoints/removed/1");
+    yield* git(["update-ref", ref, "HEAD"]);
+    yield* fs.writeFileString(file, "staged\n");
+    yield* git(["add", "."]);
+    yield* fs.writeFileString(file, "edited after staging\n");
+    const scope = { id: CheckpointScopeId.make("checkpoint-scope:rewind:removed"), cwd };
+    const result = yield* Effect.gen(function* () {
+      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+      removeOnRestore = true;
+      return yield* Effect.result(
+        checkpoints.restore({
+          targets: [{ scope, checkpoint: { ordinalWithinScope: 1, ref, status: "ready" } }],
+          scopes: [scope],
+        }),
+      );
+    }).pipe(Effect.provide(layerTest, { local: true }));
+    assert.strictEqual(result._tag, "Failure");
+    assert.isFalse(removeOnRestore);
+    assert.strictEqual(yield* fs.readFileString(file), "edited after staging\n");
+    assert.strictEqual(yield* git(["show", ":app/file.txt"]), "staged\n");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
 it.effect("leaves no pre-rewind snapshot behind when Git cannot read the index", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

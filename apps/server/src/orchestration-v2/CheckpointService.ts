@@ -1037,7 +1037,10 @@ export const layer: Layer.Layer<
               ({ folder: snapshot, restoreIndex }) =>
                 withWorkspaceLock(
                   snapshot.cwd,
-                  checkpointStore.restoreCheckpoint(snapshot).pipe(
+                  // Git cannot run in a folder the failed restore removed.
+                  fileSystem.makeDirectory(snapshot.cwd, { recursive: true }).pipe(
+                    Effect.ignore,
+                    Effect.andThen(checkpointStore.restoreCheckpoint(snapshot)),
                     Effect.flatMap((restored) =>
                       restored
                         ? Effect.void

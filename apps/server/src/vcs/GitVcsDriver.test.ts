@@ -3271,6 +3271,27 @@ it.effect("leaves the staging of a repository below an excluded folder alone", (
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("puts staging back for a folder that is gone", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    const mine = path.join(cwd, "mine");
+    yield* fs.makeDirectory(mine);
+    yield* fs.writeFileString(path.join(mine, "a.txt"), "staged\n");
+    yield* git(["add", "mine"]);
+    const restoreIndex = yield* driver.checkpoints.snapshotIndex({ cwd: mine });
+    yield* git(["reset", "--quiet"]);
+    yield* git(["update-index", "--assume-unchanged", "file.txt"]);
+    yield* fs.remove(mine, { recursive: true });
+    yield* restoreIndex;
+    assert.equal((yield* git(["show", ":mine/a.txt"])).stdout, "staged\n");
+    assert.include((yield* git(["ls-files", "-v"])).stdout, "h file.txt");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("keeps another folder's merge conflict when putting its own staging back", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

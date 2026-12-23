@@ -2946,11 +2946,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
     snapshotIndex: Effect.fn("GitVcsDriver.checkpoints.snapshotIndex")(function* (input) {
       const { cwd } = input;
+      const operation = "GitVcsDriver.checkpoints.snapshotIndex";
       const excludePaths = (input.excludePaths ?? []).map((entry) => entry.replace(/\/+$/, ""));
       const isExcluded = (checkout: string) =>
         excludePaths.some((entry) => isWithinRoot(path, checkout, path.resolve(cwd, entry)));
-      const scope = [".", ...excludedPathspecs(excludePaths)];
-      const operation = "GitVcsDriver.checkpoints.snapshotIndex";
       const failed = (detail: string) => (cause: PlatformError.PlatformError) =>
         new VcsProcessExitError({
           operation,
@@ -2983,12 +2982,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       );
       // A scope can be one of several folders of its repository, whose index they share. Carries
       // what is staged outside it now over to the copy, so publishing that undoes nobody's work.
-      const keepOtherFolders = Effect.fnUntraced(function* (folder: string, backup: string) {
+      const keepOtherFolders = Effect.fnUntraced(function* (
+        /** The repository's root: the scope's own folder may be gone by now. */
+        root: string,
+        scope: ReadonlyArray<string>,
+        backup: string,
+      ) {
         const outside = Effect.fnUntraced(function* (env: NodeJS.ProcessEnv) {
           const list = (pathspecs: ReadonlyArray<string>) =>
             execute({
               operation,
-              cwd: folder,
+              cwd: root,
               args: [
                 "-c",
                 "core.quotePath=true",
@@ -3006,7 +3010,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             );
           const inside = new Set(yield* list(scope));
           const entries = new Map<string, string[]>();
-          for (const line of yield* list([":/"])) {
+          for (const line of yield* list(["."])) {
             if (inside.has(line)) continue;
             const quoted = line.slice(line.indexOf("\t") + 1);
             entries.set(quoted, [...(entries.get(quoted) ?? []), line]);
@@ -3034,22 +3038,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const updateCopy = (args: ReadonlyArray<string>, stdin: string) =>
           execute({
             operation,
-            cwd: folder,
-            args: ["-c", "core.splitIndex=false", ...args],
+            cwd: root,
+            args: ["-c", "core.splitIndex=false", "update-index", ...args],
             env: { GIT_INDEX_FILE: backup },
             stdin,
           });
         if (removed.length + added.length > 0) {
-          yield* updateCopy(["update-index", "--index-info"], [...removed, ...added].join(""));
+          yield* updateCopy(["--index-info"], [...removed, ...added].join(""));
         }
         for (const [flag, paths] of Object.entries(flagged)) {
           if (paths.length === 0) continue;
-          // Unlike --index-info, these take paths relative to where Git runs.
-          const up = yield* execute({ operation, cwd: folder, args: ["rev-parse", "--show-cdup"] });
-          yield* updateCopy(
-            ["-C", up.stdout.replace(/\r?\n$/, "") || ".", "update-index", flag, "--stdin"],
-            paths.join(""),
-          );
+          yield* updateCopy([flag, "--stdin"], paths.join(""));
         }
       });
       const snapshot = Effect.fnUntraced(function* (folder: string) {
@@ -3078,6 +3077,27 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }).pipe(Effect.mapError(failed("Could not save the Git index")));
         if (saved === null) return Effect.void;
         const { indexPath, backup, mtime } = saved;
+        const locate = (flag: "--show-prefix" | "--show-cdup") =>
+          execute({ operation, cwd: folder, args: ["rev-parse", flag] }).pipe(
+            Effect.map((result) => result.stdout.replace(/\r?\n$/, "")),
+          );
+        // Submodules are whole repositories; only the folder itself can be part of one.
+        const prefix = folder === cwd ? yield* locate("--show-prefix") : "";
+        const shared =
+          prefix === "" && (folder !== cwd || excludePaths.length === 0)
+            ? null
+            : {
+                root: path.resolve(
+                  yield* fileSystem
+                    .realPath(folder)
+                    .pipe(Effect.mapError(failed("Could not save the Git index"))),
+                  yield* locate("--show-cdup"),
+                ),
+                scope: [
+                  prefix === "" ? "." : `:(literal)${prefix}`,
+                  ...excludedPathspecs(excludePaths.map((entry) => `${prefix}${entry}`)),
+                ],
+              };
         // A split index only points at its sharedindex base, which a restore may expire.
         const unreadable = yield* execute({
           operation,
@@ -3120,20 +3140,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* fileSystem
           .utimes(backup, seconds, seconds)
           .pipe(Effect.mapError(failed("Could not save the Git index")));
-        // Submodules are whole repositories; only the folder itself can be part of one.
-        const partial =
-          folder === cwd &&
-          (scope.length > 1 ||
-            (yield* execute({
-              operation,
-              cwd: folder,
-              args: ["rev-parse", "--show-prefix"],
-            })).stdout.trim() !== "");
         const notPutBack = failed("Could not put the Git index back");
         return Effect.acquireUseRelease(
           acquireGitIndexLock(fileSystem, `${indexPath}.lock`).pipe(Effect.mapError(notPutBack)),
           () =>
-            (partial ? keepOtherFolders(folder, backup) : Effect.void).pipe(
+            (shared === null
+              ? Effect.void
+              : keepOtherFolders(shared.root, shared.scope, backup)
+            ).pipe(
               Effect.andThen(
                 fileSystem
                   .rename(backup, indexPath)
