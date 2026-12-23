@@ -6,6 +6,7 @@ import {
   EnvironmentHttpApi,
   EnvironmentId,
   EventId,
+  TurnItemId,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   OrchestrationV2AppThread,
@@ -545,5 +546,54 @@ it.effect("reports active runs, workflows, and pending scheduled tasks over HTTP
 
     allowed = false;
     expect((yield* readActiveWork()).status).toBe(403);
+  }),
+);
+
+const decodeHistoryStart = Schema.decodeUnknownSync(
+  Schema.Struct({ historyCursor: Schema.String }),
+);
+const decodeHistoryPage = Schema.decodeUnknownSync(
+  Schema.Struct({
+    items: Schema.Array(Schema.Struct({ sourceItemId: Schema.String })),
+    hasMoreHistory: Schema.Boolean,
+  }),
+);
+
+it.effect("throughStart returns the first page of the thread apart from the loaded rows", () =>
+  Effect.gen(function* () {
+    const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+    yield* eventSink.write({
+      events: Array.from({ length: 5 }, (_, batch) =>
+        items.map((item, index) => ({
+          ...item,
+          id: TurnItemId.make(`item-${batch * items.length + index}`),
+          ordinal: batch * items.length + index,
+        })),
+      )
+        .flat()
+        .map((item) => ({
+          id: EventId.make(`through-start-${item.id}`),
+          type: "turn-item.updated" as const,
+          threadId: thread.id,
+          occurredAt: now,
+          payload: item,
+        })),
+    });
+    const read = (path: string) =>
+      Effect.promise(() =>
+        handler(
+          new Request(`http://localhost/api/orchestration/threads/${thread.id}/${path}`, {
+            headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+          }),
+        ).then((response) => response.json()),
+      );
+    const { historyCursor } = decodeHistoryStart(yield* read("bounded"));
+    const page = decodeHistoryPage(
+      yield* read(
+        `history?cursor=${encodeURIComponent(historyCursor)}&deferWork=1&detach=1&throughStart=1`,
+      ),
+    );
+    expect(page.items[0]?.sourceItemId).toBe("item-0");
+    expect(page.hasMoreHistory).toBe(false);
   }),
 );

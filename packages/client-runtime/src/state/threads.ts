@@ -17,6 +17,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import * as Option from "effect/Option";
@@ -840,6 +841,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         : fromGap
           ? (gap?.cursor ?? null)
           : current.history.historyCursor;
+    const jumping = workAnchorId === undefined && throughEntryId !== undefined;
+    const throughStart =
+      range?.throughStart === true && !jumping && !fromGap && workAnchorId === undefined;
     if (
       current.status === "deleted" ||
       Option.isNone(current.data) ||
@@ -859,12 +863,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       workAnchorId !== undefined && workCursor(latest) !== null
         ? { _tag: "error", message: WORK_HISTORY_CHANGED_ERROR }
         : { _tag: "noop" };
-    if (workAnchorId === undefined)
-      yield* patchHistoryMeta((history) =>
-        holdsHistoryCursor(history, requestCursor)
-          ? { ...history, loading: true, error: null }
-          : history,
-      );
+    const markLoading =
+      workAnchorId === undefined
+        ? patchHistoryMeta((history) =>
+            holdsHistoryCursor(history, requestCursor)
+              ? { ...history, loading: true, error: null }
+              : history,
+          )
+        : Effect.void;
     const failLoad = (message: string) =>
       SubscriptionRef.modify(
         state,
@@ -890,7 +896,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
     // A jump holds its pages back and applies them together, so the timeline lands on the
     // target in one step instead of re-rendering and re-scrolling for each page on the way.
-    const jumping = workAnchorId === undefined && throughEntryId !== undefined;
     const reachesTarget = (item: OrchestrationV2TurnItem) =>
       item.id === throughEntryId || ("messageId" in item && item.messageId === throughEntryId);
     const runLoad = Effect.gen(function* () {
@@ -907,7 +912,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           cursor: fetchCursor,
           throughEntryId: workAnchorId ?? throughEntryId,
           view: workAnchorId === undefined ? undefined : "work",
-          detach,
+          detach: detach || throughStart,
+          throughStart: throughStart && fetchCursor === initialCursor,
           signer: dpopSigner,
           remoteAuthorization,
         }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.result);
@@ -922,7 +928,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               row.item.type !== "run_interrupt_request" && row.item.ordinal <= gap.afterOrdinal,
           );
         const nextBudget =
-          workAnchorId !== undefined || jumping || closesGap
+          workAnchorId !== undefined || jumping || throughStart || closesGap
             ? null
             : nextEarlierHistoryContinuationBudget(page, continuationBudget);
         const keepPaging =
@@ -930,7 +936,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             ? page.nextCursor !== null
             : page.detached !== true &&
               page.hasMoreHistory &&
-              (jumping ? !page.items.some(({ item }) => reachesTarget(item)) : nextBudget !== null);
+              (throughStart ||
+                (jumping
+                  ? !page.items.some(({ item }) => reachesTarget(item))
+                  : nextBudget !== null));
         if (keepPaging && (page.nextCursor === null || page.nextCursor === fetchCursor))
           return yield* failLoad(
             workAnchorId === undefined
@@ -938,7 +947,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               : "Work history did not advance.",
           );
         held.push(page);
-        if (jumping && keepPaging && page.nextCursor !== null) {
+        if ((jumping || throughStart) && keepPaging && page.nextCursor !== null) {
           fetchCursor = page.nextCursor;
           continue;
         }
@@ -1007,13 +1016,16 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         requestCursor = fetchCursor = page.nextCursor;
       }
     });
-    return yield* runLoad.pipe(
-      Effect.onInterrupt(() =>
-        SubscriptionRef.update(state, (latest) => ({
-          ...latest,
-          history: clearActiveHistoryLoading(requestCursor, latest.history),
-        })),
-      ),
+    return yield* Effect.acquireUseRelease(
+      markLoading,
+      () => runLoad,
+      (_, exit) =>
+        Exit.hasInterrupts(exit)
+          ? SubscriptionRef.update(state, (latest) => ({
+              ...latest,
+              history: clearActiveHistoryLoading(requestCursor, latest.history),
+            }))
+          : Effect.void,
     );
   });
 
@@ -1083,11 +1095,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   if (Option.isSome(historyController)) {
     const scope = yield* Scope.Scope;
     const registration = yield* historyController.value.register(environmentId, threadId, {
-      loadEarlier: (throughEntryId, workAnchorId, range) =>
-        loadEarlier(throughEntryId, workAnchorId, range).pipe(
-          Effect.forkIn(scope),
-          Effect.flatMap(Fiber.join),
-        ),
+      loadEarlier: (throughEntryId, workAnchorId, range) => {
+        const loading = Effect.forkIn(loadEarlier(throughEntryId, workAnchorId, range), scope);
+        return range?.throughStart
+          ? Effect.acquireUseRelease(loading, Fiber.join, Fiber.interrupt)
+          : Effect.flatMap(loading, Fiber.join);
+      },
       reconcilePendingWork: () =>
         reconcilePendingWork().pipe(
           Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),

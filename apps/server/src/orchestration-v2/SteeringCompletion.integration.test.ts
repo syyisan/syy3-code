@@ -2096,6 +2096,122 @@ it.effect.each([
   }),
 );
 
+it.effect.each(["the run completes", "a server restart follows", "a week passes"] as const)(
+  "a steer given up after every attempt failed is reported once when %s",
+  (ending) =>
+    Effect.gen(function* () {
+      const attempts: string[] = [];
+      const { events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        `steering-given-up-${ending.replaceAll(" ", "-")}`,
+        false,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        (turn) =>
+          Effect.sync(() => attempts.push(turn.message.text)).pipe(
+            Effect.andThen(
+              new ProviderAdapter.ProviderAdapterSteerRunError({
+                driver,
+                providerThreadId: turn.providerThread.id,
+                providerTurnId: turn.providerTurnId,
+                cause: "connection reset",
+              }),
+            ),
+          ),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("steer"),
+          threadId,
+          messageId: MessageId.make("message:steer"),
+          text: "steer",
+          attachments: [],
+          dispatchMode: { type: "steer_active", targetRunId: first.runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        for (let attempt = 0; attempt < 5; attempt++) {
+          yield* worker.drain();
+          yield* TestClock.adjust("2 seconds");
+        }
+        assert.deepEqual(
+          (yield* outbox.listByCommandId(CommandId.make("steer"))).map((effect) => effect.status),
+          ["failed"],
+        );
+
+        if (ending === "the run completes") {
+          const captured = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "checkpoint.captured" && event.payload.runId === first.runId,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          const completed = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.id === first.runId &&
+                event.payload.status === "completed",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          const turn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
+          yield* Queue.offer(events, {
+            type: "provider_turn.updated",
+            driver,
+            providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+          });
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: turn.providerThreadId,
+            providerTurnId: turn.id,
+            runOrdinal: first.runOrdinal,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(completed);
+          yield* worker.drain();
+          yield* Fiber.join(captured);
+          yield* orchestrator.resumeQueuedRuns;
+        } else {
+          yield* recovery.reconcile("startup");
+          // Failed effects are kept for good, so an update must not report years of them.
+          if (ending === "a week passes") yield* TestClock.adjust("8 days");
+        }
+        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.recoverDelegatedTasks;
+        yield* worker.drain();
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          steerNotices(after),
+          ending === "a week passes"
+            ? []
+            : [
+                'The agent did not confirm reading your steer before its turn ended. It may not have been delivered. Resend it if needed: "steer"',
+              ],
+        );
+        assert.isFalse(started.some((turn) => turn.message.messageId === "message:steer"));
+        assert.lengthOf(attempts, 5);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
 it.effect("reports a steer that a server restart cut before the provider answered", () =>
   Effect.gen(function* () {
     const steerReached = yield* Deferred.make<void>();

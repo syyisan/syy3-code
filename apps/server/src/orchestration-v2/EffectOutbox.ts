@@ -264,8 +264,8 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
     messageIds: ReadonlyArray<MessageId>,
   ) => Effect.Effect<ReadonlyMap<MessageId, OrchestrationEffectV2>, EffectOutboxError>;
-  /** Steers retired without an answer, kept for SETTLED_EFFECT_RETENTION. */
-  readonly listCancelledSteers: (
+  /** Steers retired without an answer or given up within the last SETTLED_EFFECT_RETENTION. */
+  readonly listUndeliveredSteers: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
@@ -604,26 +604,28 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "first-steer", cause }),
           ),
         ),
-      listCancelledSteers: Effect.fn("EffectOutbox.listCancelledSteers")(
-        (threadId) =>
-          sql<EffectRow>`
+      listUndeliveredSteers: Effect.fn("EffectOutbox.listUndeliveredSteers")(
+        function* (threadId) {
+          const cutoff = DateTime.formatIso(
+            DateTime.subtractDuration(yield* DateTime.now, SETTLED_EFFECT_RETENTION),
+          );
+          // Pruning keeps failed effects, so without the cutoff old failures would surface too.
+          const rows = yield* sql<EffectRow>`
             SELECT *
             FROM orchestration_v2_effect_outbox
             WHERE thread_id = ${threadId}
-              AND status = 'cancelled'
+              AND status IN ('cancelled', 'failed')
               AND effect_type = 'provider-turn.steer'
+              AND completed_at >= ${cutoff}
             ORDER BY created_at ASC, effect_id ASC
-          `,
-        (effect) =>
-          effect.pipe(
-            NodeSqliteClient.readOnly,
-            Effect.flatMap((rows) => decodeRows("list-cancelled-steers", rows)),
-            Effect.mapError((cause) =>
-              isEffectOutboxError(cause)
-                ? cause
-                : new EffectOutboxError({ operation: "list-cancelled-steers", cause }),
-            ),
-          ),
+          `.pipe(NodeSqliteClient.readOnly);
+          // claimNext also fails steers this build cannot decode; they must not hide the others.
+          const decoded = yield* Effect.forEach(rows, (row) => Effect.option(rowToEffect(row)));
+          return decoded.flatMap(Option.toArray);
+        },
+        Effect.mapError(
+          (cause) => new EffectOutboxError({ operation: "list-undelivered-steers", cause }),
+        ),
       ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
         function* ({ threadId, threadIds, effectTypes, effectIds, reason }) {
