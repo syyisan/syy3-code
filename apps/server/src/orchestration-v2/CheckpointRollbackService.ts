@@ -556,7 +556,8 @@ export const layer: Layer.Layer<
                       ),
                     );
                   setAside.add(aside);
-                  unfinished.push(aside);
+                  // First, so that where two hold the same file, the newer one goes back.
+                  unfinished.unshift(aside);
                   replaced = { worktreePath, aside };
                 }),
               );

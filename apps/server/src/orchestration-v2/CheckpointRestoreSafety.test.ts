@@ -1083,6 +1083,27 @@ it.effect("does not take a rewind without a request id for the stopped one's rer
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("loses neither version when two folders were set aside", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { worktreePath, written, rewind } = yield* leftoverRewind({
+      leftover: (folder) => writeTree(folder, { ".env": "NEWER=1\n" }),
+    });
+    const older = path.join(path.dirname(worktreePath), ".t3-replaced-older");
+    yield* writeTree(older, {
+      "rewind-in-progress": `request\n${worktreePath}`,
+      "folder/.env": "OLDER=1\n",
+      "folder/only-older.log": "log\n",
+    });
+    yield* rewind("request");
+    assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "NEWER=1\n");
+    assert.equal(yield* fs.readFileString(path.join(worktreePath, "only-older.log")), "log\n");
+    assert.equal(yield* fs.readFileString(path.join(older, "folder", ".env")), "OLDER=1\n");
+    assert.deepEqual(setAsideNotices(written), [worktreeSetAsideMessage(older)]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("does not put a kept file in the way of the restore when a failed one is rerun", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
