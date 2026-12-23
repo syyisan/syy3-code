@@ -2650,9 +2650,15 @@ describe("pullCurrentBranch", () => {
     Effect.gen(function* () {
       const { cwd, remoteHead } = yield* cloneBehindRemote;
       const driver = yield* makeGitVcsDriverCore();
-      const subfolders = ["a", "b", "c", "d"].map((name) => {
+      // The same checkout spelled another way must share the lock too.
+      let alias = cwd.toUpperCase();
+      if ((yield* HostProcess.Platform) !== "win32") {
+        alias = `${yield* makeTmpDir("git-pull-alias-")}/checkout`;
+        NodeFS.symlinkSync(cwd, alias);
+      }
+      const subfolders = ["a", "b"].flatMap((name) => {
         NodeFS.mkdirSync(`${cwd}/${name}`);
-        return `${cwd}/${name}`;
+        return [`${cwd}/${name}`, `${alias}/${name}`];
       });
 
       // Concurrent `git pull`s in one checkout share FETCH_HEAD and fail with
