@@ -317,10 +317,11 @@ describe("evaluatePullRequestWatch", () => {
     );
   });
 
-  it("baselines checks already awaiting approval", () => {
-    const gated = detail({ checks: [{ ...check("CI", "action-required"), url: run(1) }] });
+  it("reports checks already awaiting approval on the first read, once", () => {
+    const approval = { ...check("CI", "action-required"), url: run(1) };
+    const gated = detail({ checks: [approval] });
     const baseline = evaluatePullRequestWatch(watch({ awaitingBaseline: "all" }), gated, noRemarks);
-    assert.deepEqual(baseline.changes, []);
+    assert.deepEqual(baseline.changes, [{ kind: "checks-awaiting-approval", checks: [approval] }]);
     assert.deepEqual(evaluatePullRequestWatch(baseline.next, gated, noRemarks).changes, []);
   });
 
@@ -413,12 +414,15 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(partial.changes, []);
     assert.equal(partial.next.awaitingBaseline, "checks");
     const approval = { ...check("CI", "action-required"), url: run(1) };
-    for (const checks of [[bot], [bot, approval]]) {
-      assert.deepEqual(
-        evaluatePullRequestWatch(partial.next, detail({ checks }), noRemarks).changes,
-        [],
-      );
-    }
+    assert.deepEqual(
+      evaluatePullRequestWatch(partial.next, detail({ checks: [bot] }), noRemarks).changes,
+      [],
+    );
+    assert.deepEqual(
+      evaluatePullRequestWatch(partial.next, detail({ checks: [bot, approval] }), noRemarks)
+        .changes,
+      [{ kind: "checks-awaiting-approval", checks: [approval] }],
+    );
   });
 
   it("reports pending advisory checks finishing after a required-check baseline", () => {
@@ -453,7 +457,7 @@ describe("evaluatePullRequestWatch", () => {
     );
   });
 
-  it("waits for workflow approval once, through reads that miss it, until the run finishes", () => {
+  it("reports each workflow awaiting approval once, even across incomplete reads", () => {
     const bot = check("bot", "success");
     const approval = { ...check("CI", "action-required"), url: run(1) };
     const gated = detail({ checks: [bot, approval] });
@@ -466,11 +470,16 @@ describe("evaluatePullRequestWatch", () => {
     assert.isFalse(missing.next.passed);
     assert.deepEqual(evaluatePullRequestWatch(missing.next, gated, noRemarks).changes, []);
     const later = { ...check("Preview", "action-required"), url: run(2) };
-    assert.deepEqual(
-      evaluatePullRequestWatch(missing.next, detail({ checks: [bot, approval, later] }), noRemarks)
-        .changes,
-      [],
-    );
+    const another = { ...approval, url: run(3) };
+    const batch = detail({
+      checks: [approval, later, another, { ...later, url: `${run(2)}/job/7` }],
+    });
+    const more = evaluatePullRequestWatch(missing.next, batch, noRemarks);
+    assert.deepEqual(more.changes, [
+      { kind: "checks-awaiting-approval", checks: [later, another] },
+    ]);
+    assert.deepEqual(evaluatePullRequestWatch(more.next, batch, noRemarks).changes, []);
+
     const unnamed = { ...check("Docs", "action-required"), url: null };
     const named = detail({ checks: [bot, unnamed] });
     const alone = evaluatePullRequestWatch(watch(), named, noRemarks);
