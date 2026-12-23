@@ -237,6 +237,54 @@ it.effect("passes only launch --settings API auth to the probe, in a private fil
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+const probeEndpoint = { ANTHROPIC_BASE_URL: "http://127.0.0.1:1" };
+
+it.effect.each([
+  {
+    behavior: "passes plugins enabled by a launch --settings file",
+    inFile: true,
+    launchSettings: { enabledPlugins: { "work@shop": true } },
+    expected: { disableAllHooks: true, enabledPlugins: { "work@shop": true } },
+  },
+  {
+    behavior: "drops plugins that would make Claude Code ignore the hook switch",
+    inFile: false,
+    launchSettings: {
+      env: probeEndpoint,
+      enabledPlugins: { "work@shop": true, "other@shop": { version: "1.0.0" } },
+    },
+    expected: { disableAllHooks: true, env: probeEndpoint },
+  },
+])("$behavior when it probes, with hooks still off", ({ inFile, launchSettings, expected }) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    let settings: string | undefined;
+    const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(({ options }) => {
+      settings =
+        typeof options?.settings === "string"
+          ? NodeFS.readFileSync(options.settings, "utf8")
+          : JSON.stringify(options?.settings);
+      return {
+        initializationResult: () => Promise.resolve({ commands: [] }),
+      } as unknown as ReturnType<typeof ClaudeSdk.query>;
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+    const workspace = yield* fileSystem.makeTempDirectoryScoped();
+    const value = JSON.stringify(launchSettings);
+    yield* fileSystem.writeFileString(`${workspace}/work-settings.json`, value);
+    yield* probeClaudeCapabilities(
+      yield* decodeClaudeSettings({
+        binaryPath: "claude",
+        launchArgs: `--settings ${inFile ? "work-settings.json" : `'${value}'`}`,
+      }),
+      { PATH: hostPath, HOME: workspace },
+      workspace,
+      false,
+    );
+    assert.deepEqual(JSON.parse(settings ?? ""), expected);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("keeps the launch --settings endpoint when Claude Code cannot report its settings", () =>
   Effect.gen(function* () {
     const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
