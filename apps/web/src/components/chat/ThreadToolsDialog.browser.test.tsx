@@ -6,13 +6,14 @@ import {
   type ThreadToolOverrides,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "../../index.css";
-import { render } from "../../../test/render";
-import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { act, render } from "../../../test/render";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 
 const threadRef = {
   environmentId: EnvironmentId.make("thread-tools"),
@@ -43,13 +44,21 @@ const list = (): AgentToolsList => ({
   skills: [{ name: "review", providers: [], settingsEnabled: true, enabled: true }],
 });
 
+// The thread's provider instance, as another tab or device may change it.
+const instanceAtom = Atom.make("claudeAgent");
+// One atom, as the real query family hands out per thread.
+const toolsListAtom = Atom.make(() => AsyncResult.success(list()));
+
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
   useEnvironmentScope: () => true,
 }));
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  useQuietThreadShell: (() => ({ toolOverrides: state.overrides })) as never,
+  useQuietThreadShell: (() => ({
+    toolOverrides: state.overrides,
+    modelSelection: { instanceId: useAtomValue(instanceAtom) },
+  })) as never,
 }));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
@@ -57,7 +66,7 @@ vi.mock(import("../../state/server"), async (original) => {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
-      toolsList: () => Atom.make(() => AsyncResult.success(list())),
+      toolsList: () => toolsListAtom,
       configValueAtom: () =>
         Atom.make(() => ({ environment: { capabilities: { agentTools: state.agentTools } } })),
     } as never,
@@ -148,6 +157,16 @@ it("disables the switches this thread's provider ignores and says why", async ()
   await expect.element(setting("review")).toBeDisabled();
   await expect.element(page.getByText("This thread's agent can't turn skills off.")).toBeVisible();
   await expect.element(setting("tracker")).toBeEnabled();
+  await page.getByRole("button", { name: "Close" }).click();
+});
+
+it("asks again when the thread's provider changes while open", async () => {
+  await using _screen = await renderTools({});
+  await open();
+  await expect.element(setting("review")).toBeEnabled();
+  state.provider = { skills: false };
+  await act(() => appAtomRegistry.set(instanceAtom, "codex"));
+  await expect.element(setting("review")).toBeDisabled();
   await page.getByRole("button", { name: "Close" }).click();
 });
 
