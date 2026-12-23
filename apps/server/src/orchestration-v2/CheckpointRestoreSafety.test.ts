@@ -23,7 +23,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import type * as PlatformError from "effect/PlatformError";
+import * as PlatformError from "effect/PlatformError";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -630,6 +630,8 @@ const leftoverRewind = Effect.fn(function* (options: {
   readonly ignoreCase?: boolean;
   readonly rollbackThread?: Effect.Effect<void, CheckpointRestoreError>;
   readonly restore?: (worktreePath: string) => Effect.Effect<void, CheckpointRestoreError>;
+  /** What keeps the folder from being renamed, as on Windows for a process's working directory. */
+  readonly heldBy?: "idle session" | "busy session" | "shared session" | "own task" | "terminal";
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -645,6 +647,8 @@ const leftoverRewind = Effect.fn(function* (options: {
   }
   const written: Array<OrchestrationV2DomainEvent> = [];
   const detached: Array<ThreadId> = [];
+  const releases: Array<boolean> = [];
+  let folderHeld = options.heldBy !== undefined;
   const threadId = ThreadId.make("restore-leftover");
   const projectId = ProjectId.make("restore-project");
   const providerThreadId = ProviderThreadId.make("restore-provider");
@@ -704,6 +708,20 @@ const leftoverRewind = Effect.fn(function* (options: {
       ...fs,
       lstat: (target) => Effect.flatMap(onDisk(target), fs.lstat),
       exists: (target) => Effect.flatMap(onDisk(target), fs.exists),
+      rename: (from, to) =>
+        Effect.suspend(() =>
+          folderHeld && from === worktreePath
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "rename",
+                  description: "EPERM: operation not permitted, rename",
+                  pathOrDescriptor: from,
+                }),
+              )
+            : fs.rename(from, to),
+        ),
     }),
   );
   const layerTest = CheckpointRollbackService.layer.pipe(
@@ -737,6 +755,11 @@ const leftoverRewind = Effect.fn(function* (options: {
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThread: () => Effect.succeed(projection.thread),
           getCheckpointRollbackContext: () => Effect.succeed(projection),
+          getThreadShell: () =>
+            Effect.succeed({
+              activeRunId: null,
+              pendingBackgroundTasks: options.heldBy === "own task" ? [{}] : [],
+            } as never),
           ...isolationReads([]),
         }),
         Layer.mock(CheckpointServiceV2)({
@@ -762,6 +785,17 @@ const leftoverRewind = Effect.fn(function* (options: {
             Effect.sync(() => {
               detached.push(threadId);
             }),
+          isLive: () => Effect.succeed(options.heldBy !== undefined),
+          otherWorkingThreads: () =>
+            Effect.succeed(options.heldBy === "shared session" ? [ThreadId.make("other")] : []),
+          releaseUnlessBusy: ({ keepIf }) =>
+            Effect.gen(function* () {
+              const released =
+                options.heldBy !== "busy session" && !(yield* keepIf ?? Effect.succeed(false));
+              releases.push(released);
+              if (released && options.heldBy !== "terminal") folderHeld = false;
+              return released;
+            }),
         }),
         Layer.mock(RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
       ),
@@ -774,6 +808,7 @@ const leftoverRewind = Effect.fn(function* (options: {
     worktreePath,
     written,
     detached,
+    releases,
     rewind: (requestId: string | null) =>
       service.execute({
         threadId,
@@ -864,6 +899,50 @@ it.effect.each([
         assert.equal(yield* fs.readLink(path.join(worktreePath, "link")), "missing");
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+// regression: Windows refuses to rename a folder that is a process's working directory.
+it.live("stops the thread's idle provider when it holds the folder being replaced", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { worktreePath, releases, rewind, asides } = yield* leftoverRewind({
+      leftover: (folder) => writeTree(folder, { ".env": "SECRET=1\n" }),
+      heldBy: "idle session",
+    });
+    yield* rewind("request");
+    assert.deepEqual(releases, [true]);
+    assert.isTrue(yield* fs.exists(path.join(worktreePath, ".git")));
+    assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "SECRET=1\n");
+    assert.deepEqual(yield* asides, []);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live.each([
+  { heldBy: "busy session", released: [false] },
+  { heldBy: "own task", released: [false] },
+  // Another thread works on the shared provider process, so it is not even asked to stop.
+  { heldBy: "shared session", released: [] },
+  { heldBy: "terminal", released: [true] },
+] as const)("says the folder is in use when a rewind cannot free it from a $heldBy", (input) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { worktreePath, written, releases, rewind, asides } = yield* leftoverRewind({
+      leftover: (folder) => writeTree(folder, { ".env": "SECRET=1\n" }),
+      heldBy: input.heldBy,
+    });
+    const error = yield* Effect.flip(rewind("request"));
+    assert.include(
+      CheckpointRollbackService.rollbackFailureClientMessage(error),
+      "still using this worktree's folder",
+    );
+    assert.deepEqual(releases, [...input.released]);
+    assert.deepEqual(yield* fs.readDirectory(worktreePath), [".env"]);
+    assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "SECRET=1\n");
+    assert.deepEqual(yield* asides, []);
+    assert.deepEqual(written, []);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("puts the old folder back when the provider cannot rewind", () =>
