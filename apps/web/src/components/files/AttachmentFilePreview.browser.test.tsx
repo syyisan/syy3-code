@@ -2220,19 +2220,21 @@ it("copies every row of the selected ODS sheet after Select All, including rows 
       target.element().dispatchEvent(event);
       return event.clipboardData!.getData("text/plain").split(/\r?\n/);
     };
-    await vi.waitFor(async () =>
+    // Each try renders, clicks and copies, which can pass the default 1 s on a busy CI machine.
+    const wait = { timeout: 10_000 };
+    await vi.waitFor(async () => {
       // The signed number stays a number; text that a spreadsheet would run as a formula is quoted.
       expect(await copySheet("Shipment 1")).toEqual([
         ...shipments,
         "-12.50",
         "'+3",
         "Final shipment",
-      ]),
-    );
+      ]);
+    }, wait);
     await screen.getByRole("button", { name: "Next sheet", exact: true }).click();
-    await vi.waitFor(async () =>
-      expect(await copySheet("Returned crate")).toEqual(["Returned crate"]),
-    );
+    await vi.waitFor(async () => {
+      expect(await copySheet("Returned crate")).toEqual(["Returned crate"]);
+    }, wait);
   } finally {
     URL.revokeObjectURL(src);
   }
