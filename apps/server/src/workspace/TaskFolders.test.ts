@@ -1197,48 +1197,50 @@ it.live("starts a repository added later from the thread's base branch", () =>
   ),
 );
 
-it.live("keeps the base branch through a rename, and uses the default one where none is stored", () =>
-  withState((state) =>
-    Effect.gen(function* () {
-      const { path, tmp, run, repository } = yield* fixture;
-      const web = yield* repository("shop/web");
-      const api = yield* repository("shop/api");
-      state.workspaceRoot = path.join(tmp, "shop");
-      state.trackedFolders = tracked(web, api);
-      yield* run(api, "switch", "-c", "release");
-      yield* run(api, "commit", "--allow-empty", "-m", "release work");
-      yield* run(api, "switch", "main");
-      const folders = yield* TaskFolders.TaskFolders;
-      const store = yield* TaskFolderStore.TaskFolderStore;
-      const addApi = Effect.fnUntraced(function* (root: string) {
-        yield* folders.addRepository({ threadId, repositoryPath: api });
-        return yield* run(path.join(root, "api"), "log", "-1", "--format=%D %s");
-      });
+it.live(
+  "keeps the base branch through a rename, and uses the default one where none is stored",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { path, tmp, run, repository } = yield* fixture;
+        const web = yield* repository("shop/web");
+        const api = yield* repository("shop/api");
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(web, api);
+        yield* run(api, "switch", "-c", "release");
+        yield* run(api, "commit", "--allow-empty", "-m", "release work");
+        yield* run(api, "switch", "main");
+        const folders = yield* TaskFolders.TaskFolders;
+        const store = yield* TaskFolderStore.TaskFolderStore;
+        const addApi = Effect.fnUntraced(function* (root: string) {
+          yield* folders.addRepository({ threadId, repositoryPath: api });
+          return yield* run(path.join(root, "api"), "log", "-1", "--format=%D %s");
+        });
 
-      const renamed = yield* create("temporary", [{ path: web }], "origin/release");
-      const { branch } = yield* folders.renameBranch({
-        root: renamed.taskFolder.root,
-        oldBranch: renamed.branch,
-        newBranch: "fix-login",
-      });
-      state.thread = { worktreePath: renamed.taskFolder.projectPath, branch };
-      assert.equal(
-        yield* addApi(renamed.taskFolder.root),
-        "HEAD -> fix-login, release release work",
-      );
-      assert.equal(
-        (yield* store.findContaining(renamed.taskFolder.root))?.baseBranch,
-        "origin/release",
-      );
+        const renamed = yield* create("temporary", [{ path: web }], "origin/release");
+        const { branch } = yield* folders.renameBranch({
+          root: renamed.taskFolder.root,
+          oldBranch: renamed.branch,
+          newBranch: "fix-login",
+        });
+        state.thread = { worktreePath: renamed.taskFolder.projectPath, branch };
+        assert.equal(
+          yield* addApi(renamed.taskFolder.root),
+          "HEAD -> fix-login, release release work",
+        );
+        assert.equal(
+          (yield* store.findContaining(renamed.taskFolder.root))?.baseBranch,
+          "origin/release",
+        );
 
-      // As a folder recorded before the base branch was.
-      const older = yield* create("older", [{ path: web }], "release");
-      const { baseBranch: _, ...record } = older.taskFolder;
-      yield* store.put(record);
-      state.thread = { worktreePath: older.taskFolder.projectPath, branch: older.branch };
-      assert.match(yield* addApi(older.taskFolder.root), /initial$/);
-    }),
-  ),
+        // As a folder recorded before the base branch was.
+        const older = yield* create("older", [{ path: web }], "release");
+        const { baseBranch: _, ...record } = older.taskFolder;
+        yield* store.put(record);
+        state.thread = { worktreePath: older.taskFolder.projectPath, branch: older.branch };
+        assert.match(yield* addApi(older.taskFolder.root), /initial$/);
+      }),
+    ),
 );
 
 it.live("starts each repository from the base branch where it has one", () =>

@@ -2176,8 +2176,7 @@ const make = Effect.gen(function* () {
   ) =>
     Effect.forEach(
       repositories,
-      (repository) =>
-        commonGitDir(repository).pipe(Effect.flatMap(real), Effect.map(checkoutKey)),
+      (repository) => commonGitDir(repository).pipe(Effect.flatMap(real), Effect.map(checkoutKey)),
       { concurrency: REPOSITORY_CONCURRENCY },
     ).pipe(
       Effect.flatMap((keys) =>
