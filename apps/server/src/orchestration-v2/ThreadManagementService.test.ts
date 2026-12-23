@@ -20,6 +20,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -1634,7 +1635,8 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-      const { sink, now, awaiting, later, wait, runEvent } = yield* seedAwaitedCommand();
+      const { threads, sink, now, awaiting, later, message, wait, runEvent, messageEvent } =
+        yield* seedAwaitedCommand();
       const waiter = yield* wait.pipe(Effect.forkChild);
       yield* TestClock.adjust(0);
 
@@ -1666,6 +1668,83 @@ it.effect(
         },
       });
       expect((yield* wait).resultRun?.id).toBe(continuation.id);
+
+      // Claude reports each stopped shell after resuming. Those wakes have no report of their own.
+      const wakes = ["wake-1", "wake-2"].map((id, index) => ({
+        ...awaiting,
+        id: RunId.make(id),
+        ordinal: 5 + index,
+        userMessageId: MessageId.make(`message:${id}`),
+      }));
+      const reply = (run: OrchestrationV2Run, text: string) => ({
+        id: EventId.make(`reply:${run.id}`),
+        type: "turn-item.updated" as const,
+        threadId: awaiting.threadId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make(`reply:${run.id}`),
+          type: "assistant_message" as const,
+          threadId: awaiting.threadId,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: run.ordinal * 10,
+          status: "completed" as const,
+          title: null,
+          messageId: MessageId.make(`answer:${run.id}`),
+          text,
+          streaming: false,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* sink.write({
+        events: [
+          reply(continuation, "FINAL"),
+          ...wakes.flatMap((wake) => [
+            runEvent(`run:${wake.id}`, "run.created", wake),
+            messageEvent(`message:${wake.id}`, {
+              ...message,
+              id: wake.userMessageId,
+              runId: wake.id,
+              notification: {
+                source: { kind: "background_task" },
+                outcome: "updated",
+                summary: "Background activity updated",
+              },
+            }),
+          ]),
+        ],
+      });
+      const named = yield* wait;
+      yield* sink.write({ events: wakes.map((wake) => reply(wake, "  ")) });
+      const waitUnscoped = threads.waitForThread({
+        threadId: awaiting.threadId,
+        projectId: ProjectId.make("project:promoted"),
+        untilDelegatedWorkSettled: true,
+        timeoutMs: 1000,
+      });
+      const unscoped = yield* waitUnscoped;
+      expect([named.resultRun?.id, unscoped.resultRun?.id]).toEqual([
+        continuation.id,
+        continuation.id,
+      ]);
+
+      // A question steered into the last wake went unanswered; FINAL is not its answer.
+      yield* sink.write({
+        events: [
+          messageEvent("wake-steer", {
+            ...message,
+            id: MessageId.make("wake-steer"),
+            runId: RunId.make("wake-2"),
+          }),
+        ],
+      });
+      expect((yield* waitUnscoped).resultRun?.id).toBe("wake-2");
     }).pipe(Effect.provide(layerRestartWait)),
 );
 
