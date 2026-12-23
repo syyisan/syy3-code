@@ -419,6 +419,26 @@ describe("CLIProxyAPI built-in management API", () => {
     }),
   );
 
+  it.effect("says the provider is rate-limiting usage checks or redemptions on HTTP 429", () =>
+    Effect.gen(function* () {
+      const test = fixture({
+        upstream: () => ({ status: 429, body: { token: "do-not-publish" } }),
+      });
+      const api = yield* test.api;
+      const result = yield* api.readAccounts(config);
+      expect(result[0]?.usageLimits.unavailable).toEqual({
+        reason: "probeFailed",
+        message:
+          "The provider is rate-limiting usage checks for this account. T3 Code retries on the next refresh.",
+      });
+      const error = yield* api.consume(config, "first.json", "credit").pipe(Effect.flip);
+      expect(error.detail).toBe(
+        "The provider is rate-limiting reset-credit redemptions for this account. Try again later.",
+      );
+      expect(test.requests.some((request) => request.path.endsWith("/reset-quota"))).toBe(false);
+    }),
+  );
+
   it.effect("maps Claude scoped windows without a scheduler plugin", () =>
     Effect.gen(function* () {
       const test = fixture({
