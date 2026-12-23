@@ -1083,11 +1083,12 @@ export const layer: Layer.Layer<
             effects: finalization.effects,
             // A failed or stopped attempt can leave a steer waiting forever ahead of its checkpoint.
             // A steer the adapter reported unread stays pending, so it is still requeued or reported.
-            ...(persistedStatus === "failed" || persistedStatus === "interrupted"
+            // After a completed run the steer can still be answered, so the orchestrator gives it time.
+            ...(persistedStatus !== "completed"
               ? {
                   cancelUnsettledEffects: {
                     effectTypes: ["provider-turn.steer"],
-                    reason: `Run ${input.run.id} ${persistedStatus === "failed" ? "failed" : "was interrupted"} during steer delivery.`,
+                    reason: `Run ${input.run.id} ${persistedStatus === "failed" ? "failed" : `was ${persistedStatus}`} during steer delivery.`,
                   },
                 }
               : {}),

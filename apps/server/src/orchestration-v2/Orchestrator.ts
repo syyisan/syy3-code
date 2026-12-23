@@ -1897,6 +1897,9 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
 
 const monogramSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+// Adapters answer within moments of the turn's end; a rejection is requeued if it lands in time.
+const UNANSWERED_STEER_GRACE = "30 seconds";
+
 function isUnreadSteer(item: OrchestrationV2TurnItem) {
   return (
     item.type === "user_message" &&
@@ -19579,7 +19582,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // The keyed semaphores are neither reentrant nor deadlock-aware.
       const terminal = delegatedTaskTerminalStatus(run.status) !== null;
       const awaitingCapture = terminal && (yield* awaitsCheckpointCapture(run));
-      if (awaitingCapture) yield* reactAfterFailedCapture(stored);
+      if (awaitingCapture) {
+        yield* reactAfterFailedCapture(stored);
+        yield* releaseUnansweredSteer(threadId, run.id);
+      }
       if (terminal && !awaitingCapture) {
         // Startup recovery ends by cancelling every unsettled provider start, so a queued run
         // promoted before that would never start.
@@ -19677,6 +19683,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.asVoid,
     );
   };
+
+  // A provider that never answers a steer would hold the completed run's capture, and with it
+  // every later message. The capture's own run update then requeues or reports the steer.
+  const unansweredSteerWaits = yield* FiberMap.make<RunId>();
+  const releaseUnansweredSteer = Effect.fn("Orchestrator.releaseUnansweredSteer")(
+    function* (threadId: ThreadId, runId: RunId) {
+      // Later steers wait behind the first; they learn that the turn completed once it settles.
+      const [effectId] = yield* effectOutbox.listUnsettledSteerEffectIds(threadId);
+      if (effectId === undefined) return;
+      yield* Effect.sleep(UNANSWERED_STEER_GRACE);
+      const cancelled = yield* effectOutbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.steer"],
+        effectIds: [effectId],
+        reason: `Run ${runId} completed and the provider did not answer the steer.`,
+      });
+      yield* effectOutbox.signalCancellations(cancelled);
+    },
+    (effect, threadId, runId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to release a steer the provider did not answer", {
+            threadId,
+            runId,
+            cause,
+          }),
+        ),
+        FiberMap.run(unansweredSteerWaits, runId, { onlyIfMissing: true }),
+        Effect.asVoid,
+      ),
+  );
 
   // Projections already contain historical terminals; replaying them delays startup queue promotion with database size.
   const terminalEventsAfterSequence = yield* eventSink.latestSequence().pipe(Effect.orDie);
