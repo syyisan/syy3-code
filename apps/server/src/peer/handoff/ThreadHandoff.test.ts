@@ -946,10 +946,60 @@ const olderBox = (input: unknown) => {
       });
 };
 
+/** A finished subagent left an unpushed commit in a checkout of its own, which this returns. */
+const leaveSubagentWork = Effect.fnUntraced(function* (
+  a: Effect.Success<ReturnType<typeof makeLaptop>>,
+  laptopRepo: string,
+  root: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const own = path.join(root, "laptop-subagent");
+  yield* git(laptopRepo, ["worktree", "add", "--quiet", "-b", "sub/bisect", own]);
+  yield* fileSystem.writeFileString(path.join(own, "bisect.md"), "# first bad commit\n");
+  yield* git(own, ["add", "bisect.md"]);
+  yield* git(own, ["commit", "--quiet", "-m", "subagent: bisect notes"]);
+  const child = ThreadId.make("thread:laptop-login:subagent");
+  yield* createThread(a, own, child);
+  const run = (yield* a.orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+  const now = yield* DateTime.now;
+  yield* a.sink.write({
+    events: [
+      {
+        type: "subagent.updated",
+        threadId,
+        id: EventId.make("event:subagent:bisect"),
+        occurredAt: now,
+        payload: {
+          id: NodeId.make("node:subagent:bisect"),
+          threadId,
+          runId: run.id,
+          parentNodeId: run.rootNodeId!,
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: modelSelection.instanceId,
+          providerThreadId: null,
+          childThreadId: child,
+          nativeTaskRef: null,
+          prompt: "SUBAGENT_TASK: bisect the flake",
+          title: null,
+          model: null,
+          status: "completed",
+          result: "SUBAGENT_RESULT: commit 3 broke it",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      },
+    ],
+  });
+  return own;
+});
+
 const movesSubagentWorkToOlderBox = (group?: ThreadGroup) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const { root, laptopRepo, boxRepo } = yield* makeRepos;
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
@@ -976,47 +1026,7 @@ const movesSubagentWorkToOlderBox = (group?: ThreadGroup) =>
           expectedGroup: null,
         });
       }
-      // A finished subagent left an unpushed commit in a checkout of its own.
-      const own = path.join(root, "laptop-subagent");
-      yield* git(laptopRepo, ["worktree", "add", "--quiet", "-b", "sub/bisect", own]);
-      yield* fileSystem.writeFileString(path.join(own, "bisect.md"), "# first bad commit\n");
-      yield* git(own, ["add", "bisect.md"]);
-      yield* git(own, ["commit", "--quiet", "-m", "subagent: bisect notes"]);
-      const child = ThreadId.make("thread:laptop-login:subagent");
-      yield* createThread(a, own, child);
-      const run = (yield* a.orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
-      const now = yield* DateTime.now;
-      yield* a.sink.write({
-        events: [
-          {
-            type: "subagent.updated",
-            threadId,
-            id: EventId.make("event:subagent:bisect"),
-            occurredAt: now,
-            payload: {
-              id: NodeId.make("node:subagent:bisect"),
-              threadId,
-              runId: run.id,
-              parentNodeId: run.rootNodeId!,
-              origin: "app_owned",
-              createdBy: "agent",
-              driver: ProviderDriverKind.make("codex"),
-              providerInstanceId: modelSelection.instanceId,
-              providerThreadId: null,
-              childThreadId: child,
-              nativeTaskRef: null,
-              prompt: "SUBAGENT_TASK: bisect the flake",
-              title: null,
-              model: null,
-              status: "completed",
-              result: "SUBAGENT_RESULT: commit 3 broke it",
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-            },
-          },
-        ],
-      });
+      const own = yield* leaveSubagentWork(a, laptopRepo, root);
 
       yield* a.handoff.start({ threadId, environmentId: box.environmentId });
       const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
@@ -1044,6 +1054,60 @@ it.live("a thread with subagent work moves to an older box, which keeps it as it
 
 it.live("an older box that knows neither groups nor subagent branches still takes the move", () =>
   movesSubagentWorkToOlderBox({ id: "group-login", name: "Login" }),
+);
+
+it.live("a move the box never received still arrives whole once its checkout is gone", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      let reachable = false;
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          answerBefore: () =>
+            reachable
+              ? undefined
+              : new OrchestratorMcpFailure({ code: "orchestration_error", message: "Lost." }),
+        },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* leaveSubagentWork(a, laptopRepo, root);
+      yield* fileSystem.writeFileString(path.join(laptopRepo, "notes.md"), "# findings\n");
+
+      yield* Effect.flip(a.handoff.start({ threadId, environmentId: box.environmentId }));
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toHaveLength(0);
+      yield* fileSystem.remove(laptopRepo, { recursive: true });
+      reachable = true;
+      yield* a.handoff.settle(threadId);
+
+      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      if (moved?.state !== "departed") return yield* Effect.die("the thread did not move");
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      expect(
+        yield* fileSystem.readFileString(path.join(there.thread.worktreePath!, "notes.md")),
+      ).toBe("# findings\n");
+      expect(there.thread.movedSubagentBranches).toHaveLength(1);
+      const [arrived] = there.thread.movedSubagentBranches!;
+      expect((yield* git(boxRepo, ["show", `${arrived}:bisect.md`])).trim()).toBe(
+        "# first bad commit",
+      );
+      expect(there.messages.map((message) => message.text).join("\n")).toContain(
+        `here as the branch ${arrived}`,
+      );
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a move with Git LFS files to an older box says to update it", () =>
