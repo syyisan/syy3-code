@@ -437,13 +437,13 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
         ["s1", { workflow: "gate", channel: "ready" }],
       );
       const woke = { expired: false, value: "yes" };
-      assert.equal(yield* store.mailDeliver("s1", "r1", "go", woke), "delivered");
+      assert.equal(yield* store.mailDeliver("s1", "r1", "go", "token-r1", woke), "delivered");
       // The second wait finds the signal gone and stays open for the next one.
-      assert.equal(yield* store.mailDeliver("s1", "r2", "go", woke), "gone");
+      assert.equal(yield* store.mailDeliver("s1", "r2", "go", "token-r2", woke), "gone");
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       assert.isTrue(yield* store.signalSeen("s1"));
       // Nor can the id, sent again straight to that wait, claim it: one id wakes one wait.
-      assert.isFalse(yield* store.waitSignalled("r2", "go", woke, "s1"));
+      assert.isFalse(yield* store.waitSignalled("r2", "go", "token-r2", woke, "s1"));
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       // And a kept copy of an id that already woke a wait straight wakes none: the two sends of a
       // retry that overlapped, one buffered and one delivered.
@@ -453,12 +453,12 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
         valueJson: '"yes"',
         expiresAt: "2999-01-01T00:00:00.000Z",
       });
-      assert.equal(yield* store.mailDeliver("s1", "r2", "go", woke), "gone");
+      assert.equal(yield* store.mailDeliver("s1", "r2", "go", "token-r2", woke), "gone");
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       // It is dropped, so a wait looking through its mail is not handed it again.
       assert.isUndefined(yield* store.mailNext([{ workflow: "gate", channel: "ready" }]));
       // A wait that is already claimed takes no second wake.
-      assert.equal(yield* store.mailDeliver("other", "r1", "go", woke), "claimed");
+      assert.equal(yield* store.mailDeliver("other", "r1", "go", "token-r1", woke), "claimed");
 
       // Its wake is redone once the claim has gone unanswered for a while.
       assert.deepStrictEqual(yield* store.waitsToWake, []);
@@ -478,7 +478,7 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
         valueJson: '"yes"',
         expiresAt: "1970-01-31T00:00:00.000Z",
       });
-      assert.equal(yield* store.mailDeliver("long", "r3", "go", woke), "delivered");
+      assert.equal(yield* store.mailDeliver("long", "r3", "go", "token-r3", woke), "delivered");
       yield* TestClock.adjust("10 days");
       yield* store.mailExpire;
       assert.isTrue(yield* store.signalSeen("long"));
@@ -530,7 +530,7 @@ it.effect.each([999, 1000])("buffered mail with a 1s TTL claimed after %i ms", (
       assert.deepStrictEqual(
         {
           next: (yield* store.mailNext([address]))?.signalId,
-          claim: yield* store.mailDeliver(selected!.signalId, "r1", "go", {
+          claim: yield* store.mailDeliver(selected!.signalId, "r1", "go", "token", {
             expired: false,
             value: 1,
           }),
@@ -579,9 +579,50 @@ it.effect("a wait taken by a kept signal is announced to watchers", () =>
       });
       const changes = yield* PubSub.subscribe(store.changes);
       const woke = { expired: false, value: 1 };
-      assert.equal(yield* store.mailDeliver("kept", "r1", "go", woke), "delivered");
+      assert.equal(yield* store.mailDeliver("kept", "r1", "go", "token", woke), "delivered");
       assert.deepStrictEqual(yield* PubSub.takeUpTo(changes, 1), ["r1"]);
     }).pipe(Effect.scoped),
+  ),
+);
+
+it.effect("a wait that opened again is not claimed by what was meant for its last opening", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const address = { runId: "r1", wait: "go" };
+      yield* store.runStarted({
+        runId: "r1",
+        workflow: "gate",
+        version: 1,
+        engineTag: "gate@1",
+        idempotencyKey: "r1",
+        input: {},
+      });
+      yield* store.waitOpened({
+        runId: "r1",
+        name: "go",
+        workflow: "gate",
+        key: undefined,
+        token: "first",
+        schemaJson: "{}",
+        requestJson: null,
+        watchJson: null,
+        deadline: null,
+      });
+      yield* store.mailPut({
+        signalId: "kept",
+        address,
+        valueJson: "1",
+        expiresAt: "1970-01-02T00:00:00.000Z",
+      });
+      yield* store.waitReopened("r1", "go", "second");
+      const woke = { expired: false, value: 1 };
+      assert.isFalse(yield* store.waitSignalled("r1", "go", "first", woke, "late"));
+      assert.isFalse(yield* store.signalSeen("late"));
+      assert.equal(yield* store.mailDeliver("kept", "r1", "go", "first", woke), "claimed");
+      assert.equal((yield* store.waitAt(address))?.token, "second");
+      assert.equal(yield* store.mailDeliver("kept", "r1", "go", "second", woke), "delivered");
+    }),
   ),
 );
 
@@ -626,11 +667,14 @@ it.effect("tells the milestone hub of each run and question transition once", ()
         watchJson: null,
         deadline: null,
       });
-      yield* store.waitSignalled("r1", "approve", { expired: false, value: true });
-      yield* store.waitSignalled("r1", "approve", { expired: false, value: false });
-      yield* store.waitSignalled("r1", "checks", { expired: false, value: null });
+      yield* store.waitSignalled("r1", "approve", "token-approve", { expired: false, value: true });
+      yield* store.waitSignalled("r1", "approve", "token-approve", {
+        expired: false,
+        value: false,
+      });
+      yield* store.waitSignalled("r1", "checks", "token-checks", { expired: false, value: null });
       yield* ask("later", {});
-      yield* store.waitSignalled("r1", "later", { expired: true, value: null });
+      yield* store.waitSignalled("r1", "later", "token-later", { expired: true, value: null });
       yield* ask("last", { title: "Anything else?" });
       yield* store.runPaused("r1", "agent failed");
       yield* store.runPaused("r1", "agent failed again");

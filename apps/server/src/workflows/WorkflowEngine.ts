@@ -86,6 +86,8 @@ const STOP_RETRY_EVERY = Duration.seconds(30);
 // A remote peer may need time both to answer its probe and to start an MCP session.
 const STOP_TIMEOUT = Duration.seconds(30);
 const STOP_CONCURRENCY = 4;
+// A linked environment that stays away is asked less and less often, but never given up on.
+const STOP_RETRY_AT_MOST = Duration.minutes(5);
 const LOOK_EVERY = Duration.minutes(1);
 const LOOK_AT_MOST = 100;
 const DEFAULT_SIGNAL_TTL = Duration.days(7);
@@ -247,7 +249,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       Effect.flatMap(
         Effect.fnUntraced(function* (end) {
           const woke = { expired: false, value: end as Schema.Json };
-          if (yield* store.waitSignalled(wait.run_id, wait.name, woke)) yield* wake(wait, woke);
+          if (yield* store.waitSignalled(wait.run_id, wait.name, wait.token, woke))
+            yield* wake(wait, woke);
         }),
       ),
       Effect.provideService(WorkflowAgents, agents),
@@ -628,7 +631,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             const without = now - (noChecksSince.get(id) ?? now);
             if (!isSettled(watch.until, standing, without)) return;
             const woke = { expired: false, value: standing };
-            if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) return;
+            if (!(yield* store.waitSignalled(wait.run_id, wait.name, wait.token, woke))) return;
             lookedAt.delete(id);
             noChecksSince.delete(id);
             yield* wake(wait, woke);
@@ -863,7 +866,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const sweep: Workflows["Service"]["sweep"] = Effect.gen(function* () {
     for (const wait of yield* store.waitsPastDeadline) {
       const woke = { expired: true, value: null };
-      if (yield* store.waitSignalled(wait.run_id, wait.name, woke)) yield* wake(wait, woke);
+      if (yield* store.waitSignalled(wait.run_id, wait.name, wait.token, woke))
+        yield* wake(wait, woke);
     }
     // A claim whose wake a crash swallowed: the wake is made again. Waking twice is harmless.
     for (const wait of yield* store.waitsToWake) {
@@ -1048,7 +1052,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
         });
       }
-      if (yield* store.waitSignalled(wait.run_id, wait.name, woke, options.id)) {
+      if (yield* store.waitSignalled(wait.run_id, wait.name, wait.token, woke, options.id)) {
         yield* wake(wait, woke);
         return "delivered" as const;
       }
@@ -1070,7 +1074,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
       // Kept for a wait it fits; this one, the oldest on the channel, is not it.
       if (Result.isFailure(yield* checkOutput(schema, valueJson))) return "buffered" as const;
-      const outcome = yield* store.mailDeliver(options.id, late.run_id, late.name, woke);
+      const outcome = yield* store.mailDeliver(
+        options.id,
+        late.run_id,
+        late.name,
+        late.token,
+        woke,
+      );
       if (outcome === "delivered") {
         yield* wake(late, woke);
         return "delivered" as const;
@@ -1103,7 +1113,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // A wait this value does not fit was not waiting for it; the others are still woken.
       if (Result.isFailure(yield* checkOutput(schema, valueJson))) continue;
       const woke = { expired: false, value };
-      if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) continue;
+      if (!(yield* store.waitSignalled(wait.run_id, wait.name, wait.token, woke))) continue;
       yield* wake(wait, woke);
       woken++;
     }
@@ -1125,7 +1135,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     ).pipe(Effect.ignore);
   });
 
-  /** A step in flight cannot be interrupted, so the agent it waits on is stopped instead. */
+  /**
+   * A step in flight cannot be interrupted, so the agent it waits on is stopped instead. False
+   * when a stop did not get through.
+   */
   const stopSteps = Effect.fn("WorkflowEngine.stopSteps")(function* (runId: string) {
     // A launch already in flight can still record its turn after the run is cancelled.
     const idleBeforeStops = !link.inFlight.busy(runId);
@@ -1156,25 +1169,48 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       stopped,
       idleBeforeStops && !link.inFlight.busy(runId),
     );
+    return stopped.length === threads.length;
   });
 
   // Initial cancellation and retry sweeps must not both stop the same turn.
   const cancelling = new Set<string>();
   const recovery = yield* Semaphore.make(1);
+  // Runs with a stop that did not get through, and when it is tried again.
+  const unstopped = new Map<string, { readonly tries: number; readonly due: DateTime.Utc }>();
   const recoverCancels = recovery.withPermit(
-    Effect.flatMap(store.cancelsCutShort(END_STEP), (rows) =>
-      Effect.forEach(
+    Effect.gen(function* () {
+      const rows = yield* store.cancelsCutShort(END_STEP);
+      const left = new Set(rows.map((row) => row.run_id));
+      for (const runId of unstopped.keys()) if (!left.has(runId)) unstopped.delete(runId);
+      yield* Effect.forEach(
         rows,
         (row) =>
           Effect.gen(function* () {
             if (row.ended_at === null || cancelling.has(row.run_id)) return;
+            const last = unstopped.get(row.run_id);
+            if (last !== undefined && DateTime.isLessThan(yield* DateTime.now, last.due)) return;
             const engine = byTag.get(row.engine_tag);
             if (engine !== undefined) yield* withEngine(engine.interrupt(row.run_id));
-            yield* stopSteps(row.run_id);
+            if (yield* stopSteps(row.run_id)) {
+              unstopped.delete(row.run_id);
+              return;
+            }
+            const tries = (last?.tries ?? 0) + 1;
+            const rest = Duration.min(
+              Duration.times(STOP_RETRY_EVERY, 2 ** tries),
+              STOP_RETRY_AT_MOST,
+            );
+            const due = DateTime.addDuration(yield* DateTime.now, rest);
+            unstopped.set(row.run_id, { tries, due });
+            yield* Effect.logWarning("A cancelled workflow run's agent is still not stopped", {
+              runId: row.run_id,
+              tries,
+              nextTry: DateTime.formatIso(due),
+            });
           }),
         { discard: true, concurrency: STOP_CONCURRENCY },
-      ),
-    ),
+      );
+    }),
   );
   const cancelRun = Effect.fn("WorkflowEngine.cancelRun")(function* (
     row: WorkflowStore.RunRow,
@@ -1200,25 +1236,22 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         }),
       );
       if (!endedNow) return undefined;
-      if (!stopNow) {
-        // The sweep runs this cleanup, and the body's own tries at `onEnd` are not its.
-        yield* store.stepTriesReset(runId, END_STEP);
-        return undefined;
+      if (stopNow) {
+        yield* stopSteps(runId);
+        // What this run invoked was part of it.
+        yield* Effect.forEach(
+          yield* store.children(runId, "unfinished"),
+          (child) => Effect.ignore(cancel(child.run_id, reason)),
+          { discard: true },
+        );
       }
-      yield* stopSteps(runId);
-      // What this run invoked was part of it.
-      yield* Effect.forEach(
-        yield* store.children(runId, "unfinished"),
-        (child) => Effect.ignore(cancel(child.run_id, reason)),
-        { discard: true },
-      );
       // Started at once and while `cancelling` holds the sweep off, so this cleanup claims the
       // run and its first try is counted as the first.
       return yield* Effect.forkIn(endCancelled({ ...row, detail: reason ?? null }, true), scope, {
         startImmediately: true,
       });
     }).pipe(Effect.ensuring(Effect.sync(() => cancelling.delete(runId))));
-    if (cleanup === undefined) return;
+    if (cleanup === undefined || !stopNow) return;
     // Waited for briefly, so the caller usually hears of a run that is cleaned up. A cleanup
     // can take minutes; it goes on by itself, and the sweep finishes one that is cut short.
     yield* Fiber.join(cleanup).pipe(Effect.timeoutOption(CANCEL_WAITS));

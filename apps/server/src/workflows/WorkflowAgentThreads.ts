@@ -346,7 +346,14 @@ const make = Effect.gen(function* () {
           reason: "Its workflow run was cancelled",
           ...(target.turnId === undefined ? {} : { runId: target.turnId as RunId }),
         })
-        .pipe(Effect.mapError(failed("Could not stop the thread")));
+        .pipe(
+          // Gone, as in a linked environment: there is no turn left to stop.
+          Effect.catchTags({
+            ThreadManagementThreadNotFoundError: () => Effect.succeed({ type: "gone" as const }),
+            ThreadManagementRunNotFoundError: () => Effect.succeed({ type: "gone" as const }),
+          }),
+          Effect.mapError(failed("Could not stop the thread")),
+        );
       return stopped.type === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
     }),
   });
