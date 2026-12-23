@@ -279,6 +279,8 @@ export function layerWithRegistry<Error>(
     >;
     readonly runEffectWorker?: boolean;
     readonly runContinuationWorker?: boolean;
+    /** Replaces the live continuation queue, to observe or order its requests. */
+    readonly continuationRequests?: Layer.Layer<never>;
     readonly recoverOnStartup?: boolean;
     readonly continueThreadsAfterServerUpdate?: boolean;
     readonly threadGroupsEnabled?: boolean;
@@ -297,6 +299,7 @@ export function layerWithRegistry<Error>(
   | EffectOutbox.EffectOutboxV2
   | EffectWorker.OrchestrationEffectWorkerV2
   | EventSink.EventSinkV2
+  | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService
   | ProviderSessionManager.ProviderSessionManagerV2
   | CommandOutputRecorder.CommandOutputRecorder
   | ThreadCommandExecutor.ThreadCommandExecutor,
@@ -333,7 +336,9 @@ export function layerWithRegistry<Error>(
   const layerDatabase = options.databaseLayer ?? SqlitePersistence.layerMemory;
   // Share one continuation queue across adapters, orchestrator, and worker through layer memoization.
   const layerContinuationRequests =
-    options.runContinuationWorker === true ? ProviderContinuationRequests.layer : Layer.empty;
+    options.runContinuationWorker === true
+      ? (options.continuationRequests ?? ProviderContinuationRequests.layer)
+      : Layer.empty;
   const layerProvidedRegistry = registryLayer.pipe(
     Layer.provide(Layer.merge(layerContinuationRequests, McpProviderSessions.layer)),
   );
@@ -582,6 +587,7 @@ export function layerWithRegistry<Error>(
               layerContinuationRequests,
               layerThreadManagementProvided,
               IdAllocator.layer,
+              layerEffectOutboxProvided,
             ),
           ),
         )
@@ -606,7 +612,13 @@ export function layerWithRegistry<Error>(
   const layerEffectWorkerProvided = EffectWorker.layer.pipe(
     Layer.provide(Layer.merge(layerStores, layerEffectExecutorProvided)),
   );
+  const layerRecoveryProvided = ProviderRuntimeRecoveryService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(layerStores, layerEventSinkProvided, IdAllocator.layer, layerServerSettings),
+    ),
+  );
   const layerReplayRuntime = Layer.mergeAll(
+    layerRecoveryProvided,
     layerEffectOutboxProvided,
     layerOrchestratorProvided,
     layerProviderSessionManagerProvided,
@@ -633,17 +645,7 @@ export function layerWithRegistry<Error>(
           ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService.use(
             (recovery) => recovery.recover,
           ).pipe(Effect.orDie),
-        ).pipe(
-          Layer.provide(ProviderRuntimeRecoveryService.layer),
-          Layer.provide(
-            Layer.mergeAll(
-              layerStores,
-              layerEventSinkProvided,
-              IdAllocator.layer,
-              layerServerSettings,
-            ),
-          ),
-        )
+        ).pipe(Layer.provide(layerRecoveryProvided))
       : Layer.empty;
   return Layer.effect(
     Orchestrator.OrchestratorV2,
