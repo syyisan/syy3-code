@@ -1173,15 +1173,20 @@ describe("workspace document previews", () => {
     ).toBe(true);
   });
 
-  it("reloads the document when its URL can no longer be minted", async () => {
+  it("reloads the document once the host refuses its URL, not when the connection drops", async () => {
     using _settings = setup();
     await using screen = await render(documentPreview("mutation-1", "revision-1"));
     const preview = screen.getByTestId("office-preview");
     await expect.element(preview).toHaveTextContent("/assets/report.docx?mint=1");
 
+    const loaded = preview.element();
+
     state.assetUrl = { _tag: "Failure" };
     await screen.rerender(filePreview("report.docx", "mutation-2"));
+    expect(screen.container.contains(loaded), "a dropped connection closed the file").toBe(true);
 
+    state.assetUrl = { _tag: "Failure", reason: "missing-file-access" };
+    await screen.rerender(filePreview("report.docx", "mutation-2"));
     await expect.element(preview).toHaveTextContent("/assets/report.docx?mint=2");
   });
 

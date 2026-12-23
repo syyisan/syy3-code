@@ -46,6 +46,7 @@ vi.mock(import("./pdfDocument"), async (importOriginal) => {
   };
 });
 
+import { BrowserDocumentFrame } from "./BrowserDocumentFrame";
 import PdfViewer from "./PdfViewer";
 
 // Page 1 is a short banner whose title is drawn in two runs with a font change, so pdf.js
@@ -429,5 +430,35 @@ it("keeps keyboard focus in the PDF region when retrying a failed load", async (
     await expect.element(screen.getByRole("region", { name: "Broken PDF" })).toHaveFocus();
   } finally {
     URL.revokeObjectURL(url);
+  }
+});
+
+it("loads a PDF from its new URL when the connection comes back, and keeps one that is open", async () => {
+  using _native = vi.spyOn(navigator, "pdfViewerEnabled", "get").mockReturnValue(false);
+  const [gone, open, later] = [testPdf(), testPdf(), testPdf()].map((file) =>
+    URL.createObjectURL(file),
+  ) as [string, string, string];
+  URL.revokeObjectURL(gone);
+  const frame = (src: string, reconnects: number) => (
+    <BrowserDocumentFrame
+      src={src}
+      title="Reconnected PDF"
+      pdf
+      documentKey="report"
+      reconnects={reconnects}
+    />
+  );
+  try {
+    await using screen = await render(frame(gone, 0));
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    await screen.rerender(frame(open, 1));
+    await expect.element(screen.getByText("1 / 2 pages")).toBeVisible();
+    using fetch = vi.spyOn(globalThis, "fetch");
+    await screen.rerender(frame(later, 2));
+    expect(fetch).not.toHaveBeenCalledWith(later, expect.anything());
+    await expect.element(screen.getByText("1 / 2 pages")).toBeVisible();
+  } finally {
+    URL.revokeObjectURL(open);
+    URL.revokeObjectURL(later);
   }
 });

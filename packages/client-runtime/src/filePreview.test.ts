@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { FILE_TEXT_PREVIEW_MAX_BYTES } from "@t3tools/shared/filePreview";
-import { readFilePreviewResponse } from "./filePreview.ts";
+import { downloadWithRetry, readFilePreviewResponse } from "./filePreview.ts";
 
 describe("readFilePreviewResponse", () => {
   it("cancels a pending read when its preview closes", async () => {
@@ -39,5 +39,34 @@ describe("readFilePreviewResponse", () => {
     expect(result.text.length).toBe(FILE_TEXT_PREVIEW_MAX_BYTES);
     expect(result.truncated).toBe(true);
     expect(cancelled).toBe(true);
+  });
+});
+
+describe("downloadWithRetry", () => {
+  it.each([
+    ["a network error", () => Promise.reject(new TypeError("Failed to fetch")), 2],
+    ["a tunnel whose host is away", async () => new Response("", { status: 502 }), 2],
+    ["a refusal", async () => new Response("", { status: 404 }), 1],
+    ["bytes that are not text", async () => new Response("a\0b"), 1],
+  ])("downloads again after a wait only when that can help: %s", async (_name, fail, downloads) => {
+    vi.useFakeTimers();
+    try {
+      const { signal } = new AbortController();
+      const responses = [fail, async () => new Response("text")];
+      const download = vi.fn(async () =>
+        readFilePreviewResponse(await responses.shift()!(), signal),
+      );
+      const result = downloadWithRetry(download, { signal }).then(
+        ({ text }) => text,
+        () => "failed",
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(download).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await result).toBe(downloads === 2 ? "text" : "failed");
+      expect(download).toHaveBeenCalledTimes(downloads);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
