@@ -1073,6 +1073,37 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    it.effect.each([
+      { during: "only the change time moves", other: null, saved: true },
+      { during: "a program writes text of the same length", other: "two\n", saved: false },
+    ])("on Windows, saves only when nobody wrote the file: $during", ({ other, saved }) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const file = path.join(cwd, "notes.md");
+        yield* writeTextFile(cwd, "notes.md", "one\n");
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        vi.mocked(NodeFSP.writeFile).mockImplementationOnce(async (target, contents, options) => {
+          const before = await native.lstat(file, { bigint: true });
+          while ((await native.lstat(file, { bigint: true })).ctimeNs === before.ctimeNs) {
+            await native.chmod(file, 0o444);
+            await native.chmod(file, 0o644);
+          }
+          if (other !== null) await native.writeFile(file, other);
+          await native.writeFile(target, contents, options);
+        });
+
+        const exit = yield* Effect.exit(saveOverOne(cwd));
+
+        expect(Exit.isSuccess(exit)).toBe(saved);
+        expect(yield* Effect.promise(() => native.readFile(file, "utf8"))).toBe(
+          saved ? "mine\n" : other,
+        );
+      }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
+    );
+
     it.effect("keeps the file whole when a write stops halfway", () =>
       Effect.gen(function* () {
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
