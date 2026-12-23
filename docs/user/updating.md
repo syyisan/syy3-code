@@ -6,7 +6,7 @@ of the sidebar and **Settings → Environments** offer to update it.
 
 ## Update everything at once
 
-The desktop app and servers running as a syy3code background service download updates for their current track in advance. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day.
+The desktop app and servers running as a syy3code background service download updates for their current track in advance. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day. On a connection Windows or NetworkManager marks as metered, the desktop app shows the update as ready to download and waits for you to click it.
 
 The update button at the bottom of the sidebar updates every connected machine
 in one step. It updates outdated providers, then servers that are behind, then
@@ -15,6 +15,9 @@ version your desktop app is installing, or to your web app's version. A
 background service stays on its current release channel. A remote desktop app
 installs the latest release from its own channel. Hover the button to see what
 it will update.
+
+The button shows only when there is something to update, or after a failed check
+so that you can retry. To check by hand, use **Settings → About**.
 
 While it runs, the button widens to show progress. It names a machine that is
 taking longer than usual, and offers **Retry** for a server that failed. Click
