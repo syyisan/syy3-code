@@ -1953,6 +1953,36 @@ it("takes an unsent draft along when its thread moves to another machine", () =>
   expect(store.getComposerDraft(here)).toBeNull();
 });
 
+it.each(["sent", "failed"])(
+  "holds a moved draft back until a message sending there has %s",
+  async (outcome) => {
+    const { here, there, store, depart } = movedDraftHarness();
+    const left = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    store.setPrompt(here, "Half-written message");
+    store.setPrompt(there, "Message being sent");
+    store.clearComposerContent(there, { keepSavedUntil: left.promise, settled: settled.promise });
+
+    depart();
+    expect(store.getComposerDraft(there)).toBeNull();
+    left.resolve();
+    await left.promise;
+    expect(store.getComposerDraft(there)).toBeNull();
+    expect(store.getComposerDraft(here)?.prompt).toBe("Half-written message");
+
+    if (outcome === "failed") store.setPrompt(there, "Message being sent");
+    settled.resolve();
+    await settled.promise;
+    if (outcome === "failed") {
+      expect(store.getComposerDraft(there)?.prompt).toBe("Message being sent");
+      expect(store.getComposerDraft(here)?.prompt).toBe("Half-written message");
+      store.clearComposerContent(there);
+    }
+    expect(store.getComposerDraft(there)?.prompt).toBe("Half-written message");
+    expect(store.getComposerDraft(here)).toBeNull();
+  },
+);
+
 it("looks for moved threads only when a draft gains or loses content", () => {
   const { here, store, threadShellAtom } = movedDraftHarness();
   store.setPrompt(here, "H");

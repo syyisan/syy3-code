@@ -631,6 +631,8 @@ interface ComposerDraftStoreState {
   promotedDraftRedirects: Record<string, ScopedThreadRef>;
   /** Content cleared by a send that has not left yet, saved in place of an empty draft until then. */
   sendingDraftsByThreadKey: Record<string, ComposerThreadDraftState>;
+  /** Sends whose outcome is unknown. A failed one puts its content back in the composer. */
+  unsettledSendsByThreadKey: Record<string, Promise<unknown>>;
   rewindingThreadKeys: ReadonlySet<string>;
   stickyModelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   stickyOptionsByModelByProvider: Partial<
@@ -854,7 +856,11 @@ interface ComposerDraftStoreState {
   ) => Promise<boolean>;
   clearComposerContent: (
     threadRef: ComposerThreadTarget,
-    options?: { readonly keepSavedUntil?: Promise<unknown> },
+    options?: {
+      readonly keepSavedUntil?: Promise<unknown>;
+      /** Settles once the send has succeeded, or has failed and restored its content. */
+      readonly settled?: Promise<unknown>;
+    },
   ) => void;
   /** Clears text and attachments, preserving terminal/element contexts, preview annotations, and review comments. */
   clearComposerPromptAndImages: (threadRef: ComposerThreadTarget) => void;
@@ -3051,6 +3057,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
         backgroundSubmissionThreadKeys: {},
         promotedDraftRedirects: {},
         sendingDraftsByThreadKey: {},
+        unsettledSendsByThreadKey: {},
         rewindingThreadKeys: new Set<string>(),
         stickyModelSelectionByProvider: {},
         stickyOptionsByModelByProvider: {},
@@ -4774,6 +4781,12 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   [threadKey]: current,
                 },
               }),
+              ...(options?.settled && {
+                unsettledSendsByThreadKey: {
+                  ...state.unsettledSendsByThreadKey,
+                  [threadKey]: options.settled,
+                },
+              }),
             };
           });
           const release = () =>
@@ -4783,6 +4796,13 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               return { sendingDraftsByThreadKey: rest };
             });
           options?.keepSavedUntil?.then(release, release);
+          const settle = () =>
+            set((state) => {
+              if (state.unsettledSendsByThreadKey[threadKey] !== options?.settled) return state;
+              const { [threadKey]: _settled, ...rest } = state.unsettledSendsByThreadKey;
+              return { unsettledSendsByThreadKey: rest };
+            });
+          options?.settled?.then(settle, settle);
         },
         clearComposerPromptAndImages: (threadRef) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
@@ -4978,22 +4998,30 @@ export function subscribeComposerDraftModelReconciliation(input: {
 export function subscribeMovedComposerDrafts(
   input: Omit<Parameters<typeof subscribeMovedThreadDrafts>[0], "draftKeysAtom" | "move">,
 ): () => void {
-  const draftKeysOf = (drafts: ComposerDraftStoreState["draftsByThreadKey"]) =>
-    Object.entries(drafts).flatMap(([key, draft]) =>
+  const keysOf = (state: ComposerDraftStoreState) => ({
+    drafts: Object.entries(state.draftsByThreadKey).flatMap(([key, draft]) =>
       composerDraftHasUserContent(draft) ? [key] : [],
-    );
-  let draftKeys = draftKeysOf(composerDraftStore.getState().draftsByThreadKey);
-  const draftKeysAtom = Atom.make(draftKeys);
+    ),
+    unsettledSends: Object.keys(state.unsettledSendsByThreadKey),
+  });
+  let keys = keysOf(composerDraftStore.getState());
+  const draftKeysAtom = Atom.make(keys.drafts);
   const unsubscribeDrafts = composerDraftStore.subscribe((state) => {
-    const next = draftKeysOf(state.draftsByThreadKey);
-    if (Equal.equals(next, draftKeys)) return;
-    draftKeys = next;
-    input.registry.set(draftKeysAtom, next);
+    const next = keysOf(state);
+    if (Equal.equals(next, keys)) return;
+    keys = next;
+    // Atoms compare arrays by identity, so a send that settles retries the moves it held back.
+    input.registry.set(draftKeysAtom, next.drafts);
   });
   const unsubscribeMoves = subscribeMovedThreadDrafts({
     ...input,
     draftKeysAtom,
-    move: (from, to) => composerDraftStore.getState().moveComposerContent(from, to),
+    move: (from, to) => {
+      const { unsettledSendsByThreadKey, moveComposerContent } = composerDraftStore.getState();
+      // The composer looks empty during a send, but a failed send needs it to restore the message.
+      if (unsettledSendsByThreadKey[scopedThreadKey(to)]) return;
+      moveComposerContent(from, to);
+    },
   });
   return () => {
     unsubscribeMoves();

@@ -1525,7 +1525,11 @@ export function useComposerSend(input: ComposerSendInput) {
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
     const messageSent = Promise.withResolvers<void>();
-    clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: messageSent.promise });
+    const sendSettled = Promise.withResolvers<void>();
+    clearComposerDraftContent(composerDraftTarget, {
+      keepSavedUntil: messageSent.promise,
+      settled: sendSettled.promise,
+    });
     writeToEditor("");
 
     const title = deriveThreadTitleSeed(
@@ -1927,6 +1931,7 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
     messageSent.resolve();
+    sendSettled.resolve();
     sendInFlightRef.current = false;
     setSetupQueueSendThreadKey((current) => (current === activeThreadKey ? null : current));
     if (!turnStartSucceeded) {
