@@ -773,10 +773,12 @@ export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct(
 export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
   cursor: TrimmedNonEmptyString,
   throughEntryId: Schema.optional(TrimmedNonEmptyString),
+  /** "1" targets the first entry in the thread. */
+  throughStart: Schema.optionalKey(Schema.Literal("1")),
   view: Schema.optional(Schema.Literals(["conversation", "activity", "work"])),
   deferWork: Schema.optionalKey(Schema.String),
   /**
-   * With `throughEntryId`: the client can hold a page that does not reach `cursor`, so a
+   * With a target: the client can hold a page that does not reach `cursor`, so a
    * target far back comes as the page around it, marked `detached`.
    */
   detach: Schema.optionalKey(Schema.String),
