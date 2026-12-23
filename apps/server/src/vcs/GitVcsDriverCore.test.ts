@@ -45,6 +45,7 @@ import {
 } from "@t3tools/contracts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
+import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import {
   isNonRepositoryGitStderr,
   makeGitVcsDriverCore,
@@ -1990,7 +1991,15 @@ describe("pullCurrentBranch", () => {
         const startup = yield* autoPullProjects(
           [{ id: ProjectId.make("behind"), workspaceRoot: cwd, autoPull: true }],
           { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
-        ).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, driver), Effect.forkChild);
+        ).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+          Effect.provide(
+            Layer.mock(GitWorkflowService.GitWorkflowService)({
+              autoPullDefaultBranch: (pullCwd) => driver.pullCurrentBranch(pullCwd),
+            }),
+          ),
+          Effect.forkChild,
+        );
         yield* Deferred.await(fetchHeld);
         yield* TestClock.adjust("6 seconds");
         yield* Deferred.succeed(release, undefined);
