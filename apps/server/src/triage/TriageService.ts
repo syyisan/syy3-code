@@ -30,6 +30,9 @@ const GIT_ENV = {
   LANGUAGE: "C",
 } satisfies NodeJS.ProcessEnv;
 
+const REBUILDABLE_STATUS_LINE =
+  /^!! (?:.*\/)?(?:(?:node_modules|dist|\.turbo)\/|\.DS_Store|[^/]*\.tsbuildinfo)$/;
+
 /** Starts in-app triage sessions: the same files `t3 triage` writes, plus a source clone. */
 export class TriageService extends Context.Service<
   TriageService,
@@ -147,16 +150,16 @@ const make = Effect.gen(function* () {
   // Commits with a clone running, so sessions started meanwhile share it.
   const cloning = new Set<string>();
 
-  // The playbook's prune rule (agents reuse our clone, so never reach it): keep
-  // anything uncommitted, or committed under any ref, reflog or worktree but not
-  // pushed; our clones have no remote refs, hence excluding the folder's commit.
-  // Linked worktrees share this .git. The flag beats status.showUntrackedFiles=no.
+  // Agents reuse our clones, so keep anything uncommitted, ignored (.env, *.sqlite, notes) unless
+  // rebuildable, or committed under any ref, reflog or linked worktree but not pushed. Our clones
+  // have no remote refs, hence excluding the folder's commit. The untracked flag beats
+  // status.showUntrackedFiles=no.
   const isCleanClone = (directory: string, commit: string) =>
     Effect.all([
       runGit(
         "checkStaleSourceStatus",
         directory,
-        ["status", "--porcelain", "--untracked-files=normal"],
+        ["status", "--porcelain", "--untracked-files=normal", "--ignored"],
         10_000,
       ),
       runGit(
@@ -169,7 +172,9 @@ const make = Effect.gen(function* () {
     ]).pipe(
       Effect.map(
         ([status, commits, worktrees]) =>
-          status.stdout.trim() === "" &&
+          status.stdout
+            .split("\n")
+            .every((line) => line.trim() === "" || REBUILDABLE_STATUS_LINE.test(line)) &&
           commits.stdout.trim() === "" &&
           worktrees.stdout.split("\n").filter((line) => line.startsWith("worktree ")).length <= 1,
       ),

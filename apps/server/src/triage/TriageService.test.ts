@@ -288,6 +288,15 @@ it.effect("keeps clones of earlier builds that hold local work", () =>
         Effect.andThen(fs.writeFileString(`${cwd}/repro.txt`, "x")),
       ),
     );
+    const ignore = (cwd: string, file: string) =>
+      fs
+        .writeFileString(`${cwd}/.git/info/exclude`, "node_modules\n.env\n")
+        .pipe(
+          Effect.andThen(fs.makeDirectory(`${cwd}/node_modules`)),
+          Effect.andThen(fs.writeFileString(`${cwd}/${file}`, "x")),
+        );
+    const ignored = yield* makeClone("ignored", (cwd) => ignore(cwd, ".env"));
+    yield* makeClone("installed", (cwd) => ignore(cwd, "node_modules/index.js"));
     const tagged = yield* makeClone("tagged", (cwd) =>
       run(cwd, "checkout", "--quiet", "--detach").pipe(
         Effect.andThen(run(cwd, "commit", "--quiet", "--allow-empty", "-m", "repro")),
@@ -318,7 +327,7 @@ it.effect("keeps clones of earlier builds that hold local work", () =>
 
     assert.deepEqual(
       (yield* fs.readDirectory(source)).toSorted(),
-      [RELEASE_COMMIT, stashed, untracked, tagged, withWorktree].toSorted(),
+      [RELEASE_COMMIT, stashed, untracked, ignored, tagged, withWorktree].toSorted(),
     );
     assert.notEqual(yield* run(linked, "rev-parse", "HEAD"), withWorktree);
   }).pipe(Effect.provide(TestLayer)),
