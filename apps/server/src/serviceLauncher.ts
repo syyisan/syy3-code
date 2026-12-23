@@ -326,6 +326,11 @@ const RESTORE_MARKER = ".restore-pending";
 const databaseBackupDir = (baseDir: string, updateId: string) =>
   NodePath.join(baseDir, "runtime", "db-backup", updateId);
 
+// A hand-edited state file can carry any id. Only a plain folder name stays inside db-backup, so
+// nothing is copied, renamed or deleted under another one. Decoding still accepts it: refusing
+// the state would keep the launcher from ever starting.
+const isBackupName = (updateId: string) => /^[A-Za-z0-9_-]+$/.test(updateId);
+
 const databaseBackupFile = (backupDir: string, suffix: (typeof DB_FILE_SUFFIXES)[number]) =>
   NodePath.join(backupDir, suffix === "" ? "database" : `database${suffix}`);
 
@@ -721,6 +726,7 @@ async function startOnlineDatabaseBackup(
   signal: AbortSignal,
   probe: Partial<BackupSpaceProbe> = {},
 ): Promise<(() => Promise<void>) | undefined> {
+  if (!isBackupName(pending.id)) return undefined;
   const backupDir = databaseBackupDir(baseDir, pending.id);
   if (await pathExists(backupDir)) return undefined;
   const { canClone, cloneBlocksReads } = { ...filesystemBackupSpaceProbe, ...probe };
@@ -883,6 +889,7 @@ async function backupDatabaseOnce(
   pending: PendingServiceUpdate,
   signal: AbortSignal,
 ): Promise<void> {
+  if (!isBackupName(pending.id)) throw new Error("The update id is not a folder name.");
   const backupDir = databaseBackupDir(baseDir, pending.id);
   if (await pathExists(backupDir)) return;
 
@@ -922,8 +929,8 @@ async function backupDatabaseOnce(
 export const restoreMarkerPath = (baseDir: string, updateId: string) =>
   NodePath.join(databaseBackupDir(baseDir, updateId), RESTORE_MARKER);
 
-const databaseRestorePending = (baseDir: string, pending: PendingServiceUpdate) =>
-  pathExists(restoreMarkerPath(baseDir, pending.id));
+const databaseRestorePending = async (baseDir: string, pending: PendingServiceUpdate) =>
+  isBackupName(pending.id) && pathExists(restoreMarkerPath(baseDir, pending.id));
 
 // Mark before live writes so recovery cannot boot a partial restore.
 async function markDatabaseRestorePending(backupDir: string): Promise<void> {
@@ -1003,8 +1010,10 @@ async function removeStagedRestore(staged: string): Promise<void> {
 }
 
 // The update's id keeps the cleanup from removing a file this restore did not create.
-const stagedRestorePath = async (pending: PendingServiceUpdate) =>
-  `${await restoreTarget(pending.dbPath)}.restore-${pending.id}`;
+const stagedRestorePath = async (pending: PendingServiceUpdate) => {
+  if (!isBackupName(pending.id)) throw new Error("The update id is not a folder name.");
+  return `${await restoreTarget(pending.dbPath)}.restore-${pending.id}`;
+};
 
 // Fold the backup's WAL into the staged copy, so the restored database is one file. A process
 // that still has the old files open can delete `<db>-wal` by path when it closes.
@@ -1034,6 +1043,7 @@ async function restoreDatabaseBackup(
   baseDir: string,
   pending: PendingServiceUpdate,
 ): Promise<void> {
+  if (!isBackupName(pending.id)) return;
   const backupDir = databaseBackupDir(baseDir, pending.id);
   if (!(await pathExists(backupDir))) return;
 
@@ -1141,6 +1151,7 @@ function explainBlockedRestore(cause: unknown, dbPath: string): never {
 }
 
 async function discardDatabaseBackup(baseDir: string, updateId: string): Promise<void> {
+  if (!isBackupName(updateId)) return;
   const backupDir = databaseBackupDir(baseDir, updateId);
   const stagingDir = `${backupDir}.staging`;
   // Recovery trusts the published directory as a complete snapshot while the update is pending.
@@ -1158,6 +1169,7 @@ const SUPERSEDED_BACKUP = ".superseded";
  * must know that no launcher runs. The new version has not started yet, so only rename them.
  */
 export async function supersedeDatabaseBackup(baseDir: string, updateId: string): Promise<void> {
+  if (!isBackupName(updateId)) return;
   const backupDir = databaseBackupDir(baseDir, updateId);
   for (const copy of [backupDir, `${backupDir}.staging`]) {
     await NodeFSP.rename(copy, `${copy}${SUPERSEDED_BACKUP}`).catch((cause: unknown) => {
@@ -2231,6 +2243,7 @@ export class Launcher {
 
   // Only a durable rollback can retire the snapshot from crash recovery.
   async #retainDatabaseBackup(updateId: string, reason: string): Promise<void> {
+    if (!isBackupName(updateId)) return;
     const backupDir = databaseBackupDir(this.#baseDir, updateId);
     const retained = `${backupDir}.retained`;
     try {

@@ -36,6 +36,7 @@ import {
   serviceLauncherIsServing,
   serviceLauncherLockPath,
   stateDirOwned,
+  supersedeDatabaseBackup,
   writeServiceState,
 } from "./serviceLauncher.ts";
 import {
@@ -1836,6 +1837,89 @@ if (context.update?.status === "pending") {
         yield* Effect.promise(() => running);
         assert.isFalse(yield* inUse);
       }),
+  );
+
+  // Each of these would resolve to a folder other than one inside runtime/db-backup.
+  const unsafeUpdateIds = ["../../userdata", "..", ".", "nested/update"];
+  const seedUserdata = (root: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const kept = [
+        path.join(root, "userdata", "keep"),
+        path.join(root, "runtime", "db-backup", "nested", "update", "keep"),
+      ];
+      for (const file of kept) {
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        yield* fs.writeFileString(file, "keep");
+      }
+      return Effect.forEach(kept, (file) => fs.readFileString(file));
+    });
+
+  it.effect.each(unsafeUpdateIds)("renames nothing for the update id %s", (updateId) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-unsafe-id-" });
+      const readKept = yield* seedUserdata(root);
+
+      yield* Effect.promise(() => supersedeDatabaseBackup(root, updateId));
+
+      assert.deepEqual(yield* readKept, ["keep", "keep"]);
+    }),
+  );
+
+  it.effect("fails a pending update whose id is not a folder name and leaves userdata alone", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-unsafe-id-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const dbPath = path.join(root, "statev2.sqlite");
+      yield* fs.writeFileString(dbPath, "database");
+      const readKept = yield* seedUserdata(root);
+      for (const version of ["1.0.0", "1.1.0"]) {
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", version),
+          `const { update } = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
+if (update?.status === "pending") process.send({ type: "prepared", updateId: update.id });
+`,
+        );
+      }
+      const pending = {
+        protocol: SERVICE_LAUNCHER_PROTOCOL,
+        activeVersion: "1.0.0",
+        update: {
+          id: "../../userdata",
+          fromVersion: "1.0.0",
+          targetVersion: "1.1.0",
+          dbPath,
+          status: "pending",
+        },
+      } as const;
+      yield* Effect.promise(() => writeServiceState(statePath, pending));
+      const started = Promise.withResolvers<void>();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          spawnHook.current = () => started.resolve();
+        }),
+        () =>
+          Effect.sync(() => {
+            spawnHook.current = undefined;
+          }),
+      );
+      const launcher = new Launcher(root, pending);
+      const running = launcher.run();
+      yield* Effect.promise(() => started.promise);
+      yield* Effect.promise(() => launcher.stop("SIGTERM"));
+      yield* Effect.promise(() => running);
+
+      const state = yield* Effect.promise(() => readServiceState(statePath));
+      assert.equal(state.activeVersion, "1.0.0");
+      assert.equal(state.update?.status, "failed");
+      assert.deepEqual(yield* readKept, ["keep", "keep"]);
+    }),
   );
 
   const writeEvents = (file: string, eventIds: ReadonlyArray<string>) =>
