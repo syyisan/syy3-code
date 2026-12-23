@@ -77,7 +77,8 @@ describe("recallableComposerPrompt", () => {
   });
 
   it("strips only review comments appended at the end", () => {
-    const block = '<review_comment filePath="src/app.ts">Keep this configurable.</review_comment>';
+    const block =
+      '<review_comment sectionId="s" filePath="src/app.ts" startIndex="1" endIndex="1">Keep this configurable.</review_comment>';
     expect(recallableComposerPrompt("Please update this.\n\n" + block)).toBe("Please update this.");
     const midPrompt = "Before\n\n" + block + "\n\nAfter";
     expect(recallableComposerPrompt(midPrompt)).toBe(midPrompt);
