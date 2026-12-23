@@ -4,6 +4,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import {
   AuthOrchestrationOperateScope,
   type AgentToolsList,
@@ -77,8 +78,14 @@ function ThreadToolsDialog({
 }) {
   const { environmentId, threadId } = threadRef;
   const mayOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  // The answer depends on the thread's provider, which another tab or device can change.
+  const instanceId = useQuietThreadShell(threadRef)?.modelSelection.instanceId;
   const configuration = useEnvironmentQuery(
-    serverEnvironment.toolsList({ environmentId, input: { threadId } }),
+    revisionedQuery(
+      serverEnvironment.toolsList({ environmentId, input: { threadId } }),
+      null,
+      instanceId === undefined ? {} : { detail: instanceId },
+    ),
   );
   return (
     <Dialog
@@ -224,7 +231,7 @@ function ThreadToolRows({
                     >
                       <SelectTrigger
                         size="sm"
-                        className="w-36"
+                        className="w-auto shrink-0"
                         aria-label={gt("Setting for {name}", { name })}
                       >
                         <SelectValue />
