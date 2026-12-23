@@ -1438,15 +1438,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
   const onLoadGap = historyControls?.onLoadGap;
-  const gapControls = (rowId: string | null) =>
-    onLoadGap
-      ? gapSeamsByRow
-          .get(rowId)
-          ?.map((seam) => <TimelineHistoryGap key={seam} onLoad={() => onLoadGap(seam)} />)
-      : null;
   const renderItem = ({ item }: { item: MessagesTimelineRow }) => (
     <TimelineRowCtx value={sharedState}>
-      {gapControls(item.id)}
+      <TimelineRowHistoryGaps seamsByRow={gapSeamsByRow} rowId={item.id} onLoad={onLoadGap} />
       <div
         className="messages-timeline-row-frame"
         onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
@@ -1477,7 +1471,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       composerInset={anchoredEndSpace ? 0 : contentInsetEndAdjustment}
       onGrow={onFooterGrow}
     >
-      {gapControls(null)}
+      <TimelineRowHistoryGaps seamsByRow={gapSeamsByRow} rowId={null} onLoad={onLoadGap} />
       {footer}
       {unmatchedPendingApprovals.length > 0 ? (
         <TimelineRowCtx value={sharedState}>
@@ -1778,6 +1772,24 @@ function getItemType(item: MessagesTimelineRow) {
   return lengthBucket < 2
     ? `message:${item.message.role}:${lengthBucket}`
     : `message:${item.message.id}`;
+}
+
+// A component, not a render helper: calling `.get` on the map during the timeline's render made
+// the compiler leave the row context unmemoized, so every row re-rendered with the timeline.
+function TimelineRowHistoryGaps({
+  seamsByRow,
+  rowId,
+  onLoad,
+}: {
+  seamsByRow: ReturnType<typeof historyGapSeamsByRow>;
+  rowId: string | null;
+  onLoad: ((seam: string) => Promise<unknown>) | undefined;
+}) {
+  return onLoad
+    ? seamsByRow
+        .get(rowId)
+        ?.map((seam) => <TimelineHistoryGap key={seam} onLoad={() => onLoad(seam)} />)
+    : null;
 }
 
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
