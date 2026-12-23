@@ -2165,10 +2165,13 @@ describe("orchestration v2 provider switching", () => {
     "live",
     "legacy",
     "raw-error",
+    "audio-too-long",
+    "audio-url-too-long",
+    "audio-unsupported",
     "other-error",
     "repaired-native",
     "background",
-  ] as const)("recovers invalid encrypted Codex history on the next prompt: %s", (scenario) =>
+  ] as const)("recovers a Codex history that Codex rejects on the next prompt: %s", (scenario) =>
     Effect.scoped(
       Effect.gen(function* () {
         const cwd = yield* checkpointWorkspace("codex-rejected-history");
@@ -2177,12 +2180,33 @@ describe("orchestration v2 provider switching", () => {
         const generation = yield* Ref.make(0);
         const rejectedNativeThreads = yield* Ref.make<ReadonlySet<string>>(new Set());
         const pendingBackgroundWork = yield* Ref.make(false);
+        const rejectedAudio =
+          scenario === "audio-too-long"
+            ? {
+                code: "badRequest",
+                message:
+                  "The audio input is too long. Please remove or replace the affected audio attachment and try again.",
+              }
+            : scenario === "audio-url-too-long"
+              ? {
+                  code: "other",
+                  message:
+                    '{"type":"error","status":400,"error":{"message":"Invalid \'input[6].content[2].audio_url\': string too long. Expected a string with maximum length 52428800, but got a string with length 52437814 instead.","type":"invalid_request_error","param":"input[6].content[2].audio_url","code":"string_above_max_length"}}',
+                }
+              : scenario === "audio-unsupported"
+                ? {
+                    code: "other",
+                    message:
+                      '{"error":{"code":"invalid_value","message":"Audio input is not supported by this model.","param":"input","type":"invalid_request_error"}}',
+                  }
+                : undefined;
         const code =
-          scenario === "raw-error"
+          rejectedAudio?.code ??
+          (scenario === "raw-error"
             ? "other"
             : scenario === "other-error"
               ? "serverOverloaded"
-              : "invalid_encrypted_content";
+              : "invalid_encrypted_content");
         const registry = ProviderAdapterRegistry.layerFromAdapters([
           makeTestAdapter({
             instanceId: CODEX_MODEL_SELECTION.instanceId,
@@ -2199,14 +2223,15 @@ describe("orchestration v2 provider switching", () => {
             failure: makeProviderFailure({
               code,
               message:
-                scenario === "raw-error"
+                rejectedAudio?.message ??
+                (scenario === "raw-error"
                   ? JSON.stringify({
                       error: {
                         code: "invalid_encrypted_content",
                         message: "Encrypted content could not be verified",
                       },
                     })
-                  : "Encrypted content could not be verified",
+                  : "Encrypted content could not be verified"),
               class: "provider_error",
             }),
             responseByRunOrdinal: { 1: "BASELINE_OK", 3: "RECOVERY_OK", 4: "FOLLOWUP_OK" },
