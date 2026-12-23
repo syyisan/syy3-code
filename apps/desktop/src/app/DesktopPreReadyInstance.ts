@@ -7,6 +7,8 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -15,11 +17,15 @@ import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import { CodexAuthCallbackError, receiveCodexAuthCallback } from "./CodexAuthCallback.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import * as DesktopState from "./DesktopState.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
 import * as DesktopUserData from "./DesktopUserData.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
 
 const { logWarning } = makeComponentLogger("desktop-pre-ready");
+
+// Matches devSupervisedLaunchFlag in apps/desktop/scripts/dev-electron.mjs.
+const DEV_SUPERVISED_LAUNCH_FLAG = "--t3code-dev-supervised";
 
 export class DesktopPreReadyInstance extends Context.Service<
   DesktopPreReadyInstance,
@@ -29,6 +35,7 @@ export class DesktopPreReadyInstance extends Context.Service<
       void,
       never,
       | ElectronApp.ElectronApp
+      | DesktopState.DesktopState
       | DesktopWindow.DesktopWindow
       | DesktopWebLinks.DesktopWebLinks
       | Scope.Scope
@@ -41,6 +48,7 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronApp = yield* ElectronApp.ElectronApp;
   const shell = yield* ElectronShell.ElectronShell;
+  const executablePath = yield* HostProcess.ExecutablePath;
   const expectedDesktopOrigin = `${ElectronProtocol.getDesktopOrigin(environment.isDevelopment)}/`;
 
   // Must run synchronously before Electron readiness and before runtime layers initialize.
@@ -86,6 +94,7 @@ export const make = Effect.gen(function* () {
     const app = yield* ElectronApp.ElectronApp;
     const desktopWindow = yield* DesktopWindow.DesktopWindow;
     const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
+    const { quitClosedWindows } = yield* DesktopState.DesktopState;
     const context = yield* Effect.context<never>();
     const runPromise = Effect.runPromiseWith(context);
 
@@ -154,7 +163,24 @@ export const make = Effect.gen(function* () {
       startProviderAuthHandoff(url) || resumeProviderAuth(url) || openAppLink(url);
     for (const url of pendingOpenUrls.splice(0)) handleOpenUrl(url);
 
+    let relaunchAfterQuit = false;
     handleSecondInstance = (argv) => {
+      // dev-electron.mjs tags its launches. One that lost the single-instance lock to a
+      // window still running must not pull that window forward.
+      if (argv?.includes(DEV_SUPERVISED_LAUNCH_FLAG)) return;
+      // Quit has closed every window but still holds the lock, so this launch already quit.
+      // Electron starts it again once this process exits.
+      if (Ref.getUnsafe(quitClosedWindows)) {
+        if (relaunchAfterQuit) return;
+        relaunchAfterQuit = true;
+        // An AppImage's executable lives in a mount that goes away with this process.
+        const execPath = Option.getOrElse(
+          environment.platform === "linux" ? environment.appImagePath : Option.none<string>(),
+          () => executablePath,
+        );
+        void runPromise(app.relaunch({ execPath, args: argv?.slice(1) ?? [] }));
+        return;
+      }
       if (
         argv?.some(
           (value) =>

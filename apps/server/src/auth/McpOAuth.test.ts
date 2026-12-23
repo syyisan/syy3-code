@@ -313,6 +313,17 @@ it.effect("registers loopback and https clients and never redirects for an unver
       expect(forged.status).toBe(400);
       expect(forged.headers.get("location")).toBeNull();
 
+      // A local link opened on another computer reaches that computer's server, which can't know it.
+      const local = yield* handler(
+        new Request(
+          `http://127.0.0.1:3773/oauth/mcp/authorize?${new URLSearchParams(authorizeParams(`${clientId.split(".")[0]}.forged`))}`,
+        ),
+      );
+      expect(yield* Effect.promise(() => local.text())).toContain(
+        "open this link on that computer",
+      );
+      expect(yield* Effect.promise(() => forged.text())).not.toContain("on that computer");
+
       const unregistered = yield* handler(
         at(
           `/oauth/mcp/authorize?${new URLSearchParams(

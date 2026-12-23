@@ -9,6 +9,7 @@ import {
   type McpAppHost,
   type McpAppHostContext,
 } from "@t3tools/client-runtime/mcp-apps";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   clampMcpAppHeight,
@@ -19,12 +20,15 @@ import {
   mcpAppFileName,
   type McpAppReference,
 } from "@t3tools/shared/mcpApp";
+import { parseThreadLinkHref, threadLinkCandidates } from "@t3tools/shared/threadLinks";
+import { useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, Var } from "gt-react";
 import { Minimize2Icon } from "lucide-react";
 import { useEffect, useRef, useState, type FocusEvent, type ToggleEvent } from "react";
 import { flushSync } from "react-dom";
 
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
+import { useOpenLink } from "~/browser/useOpenLink";
 import { APP_BASE_NAME, APP_VERSION } from "~/branding";
 import { isConfirmDialogActive, requestConfirmDialog } from "~/confirmDialog";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
@@ -35,6 +39,8 @@ import { m } from "~/i18n/messages";
 import { cn, randomUUID } from "~/lib/utils";
 import { watchAppWindows } from "~/lib/appWindows";
 import { useOwnerWindow } from "~/lib/ownerWindow";
+import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
+import { readThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { useTurnItemDetail } from "~/state/queries";
 import { mcpAppEnvironment } from "~/state/mcpApps";
@@ -42,6 +48,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { observeResize } from "~/lib/observeResize";
 import { attachMcpAppDocumentLink } from "./mcpAppDocumentLink";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
+import { buildThreadRouteParams } from "~/threadRoutes";
 
 const commandFailure = (result: {
   readonly cause: Parameters<typeof squashAtomCommandFailure>[0]["cause"];
@@ -178,10 +185,14 @@ export function McpAppFrame(props: {
     reportFailure: false,
   });
 
+  const navigate = useNavigate();
   const view = useOwnerWindow();
+  const openLink = useOpenLink(scopeThreadRef(props.environmentId, props.conversationThreadId));
   // Read live values without rebuilding the host and losing the app session.
   const readLive = useStableCallback(() => ({
+    navigate,
     view,
+    openLink,
     theme,
     width,
     props,
@@ -333,7 +344,21 @@ export function McpAppFrame(props: {
         ) {
           throw new McpAppHostRefusal({ message: "Links open only from a click in the app." });
         }
-        view.open(url, "_blank", "noopener,noreferrer");
+        const { navigate, openLink, props } = readLive();
+        const { environmentId } = props;
+        const link = parseThreadLinkHref(url);
+        if (link !== null && (link.environmentId ?? environmentId) === environmentId) {
+          const candidates = threadLinkCandidates(link, environmentId);
+          const ref = candidates.find((ref) => readThreadShell(ref) !== null) ?? candidates[0]!;
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(
+              resolveThreadOpenRoute(ref, readThreadShell(ref), view !== window),
+            ),
+          });
+          return;
+        }
+        await openLink(url);
       },
       sendMessage: async (text) => {
         const send = readLive().props.onSendMessage;
@@ -488,7 +513,15 @@ export function McpAppFrame(props: {
   const fullscreen = displayMode === "fullscreen";
   return (
     // Preserve inline row height during fullscreen to prevent timeline jumps.
-    <div style={{ height }}>
+    <div
+      // Content-box keeps the iframe at the height the app reported.
+      className={
+        app.prefersBorder === true
+          ? "box-content overflow-hidden rounded-lg border border-border"
+          : undefined
+      }
+      style={{ height }}
+    >
       <div
         ref={attachBox}
         // Preserve the frame's parent to avoid reloads; the top layer escapes timeline containment.
@@ -498,7 +531,6 @@ export function McpAppFrame(props: {
         data-mcp-app-fullscreen={fullscreen ? "" : undefined}
         className={cn(
           "relative size-full overflow-hidden",
-          app.prefersBorder === true && !fullscreen && "rounded-lg border border-border",
           fullscreen
             ? "fixed inset-0 m-0 flex h-dvh max-h-none w-dvw max-w-none flex-col border-0 bg-background p-0"
             : "block! static! m-0 border-0 bg-transparent p-0 text-inherit",

@@ -779,9 +779,10 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ActiveShellIndexEntry>,
     ProjectionStoreV2Error
   >;
-  /** Every active thread, or one project's. */
+  /** Active threads, optionally limited to one project or to candidates for a live status. */
   readonly listActiveThreads: (
     projectId?: ProjectId,
+    liveCandidatesOnly?: boolean,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ProjectionStoreV2Error>;
   /** Older settled thread ids below a cursor, newest settle first, and per-project counts. */
   readonly listOlderSettledThreads: (
@@ -11101,6 +11102,48 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const PENDING_ITEMS_INDEX = sql.literal(
       "INDEXED BY orchestration_v2_projection_turn_items_shell_pending_idx",
     );
+    const mayBeLiveSql = sql`
+      t.thread_id IN (
+        SELECT r.thread_id FROM orchestration_v2_projection_runs r
+        WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+      )
+      OR t.thread_id IN (
+        SELECT request.thread_id FROM orchestration_v2_projection_runtime_requests request
+        WHERE request.status = 'pending'
+      )
+      -- Same predicates as the shell's pending item and link reads, for their partial indexes.
+      OR t.thread_id IN (
+        SELECT item.thread_id
+        FROM orchestration_v2_projection_turn_items item ${PENDING_ITEMS_INDEX}
+        WHERE item.type IN ('command_execution', 'dynamic_tool', 'subagent')
+          AND item.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
+      )
+      OR t.thread_id IN (
+        SELECT link_request.thread_id FROM orchestration_v2_projection_turn_items link_request
+        WHERE link_request.type = 'link_request' AND link_request.status = 'waiting'
+      )
+      -- A provider-native subagent's live runless root turn, as runlessWorkShellColumn reads it.
+      OR t.thread_id IN (
+        SELECT n.thread_id FROM orchestration_v2_projection_nodes n ${LIVE_NODES_INDEX}
+        WHERE n.status IN ('pending', 'starting', 'running', 'waiting')
+          AND n.kind = 'root_turn' AND n.run_id IS NULL
+      )
+      OR t.thread_id IN (
+        SELECT provider_thread.thread_id
+        FROM orchestration_v2_projection_provider_threads provider_thread
+        WHERE CASE WHEN json_valid(provider_thread.payload_json)
+          THEN json_array_length(provider_thread.payload_json, '$.pendingBackgroundTasks') > 0
+          ELSE 0 END
+      )
+      -- Only a thread with a pull request link reads its payload. CASE, not AND: SQLite
+      -- 3.50 evaluates both AND operands here.
+      OR CASE WHEN ${indexedField("$.pullRequests[0]", "json_type")} IS NOT NULL
+        THEN EXISTS (
+          SELECT 1 FROM json_each(t.payload_json, '$.pullRequests') link
+          WHERE json_type(link.value, '$.watch') IS NOT NULL
+        )
+        ELSE 0 END
+    `;
     const listActiveShellIndex = Effect.fn("ProjectionStore.listActiveShellIndex")(function* () {
       const rows = yield* sql<{
         readonly thread_id: string;
@@ -11138,48 +11181,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           -- A superset of isLiveSubagentShell: the sources of its run status, pending request,
           -- and pending background work. Each source is one list for the whole read, found
           -- through its partial index, so finished threads cost no lookups.
-          (
-            t.thread_id IN (
-              SELECT r.thread_id FROM orchestration_v2_projection_runs r
-              WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-            )
-            OR t.thread_id IN (
-              SELECT request.thread_id FROM orchestration_v2_projection_runtime_requests request
-              WHERE request.status = 'pending'
-            )
-            -- Same predicates as the shell's pending item and link reads, for their partial indexes.
-            OR t.thread_id IN (
-              SELECT item.thread_id
-              FROM orchestration_v2_projection_turn_items item ${PENDING_ITEMS_INDEX}
-              WHERE item.type IN ('command_execution', 'dynamic_tool', 'subagent')
-                AND item.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
-            )
-            OR t.thread_id IN (
-              SELECT link_request.thread_id FROM orchestration_v2_projection_turn_items link_request
-              WHERE link_request.type = 'link_request' AND link_request.status = 'waiting'
-            )
-            -- A provider-native subagent's live runless root turn, as runlessWorkShellColumn reads it.
-            OR t.thread_id IN (
-              SELECT n.thread_id FROM orchestration_v2_projection_nodes n ${LIVE_NODES_INDEX}
-              WHERE n.status IN ('pending', 'starting', 'running', 'waiting')
-                AND n.kind = 'root_turn' AND n.run_id IS NULL
-            )
-            OR t.thread_id IN (
-              SELECT provider_thread.thread_id
-              FROM orchestration_v2_projection_provider_threads provider_thread
-              WHERE CASE WHEN json_valid(provider_thread.payload_json)
-                THEN json_array_length(provider_thread.payload_json, '$.pendingBackgroundTasks') > 0
-                ELSE 0 END
-            )
-            -- Only a thread with a pull request link reads its payload. CASE, not AND: SQLite
-            -- 3.50 evaluates both AND operands here.
-            OR CASE WHEN ${indexedField("$.pullRequests[0]", "json_type")} IS NOT NULL
-              THEN EXISTS (
-                SELECT 1 FROM json_each(t.payload_json, '$.pullRequests') link
-                WHERE json_type(link.value, '$.watch') IS NOT NULL
-              )
-              ELSE 0 END
-          ) AS may_be_live,
+          (${mayBeLiveSql}) AS may_be_live,
           -- One list for the whole read, from the partial index alone. Pinned: SQLite otherwise
           -- picks child_thread_idx and parses every remote task's payload.
           t.thread_id IN (
@@ -11220,7 +11222,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
       projectId?: ProjectId,
+      liveCandidatesOnly?: boolean,
     ) {
+      // After ANALYZE SQLite can scan the table and parse every payload for PR links.
+      // The active shell index stores whether a thread has links.
+      const index = liveCandidatesOnly
+        ? sql`INDEXED BY orchestration_v2_projection_threads_active_shell_idx`
+        : sql``;
       const rows = yield* sql<{
         readonly thread_id: string;
         readonly project_id: string;
@@ -11254,9 +11262,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           json_extract(t.payload_json, '$.settledOverride') AS settled_override,
           json_extract(t.payload_json, '$.settledAt') AS settled_at,
           json_extract(t.payload_json, '$.snoozedUntil') AS snoozed_until
-        FROM orchestration_v2_projection_threads t
+        FROM orchestration_v2_projection_threads t ${index}
         WHERE t.deleted_at IS NULL
-          AND t.archived_at IS NULL${projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`}
+          AND t.archived_at IS NULL
+          ${projectId === undefined ? sql`` : sql`AND t.project_id = ${projectId}`}
+          ${liveCandidatesOnly ? sql`AND (${mayBeLiveSql})` : sql``}
       `;
       return rows.map((row): ActiveThreadListEntry => ({
         id: ThreadId.make(row.thread_id),
