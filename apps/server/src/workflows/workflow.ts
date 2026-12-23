@@ -518,10 +518,16 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     execute: Effect.gen(function* () {
       const timeout =
         options.timeout === undefined ? undefined : Duration.fromInputUnsafe(options.timeout);
+      // As with a signal's ttl, a negative infinite timeout has already passed.
       const deadline =
-        timeout === undefined || !Duration.isFinite(timeout)
+        timeout === undefined || (!Duration.isFinite(timeout) && !Duration.isNegative(timeout))
           ? null
-          : DateTime.formatIso(DateTime.addDuration(yield* DateTime.now, timeout));
+          : DateTime.formatIso(
+              DateTime.addDuration(
+                yield* DateTime.now,
+                Duration.isFinite(timeout) ? timeout : Duration.zero,
+              ),
+            );
       yield* run.store.stepStarted(run.runId, name, kind);
       yield* run.store.waitOpened({
         runId: run.runId,

@@ -1159,7 +1159,7 @@ it.effect("an infinite wait opens and completes on a signal", () =>
           Effect.map(Option.getOrElse(() => "expired")),
         ),
     );
-    yield* boot(
+    const runId = yield* boot(
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         const { runId } = yield* workflows.start("wait-infinity", {}, { idempotencyKey: "one" });
@@ -1169,12 +1169,49 @@ it.effect("an infinite wait opens and completes on a signal", () =>
           [run.status, steps.map((step) => step.name)],
           ["waiting", ["reply"]],
         );
+        return runId;
+      }),
+      [definition],
+    );
+    // A server that starts long after still finds it waiting.
+    yield* TestClock.adjust("400 days");
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
         assert.equal(
           yield* workflows.signal({ runId, wait: "reply" }, "hello", { id: "reply-one" }),
           "delivered",
         );
         const done = yield* workflows.waitFor(runId, status("completed"));
         assert.equal(done.result, "hello");
+      }),
+      [definition],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a wait with a negative infinite timeout has already passed", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    const definition = workflow(
+      "wait-negative-infinity",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("reply", { returns: Schema.String, timeout: Duration.negativeInfinity }).pipe(
+          Effect.map(Option.getOrElse(() => "expired")),
+        ),
+    );
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "wait-negative-infinity",
+          {},
+          { idempotencyKey: "one" },
+        );
+        const done = yield* workflows.waitFor(runId, status("completed", "paused"));
+        assert.deepStrictEqual([done.status, done.result], ["completed", "expired"]);
       }),
       [definition],
     );
