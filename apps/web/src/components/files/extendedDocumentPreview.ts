@@ -487,7 +487,9 @@ export async function openDocument(
   }
   return { type: "document", navigation: kind === "odp" ? "slide" : "page", pages: rendered };
 }
-export async function openEpub(archive: JSZip): Promise<OfficeWorkerResult> {
+export async function openEpub(
+  archive: JSZip,
+): Promise<Extract<OfficeWorkerResult, { type: "document" }>> {
   markupBytes = 0;
   const container = parseXml((await archive.file("META-INF/container.xml")?.async("string")) ?? "");
   const fullPath = find(container, "rootfile")[0]?.attrs["full-path"] ?? "";
