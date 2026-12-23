@@ -5150,6 +5150,8 @@
   "850da199488a3ccb": "Stashed machines can't go in an answer",
   "93e1adec217df51c": "Stashed files belong to another environment",
   "76397941c373a853": "Restore this prompt in the environment that received its files.",
+  "4189c0611ab4e4e7": "Stashed thread mentions belong to another environment",
+  "207e5bc4ca80fef4": "Restore this prompt in an environment that can read those threads.",
   "6c87804065564ac9": "Restore this prompt once its images are saved.",
   "8c8ed1f4569eb83a": "Restored prompt may reappear in the stash",
   "c809a3c353e67a28": "Browser storage rejected the update, so this entry could still be there after a reload.",
