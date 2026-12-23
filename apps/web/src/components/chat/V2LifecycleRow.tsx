@@ -12,6 +12,7 @@ import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSid
 import { useLinkedThreadOpener } from "../../state/linkedThreadView";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { scopeThreadRef, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { environmentThreadDetails } from "../../state/threads";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
@@ -91,21 +92,29 @@ export function V2LifecycleRow(props: {
   const gt = useGT();
   if (item.type === "run_interrupt_result") {
     return (
-      <>
-        <TimelineSystemDivider
-          label={gt("Run interrupted")}
-          detail={item.message}
-          icon={CircleStopIcon}
-          wrapDetail
-        />
-        {props.onRetryWorkspacePreparation ? (
-          <div className="flex justify-center pb-2">
+      <WorkLogRow
+        wrapLabel
+        icon={
+          <span className="flex size-4 items-center justify-center text-icon-muted">
+            <CircleStopIcon aria-hidden className="block size-4 shrink-0 stroke-2" />
+          </span>
+        }
+        label={
+          <span className="wrap-anywhere">
+            {gt("Run interrupted")}
+            {item.message ? (
+              <span className="whitespace-pre-wrap opacity-70"> {item.message}</span>
+            ) : null}
+          </span>
+        }
+        trailing={
+          props.onRetryWorkspacePreparation ? (
             <Button size="xs" variant="outline" onClick={props.onRetryWorkspacePreparation}>
               <T>Retry</T>
             </Button>
-          </div>
-        ) : null}
-      </>
+          ) : null
+        }
+      />
     );
   }
   if (item.type === "handoff") {
@@ -691,15 +700,19 @@ export function FreshSessionRow() {
   return <TimelineSystemDivider label={gt("New session")} icon={EraserIcon} />;
 }
 
+const noSwitchProviders = Atom.make(EMPTY_SERVER_PROVIDERS);
+
 /** A same-harness model or effort change. Shows only what changed. */
-export function ModelSwitchRow(props: {
-  readonly environmentId: EnvironmentId;
-  readonly modelSwitch: OrchestrationV2ModelSwitch;
-}) {
+export function useModelSwitchNote(
+  environmentId: EnvironmentId,
+  modelSwitch: OrchestrationV2ModelSwitch | undefined,
+) {
   const providers =
-    useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ??
-    EMPTY_SERVER_PROVIDERS;
-  const change = resolveModelSwitchChange(props.modelSwitch, providers);
+    useAtomValue(
+      modelSwitch ? serverEnvironment.providersValueAtom(environmentId) : noSwitchProviders,
+    ) ?? EMPTY_SERVER_PROVIDERS;
+  if (!modelSwitch) return null;
+  const change = resolveModelSwitchChange(modelSwitch, providers);
   if (change === null) return null;
   const describe = (selection: ModelSelection, effort: string | undefined) => {
     const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
@@ -707,11 +720,10 @@ export function ModelSwitchRow(props: {
     const modelName = model ? getTriggerDisplayModelName(model, provider?.driver) : selection.model;
     return [change.modelChanged ? modelName : null, effort].filter(Boolean).join(" ");
   };
-  const { from, to } = props.modelSwitch;
+  const { from, to } = modelSwitch;
+  const label = `${describe(from, change.effort?.from)} → ${describe(to, change.effort?.to)}`;
   return (
-    <TimelineSystemDivider
-      label={`${describe(from, change.effort?.from)} → ${describe(to, change.effort?.to)}`}
-    />
+    <span className="min-w-0 text-end text-xs text-muted-foreground wrap-break-word">{label}</span>
   );
 }
 
