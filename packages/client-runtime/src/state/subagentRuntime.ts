@@ -72,6 +72,8 @@ export interface RuntimeSubagent {
   readonly phaseIndex: number | null;
   readonly phaseTitle: string | null;
   readonly attempt: number | null;
+  /** A resumed workflow run reused this member's recorded answer; it did not run again. */
+  readonly cached?: boolean | undefined;
   readonly workflowName: string | null;
   readonly phases: ReadonlyArray<SubagentWorkflowPhase>;
   readonly runHandles: SubagentRunHandles | null;
@@ -164,6 +166,13 @@ function workflowUsage(source: {
   };
 }
 
+/** Shown in place of a duration: a member whose answer a resumed run reused never ran in it. */
+export function workflowMemberCachedLabel(resolve: MFunctionType = mFallback): string {
+  return resolve(
+    msg("Cached", { $context: "workflow agent whose answer was reused from an earlier run" }),
+  );
+}
+
 function isoFromEpochMillis(value: number | undefined): string | null {
   return value === undefined ? null : DateTime.formatIso(DateTime.makeUnsafe(value));
 }
@@ -179,7 +188,9 @@ function workflowMembersToRuntime(
         ? coordinator.status
         : agent.state === "queued"
           ? "pending"
-          : agent.state;
+          : agent.stopped === true
+            ? "cancelled"
+            : agent.state;
     const failed = status === "failed";
     const startedAt = isoFromEpochMillis(agent.startedAt);
     const completedAt = isTerminalSubagentStatus(status)
@@ -207,6 +218,7 @@ function workflowMembersToRuntime(
       phaseIndex: agent.phaseIndex ?? null,
       phaseTitle: agent.phaseTitle ?? null,
       attempt: agent.attempt ?? null,
+      ...(agent.cached === true ? { cached: true } : {}),
       phases: [],
       childThreadId: agent.childThreadId ?? null,
       recentActivity: [],

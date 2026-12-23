@@ -27,7 +27,11 @@ import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { DurableDeferred, WorkflowEngine } from "effect/workflow";
-import { DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT, WorkflowStep } from "@t3tools/contracts";
+import {
+  DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  type PullRequestListCursors,
+  WorkflowStep,
+} from "@t3tools/contracts";
 
 import { checkOutput, rejectionText } from "../orchestration-v2/runOutput.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -57,9 +61,12 @@ import {
   isSettled,
   type PullRequest,
   type PullRequestAddress,
+  type PullRequestPage,
   type PullRequestWatch,
   pullRequestReferenceOf,
   standingOf,
+  plain,
+  plainForge,
   unavailable,
   WorkflowForge,
 } from "./WorkflowForge.ts";
@@ -117,31 +124,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const store = yield* WorkflowStore.WorkflowStore;
   const keyValues = yield* KeyValues;
   const link = yield* EngineLink;
-  const trackers = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
+  const forge = plainForge(
+    Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable),
+  );
   const messages = yield* Effect.serviceOption(MessageStorage.MessageStorage);
   const sharding = yield* Effect.serviceOption(Sharding.Sharding);
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-  // The engine reads its own tables as BigInts. The rest of the server's queries must not.
-  const plain =
-    <Args extends ReadonlyArray<unknown>, A, E>(call: (...args: Args) => Effect.Effect<A, E>) =>
-    (...args: Args) =>
-      call(...args).pipe(Effect.provideService(SqlClient.SafeIntegers, false));
-  const forge = WorkflowForge.of({
-    issues: {
-      list: plain(trackers.issues.list),
-      listPage: plain(trackers.issues.listPage),
-      read: plain(trackers.issues.read),
-      comment: plain(trackers.issues.comment),
-      setState: plain(trackers.issues.setState),
-      create: plain(trackers.issues.create),
-    },
-    pullRequests: {
-      list: plain(trackers.pullRequests.list),
-      read: plain(trackers.pullRequests.read),
-      comment: plain(trackers.pullRequests.comment),
-      act: plain(trackers.pullRequests.act),
-    },
-  });
   const scope = yield* Scope.Scope;
   const agents = yield* WorkflowAgents;
   const stopTurn = plain(agents.interrupt);
@@ -158,6 +146,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const definitionByTag = new Map(
     registered.map(([definition]) => [engineTag(definition), definition] as const),
   );
+  // Only versions with an `onEnd` have anything to clean up once cancelled.
+  const endTags = [...definitionByTag]
+    .filter(([, definition]) => definition.onEnd !== undefined)
+    .map(([tag]) => tag);
   const latest = (name: string) =>
     registered
       .filter(([definition]) => definition.name === name)
@@ -462,6 +454,41 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const millisOf = (at: string) =>
     Option.match(DateTime.make(at), { onNone: () => undefined, onSome: DateTime.toEpochMillis });
   /**
+   * Pull request listings put the most recently updated first, so a new one can sit behind any
+   * number of older ones updated since. One is never updated before it was created. A page merges
+   * repositories each listed on its own, so read on until every repository on the page has a row
+   * last updated before the mark, and every one opened since has been read.
+   */
+  const pullRequestsUpdatedSince = Effect.fnUntraced(function* (
+    trigger: { readonly project: string; readonly query?: string | undefined },
+    sinceMillis: number,
+  ) {
+    const read: Array<PullRequest> = [];
+    let cursors: PullRequestListCursors | undefined;
+    let incomplete = false;
+    do {
+      const page: PullRequestPage = yield* forge.pullRequests.listPage({
+        project: trigger.project,
+        state: "all",
+        limit: LOOK_AT_MOST,
+        query: trigger.query,
+        cursors,
+      });
+      read.push(...page.entries);
+      incomplete ||= page.incomplete;
+      const oldestByRepository = new Map<string, number>();
+      for (const entry of page.entries) {
+        const key = `${entry.host}\n${entry.repository}`;
+        const updated = millisOf(entry.updatedAt) ?? Number.POSITIVE_INFINITY;
+        oldestByRepository.set(key, Math.min(oldestByRepository.get(key) ?? updated, updated));
+      }
+      const readOn = [...oldestByRepository.values()].some((oldest) => oldest >= sinceMillis);
+      cursors = readOn ? page.cursors : undefined;
+    } while (cursors !== undefined);
+    return { entries: read, incomplete };
+  });
+
+  /**
    * Start a run for each issue or pull request opened since the trigger last looked. The first
    * look only notes the time, so a workflow never starts on everything that was already there.
    */
@@ -480,6 +507,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const at = DateTime.toEpochMillis(now);
         if (last !== undefined && at - last < Duration.toMillis(LOOK_EVERY)) continue;
         lookedAt.set(id, at);
+        const sinceMillis = millisOf(since) ?? at;
         const found =
           trigger.kind === "issues"
             ? forge.issues.listPage({
@@ -491,15 +519,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                 labels: trigger.labels,
                 query: trigger.query,
               })
-            : forge.pullRequests
-                .list({
-                  project: trigger.project,
-                  state: "all",
-                  limit: LOOK_AT_MOST,
-                  query: trigger.query,
-                })
-                .pipe(Effect.map((entries) => ({ entries, incomplete: false })));
-        const sinceMillis = millisOf(since) ?? at;
+            : pullRequestsUpdatedSince(trigger, sinceMillis);
         yield* found.pipe(
           Effect.flatMap(
             Effect.fnUntraced(function* ({
@@ -517,7 +537,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                   return created === undefined || created < sinceMillis ? [] : [{ entry, created }];
                 })
                 .toSorted((a, b) => a.created - b.created);
-              if (entries.length >= LOOK_AT_MOST && fresh.length === entries.length) {
+              if (
+                trigger.kind === "issues" &&
+                entries.length >= LOOK_AT_MOST &&
+                fresh.length === entries.length
+              ) {
                 yield* Effect.logWarning(
                   "More new items than one look reads; older ones among them start no run",
                   { trigger: id, read: entries.length },
@@ -556,7 +580,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                     }),
                   );
                 }
-                // A failed tracker scope read may hide an earlier opening until the next poll.
+                // A failed tracker scope or repository read may hide an earlier opening until the next poll.
                 if (!incomplete)
                   yield* store.triggerSet(id, DateTime.formatIso(DateTime.makeUnsafe(created)));
               }
@@ -753,6 +777,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const ending = new Set<string>();
   const endCancelled = Effect.fn("WorkflowEngine.endCancelled")(function* (
     row: WorkflowStore.RunRow,
+    first = false,
   ) {
     const definition = definitionByTag.get(row.engine_tag);
     if (definition?.onEnd === undefined || ending.has(row.run_id)) return;
@@ -766,6 +791,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ending.delete(row.run_id);
       return;
     }
+    // The cancel's own try counts as the first. Tries the body made at its `onEnd`, before it
+    // paused or while the cancel waited, are not this cleanup's.
+    if (first) yield* store.stepTriesReset(row.run_id, END_STEP);
     const payloadCodec = Schema.toCodecJson(definition.payload);
     const decode = Schema.decodeEffect(payloadCodec);
     const cleanup = decode(
@@ -857,7 +885,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     yield* fireWatches;
     const at = yield* DateTime.now;
     // A run with a step still going is ended by its cancel, which waits for that step.
-    for (const row of yield* store.runsToEnd(END_STEP, END_TRIES)) {
+    for (const row of yield* store.runsToEnd(END_STEP, END_TRIES, endTags)) {
       if (ending.has(row.run_id)) continue;
       const rest = END_AFTER[Number(row.end_attempts ?? 0) - 1];
       if (row.end_status === "running" && row.end_started_at !== null) {
@@ -878,7 +906,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         );
         if (DateTime.isLessThan(at, due)) continue;
       }
-      if (!link.inFlight.busy(row.run_id)) yield* endCancelled(row);
+      if (!cancelling.has(row.run_id) && !link.inFlight.busy(row.run_id)) {
+        // Forked: a cleanup can wait minutes, and the sweep delivers every other run's timeouts.
+        yield* Effect.forkIn(
+          endCancelled(row).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not clean up a cancelled workflow run", cause),
+            ),
+          ),
+          scope,
+        );
+      }
     }
     const possiblyEnded = new Set(dispatched);
     for (const status of ["running", "waiting", "paused"] as const) {
@@ -999,54 +1037,65 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }),
   );
 
+  /** `questionToken` names the one asking an answer is for. */
+  const signalWait = Effect.fn("WorkflowEngine.signalWait")(function* (
+    address: Parameters<Workflows["Service"]["signal"]>[0],
+    value: Parameters<Workflows["Service"]["signal"]>[1],
+    options: Parameters<Workflows["Service"]["signal"]>[2],
+    questionToken?: string,
+  ) {
+    // A sender's retry of a signal that already woke a wait is not a second signal.
+    if (yield* store.signalSeen(options.id)) return "delivered" as const;
+    const valueJson = WorkflowStore.jsonText(value);
+    const woke = { expired: false, value };
+    // One signal per wait: a wait another signal took first sends this one to the next.
+    while (true) {
+      const wait = yield* store.waitAt(address);
+      // An answer belongs to one asking. If it closed, never keep the answer for another.
+      if (questionToken !== undefined && wait?.token !== questionToken) {
+        return "delivered" as const;
+      }
+      if (wait === undefined) break;
+      const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
+      const checked = yield* checkOutput(schema, valueJson);
+      if (Result.isFailure(checked)) {
+        return yield* new WorkflowInputError({
+          problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
+        });
+      }
+      if (yield* store.waitSignalled(wait.run_id, wait.name, woke, options.id)) {
+        yield* wake(wait, woke);
+        return "delivered" as const;
+      }
+      // Refused for its id: the same signal, sent again at once, woke a wait.
+      if (yield* store.signalSeen(options.id)) return "delivered" as const;
+    }
+    const expiresAt = DateTime.formatIso(
+      DateTime.addDuration(
+        yield* DateTime.now,
+        Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL),
+      ),
+    );
+    if (yield* store.signalSeen(options.id)) return "delivered" as const;
+    yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt });
+    // The wait may have opened and looked for mail between the look above and this write.
+    while (true) {
+      const late = yield* store.waitAt(address);
+      if (late === undefined) return "buffered" as const;
+      const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
+      // Kept for a wait it fits; this one, the oldest on the channel, is not it.
+      if (Result.isFailure(yield* checkOutput(schema, valueJson))) return "buffered" as const;
+      const outcome = yield* store.mailDeliver(options.id, late.run_id, late.name, woke);
+      if (outcome === "delivered") {
+        yield* wake(late, woke);
+        return "delivered" as const;
+      }
+      // The kept copy went to a wait that opened, or was dropped as already delivered.
+      if (outcome === "gone") return "delivered" as const;
+    }
+  });
   const signal: Workflows["Service"]["signal"] = Effect.fn("Workflows.signal")(
-    function* (address, value, options) {
-      // A sender's retry of a signal that already woke a wait is not a second signal.
-      if (yield* store.signalSeen(options.id)) return "delivered" as const;
-      const valueJson = WorkflowStore.jsonText(value);
-      const woke = { expired: false, value };
-      // One signal per wait: a wait another signal took first sends this one to the next.
-      while (true) {
-        const wait = yield* store.waitAt(address);
-        if (wait === undefined) break;
-        const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
-        const checked = yield* checkOutput(schema, valueJson);
-        if (Result.isFailure(checked)) {
-          return yield* new WorkflowInputError({
-            problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
-          });
-        }
-        if (yield* store.waitSignalled(wait.run_id, wait.name, woke, options.id)) {
-          yield* wake(wait, woke);
-          return "delivered" as const;
-        }
-        // Refused for its id: the same signal, sent again at once, woke a wait.
-        if (yield* store.signalSeen(options.id)) return "delivered" as const;
-      }
-      const expiresAt = DateTime.formatIso(
-        DateTime.addDuration(
-          yield* DateTime.now,
-          Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL),
-        ),
-      );
-      if (yield* store.signalSeen(options.id)) return "delivered" as const;
-      yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt });
-      // The wait may have opened and looked for mail between the look above and this write.
-      while (true) {
-        const late = yield* store.waitAt(address);
-        if (late === undefined) return "buffered" as const;
-        const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
-        // Kept for a wait it fits; this one, the oldest on the channel, is not it.
-        if (Result.isFailure(yield* checkOutput(schema, valueJson))) return "buffered" as const;
-        const outcome = yield* store.mailDeliver(options.id, late.run_id, late.name, woke);
-        if (outcome === "delivered") {
-          yield* wake(late, woke);
-          return "delivered" as const;
-        }
-        // The kept copy went to a wait that opened, or was dropped as already delivered.
-        if (outcome === "gone") return "delivered" as const;
-      }
-    },
+    (address, value, options) => signalWait(address, value, options),
   );
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
     function* (runId, name, value) {
@@ -1054,7 +1103,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // Answered already, or never asked: kept, it would answer whatever asks there next.
       if (wait === undefined || wait.request_json === null) return;
       // Named by this asking of the question, so every answer to it is one signal.
-      yield* signal({ runId, wait: name }, value, { id: `answer:${wait.token}` });
+      yield* signalWait({ runId, wait: name }, value, { id: `answer:${wait.token}` }, wait.token);
     },
   );
   const signalAll = Effect.fn("WorkflowEngine.signalAll")(function* (
@@ -1128,15 +1177,18 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         yield* stopSteps(runId, threads);
         // What this run invoked was part of it.
         yield* Effect.forEach(
-          yield* store.children(runId),
+          yield* store.children(runId, "unfinished"),
           (child) => Effect.ignore(cancel(child.run_id, reason)),
           { discard: true },
         );
         // Waited for briefly, so the caller usually hears of a run that is cleaned up. A cleanup
         // can take minutes; it goes on by itself, and the sweep finishes one that is cut short.
+        // Started at once and while `cancelling` holds the sweep off, so this cleanup claims the
+        // run and its first try is counted as the first.
         const cleanup = yield* Effect.forkIn(
-          endCancelled({ ...row, detail: reason ?? null }),
+          endCancelled({ ...row, detail: reason ?? null }, true),
           scope,
+          { startImmediately: true },
         );
         yield* Fiber.join(cleanup).pipe(Effect.timeoutOption(CANCEL_WAITS));
       }).pipe(Effect.ensuring(Effect.sync(() => cancelling.delete(runId))));
@@ -1171,12 +1223,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     hooks: Effect.succeed(hooks.map(({ workflow, name, path }) => ({ workflow, name, path }))),
     // A cancelled run whose cleanup has not worked yet still needs its version to run it.
     unfinished: Effect.map(
-      Effect.all([store.unfinished, store.runsToEnd(END_STEP, END_TRIES)]),
+      Effect.all([store.unfinished, store.runsToEnd(END_STEP, END_TRIES, endTags)]),
       ([open, ending]) => [
         ...open,
-        ...ending
-          .filter((row) => definitionByTag.get(row.engine_tag)?.onEnd !== undefined)
-          .map((row) => ({ workflow: row.workflow, version: Number(row.version) })),
+        ...ending.map((row) => ({ workflow: row.workflow, version: Number(row.version) })),
       ],
     ),
     deliver,
@@ -1187,9 +1237,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     get: Effect.fn("Workflows.get")(function* (runId) {
       const row = yield* requireRun(runId);
       const steps = yield* store.steps(runId);
+      const children = yield* store.children(runId, "all");
       return {
         run: toRun(row),
         references: yield* store.references(runId),
+        ...(children.length === 0 ? {} : { children: children.map(toRun) }),
         steps: steps.map((step) => ({
           name: step.name,
           // Clients decode the run as a whole, so a kind they do not know would hide all of it.
@@ -1264,8 +1316,10 @@ export const layer = (
       registered.length === 0
         ? WorkflowEngine.layerMemory
         : ClusterWorkflowEngine.layer.pipe(
-            // Merged so the sweep can prune ended runs' journals from the same storage.
-            Layer.provideMerge(SingleRunner.layer({ runnerStorage: "sql" })),
+            // Merged so the sweep can prune ended runs' journals from the same storage. Shard locks
+            // stay in memory: the server ownership lock already keeps other processes off this
+            // database, and a slow SQL lock refresh would otherwise interrupt every running step.
+            Layer.provideMerge(SingleRunner.layer({ runnerStorage: "memory" })),
           ),
     ),
     Layer.provide(Layer.succeed(SqlClient.SafeIntegers, true)),
