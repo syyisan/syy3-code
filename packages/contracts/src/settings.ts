@@ -1968,10 +1968,18 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
     managedBy: Schema.optional(Schema.String),
     /** For `use-disallowed-provider`: the provider's name as users know it. */
     providerLabel: Schema.optional(Schema.String),
+    /**
+     * For `write-file`: nothing was saved, because a save would drop settings this version does
+     * not have and they could not be copied. Not an operation: shipped clients reject new ones.
+     */
+    unsupportedSettingsNotCopied: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
+    if (this.unsupportedSettingsNotCopied === true) {
+      return "Settings were not saved: settings.json has settings this version does not support, and they could not be copied to a separate file first. Check that the folder of settings.json has free space and can be written to.";
+    }
     if (this.operation === "write-managed-setting") {
       return `${this.managedSetting ?? "This setting"} is managed by ${this.managedBy ?? "your organization"} and cannot be changed.`;
     }

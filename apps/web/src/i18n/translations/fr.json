@@ -13835,5 +13835,7 @@
   "421e06dd252c6ea0": "Saisissez à nouveau la valeur de {names}. Un secret enregistré n'est conservé que sous le même nom, sans modifier sensitive ni valueRedacted.",
   "293fe7c9a789337a": "Les modifications s'appliquent au démarrage de la prochaine session d'un agent.",
   "cbb1dea26e476497": "model context protocol outils ajouter supprimer stdio http commande url en-têtes secrets agent",
-  "48a4b48971d65728": "L’image collée n’a pas fini d’être copiée. Collez-la à nouveau dans un instant."
+  "48a4b48971d65728": "L’image collée n’a pas fini d’être copiée. Collez-la à nouveau dans un instant.",
+  "359def75ca302c76": "Certains réglages de {environment} ne sont pas pris en charge",
+  "c8d2cfcd9423e495": "{appName} ne dispose pas de ces réglages et les retire de settings.json à l’enregistrement : {settings}. Ils ont été copiés dans {path}, qui peut contenir des mots de passe ou des clés."
 }
