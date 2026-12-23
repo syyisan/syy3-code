@@ -11458,8 +11458,23 @@
   "737f811fb42ce78d": "Entradas del {label}",
   "30dbd0a74751e1f8": "diccionario",
   "13602504d338b625": [
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
-    { "t": "span", "i": 2, "c": [" a través de ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " a través de ",
+        {
+          "i": 3,
+          "k": "_gt_value_3",
+          "v": "v"
+        }
+      ]
+    }
   ],
   "b40530f69ea80ffa": "perdón",
   "c9e6b93595bb24f0": "voz habla limpieza perdón olvida eso corregir error",
@@ -14109,5 +14124,8 @@
   "f176841f32adda9c": "Redirige el turno actual cuando puede recibir nuevas instrucciones. Si no, funciona como «En cola», que inicia un turno nuevo cuando el hilo está inactivo.",
   "fbc459a7d34b4986": "En cola",
   "7f62a49b219003ce": "Entrega",
-  "86483cadbf3ff97f": "Solo funciona con acceso completo. En cualquier otro modo, la ejecución falla."
+  "86483cadbf3ff97f": "Solo funciona con acceso completo. En cualquier otro modo, la ejecución falla.",
+  "ff53ef54b5e598e6": "{appName} en {host} devolvió un error",
+  "1909260bbe860a37": "Vuelve a intentarlo. Si sigue fallando, reinicia {appName} en {host}.",
+  "e6515b7fdce858fd": "Si eso no ayuda, copia el diagnóstico y busca el ID de traza en el registro de {appName} en {host}."
 }

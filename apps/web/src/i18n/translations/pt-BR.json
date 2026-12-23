@@ -11459,8 +11459,23 @@
   "737f811fb42ce78d": "Entradas do {label}",
   "30dbd0a74751e1f8": "dicionário",
   "13602504d338b625": [
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
-    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " via ",
+        {
+          "i": 3,
+          "k": "_gt_value_3",
+          "v": "v"
+        }
+      ]
+    }
   ],
   "b40530f69ea80ffa": "desculpa",
   "c9e6b93595bb24f0": "fala voz limpeza desculpa esquece isso corrigir erro",
@@ -14113,5 +14128,8 @@
   "f176841f32adda9c": "Direciona o turno atual quando ele pode receber novas instruções. Caso contrário, funciona como “Enfileirar”, que inicia um novo turno quando a thread está ociosa.",
   "fbc459a7d34b4986": "Na fila",
   "7f62a49b219003ce": "Entrega",
-  "86483cadbf3ff97f": "Funciona apenas com acesso total. Em qualquer outro modo, a execução falha."
+  "86483cadbf3ff97f": "Funciona apenas com acesso total. Em qualquer outro modo, a execução falha.",
+  "ff53ef54b5e598e6": "O {appName} em {host} retornou um erro",
+  "1909260bbe860a37": "Tente novamente. Se continuar falhando, reinicie o {appName} em {host}.",
+  "e6515b7fdce858fd": "Se isso não ajudar, copie o diagnóstico e procure o ID de rastreamento no log do {appName} em {host}."
 }

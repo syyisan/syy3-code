@@ -70,6 +70,14 @@ The host's tunnel is up, but it cannot reach syy3code on the host. Common causes
 Fix: restart syy3code on the host. For the background service, run
 `t3 service restart`. Then run `t3 connect status` on the host.
 
+## syy3code on the host returned an error
+
+The host answered but couldn't complete the request. A full disk on the host is one cause.
+
+1. Check that the host has free disk space.
+2. Restart syy3code on the host (`syy3code service restart` for a background service).
+3. If it keeps failing, copy the diagnostics from **Details** and look for the trace ID in syy3code's log on the host.
+
 ## The T3 Connect address does not resolve or answer
 
 The host's T3 Connect address did not resolve, refused the connection, failed a

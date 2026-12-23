@@ -11459,8 +11459,23 @@
   "737f811fb42ce78d": "Entrées du {label}",
   "30dbd0a74751e1f8": "dictionnaire",
   "13602504d338b625": [
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
-    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " via ",
+        {
+          "i": 3,
+          "k": "_gt_value_3",
+          "v": "v"
+        }
+      ]
+    }
   ],
   "b40530f69ea80ffa": "pardon",
   "c9e6b93595bb24f0": "parole voix nettoyage pardon oublie ça corriger erreur",
@@ -14113,5 +14128,8 @@
   "f176841f32adda9c": "Réoriente le tour en cours lorsqu’il peut recevoir de nouvelles instructions. Sinon, fonctionne comme « File d’attente », qui démarre un nouveau tour lorsque le fil est inactif.",
   "fbc459a7d34b4986": "En file d’attente",
   "7f62a49b219003ce": "Envoi",
-  "86483cadbf3ff97f": "Il ne fonctionne qu’en accès complet. Dans tout autre mode, l’exécution échoue."
+  "86483cadbf3ff97f": "Il ne fonctionne qu’en accès complet. Dans tout autre mode, l’exécution échoue.",
+  "ff53ef54b5e598e6": "{appName} sur {host} a renvoyé une erreur",
+  "1909260bbe860a37": "Réessayez. Si l’échec persiste, redémarrez {appName} sur {host}.",
+  "e6515b7fdce858fd": "Si cela ne suffit pas, copiez les diagnostics et recherchez l’ID de trace dans le journal de {appName} sur {host}."
 }

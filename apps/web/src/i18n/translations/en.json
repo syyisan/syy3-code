@@ -11470,8 +11470,25 @@
   "737f811fb42ce78d": "{label} entries",
   "30dbd0a74751e1f8": "dictionary",
   "13602504d338b625": [
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
-    { "t": "span", "i": 2, "c": [" ", "via", " ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " ",
+        "via",
+        " ",
+        {
+          "i": 3,
+          "k": "_gt_value_3",
+          "v": "v"
+        }
+      ]
+    }
   ],
   "b40530f69ea80ffa": "sorry",
   "c9e6b93595bb24f0": "speech voice cleanup sorry scratch that fix mistake",
@@ -14125,5 +14142,8 @@
   "f176841f32adda9c": "Steers the current turn when it can take new input. Otherwise works like Queue, which starts a new turn when the thread is idle.",
   "fbc459a7d34b4986": "Queued",
   "7f62a49b219003ce": "Delivery",
-  "86483cadbf3ff97f": "It works only in Full access. In any other mode, the run fails."
+  "86483cadbf3ff97f": "It works only in Full access. In any other mode, the run fails.",
+  "ff53ef54b5e598e6": "{appName} on {host} returned an error",
+  "1909260bbe860a37": "Retry. If it keeps failing, restart {appName} on {host}.",
+  "e6515b7fdce858fd": "If that doesn't help, copy the diagnostics and check {appName}'s log on {host} for the trace ID."
 }

@@ -11461,8 +11461,23 @@
   "737f811fb42ce78d": "{label}: Einträge",
   "30dbd0a74751e1f8": "Wörterbuch",
   "13602504d338b625": [
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
-    { "t": "span", "i": 2, "c": [" über ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " über ",
+        {
+          "i": 3,
+          "k": "_gt_value_3",
+          "v": "v"
+        }
+      ]
+    }
   ],
   "b40530f69ea80ffa": "Entschuldigung",
   "c9e6b93595bb24f0": "sprache spracheingabe bereinigung sorry vergiss das fehler korrigieren",
@@ -14114,5 +14129,8 @@
   "f176841f32adda9c": "Lenkt die aktuelle Runde um, wenn sie neue Eingaben annehmen kann. Andernfalls verhält es sich wie „Einreihen“, das eine neue Runde startet, wenn der Thread inaktiv ist.",
   "fbc459a7d34b4986": "In Warteschlange",
   "7f62a49b219003ce": "Zustellung",
-  "86483cadbf3ff97f": "Es funktioniert nur mit Vollzugriff. In jedem anderen Modus schlägt der Lauf fehl."
+  "86483cadbf3ff97f": "Es funktioniert nur mit Vollzugriff. In jedem anderen Modus schlägt der Lauf fehl.",
+  "ff53ef54b5e598e6": "{appName} auf {host} hat einen Fehler zurückgegeben",
+  "1909260bbe860a37": "Versuche es erneut. Wenn es weiter fehlschlägt, starte {appName} auf {host} neu.",
+  "e6515b7fdce858fd": "Wenn das nicht hilft, kopiere die Diagnosedaten und suche im Protokoll von {appName} auf {host} nach der Trace-ID."
 }

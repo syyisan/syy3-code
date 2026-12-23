@@ -11468,8 +11468,23 @@
   "737f811fb42ce78d": "Poster i {label}",
   "30dbd0a74751e1f8": "ordlistan",
   "13602504d338b625": [
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
-    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " via ",
+        {
+          "i": 3,
+          "k": "_gt_value_3",
+          "v": "v"
+        }
+      ]
+    }
   ],
   "b40530f69ea80ffa": "förlåt",
   "c9e6b93595bb24f0": "tal röst rensning förlåt stryk det rätta misstag",
@@ -14121,5 +14136,8 @@
   "f176841f32adda9c": "Styr om den aktuella omgången när den kan ta emot ny inmatning. Annars fungerar det som ”Köa”, som startar en ny omgång när tråden är inaktiv.",
   "fbc459a7d34b4986": "I kö",
   "7f62a49b219003ce": "Leverans",
-  "86483cadbf3ff97f": "Det fungerar bara med full åtkomst. I alla andra lägen misslyckas körningen."
+  "86483cadbf3ff97f": "Det fungerar bara med full åtkomst. I alla andra lägen misslyckas körningen.",
+  "ff53ef54b5e598e6": "{appName} på {host} returnerade ett fel",
+  "1909260bbe860a37": "Försök igen. Om det fortsätter att misslyckas, starta om {appName} på {host}.",
+  "e6515b7fdce858fd": "Om det inte hjälper, kopiera diagnostiken och sök efter spårnings-ID:t i {appName}s logg på {host}."
 }
