@@ -2,9 +2,11 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Path from "effect/Path";
@@ -626,6 +628,77 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
     }),
   );
 
+  it.effect.each([
+    // As many connections as a 170 MB archive takes at 64 kbit/s.
+    { name: "finishes on a link that is only slow", connections: 360, finishes: true },
+    { name: "gives up on a link that never gets anywhere", connections: 2_000, finishes: false },
+  ])("a trickling download $name", ({ connections, finishes }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-slow-" });
+      // One byte each 30 seconds closes a slow window every third byte.
+      const total = connections * 3;
+      const archive = new Uint8Array(total);
+      let requests = 0;
+      const requested = yield* Deferred.make<void>();
+      const install = yield* ensurePinnedRuntimeInstalled({
+        baseDir,
+        version,
+        fs,
+        path,
+        platform: "linux",
+        arch: "x64",
+        httpClient: HttpClient.make((request) => {
+          if (request.url.endsWith("/SHA256SUMS")) {
+            return archiveHex(archive).pipe(
+              Effect.map((hex) =>
+                HttpClientResponse.fromWeb(request, new Response(`${hex}  ${archiveName}\n`)),
+              ),
+            );
+          }
+          requests++;
+          Deferred.doneUnsafe(requested, Effect.void);
+          const start = Number(/^bytes=(\d+)-$/.exec(request.headers["range"] ?? "")?.[1] ?? 0);
+          const response = HttpClientResponse.fromWeb(
+            request,
+            new Response(null, {
+              status: start > 0 ? 206 : 200,
+              headers:
+                start > 0
+                  ? { "content-range": `bytes ${start}-${total - 1}/${total}` }
+                  : { "content-length": `${total}` },
+            }),
+          );
+          const trickle = Stream.range(start, total - 1).pipe(
+            Stream.rechunk(1),
+            Stream.mapEffect((index) =>
+              Effect.sleep("30 seconds").pipe(Effect.as(archive.slice(index, index + 1))),
+            ),
+          );
+          return Effect.succeed(Object.create(response, { stream: { value: trickle } }));
+        }),
+        runner: extractingRunner(fs, path),
+        validate: () => Effect.void,
+      }).pipe(Effect.exit, Effect.forkScoped);
+      yield* Deferred.await(requested);
+      yield* TestClock.adjust(Duration.hours(24));
+      const exit = yield* Fiber.join(install);
+      if (finishes) {
+        assert.isTrue(Exit.isSuccess(exit));
+        assert.equal(requests, connections);
+        return;
+      }
+      assert.isTrue(Exit.isFailure(exit));
+      const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
+      assert.instanceOf(error, PinnedRuntimeInstallError);
+      assert.include(error.message, "the connection is too slow");
+      // 12 hours of trickle, with no second allowance from the retries meant for failures.
+      assert.equal(requests, 721);
+      assert.isFalse(isUnpublishedRelease(error));
+    }),
+  );
+
   it.effect("keeps a lengthless archive whose last window is slow", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -722,7 +795,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         validate: () => Effect.die("must not validate an unverified archive"),
       }).pipe(Effect.flip);
       assert.instanceOf(error, PinnedRuntimeInstallError);
-      assert.equal(error.step, "verifying the t3 release archive checksum");
+      assert.equal(error.step, "verifying the syy3code release archive checksum");
       assert.deepEqual(commands, []);
       assert.deepEqual(yield* fs.readDirectory(path.join(baseDir, "runtime", "versions")), []);
     }),
@@ -842,7 +915,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         });
 
       const withdrawn = yield* install("", []).pipe(Effect.flip);
-      assert.include(withdrawn.message, `finding ${archiveName} in the t3 release checksums`);
+      assert.include(withdrawn.message, `finding ${archiveName} in the syy3code release checksums`);
       const requests: string[] = [];
       const spans: Array<unknown> = [];
       const tracer = Tracer.make({

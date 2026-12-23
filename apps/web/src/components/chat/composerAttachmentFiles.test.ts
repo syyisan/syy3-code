@@ -218,6 +218,7 @@ describe("composer attachment files", () => {
     expect(
       fileAttachmentCapabilityBlockReason({
         files: [{ name: "pending.zip", sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES }],
+        environmentId: EnvironmentId.make("env-1"),
         attachmentUploadsCapabilityKnown: false,
         supportsAttachmentUploads: false,
         maxFileAttachmentBytes: null,
@@ -269,5 +270,29 @@ describe("composer attachment files", () => {
     ]);
 
     expect(released.map((attachment) => attachment.id)).toEqual(["image-1", "file-uploading"]);
+  });
+
+  it("lets a file already stored on this environment pass a smaller route limit", () => {
+    const environmentId = EnvironmentId.make("env-1");
+    const stored = {
+      name: "big.zip",
+      sizeBytes: 60,
+      uploadedAttachmentId: "attachment-1",
+      uploadEnvironmentId: environmentId,
+    };
+    const reason = (file: typeof stored | { name: string; sizeBytes: number }) =>
+      fileAttachmentCapabilityBlockReason({
+        files: [file],
+        environmentId,
+        attachmentUploadsCapabilityKnown: true,
+        supportsAttachmentUploads: true,
+        maxFileAttachmentBytes: 50,
+      });
+
+    expect(reason(stored)).toBeNull();
+    expect(reason({ name: "big.zip", sizeBytes: 60 })).toContain("big.zip");
+    expect(reason({ ...stored, uploadEnvironmentId: EnvironmentId.make("env-2") })).toContain(
+      "big.zip",
+    );
   });
 });

@@ -4,7 +4,7 @@ import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments"
 import type { OfficePreviewKind } from "@t3tools/shared/filePreview";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 import { m } from "~/i18n/messages";
 
 import VirtualTablePreview from "./VirtualTablePreview";
@@ -58,6 +58,7 @@ export default function OfficeViewer(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly onLoad?: () => void;
 }) {
   if (props.kind === "docx" || props.kind === "xlsx" || props.kind === "pptx")
     return (
@@ -73,9 +74,11 @@ function ExtendedOfficeViewer(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly onLoad?: () => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const handleLoad = useEffectEvent(() => props.onLoad?.());
   const [error, setError] = useState<string | null>(null);
   const [sheetPages, setSheetPages] = useState(new Map<string, string[][]>());
   const pendingPages = useRef(new Set<string>());
@@ -121,6 +124,7 @@ function ExtendedOfficeViewer(props: {
     worker.addEventListener("message", (event: MessageEvent<OfficeWorkerResult>) => {
       if (controller.signal.aborted) return;
       const result = event.data;
+      if (result.type !== "error") handleLoad();
       if (result.type === "error") fail(previewFailureText(result));
       else if (result.type === "document") {
         if (timerRef.current) clearTimeout(timerRef.current);

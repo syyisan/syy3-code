@@ -29,7 +29,6 @@ import { m } from "~/i18n/messages";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
-import { readLocalApi } from "~/localApi";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { RelativeTime } from "~/components/RelativeTime";
 
@@ -75,6 +74,7 @@ import {
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./changeRequestTerm";
+import { openExternalOrToast } from "../../lib/openExternalOrToast";
 
 interface ReactionSurface {
   revealAnchor?: string | null;
@@ -912,7 +912,7 @@ export function PullRequestTimelineTab({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the hold observes DOM outside React and must end with the tab
   useEffect(() => () => stopHolding.current?.(), []);
   const openOnHost = (url: string) => {
-    void readLocalApi()?.shell.openExternal(url);
+    void openExternalOrToast(url);
   };
 
   const rowKey = (row: PullRequestTimelineRow) => {

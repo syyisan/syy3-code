@@ -71,7 +71,10 @@ restarts never depend on npm cache eviction or a moving tag.
    A connection that has not read yet has no sidecar open and does not stop the restore. Keep that
    snapshot through service restarts in case the old version cannot open the restore. Mark it
    `.retained` only after recording the outcome. The next valid update request reclaims it even if
-   a reinstall cleared the update record.
+   a reinstall cleared the update record. A reinstall that clears a pending record leaves copies
+   that nothing would look up again, so it renames them, and the service it installs deletes them
+   after it accepts work. A database can start and still not be the one that was updated, so first
+   confirm the live database holds the copy's latest event, and keep the copy otherwise.
 
 ## Client acknowledgement
 

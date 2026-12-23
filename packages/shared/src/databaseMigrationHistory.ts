@@ -212,10 +212,11 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [177, "ProviderAutoUpdateReleases"],
   // scheduled_tasks.created_from_json, null for every task saved here.
   [178, "ScheduledTaskCreatedFrom"],
+  [179, "ContextHandoffWindowIndex"],
 ]);
 
 // Upstream gave these the id they have here, so finding one in place does not tell whose ledger it is.
-const sameIdAsUpstream = new Set([170]);
+export const sameIdAsUpstream: ReadonlySet<number> = new Set([170]);
 
 /** Recorded migrations this build has no name for, other than the upstream-only ones it tolerates. */
 export function unknownMigrations(

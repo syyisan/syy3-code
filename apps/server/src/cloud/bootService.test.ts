@@ -1027,8 +1027,13 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     "installs again after the service was uninstalled during a pending update on %s",
     (platform) =>
       Effect.gen(function* () {
-        const { service, fs, statePath } = yield* makeHarness(platform);
+        const { service, fs, statePath, baseDir } = yield* makeHarness(platform);
+        const backups = `${baseDir}/runtime/db-backup`;
         yield* service.install();
+        for (const copy of ["interrupted-update", "interrupted-update.staging", "another-update"]) {
+          yield* fs.makeDirectory(`${backups}/${copy}`, { recursive: true });
+          yield* fs.writeFileString(`${backups}/${copy}/database`, copy);
+        }
         yield* fs.writeFileString(
           statePath,
           JSON.stringify({
@@ -1052,6 +1057,15 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
           activeVersion: "1.2.3",
         });
         expect((yield* service.status).installed).toBe(true);
+        // Nothing is deleted before the installed version has started.
+        expect((yield* fs.readDirectory(backups)).toSorted()).toEqual([
+          "another-update",
+          "interrupted-update.staging.superseded",
+          "interrupted-update.superseded",
+        ]);
+        expect(yield* fs.readFileString(`${backups}/interrupted-update.superseded/database`)).toBe(
+          "interrupted-update",
+        );
       }),
   );
 
@@ -1158,6 +1172,9 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         },
       });
       yield* fs.writeFileString(statePath, pendingState);
+      const backup = `${baseDir}/runtime/db-backup/interrupted-update/database`;
+      yield* fs.makeDirectory(backup.slice(0, -"/database".length), { recursive: true });
+      yield* fs.writeFileString(backup, "copy");
       expect(yield* service.uninstall).toBe(true);
       yield* occupy(harness);
       commands.length = 0;
@@ -1169,6 +1186,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         recoveryCommand: expect.stringContaining("__service-launcher"),
       });
       expect(yield* fs.readFileString(statePath)).toBe(pendingState);
+      expect(yield* fs.readFileString(backup)).toBe("copy");
       expect(yield* fs.exists(`${baseDir}/runtime/.restart-pending`)).toBe(false);
       expect((yield* service.status).installed).toBe(false);
       expect(
