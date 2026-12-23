@@ -9497,6 +9497,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }).pipe(Effect.ensuring(dropFetchedRef));
   });
 
+  const NO_HOOKS_ARGS = ["-c", "core.hooksPath=/dev/null"];
+  // Git gives up on a ref another process holds after 100ms, too short for a busy repository.
+  const REF_LOCK_WAIT_ARGS = ["-c", "core.filesRefLockTimeout=2000"];
   const refreshCheckedOutBranch: GitVcsDriver.GitVcsDriver["Service"]["refreshCheckedOutBranch"] =
     Effect.fn("refreshCheckedOutBranch")(function* (input) {
       const readHeadRef = executeGit(
@@ -9635,7 +9638,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         }
 
         // Uninterruptible so a cancelled refresh cannot leave the files, branch and index apart.
-        const moved = yield* Effect.uninterruptible(
+        const { moved, detachedHead } = yield* Effect.uninterruptible(
           Effect.gen(function* () {
             // Status hides ignored files and read-tree always overwrites them. Checkout with
             // --no-overwrite-ignore refuses them, as its two-way merge refuses racing edits.
@@ -9645,8 +9648,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 "GitVcsDriver.refreshCheckedOutBranch.move",
                 input.cwd,
                 [
-                  "-c",
-                  "core.hooksPath=/dev/null",
+                  ...REF_LOCK_WAIT_ARGS,
+                  ...NO_HOOKS_ARGS,
                   "checkout",
                   "--quiet",
                   "--no-overwrite-ignore",
@@ -9680,19 +9683,62 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 ["show-ref", "--verify", "--quiet", ref],
                 { allowNonZeroExit: true },
               );
-              if (exists.exitCode !== 0) {
-                yield* Effect.logWarning("pull request refresh left HEAD detached", {
-                  cwd: input.cwd,
-                  ref,
-                });
-                return;
-              }
-              yield* executeGit(
-                "GitVcsDriver.refreshCheckedOutBranch.reattach",
+              const attached =
+                exists.exitCode === 0
+                  ? yield* executeGit(
+                      "GitVcsDriver.refreshCheckedOutBranch.reattach",
+                      input.cwd,
+                      [
+                        ...REF_LOCK_WAIT_ARGS,
+                        // The detach ran without hooks, so a hook must not veto undoing it.
+                        ...NO_HOOKS_ARGS,
+                        "symbolic-ref",
+                        "-m",
+                        `refresh: back on ${ref}`,
+                        "HEAD",
+                        ref,
+                      ],
+                      { allowNonZeroExit: true },
+                    )
+                  : exists;
+              if (attached.exitCode === 0) return true;
+              yield* Effect.logWarning("pull request refresh left HEAD detached", {
+                cwd: input.cwd,
+                ref,
+                stderr: attached.stderr,
+              });
+              return false;
+            });
+            // Checkout moves the files and index before HEAD, so a locked HEAD fails it halfway.
+            const undoHalfCheckout = Effect.gen(function* () {
+              const env = { GIT_INDEX_FILE: lockPath };
+              const indexMoved = yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.indexMoved",
                 input.cwd,
-                ["symbolic-ref", "-m", `refresh: back on ${ref}`, "HEAD", ref],
-                { fallbackErrorDetail: "git failed to put HEAD back on its branch" },
+                ["diff-index", "--cached", "--quiet", input.targetCommit, "--"],
+                { env, allowNonZeroExit: true },
               );
+              if (indexMoved.exitCode !== 0) return;
+              const undone = yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.undoMove",
+                input.cwd,
+                [
+                  ...NO_HOOKS_ARGS,
+                  "read-tree",
+                  "-m",
+                  "-u",
+                  "--no-recurse-submodules",
+                  input.targetCommit,
+                  headCommit,
+                ],
+                { env, timeoutMs: null, allowNonZeroExit: true },
+              );
+              if (undone.exitCode === 0) return;
+              yield* Effect.logWarning("pull request refresh could not undo a half checkout", {
+                cwd: input.cwd,
+                stderr: undone.stderr,
+              });
+              yield* commitIndex;
             });
             const checkout = yield* checkoutTo(input.targetCommit);
             if (checkout.exitCode !== 0) {
@@ -9700,11 +9746,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 cwd: input.cwd,
                 stderr: checkout.stderr,
               });
-              return false;
+              yield* undoHalfCheckout;
+              return { moved: false, detachedHead: false };
             }
             if (headRef === null) {
               yield* commitIndex;
-              return true;
+              return { moved: true, detachedHead: false };
             }
             // From here the locked index matches the files, so it is committed even on failure.
             return yield* Effect.gen(function* () {
@@ -9712,6 +9759,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 "GitVcsDriver.refreshCheckedOutBranch.moveRef",
                 input.cwd,
                 [
+                  ...REF_LOCK_WAIT_ARGS,
                   "update-ref",
                   "-m",
                   `refresh: moving to ${input.targetCommit}`,
@@ -9722,9 +9770,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 { allowNonZeroExit: true },
               );
               if (moveRef.exitCode !== 0) {
-                // The branch moved under us (git reset --soft does not take the index lock).
+                // The branch moved under us (git reset --soft does not take the index lock), its
+                // ref stayed locked, or a reference-transaction hook refused the move.
                 const restored = yield* checkoutTo(headCommit);
-                yield* Effect.logWarning("pull request refresh lost a race for the branch", {
+                yield* Effect.logWarning("pull request refresh could not move the branch", {
                   cwd: input.cwd,
                   stderr: moveRef.stderr,
                   restoreStderr: restored.stderr,
@@ -9732,20 +9781,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 if (restored.exitCode !== 0) {
                   // Keep HEAD, index and files together on the target, detached from the branch.
                   yield* commitIndex;
-                  return false;
+                  return { moved: false, detachedHead: true };
                 }
-                yield* reattach(headRef);
-                return false;
+                return { moved: false, detachedHead: !(yield* reattach(headRef)) };
               }
-              yield* reattach(headRef);
+              const attached = yield* reattach(headRef);
               yield* commitIndex;
-              return true;
+              return { moved: true, detachedHead: !attached };
             }).pipe(Effect.onError(() => (lockHeld ? Effect.ignore(commitIndex) : Effect.void)));
           }),
         );
-        return moved
-          ? { headCommit: input.targetCommit, moved: true, onTarget: true }
-          : { headCommit, moved: false, onTarget: false };
+        return {
+          headCommit: moved ? input.targetCommit : headCommit,
+          moved,
+          onTarget: moved && !detachedHead,
+          ...(detachedHead ? { detachedHead } : {}),
+        };
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {

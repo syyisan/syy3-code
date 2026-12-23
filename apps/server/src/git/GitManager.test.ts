@@ -8313,6 +8313,65 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  it.effect("opens no thread on a PR worktree whose refresh left HEAD detached", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      const branch = "feature/pr-detached";
+      yield* runGit(repoDir, ["branch", branch]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main", branch]);
+      const worktreePath = NodePath.join(
+        repoDir,
+        "..",
+        `pr-detached-${NodePath.basename(repoDir)}`,
+      );
+      yield* runGit(repoDir, ["worktree", "add", worktreePath, branch]);
+      yield* runGit(repoDir, ["checkout", "-b", "author-push"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "New PR head commit"]);
+      yield* runGit(repoDir, ["push", "origin", `author-push:${branch}`]);
+      const gate = {
+        matches: (args: ReadonlyArray<string>) =>
+          args.includes("update-ref") && args.includes(`refs/heads/${branch}`),
+        reached: yield* Deferred.make<void>(),
+        release: yield* Deferred.make<void>(),
+      };
+      const { manager } = yield* makeManager({
+        gitSpawnGate: gate,
+        providerScenario: {
+          pullRequest: {
+            number: 86,
+            title: "Detached PR",
+            url: "https://github.com/pingdotgg/codething-mvp/pull/86",
+            baseRefName: "main",
+            headRefName: branch,
+            state: "open",
+          },
+        },
+      });
+      const prepare = preparePullRequestThread(manager, {
+        cwd: repoDir,
+        reference: "86",
+        mode: "worktree",
+      });
+
+      const preparing = yield* Effect.forkChild(Effect.flip(prepare));
+      yield* Deferred.await(gate.reached);
+      const gitDir = (yield* runGit(worktreePath, ["rev-parse", "--absolute-git-dir"])).stdout;
+      const headLock = NodePath.join(gitDir.trim(), "HEAD.lock");
+      NodeFS.writeFileSync(headLock, "");
+      yield* Deferred.succeed(gate.release, undefined);
+      const error = yield* Fiber.join(preparing);
+      NodeFS.rmSync(headLock);
+
+      expect(error.message).toContain("detached HEAD");
+      expect(error.message).toContain(`git switch ${branch}`);
+      yield* runGit(worktreePath, ["switch", branch]);
+      expect(yield* prepare).toMatchObject({ branch, isOnPullRequestHead: true });
+    }),
+  );
+
   it.effect(
     "keeps a reused open PR worktree without a head ref off an unrelated nested upstream",
     () =>

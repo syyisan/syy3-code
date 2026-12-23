@@ -4141,6 +4141,22 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  // Commits made on a detached HEAD belong to no branch, so do not open a thread on one.
+  const failOnDetachedHead = (
+    cwd: string,
+    refreshed: { readonly detachedHead?: true | undefined },
+    branch?: string,
+  ) =>
+    refreshed.detachedHead === undefined
+      ? Effect.void
+      : Effect.fail(
+          new GitManagerError({
+            operation: "preparePullRequestThread",
+            cwd,
+            detail: `Git could not put this checkout back on its branch after updating it, so ${cwd} is on a detached HEAD. Your files are intact. Run \`git switch ${branch ?? "<branch>"}\` there, then try again.`,
+          }),
+        );
+
   // Some hosts only switch branches on checkout; use the existing lossless refresh to advance them.
   const moveToPullRequestHead = (cwd: string, headSha: string | undefined) =>
     headSha === undefined || !isCommitSha(headSha)
@@ -4149,8 +4165,9 @@ export const make = Effect.gen(function* () {
           Effect.flatMap(({ commitSha }) =>
             gitCore.refreshCheckedOutBranch({ cwd, targetCommit: commitSha }),
           ),
+          Effect.orElseSucceed(() => ({ onTarget: false, detachedHead: undefined })),
+          Effect.tap((refreshed) => failOnDetachedHead(cwd, refreshed)),
           Effect.map((refreshed) => refreshed.onTarget),
-          Effect.orElseSucceed(() => false),
         );
 
   const preparePullRequestThread: GitManager["Service"]["preparePullRequestThread"] = Effect.fn(
@@ -4336,9 +4353,10 @@ export const make = Effect.gen(function* () {
                 localBranch: localPullRequestBranch,
                 cause: error,
               },
-            ).pipe(Effect.as({ moved: false, onTarget: false })),
+            ).pipe(Effect.as({ moved: false, onTarget: false, detachedHead: undefined })),
           ),
         );
+        yield* failOnDetachedHead(worktreePath, refreshed, localPullRequestBranch);
 
         // Setup can disrupt other threads using this worktree; rerun only when the checkout moved.
         if (refreshed.moved) {
