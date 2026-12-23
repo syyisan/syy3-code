@@ -5,6 +5,7 @@ import { cdp, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { render } from "../../../test/render";
+import { typesIntoComposer } from "../../../test/typesIntoComposer";
 
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
@@ -29,6 +30,22 @@ function copiedText(target: Element) {
 }
 
 describe("ReadOnlySourcePreview", () => {
+  it("keeps Space for scrolling instead of typing it into the composer", async () => {
+    await using screen = await render(
+      <div className="flex h-100 flex-col">
+        <ReadOnlySourcePreview name="notes.txt" text={text} />
+      </div>,
+    );
+    const file = await vi.waitFor(() => {
+      const element = screen.container.querySelector("diffs-container");
+      if (!element) throw new Error("The file is not shown yet.");
+      return element;
+    });
+    expect(typesIntoComposer(file, " ")).toBe(false);
+    expect(typesIntoComposer(file, " ", true)).toBe(false);
+    expect(typesIntoComposer(file, "a")).toBe(true);
+  });
+
   it("opens a find field on mod+f after a click in the file, as the editable view does", async () => {
     await getSyntaxHighlighterPromise("typescript");
     await using screen = await render(
