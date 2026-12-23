@@ -134,6 +134,37 @@ it.layer(NetService.layer)("NetService", (it) => {
       }),
     );
 
+    it.each([
+      ["[::1]", "::1"],
+      [" [::] ", "::"],
+      ["[fe80::1%eth0]", "fe80::1%eth0"],
+      ["[not-an-ip]", "[not-an-ip]"],
+      ["[127.0.0.1]", "[127.0.0.1]"],
+      ["[fe80::1%]", "[fe80::1%]"],
+      ["example.com.", "example.com."],
+    ])("unwrapBracketedIpv6Host(%j) is %j", (input, expected) => {
+      assert.equal(NetService.unwrapBracketedIpv6Host(input), expected);
+    });
+
+    it.effect("binds a bracketed IPv6 loopback literal instead of resolving it through DNS", () =>
+      Effect.gen(function* () {
+        const net = yield* NetService.NetService;
+        const listen = vi.spyOn(NodeNet.Server.prototype, "listen");
+        try {
+          yield* net.canListenOnHost(0, "[::1]");
+          yield* Effect.ignore(net.reserveLoopbackPort("[::1]"));
+          const hosts = listen.mock.calls.map(([options, host]) =>
+            typeof options === "object" && options !== null && "host" in options
+              ? options.host
+              : host,
+          );
+          assert.deepStrictEqual(hosts, ["::1", "::1"]);
+        } finally {
+          listen.mockRestore();
+        }
+      }),
+    );
+
     it.effect("findAvailablePort accepts a bracketed IPv6 loopback host", (ctx) =>
       Effect.gen(function* () {
         const net = yield* NetService.NetService;

@@ -219,6 +219,11 @@ export interface PreviewStreamEvents {
 
 export interface PreviewStreamClient {
   readonly send: (input: PreviewStreamInput) => boolean;
+  /**
+   * Changes the frame size cap on the open connection, since reconnecting drops control.
+   * False when the server cannot (an older one, or not connected yet): reconnect instead.
+   */
+  readonly setFrameCap: (maxWidth: number, maxHeight: number) => boolean;
   readonly stop: () => void;
 }
 
@@ -227,14 +232,19 @@ export function createPreviewStreamClient(
   target: PreviewStreamTarget,
   events: PreviewStreamEvents,
 ): PreviewStreamClient {
-  const query = new URLSearchParams({
-    threadId: target.threadId,
-    tabId: target.tabId,
-    maxWidth: String(Math.max(1, Math.round(target.maxWidth))),
-    maxHeight: String(Math.max(1, Math.round(target.maxHeight))),
-  });
-  if (target.interactive === false) query.set("interactive", "false");
-  const url = withDeviceHubQuery(`${target.access.wsBase}/ws?${query.toString()}`, target.access);
+  let maxWidth = Math.max(1, Math.round(target.maxWidth));
+  let maxHeight = Math.max(1, Math.round(target.maxHeight));
+  let frameCapSupported = false;
+  const streamUrl = () => {
+    const query = new URLSearchParams({
+      threadId: target.threadId,
+      tabId: target.tabId,
+      maxWidth: String(maxWidth),
+      maxHeight: String(maxHeight),
+    });
+    if (target.interactive === false) query.set("interactive", "false");
+    return withDeviceHubQuery(`${target.access.wsBase}/ws?${query.toString()}`, target.access);
+  };
   let stopped = false;
   let socket: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -251,7 +261,8 @@ export function createPreviewStreamClient(
 
   const connect = () => {
     if (stopped) return;
-    const ws = new WebSocket(url);
+    frameCapSupported = false;
+    const ws = new WebSocket(streamUrl());
     ws.binaryType = "arraybuffer";
     socket = ws;
     let opened = false;
@@ -298,7 +309,9 @@ export function createPreviewStreamClient(
         sequence,
         tabId,
       } = message as Record<string, unknown>;
-      if (
+      if (type === "frameCapSupported") {
+        frameCapSupported = true;
+      } else if (
         type === "fileChooser" &&
         typeof id === "string" &&
         typeof multiple === "boolean" &&
@@ -404,6 +417,16 @@ export function createPreviewStreamClient(
       if (!control?.canOperate) return false;
       if (input.type !== "takeControl" && control.controller !== "you") return false;
       socket.send(JSON.stringify(input));
+      return true;
+    },
+    setFrameCap: (nextWidth, nextHeight) => {
+      nextWidth = Math.max(1, Math.round(nextWidth));
+      nextHeight = Math.max(1, Math.round(nextHeight));
+      if (stopped || (nextWidth === maxWidth && nextHeight === maxHeight)) return true;
+      maxWidth = nextWidth;
+      maxHeight = nextHeight;
+      if (socket?.readyState !== WebSocket.OPEN || !frameCapSupported) return false;
+      socket.send(JSON.stringify({ type: "frameCap", maxWidth, maxHeight }));
       return true;
     },
     stop: () => {
