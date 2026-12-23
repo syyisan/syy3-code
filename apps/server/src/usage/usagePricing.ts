@@ -310,17 +310,6 @@ function addBareNames(table: Map<string, ModelRate>): Set<string> {
   return resellerNames;
 }
 
-function sameTokenRates(a: TokenRates | null, b: TokenRates | null): boolean {
-  if (a === null || b === null) return a === b;
-  return (
-    a.inputCostPerToken === b.inputCostPerToken &&
-    a.outputCostPerToken === b.outputCostPerToken &&
-    a.cacheReadCostPerToken === b.cacheReadCostPerToken &&
-    a.cacheCreationCostPerToken === b.cacheCreationCostPerToken &&
-    a.cacheCreation1hCostPerToken === b.cacheCreation1hCostPerToken
-  );
-}
-
 // Alias merging compares effective cache read prices so an omitted rate matches an explicit input-rate entry while keeping savings unknown.
 function mergeTokenRates(a: TokenRates, b: TokenRates): TokenRates | null {
   if (

@@ -325,11 +325,9 @@ export function decodeScanCache(
       continue;
     }
     // Keep history for deleted rollouts, but re-parse incompatible reducer state.
-    // v13 adds Claude 1-hour cache writes; v14 uses Codex request ledgers.
+    // v13: Claude 1-hour cache writes; v14: Codex request ledgers; v17: Grok turns keyed by time.
     // v15 repairs skipped Codex requests whose counters rewound; clean v14 entries stay served.
-    // v17 keys Grok turns by time, restoring turns previously dropped as repeats.
-    // `grokTurnFallback` restores Grok turns whose per-model counts were all zero.
-    // `piCacheWrite1h` adds one-hour cache writes to Pi and OMP.
+    // `grokTurnFallback`: Grok turns with all-zero model counts; `piCacheWrite1h`: Pi and OMP writes.
     const legacy =
       (entry.p === "claude" && version < 13) ||
       (entry.p === "grok" && (version < 17 || root.grokTurnFallback !== true)) ||

@@ -68,7 +68,6 @@ test(
             instance: {
               driver: ProviderDriverKind.make("pi"),
               enabled: true,
-              usageAccess: "allowed",
               config: { binaryPath },
               environment: [
                 { name: "PI_CODING_AGENT_SESSION_DIR", value: piSessions, sensitive: false },
@@ -84,7 +83,6 @@ test(
             instance: {
               driver: ProviderDriverKind.make("codex"),
               enabled: true,
-              usageAccess: "allowed",
               config: { setupMode: "existing", binaryPath, homePath: codexHome },
             },
           },
