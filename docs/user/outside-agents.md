@@ -160,6 +160,7 @@ without a sign-in:
 id=$(syy3code thread start . "Find why the tests are slow")
 syy3code thread send "$id" "Now fix it" --wait
 syy3code thread show "$id"
+syy3code thread settle "$id"
 syy3code thread list
 ```
 
@@ -175,6 +176,9 @@ as its next turn. Pass `-` as the message to read it from stdin.
 that question instead of queuing a new turn. When the question takes several
 choices, name them separated by commas, or one per line. If the thread waits on more than
 one question, answer them in the app.
+
+`syy3code thread settle` moves a finished thread out of the active list, as Settle
+does in the app. A new message brings it back, or run `syy3code thread unsettle`.
 
 To choose the model, pass `--provider <instance-id> --model <slug>`. Add
 `--option id=value` for each model option. For reasoning effort, Codex uses
