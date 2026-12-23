@@ -39,24 +39,32 @@ test(
     }
 
     const title = "Worktree thread";
-    const started = await runPromise(
-      makeState(T3_HOME).cli([
-        "thread",
-        "start",
-        project,
-        "Start",
-        "--title",
-        title,
-        "--worktree",
-        "main",
-        "--provider",
-        "devReplay",
-        "--model",
-        "showcase",
-        "--wait",
-        "--json",
-      ]),
-    );
+    const start = (model: string) =>
+      runPromise(
+        makeState(T3_HOME).cli([
+          "thread",
+          "start",
+          project,
+          "Start",
+          "--title",
+          title,
+          "--worktree",
+          "main",
+          "--provider",
+          "devReplay",
+          "--model",
+          model,
+          "--wait",
+          "--json",
+        ]),
+      );
+    // Replay's model list depends on whether the server has checked the provider yet.
+    const started = await start("default").catch((error: unknown) => {
+      if (!String(error).includes("Model default is not advertised by provider devReplay.")) {
+        throw error;
+      }
+      return start("showcase");
+    });
     const worktree = (await git(project, "worktree", "list", "--porcelain"))
       .split("\n")
       .filter((line) => line.startsWith("worktree "))[1]
