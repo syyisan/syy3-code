@@ -1,15 +1,27 @@
-import { PreviewError } from "./previewFailure";
+import { downloadWithRetry } from "@t3tools/client-runtime/file-preview";
+import { isPreviewError, PreviewError } from "./previewFailure";
 
-export async function readBoundedDocument(
+export function readBoundedDocument(
   src: string,
   signal: AbortSignal,
   limit: number,
   cache: RequestCache = "default",
 ) {
+  return downloadWithRetry((isRetry) => readOnce(src, signal, limit, isRetry ? "reload" : cache), {
+    signal,
+    canRetry: (cause) =>
+      !src.startsWith("blob:") && (!isPreviewError(cause) || cause.code === "document-unavailable"),
+  });
+}
+
+async function readOnce(src: string, signal: AbortSignal, limit: number, cache: RequestCache) {
   const response = await fetch(src, { signal, cache });
   if (!response.ok || Number(response.headers.get("content-length")) > limit) {
     void response.body?.cancel().catch(() => undefined);
-    throw new PreviewError({ code: "document-unavailable-or-too-large" });
+    throw new PreviewError({
+      // A tunnel answers with a 5xx while its host is away.
+      code: response.status >= 500 ? "document-unavailable" : "document-unavailable-or-too-large",
+    });
   }
   const reader = response.body?.getReader();
   if (!reader) throw new PreviewError({ code: "document-unavailable" });

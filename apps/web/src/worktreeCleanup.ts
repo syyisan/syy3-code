@@ -1,5 +1,5 @@
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
-import type { TaskFolder, VcsStatusLocalResult } from "@t3tools/contracts";
+import type { VcsStatusLocalResult, WorkspaceTaskFolderResult } from "@t3tools/contracts";
 import { isSameOrInsideProjectPath } from "@t3tools/shared/path";
 import { msg } from "gt-react";
 
@@ -62,7 +62,7 @@ export async function describeWorktreeLosses(input: {
   readonly loadTaskFolder: (
     worktreePath: string,
     call: { readonly signal: AbortSignal },
-  ) => Promise<AtomCommandResult<{ readonly taskFolder: TaskFolder | null }, unknown>>;
+  ) => Promise<AtomCommandResult<WorkspaceTaskFolderResult, unknown>>;
   readonly readStatus: (
     cwd: string,
     call: { readonly signal: AbortSignal },
@@ -93,9 +93,10 @@ export async function describeWorktreeLosses(input: {
           : [{ name: projectName, path: taskFolder?.projectPath ?? worktreePath }]),
         ...repositories.map(({ name, worktreePath: path }) => ({ name, path })),
       ];
-  // Git cannot say which files in a plain project folder exist only there.
+  // Git cannot say which files in a plain project folder exist only there; the server says if any do.
   const projectUnreadable =
-    found._tag === "Failure" || (!alone && taskFolder?.projectIsWorktree === false);
+    found._tag === "Failure" ||
+    (!alone && taskFolder?.projectIsWorktree === false && found.value.projectHasOwnFiles !== false);
   if (projectUnreadable) unchecked.push(projectName);
 
   const slashed = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "");

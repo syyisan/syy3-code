@@ -817,7 +817,8 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
     stdoutInvalidUtf8: false,
     stderrInvalidUtf8: false,
   });
-  const blockedReason = "This database has migrations that t3@0.1.8 does not know: 79_example.";
+  const blockedReason =
+    "This database has migrations that syy3code@0.1.8 does not know: 79_example.";
 
   it.effect.each([
     {
@@ -843,7 +844,7 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
       targetVersion: "0.1.8",
       launcherProtocol: 3,
       preflight: preflightOutput("", 1),
-      failure: `t3@0.1.8 could not confirm it supports this database (its check exited with code 1), so ${APP_CLI_COMMAND} did not switch to it.`,
+      failure: `syy3code@0.1.8 could not confirm it supports this database (its check exited with code 1), so ${APP_CLI_COMMAND} did not switch to it.`,
     },
     {
       // Newer builds keep accepting the current launcher protocol, which may drop 3.

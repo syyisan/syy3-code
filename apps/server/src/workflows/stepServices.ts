@@ -67,6 +67,9 @@ export interface RunFilter {
   readonly keyPrefix?: string | undefined;
   readonly kind?: string | undefined;
   readonly tag?: string | undefined;
+  /** Only runs listed after the run with this id. */
+  readonly before?: string | undefined;
+  readonly limit?: number | undefined;
 }
 
 /** Signals from the step that is running. Its signals are numbered, so a retry sends the same ones. */
@@ -454,14 +457,30 @@ export const runs = (filter?: {
   readonly keyPrefix?: string;
   readonly kind?: string;
   readonly tag?: string;
+  readonly before?: string | undefined;
+  readonly limit?: number;
 }) =>
   Effect.flatMap(Runs, (all) => {
-    checkOptions("runs", filter, ["workflow", "status", "keyPrefix", "kind", "tag"]);
+    checkOptions("runs", filter, [
+      "workflow",
+      "status",
+      "keyPrefix",
+      "kind",
+      "tag",
+      "before",
+      "limit",
+    ]);
+    const limit = filter?.limit;
+    if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1 && limit <= 500)) {
+      throw new Error(`runs' \`limit\` is a whole number from 1 to 500, not ${String(limit)}.`);
+    }
     return all.list({
       workflow: filter?.workflow === undefined ? undefined : nameOf(filter.workflow),
       status: filter?.status,
       keyPrefix: filter?.keyPrefix,
       kind: filter?.kind,
       tag: filter?.tag,
+      before: filter?.before,
+      limit,
     });
   });

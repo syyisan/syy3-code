@@ -232,9 +232,17 @@ it.live("lays a plain wrapper out as links around its repositories' worktrees", 
       }
       const taskFolders = yield* TaskFolders.TaskFolders;
       assert.deepEqual(yield* taskFolders.find(path.join(root, "web", "src")), taskFolder);
+      // Links and the checkouts, which Git answers for, are nothing the folder alone holds.
+      yield* fileSystem.writeFileString(path.join(root, "web", "draft.md"), "mine\n");
+      assert.deepEqual(yield* taskFolders.describe(root), {
+        taskFolder,
+        projectHasOwnFiles: false,
+      });
+      yield* fileSystem.remove(path.join(root, "web", "draft.md"));
 
       // A file of the thread's own keeps the folder, and a folder that stays keeps its links.
       yield* fileSystem.writeFileString(path.join(root, "draft.md"), "mine\n");
+      assert.isTrue((yield* taskFolders.describe(root)).projectHasOwnFiles);
       yield* taskFolders.remove({ root, force: false, forget: true, projectCommands: "permitted" });
       assert.equal(
         yield* fileSystem.readLink(path.join(root, "AGENTS.md")),

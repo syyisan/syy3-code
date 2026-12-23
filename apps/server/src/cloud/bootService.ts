@@ -29,6 +29,7 @@ import { acquireServiceSelectionLock } from "./serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 import {
   restoreMarkerPath,
+  supersedeDatabaseBackup,
   serviceHomeInUse,
   serviceLauncherIsRunning,
   serviceLauncherLockPath,
@@ -281,13 +282,19 @@ export function renderBootServiceTask(
   ].join("\n");
 }
 
+type DescribeStepFailure = (result: ProcessRunner.ProcessRunOutput) => string;
+
 export type BootServiceStep = {
   readonly step: string;
   /** Non-zero exit is logged and ignored. */
   readonly optional?: boolean;
   readonly timeout?: Duration.Input;
 } & (
-  | { readonly command: string; readonly args: ReadonlyArray<string> }
+  | {
+      readonly command: string;
+      readonly args: ReadonlyArray<string>;
+      readonly describeFailure?: DescribeStepFailure;
+    }
   /** A step no command can do, such as waiting for the Windows launcher to exit. */
   | { readonly run: Effect.Effect<void, BootServiceCommandError> }
 );
@@ -492,6 +499,15 @@ interface WindowsTaskSteps {
   readonly remove: Effect.Effect<void, BootServiceCommandError>;
 }
 
+/** schtasks answers in the console code page, which is unreadable here outside ASCII. */
+const describeRefusedTask =
+  (userId: string): DescribeStepFailure =>
+  ({ stderr, stderrInvalidUtf8 }) =>
+    [
+      `The task is for the Windows account ${userId}.`,
+      ...(stderrInvalidUtf8 || stderr.trim() === "" ? [] : [stderr.trim()]),
+    ].join(" ");
+
 const schtasksPath = (systemRoot: string) => `${systemRoot}\\System32\\schtasks.exe`;
 
 function schtasksManager(input: {
@@ -507,6 +523,7 @@ function schtasksManager(input: {
     step: "registering the scheduled task",
     command: schtasks,
     args: ["/Create", "/XML", unitPath, ...task, "/F"],
+    describeFailure: describeRefusedTask(input.session.userId),
   };
   const run = { step: "starting the service", command: schtasks, args: ["/Run", ...task] };
   const stop: ReadonlyArray<BootServiceStep> = [
@@ -689,13 +706,17 @@ export class BootServiceCommandError extends Schema.TaggedError<BootServiceComma
     exitCode: Schema.optional(Schema.Number),
     stdoutLength: Schema.optional(Schema.Number),
     stderrLength: Schema.optional(Schema.Number),
+    /** What the command said, for a command whose exit code alone explains nothing. */
+    detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    return this.exitCode === undefined
-      ? `Background setup failed while ${this.step}.`
-      : `Background setup failed while ${this.step} (exit code ${this.exitCode}).`;
+    const failure =
+      this.exitCode === undefined
+        ? `Background setup failed while ${this.step}.`
+        : `Background setup failed while ${this.step} (exit code ${this.exitCode}).`;
+    return this.detail === undefined ? failure : `${failure} ${this.detail}`;
   }
 }
 
@@ -727,7 +748,7 @@ export function formatBootServiceProblem(
 ): string {
   switch (problem) {
     case "user-manager-unavailable":
-      return "Cannot reach the systemd user manager. Run `systemctl --user status` in a login session for the service user. Install your distribution's systemd user-session support if it is missing; do not run T3 with sudo.";
+      return `Cannot reach the systemd user manager. Run \`systemctl --user status\` in a login session for the service user. Install your distribution's systemd user-session support if it is missing; do not run ${APP_NAME} with sudo.`;
     case "linger-unavailable":
       return 'Cannot check whether this user can run services after logout. Run `loginctl show-user "$(id -un)" --property=Linger` and check that systemd-logind is available.';
     case "linger-disabled":
@@ -770,7 +791,7 @@ export class BootServiceDowngradeRefusedError extends Schema.TaggedError<BootSer
   },
 ) {
   override get message(): string {
-    return `Refusing to replace t3@${this.installedVersion} with older t3@${this.targetVersion}. Run the command again with --allow-downgrade to continue.`;
+    return `Refusing to replace ${APP_NAME}@${this.installedVersion} with older ${APP_NAME}@${this.targetVersion}. Run the command again with --allow-downgrade to continue.`;
   }
 }
 
@@ -967,15 +988,28 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
 
   const windowsVariable = (name: string) =>
     platform === "win32" ? Config.String(name).pipe(Config.withDefault("")) : Config.succeed("");
+  const systemRoot =
+    (yield* windowsVariable("SystemRoot")) || (yield* windowsVariable("windir")) || "C:\\Windows";
+  const userDomain = yield* windowsVariable("USERDOMAIN");
+  const computerName = yield* windowsVariable("COMPUTERNAME");
+  // An SSH session can name the workgroup in USERDOMAIN. Task Scheduler knows no such account, and
+  // the task would not be the one a desktop session finds.
+  const isLocalAccount =
+    computerName !== "" &&
+    computerName.toLowerCase() !== userDomain.toLowerCase() &&
+    (yield* runner.run({ command: `${systemRoot}\\System32\\whoami.exe`, args: [] }).pipe(
+      Effect.map((result) =>
+        result.stdout.toLowerCase().startsWith(`${computerName.toLowerCase()}\\`),
+      ),
+      Effect.orElseSucceed(() => false),
+    ));
+  const accountDomain = isLocalAccount ? computerName : userDomain;
+  const userName = yield* windowsVariable("USERNAME");
   const windowsSession: WindowsSession = {
     localAppData: yield* windowsVariable("LOCALAPPDATA"),
-    userId: `${yield* windowsVariable("USERDOMAIN")}\\${yield* windowsVariable("USERNAME")}`,
-    taskName: serviceTaskName(
-      yield* windowsVariable("USERDOMAIN"),
-      yield* windowsVariable("USERNAME"),
-    ),
-    systemRoot:
-      (yield* windowsVariable("SystemRoot")) || (yield* windowsVariable("windir")) || "C:\\Windows",
+    userId: `${accountDomain}\\${userName}`,
+    taskName: serviceTaskName(accountDomain, userName),
+    systemRoot,
   };
   // The unit is per user, so the launcher to stop is the one serving the installed unit's home.
   const installedBaseDirOf = (unit: Option.Option<string>) =>
@@ -987,13 +1021,12 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const taskkill = `${windowsSession.systemRoot}\\System32\\taskkill.exe`;
   const powershell = `${windowsSession.systemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
   const registerWindowsTask = (xmlPath: string) =>
-    runStep("registering the scheduled task", schtasks, [
-      "/Create",
-      "/XML",
-      xmlPath,
-      ...windowsTask,
-      "/F",
-    ]);
+    runStep(
+      "registering the scheduled task",
+      schtasks,
+      ["/Create", "/XML", xmlPath, ...windowsTask, "/F"],
+      { describeFailure: describeRefusedTask(windowsSession.userId) },
+    );
   /** Runs a command that changes the task; false when the task is not registered. */
   const changeWindowsTask = Effect.fn("cloud.boot_service.change_windows_task")(function* (
     step: string,
@@ -1226,7 +1259,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     step: string,
     command: string,
     args: ReadonlyArray<string>,
-    options?: { readonly timeout?: Duration.Input },
+    options?: {
+      readonly timeout?: Duration.Input;
+      readonly describeFailure?: DescribeStepFailure | undefined;
+    },
   ) {
     return yield* runner.run({ command, args, timeout: options?.timeout }).pipe(
       Effect.mapError((cause) => new BootServiceCommandError({ step, cause })),
@@ -1238,6 +1274,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             exitCode: Number(result.code),
             stdoutLength: result.stdout.length,
             stderrLength: result.stderr.length,
+            detail: options?.describeFailure?.(result),
           }),
       ),
       Effect.tapError(logFailure),
@@ -1257,12 +1294,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
                 }),
                 Effect.tapError(logFailure),
               )
-            : runStep(
-                entry.step,
-                entry.command,
-                entry.args,
-                entry.timeout === undefined ? undefined : { timeout: entry.timeout },
-              );
+            : runStep(entry.step, entry.command, entry.args, {
+                ...(entry.timeout === undefined ? {} : { timeout: entry.timeout }),
+                describeFailure: entry.describeFailure,
+              });
         return entry.optional === true ? run.pipe(Effect.ignore) : run.pipe(Effect.asVoid);
       },
       { discard: true },
@@ -1461,7 +1496,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             Effect.mapError(
               (cause) =>
                 new PinnedRuntimeInstallError({
-                  step: "verifying the pinned t3 runtime",
+                  step: `verifying the pinned ${APP_NAME} runtime`,
                   cause,
                 }),
             ),
@@ -1471,7 +1506,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
                 ? Effect.void
                 : Effect.fail(
                     new PinnedRuntimeInstallError({
-                      step: "verifying the pinned t3 runtime",
+                      step: `verifying the pinned ${APP_NAME} runtime`,
                       exitCode: Number(result.code),
                       stdoutLength: result.stdout.length,
                       stderrLength: result.stderr.length,
@@ -1607,6 +1642,21 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
                 Effect.filterOrFail(
                   (mayRun) => !mayRun,
                   () => refusePending,
+                ),
+                // The launcher finds a copy only through the record cleared above. The server this
+                // install starts deletes it once that server is up.
+                Effect.andThen(
+                  Effect.tryPromise({
+                    try: () => supersedeDatabaseBackup(input.baseDir, pendingUpdate.id),
+                    catch: (cause) => new BootServiceInstallError({ cause }),
+                  }).pipe(
+                    Effect.catch((cause) =>
+                      Effect.logWarning(
+                        "Could not mark the interrupted update's database copy for removal.",
+                        { updateId: pendingUpdate.id, cause },
+                      ),
+                    ),
+                  ),
                 ),
                 Effect.uninterruptible,
               );

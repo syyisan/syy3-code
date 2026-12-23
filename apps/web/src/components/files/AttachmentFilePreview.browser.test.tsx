@@ -22,7 +22,7 @@ vi.mock(import("pdfjs-dist/build/pdf.worker.min.mjs?url"), () => ({
 }));
 
 // Like the real hook, the callback is a new function whenever its resource object is.
-const refreshers = new WeakMap<object, () => Promise<string | null>>();
+let refreshers = new WeakMap<object, () => Promise<string | null>>();
 vi.mock(import("~/assets/assetUrls"), async (original) => ({
   ...(await original()),
   useAssetUrlRefresh: (_environmentId, resource) => {
@@ -74,6 +74,7 @@ vi.mock(import("./office/WordDocument"), async () => {
 });
 
 import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
+import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import LargeTextViewer from "./LargeTextViewer";
 import VirtualTablePreview from "./VirtualTablePreview";
@@ -807,7 +808,12 @@ describe("large text preview recovery", () => {
       await screen.rerender(preview("legacy-edit", 1));
       await vi.waitFor(() => expect(workers).toHaveLength(4));
       await vi.waitFor(() => expect(screen.container.textContent).toContain("original"));
+      // Without a connection a failure says nothing about the file, so it stays open.
       assetUrlState.mockReturnValue({ _tag: "Failure" });
+      await screen.rerender(preview("legacy-edit", 1));
+      expect(screen.container.textContent).toContain("original");
+
+      assetUrlState.mockReturnValue({ _tag: "Failure", reason: "missing-file-access" });
       await screen.rerender(preview("legacy-edit", 1));
       expect(screen.container.textContent).toContain("Unable to load file preview.");
       refresh.mockClear();
@@ -820,6 +826,19 @@ describe("large text preview recovery", () => {
       await screen.rerender(preview("legacy-edit", 1));
       await vi.waitFor(() => expect(screen.container.textContent).toContain("changed"));
       expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+
+      // A download that failed with the connection starts again once it is back.
+      const alert = () => screen.container.querySelector('[role="alert"]');
+      state("blob:gone", "three");
+      await screen.rerender(preview("cut", 1));
+      await vi.waitFor(() => expect(alert()).not.toBeNull());
+      assetUrlState.mockReturnValue({ _tag: "Loading" });
+      await screen.rerender(preview("cut", 1));
+      expect(alert()).not.toBeNull();
+      state(`${original}#reconnected`, "three");
+      await screen.rerender(preview("cut", 1));
+      await vi.waitFor(() => expect(screen.container.textContent).toContain("original"));
+      expect(alert()).toBeNull();
     } finally {
       URL.revokeObjectURL(original);
       URL.revokeObjectURL(changed);
@@ -1641,25 +1660,62 @@ it("cancels a sent video's pending download when its preview closes", async () =
   }
 });
 
-it("keeps an attachment URL when the parent passes a fresh asset object for the same attachment", async () => {
-  const url = URL.createObjectURL(new Blob(["%PDF-1.4"], { type: "application/pdf" }));
+it("keeps an open attachment through fresh asset objects and a dropped connection", async () => {
+  const url = URL.createObjectURL(new Blob(["open text"]));
   refresh.mockReset().mockResolvedValue(url);
   const preview = () => (
     <AttachmentFilePreview
-      name="report.pdf"
-      mimeType="application/pdf"
-      sizeBytes={8}
+      name="report.txt"
+      mimeType="text/plain"
+      sizeBytes={9}
       asset={{ environmentId: EnvironmentId.make("test"), attachmentId: "report" }}
     />
   );
   try {
     await using screen = await render(preview());
-    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    await expect.element(screen.getByText("open text")).toBeVisible();
     // FilePreviewPanel rebuilds `asset` when an agent command completes.
     await screen.rerender(preview());
     expect(refresh).toHaveBeenCalledTimes(1);
+    // Losing the route gives the real hook a new callback that has no URL to give.
+    refreshers = new WeakMap();
+    refresh.mockResolvedValue(null);
+    await screen.rerender(preview());
+    await expect.element(screen.getByText("open text")).toBeVisible();
   } finally {
     URL.revokeObjectURL(url);
+  }
+});
+
+it("keeps an open HTML page while disconnected and loads it again after reconnecting", async () => {
+  const [first, second] = ["first", "second"].map((text) =>
+    URL.createObjectURL(new Blob([text], { type: "text/html" })),
+  );
+  refresh.mockReset().mockResolvedValue(first!);
+  const preview = () => (
+    <AttachmentFilePreview
+      name="report.html"
+      mimeType="text/html"
+      sizeBytes={5}
+      asset={{ environmentId: EnvironmentId.make("test"), attachmentId: "page" }}
+    />
+  );
+  const sources = (screen: Screen) =>
+    [...screen.container.querySelectorAll("iframe")].map((frame) => frame.src);
+  try {
+    await using screen = await render(preview());
+    await vi.waitFor(() => expect(sources(screen)).toEqual([first]));
+    refreshers = new WeakMap();
+    refresh.mockResolvedValue(null);
+    await screen.rerender(preview());
+    expect(sources(screen)).toEqual([first]);
+    refreshers = new WeakMap();
+    refresh.mockResolvedValue(second!);
+    await screen.rerender(preview());
+    await vi.waitFor(() => expect(sources(screen)).toEqual([second]));
+  } finally {
+    URL.revokeObjectURL(first!);
+    URL.revokeObjectURL(second!);
   }
 });
 
@@ -1811,6 +1867,56 @@ it("copies every indexed line rather than the mounted preview rows", async () =>
   expect(await first).toBe(text);
   expect(await copyContents.current!()).toBe(text);
   expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("copies the whole CSV after Select All, also when the browser refuses the async write", async () => {
+  const csv = `Event,Status\n${Array.from({ length: 5_000 }, (_, i) => `Event ${i + 1},complete`).join("\n")}\n`;
+  const src = URL.createObjectURL(new Blob([csv]));
+  // Stands in for a thread pop-out: its clipboard takes the write, as only its document has focus.
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const popout = frame.contentWindow!;
+  try {
+    await using screen = await render(
+      <ToastProvider timeout={0}>
+        <OwnerWindowContext value={popout}>
+          <div style={{ display: "flex", height: 400, width: 600 }}>
+            <LargeTextViewer name="events.csv" src={src} delimiter="," />
+          </div>
+        </OwnerWindowContext>
+      </ToastProvider>,
+    );
+    using write = vi.spyOn(popout.navigator.clipboard, "write").mockResolvedValue();
+    const row = screen.getByText("Event 1", { exact: true });
+    await expect.element(row).toBeVisible();
+    const copy = () => {
+      const event = new ClipboardEvent("copy", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: new DataTransfer(),
+      });
+      row.element().dispatchEvent(event);
+      return event;
+    };
+
+    await userEvent.click(row);
+    await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
+    expect(copy().defaultPrevented).toBe(true);
+    const [item] = write.mock.calls[0]![0];
+    expect(await (await item!.getType("text/plain")).text()).toBe(csv);
+
+    write.mockRejectedValue(new DOMException("Clipboard write denied", "NotAllowedError"));
+    copy();
+    await expect
+      .element(page.getByText("File ready to copy. Press Copy again.", { exact: true }).first())
+      .toBeVisible();
+    expect(copy().clipboardData!.getData("text/plain")).toBe(csv);
+
+    window.getSelection()!.selectAllChildren(row.element());
+    expect(copy().defaultPrevented).toBe(false);
+  } finally {
+    frame.remove();
+    URL.revokeObjectURL(src);
+  }
 });
 
 it.each([
@@ -2093,6 +2199,14 @@ it("keeps an unchanged workspace HTML page loaded across commands and renews its
   minted("data:text/html,edited", "two", expiresAt + 90 * 60_000);
   await screen.rerender(preview("fourth"));
   expect(shownSrc(screen)).toMatch(/^data:text\/html,edited/);
+
+  // The page stays while disconnected. It may have been cut, so it loads again afterwards.
+  assetUrlState.mockReturnValue({ _tag: "Loading" });
+  await screen.rerender(preview("fourth"));
+  expect(shownSrc(screen)).toMatch(/^data:text\/html,edited/);
+  minted("data:text/html,reconnected", "two", expiresAt + 90 * 60_000);
+  await screen.rerender(preview("fourth"));
+  expect(shownSrc(screen)).toMatch(/^data:text\/html,reconnected/);
 });
 
 function planningPdf(

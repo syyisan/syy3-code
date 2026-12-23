@@ -17,6 +17,12 @@ import WorkflowSkippedRunsMigration from "../persistence/Migrations/136_Workflow
 import WorkflowRunIndexesMigration from "../persistence/Migrations/137_WorkflowRunIndexes.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/138_WorkflowRunTags.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/145_WorkflowRunTagIndex.ts";
+import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/172_WorkflowRunResultPreviews.ts";
+import WorkflowStepThreadIndexMigration from "../persistence/Migrations/173_WorkflowStepThreadIndex.ts";
+import WorkflowRunsByWorkflowIndexMigration from "../persistence/Migrations/174_WorkflowRunsByWorkflowIndex.ts";
+import WorkflowExpiryIndexesMigration from "../persistence/Migrations/175_WorkflowExpiryIndexes.ts";
+import WorkflowRunningStepIndexMigration from "../persistence/Migrations/176_WorkflowRunningStepIndex.ts";
+import WorkflowRunsParentWaitIndexMigration from "../persistence/Migrations/177_WorkflowRunsParentWaitIndex.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -37,6 +43,12 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowRunIndexesMigration),
         Effect.andThen(WorkflowRunTagsMigration),
         Effect.andThen(WorkflowRunTagIndexMigration),
+        Effect.andThen(WorkflowRunResultPreviewsMigration),
+        Effect.andThen(WorkflowStepThreadIndexMigration),
+        Effect.andThen(WorkflowRunsByWorkflowIndexMigration),
+        Effect.andThen(WorkflowExpiryIndexesMigration),
+        Effect.andThen(WorkflowRunningStepIndexMigration),
+        Effect.andThen(WorkflowRunsParentWaitIndexMigration),
       ),
     );
     return yield* Effect.provide(
@@ -279,15 +291,21 @@ it.effect("counts what waits on a person, and finds the run's latest agent threa
       });
       assert.deepStrictEqual(yield* store.counts, { needsYou: 2, active: 2, total: 3 });
 
-      assert.isNull(yield* store.latestThread("r2"));
+      assert.deepStrictEqual(yield* store.latestThreads(["r1", "r2"]), new Map());
       yield* store.stepStarted("r2", "write", "agent");
       yield* store.stepThread("r2", "write", "thread-1", null, "turn-1");
       yield* store.stepStarted("r2", "review", "agent");
       yield* store.stepThread("r2", "review", "thread-2", "env-b", "turn-2");
-      assert.deepStrictEqual(yield* store.latestThread("r2"), {
-        threadId: "thread-2",
-        environmentId: "env-b",
-      });
+      yield* store.stepStarted("r3", "write", "agent");
+      yield* store.stepThread("r3", "write", "thread-3", null, "turn-3");
+      yield* store.stepStarted("r3", "check", "step");
+      assert.deepStrictEqual(
+        yield* store.latestThreads(["r1", "r2", "r3", "r2", "missing"]),
+        new Map([
+          ["r2", { threadId: "thread-2", environmentId: "env-b" }],
+          ["r3", { threadId: "thread-3", environmentId: null }],
+        ]),
+      );
     }),
   ),
 );
@@ -419,13 +437,13 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
         ["s1", { workflow: "gate", channel: "ready" }],
       );
       const woke = { expired: false, value: "yes" };
-      assert.equal(yield* store.mailDeliver("s1", "r1", "go", woke), "delivered");
+      assert.equal(yield* store.mailDeliver("s1", "r1", "go", "token-r1", woke), "delivered");
       // The second wait finds the signal gone and stays open for the next one.
-      assert.equal(yield* store.mailDeliver("s1", "r2", "go", woke), "gone");
+      assert.equal(yield* store.mailDeliver("s1", "r2", "go", "token-r2", woke), "gone");
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       assert.isTrue(yield* store.signalSeen("s1"));
       // Nor can the id, sent again straight to that wait, claim it: one id wakes one wait.
-      assert.isFalse(yield* store.waitSignalled("r2", "go", woke, "s1"));
+      assert.isFalse(yield* store.waitSignalled("r2", "go", "token-r2", woke, "s1"));
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       // And a kept copy of an id that already woke a wait straight wakes none: the two sends of a
       // retry that overlapped, one buffered and one delivered.
@@ -435,12 +453,12 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
         valueJson: '"yes"',
         expiresAt: "2999-01-01T00:00:00.000Z",
       });
-      assert.equal(yield* store.mailDeliver("s1", "r2", "go", woke), "gone");
+      assert.equal(yield* store.mailDeliver("s1", "r2", "go", "token-r2", woke), "gone");
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       // It is dropped, so a wait looking through its mail is not handed it again.
       assert.isUndefined(yield* store.mailNext([{ workflow: "gate", channel: "ready" }]));
       // A wait that is already claimed takes no second wake.
-      assert.equal(yield* store.mailDeliver("other", "r1", "go", woke), "claimed");
+      assert.equal(yield* store.mailDeliver("other", "r1", "go", "token-r1", woke), "claimed");
 
       // Its wake is redone once the claim has gone unanswered for a while.
       assert.deepStrictEqual(yield* store.waitsToWake, []);
@@ -460,10 +478,150 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
         valueJson: '"yes"',
         expiresAt: "1970-01-31T00:00:00.000Z",
       });
-      assert.equal(yield* store.mailDeliver("long", "r3", "go", woke), "delivered");
+      assert.equal(yield* store.mailDeliver("long", "r3", "go", "token-r3", woke), "delivered");
       yield* TestClock.adjust("10 days");
       yield* store.mailExpire;
       assert.isTrue(yield* store.signalSeen("long"));
+    }),
+  ),
+);
+
+it.effect.each([999, 1000])("buffered mail with a 1s TTL claimed after %i ms", (elapsed) =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const sql = yield* SqlClient.SqlClient;
+      const address = { workflow: "gate", channel: "ready" };
+      yield* store.runStarted({
+        runId: "r1",
+        workflow: address.workflow,
+        version: 1,
+        engineTag: `${address.workflow}@1`,
+        idempotencyKey: "r1",
+        input: {},
+      });
+      yield* store.waitOpened({
+        runId: "r1",
+        name: "go",
+        workflow: address.workflow,
+        key: address.channel,
+        token: "token",
+        schemaJson: "{}",
+        requestJson: null,
+        watchJson: null,
+        deadline: null,
+      });
+      yield* store.mailPut({
+        signalId: "first",
+        address,
+        valueJson: "1",
+        expiresAt: "1970-01-01T00:00:01.000Z",
+      });
+      yield* store.mailPut({
+        signalId: "second",
+        address,
+        valueJson: "2",
+        expiresAt: "1970-01-01T00:00:02.000Z",
+      });
+      const selected = yield* store.mailNext([address]);
+      assert.equal(selected?.signalId, "first");
+      yield* TestClock.adjust(elapsed);
+      const live = elapsed < 1000;
+      assert.deepStrictEqual(
+        {
+          next: (yield* store.mailNext([address]))?.signalId,
+          claim: yield* store.mailDeliver(selected!.signalId, "r1", "go", "token", {
+            expired: false,
+            value: 1,
+          }),
+          waitOpen: (yield* store.waitAt({ runId: "r1", wait: "go" })) !== undefined,
+          receipt: yield* store.signalSeen("first"),
+          rowPresent:
+            (yield* sql`SELECT 1 FROM workflow_mail WHERE signal_id = 'first'`).length > 0,
+        },
+        live
+          ? { next: "first", claim: "delivered", waitOpen: false, receipt: true, rowPresent: false }
+          : { next: "second", claim: "gone", waitOpen: true, receipt: false, rowPresent: true },
+      );
+    }),
+  ),
+);
+
+it.effect("a wait taken by a kept signal is announced to watchers", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const address = { workflow: "gate", channel: "ready" };
+      yield* store.runStarted({
+        runId: "r1",
+        workflow: address.workflow,
+        version: 1,
+        engineTag: `${address.workflow}@1`,
+        idempotencyKey: "r1",
+        input: {},
+      });
+      yield* store.waitOpened({
+        runId: "r1",
+        name: "go",
+        workflow: address.workflow,
+        key: address.channel,
+        token: "token",
+        schemaJson: "{}",
+        requestJson: null,
+        watchJson: null,
+        deadline: null,
+      });
+      yield* store.mailPut({
+        signalId: "kept",
+        address,
+        valueJson: "1",
+        expiresAt: "1970-01-02T00:00:00.000Z",
+      });
+      const changes = yield* PubSub.subscribe(store.changes);
+      const woke = { expired: false, value: 1 };
+      assert.equal(yield* store.mailDeliver("kept", "r1", "go", "token", woke), "delivered");
+      assert.deepStrictEqual(yield* PubSub.takeUpTo(changes, 1), ["r1"]);
+    }).pipe(Effect.scoped),
+  ),
+);
+
+it.effect("a wait that opened again is not claimed by what was meant for its last opening", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const address = { runId: "r1", wait: "go" };
+      yield* store.runStarted({
+        runId: "r1",
+        workflow: "gate",
+        version: 1,
+        engineTag: "gate@1",
+        idempotencyKey: "r1",
+        input: {},
+      });
+      yield* store.waitOpened({
+        runId: "r1",
+        name: "go",
+        workflow: "gate",
+        key: undefined,
+        token: "first",
+        schemaJson: "{}",
+        requestJson: null,
+        watchJson: null,
+        deadline: null,
+      });
+      yield* store.mailPut({
+        signalId: "kept",
+        address,
+        valueJson: "1",
+        expiresAt: "1970-01-02T00:00:00.000Z",
+      });
+      yield* store.waitReopened("r1", "go", "second");
+      const woke = { expired: false, value: 1 };
+      assert.isFalse(yield* store.waitSignalled("r1", "go", "first", woke, "late"));
+      assert.isFalse(yield* store.signalSeen("late"));
+      assert.equal(yield* store.mailDeliver("kept", "r1", "go", "first", woke), "claimed");
+      assert.equal((yield* store.waitAt(address))?.token, "second");
+      assert.equal(yield* store.mailDeliver("kept", "r1", "go", "second", woke), "delivered");
     }),
   ),
 );
@@ -509,11 +667,14 @@ it.effect("tells the milestone hub of each run and question transition once", ()
         watchJson: null,
         deadline: null,
       });
-      yield* store.waitSignalled("r1", "approve", { expired: false, value: true });
-      yield* store.waitSignalled("r1", "approve", { expired: false, value: false });
-      yield* store.waitSignalled("r1", "checks", { expired: false, value: null });
+      yield* store.waitSignalled("r1", "approve", "token-approve", { expired: false, value: true });
+      yield* store.waitSignalled("r1", "approve", "token-approve", {
+        expired: false,
+        value: false,
+      });
+      yield* store.waitSignalled("r1", "checks", "token-checks", { expired: false, value: null });
       yield* ask("later", {});
-      yield* store.waitSignalled("r1", "later", { expired: true, value: null });
+      yield* store.waitSignalled("r1", "later", "token-later", { expired: true, value: null });
       yield* ask("last", { title: "Anything else?" });
       yield* store.runPaused("r1", "agent failed");
       yield* store.runPaused("r1", "agent failed again");
@@ -534,6 +695,9 @@ it.effect("tells the milestone hub of each run and question transition once", ()
         return (yield* freshHub.recent()).events;
       }).pipe(Effect.provide(Layer.fresh(MilestoneHub.layer)));
       yield* store.runEnded("r1", "completed", null, null);
+      // An ended run opens no wait: it would claim channel mail meant for a live run.
+      yield* ask("too late", { title: "Still there?" });
+      assert.isUndefined(yield* store.waitAt({ runId: "r1", wait: "too late" }));
 
       assert.notInclude(
         (yield* hub.recent()).events.map((event) => event.workflowRunId),
@@ -761,6 +925,7 @@ it.effect("reads that run on every change or sweep do not read every run", () =>
         listOfWorkflowStatus: store.runsWhere({ workflow: "intake", status: "completed" }),
         listOfKeys: store.runsWhere({ workflow: "intake", keyPrefix: "hook:" }),
         listOfStatusTag: store.runsWhere({ status: "completed", tag: "pr" }),
+        listPage: store.runsWhere({ workflow: "intake", before: "r2", limit: 1 }),
         counts: store.counts,
         unfinished: store.unfinished,
         untold: store.untold,
@@ -816,6 +981,193 @@ it.effect("reads that run on every change or sweep do not read every run", () =>
           (run) => run.run_id,
         ),
         ["r1", "r0"],
+      );
+    }),
+  ),
+);
+
+it.effect("pages of runs, each after the last run of the one before, list every run once", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      for (const index of [0, 1, 2, 3, 4]) {
+        yield* store.runStarted({
+          runId: `r${index}`,
+          workflow: "intake",
+          version: 1,
+          engineTag: "intake@1",
+          idempotencyKey: `hook:${index}`,
+          input: {},
+        });
+      }
+      yield* store.runEnded("r2", "completed", null, "answer");
+      const rows = yield* store.runsWhere({ workflow: "intake" });
+      assert.equal(rows.find((row) => row.run_id === "r2")?.result_json, '"answer"');
+      const all = rows.map((run) => run.run_id);
+      assert.deepStrictEqual(all.toSorted(), ["r0", "r1", "r2", "r3", "r4"]);
+      const paged: Array<string> = [];
+      let before: string | undefined;
+      while (true) {
+        const page = yield* store.runsWhere({
+          workflow: "intake",
+          before,
+          limit: 2,
+          omitResult: true,
+        });
+        assert.isTrue(page.every((run) => run.result_json === null));
+        paged.push(...page.map((run) => run.run_id));
+        if (page.length < 2) break;
+        before = page.at(-1)!.run_id;
+      }
+      // Runs started in the same instant are still told apart, so none is skipped or repeated.
+      assert.deepStrictEqual(paged, all);
+    }),
+  ),
+);
+
+it.effect("a page of finished runs keeps their whole results and leaves skipped ones out", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const report = { summary: "Shipped", log: "x".repeat(5_000) };
+      for (const index of [0, 1, 2, 3]) {
+        yield* store.runStarted({
+          runId: `r${index}`,
+          workflow: "intake",
+          version: 1,
+          engineTag: "intake@1",
+          idempotencyKey: `hook:${index}`,
+          input: {},
+        });
+        yield* index === 2
+          ? store.runEnded("r2", "skipped", "nothing to do", null)
+          : store.runEnded(`r${index}`, "completed", null, report);
+      }
+      // Previews saved for the live list must not stand in for a result that is asked for.
+      yield* store.runs(undefined, "preview");
+      const page = (before?: string) =>
+        Effect.map(store.runsWhere({ omitSkippedTopLevel: true, before, limit: 2 }), (rows) =>
+          rows.map((run) => [run.run_id, JSON.parse(run.result_json!)]),
+        );
+      assert.deepStrictEqual(yield* page(), [
+        ["r3", report],
+        ["r1", report],
+      ]);
+      assert.deepStrictEqual(yield* page("r1"), [["r0", report]]);
+    }),
+  ),
+);
+
+it.effect("a page of one workflow's runs comes in index order, with no sort of all its runs", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const sql = yield* SqlClient.SqlClient;
+      for (const index of [0, 1, 2]) {
+        yield* store.runStarted({
+          runId: `r${index}`,
+          workflow: "intake",
+          version: 1,
+          engineTag: "intake@1",
+          idempotencyKey: `hook:${index}`,
+          input: {},
+        });
+        yield* store.runEnded(`r${index}`, "completed", null, null);
+      }
+      for (const filter of [
+        { workflow: "intake", limit: 25, omitResult: true },
+        { workflow: "intake", before: "r2", limit: 25, omitResult: true },
+      ]) {
+        const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+        yield* store.runsWhere(filter).pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile());
+            return Effect.succeed(statement);
+          }),
+        );
+        const plan = (yield* Effect.forEach(statements, ([query, params]) =>
+          sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params),
+        )).flatMap((rows) => rows.map((row) => row.detail));
+        assert.isFalse(
+          plan.some((detail) => detail.includes("TEMP B-TREE")),
+          `${JSON.stringify(filter)}: ${JSON.stringify(plan)}`,
+        );
+      }
+    }),
+  ),
+);
+
+it.effect("the expiry sweep reads only expired mail and receipts, not every one kept", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const sql = yield* SqlClient.SqlClient;
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      yield* store.mailExpire.pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          statements.push(statement.compile());
+          return Effect.succeed(statement);
+        }),
+      );
+      const plan = (yield* Effect.forEach(statements, ([query, params]) =>
+        sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params),
+      )).flatMap((rows) => rows.map((row) => row.detail));
+      assert.deepStrictEqual(
+        plan.filter((detail) => /^SCAN (workflow_mail|workflow_signals)$/.test(detail)),
+        [],
+        JSON.stringify(plan),
+      );
+    }),
+  ),
+);
+
+it.effect(
+  "the untold sweep finds each open wait's child by parent and wait, not every sibling",
+  () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        const sql = yield* SqlClient.SqlClient;
+        const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+        yield* store.untold.pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile());
+            return Effect.succeed(statement);
+          }),
+        );
+        const plan = (yield* Effect.forEach(statements, ([query, params]) =>
+          sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params),
+        )).flatMap((rows) => rows.map((row) => row.detail));
+        assert.isTrue(
+          plan.some((detail) => /^SEARCH c .*\(parent_run_id=\? AND parent_wait=\?\)/.test(detail)),
+          JSON.stringify(plan),
+        );
+      }),
+    ),
+);
+
+it.effect("the cancel recovery sweep starts from running steps, not from every cancelled run", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const sql = yield* SqlClient.SqlClient;
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      yield* store.cancelsCutShort("onEnd").pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          statements.push(statement.compile());
+          return Effect.succeed(statement);
+        }),
+      );
+      const plan = (yield* Effect.forEach(statements, ([query, params]) =>
+        sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params),
+      )).flatMap((rows) => rows.map((row) => row.detail));
+      assert.isFalse(
+        plan.some((detail) => /^(SCAN|SEARCH) (workflow_runs|r)\b.*\(status=\?\)/.test(detail)),
+        JSON.stringify(plan),
+      );
+      assert.isTrue(
+        plan.some((detail) => detail.includes("workflow_steps_running")),
+        JSON.stringify(plan),
       );
     }),
   ),

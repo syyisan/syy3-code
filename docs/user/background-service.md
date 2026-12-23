@@ -87,6 +87,9 @@ T3CODE_PORT=3773
 T3CODE_HOST=127.0.0.1
 ```
 
+Without `T3CODE_PORT`, the service uses port 3773. If another program has it, the
+service picks a free port and keeps using that one while 3773 is taken.
+
 Use `KEY=VALUE` entries, quoting values that contain spaces or `#`. Values are
 literal: shell commands and variable expansion are not evaluated. Entries
 override the inherited service environment, except for `PATH`, `T3CODE_HOME`,

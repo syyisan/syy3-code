@@ -12,6 +12,7 @@ export default function VirtualTablePreview(props: {
   readonly columns: number;
   readonly getRows: (page: number) => readonly (readonly string[])[] | undefined;
   readonly loadPage?: (page: number) => void;
+  readonly onCopyAll?: (clipboard: DataTransfer) => void;
   readonly header?: readonly string[] | undefined;
   readonly source?: boolean;
   readonly wrap?: boolean;
@@ -134,6 +135,25 @@ export default function VirtualTablePreview(props: {
           className="flex h-full min-h-0 flex-col text-xs"
           style={{ width: tableWidth }}
           onKeyDown={selectRenderedContentOnSelectAll}
+          onCopy={
+            props.onCopyAll
+              ? (event) => {
+                  const table = event.currentTarget;
+                  const selection = table.ownerDocument.getSelection();
+                  if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
+                  const range = selection.getRangeAt(0);
+                  if (
+                    range.startContainer !== table ||
+                    range.startOffset !== 0 ||
+                    range.endContainer !== table ||
+                    range.endOffset !== table.childNodes.length
+                  )
+                    return;
+                  event.preventDefault();
+                  props.onCopyAll?.(event.clipboardData);
+                }
+              : undefined
+          }
         >
           {!props.source ? (
             <div
