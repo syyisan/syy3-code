@@ -696,6 +696,8 @@ type MessagesTimelineRowContent =
       message: ChatMessage;
       projectedItem?: OrchestrationV2ProjectedTurnItem;
       showAssistantMeta: boolean;
+      /** The footer moved to an assistant-meta row below this run's trailing rows. */
+      assistantMetaBelow?: boolean;
       suppressEmptyResponse?: boolean;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
@@ -1040,7 +1042,13 @@ export function timelineEntryStartsResponse(entry: TimelineEntry): boolean {
 }
 
 function timelineEntryEnd(entry: TimelineEntry): string {
-  return entry.kind === "message" ? entry.message.updatedAt : entry.createdAt;
+  if (entry.kind === "message") return entry.message.updatedAt;
+  // Work cut short by Stop or a restart ends when it stopped, not when it started.
+  const item = entry.kind === "work" ? entry.entry.projectedItem?.item : undefined;
+  if (!item?.completedAt || (item.status !== "interrupted" && item.status !== "cancelled")) {
+    return entry.createdAt;
+  }
+  return maxIsoTimestamp(entry.createdAt, DateTime.formatIso(item.completedAt)) ?? entry.createdAt;
 }
 
 function timelineEntryIsCompaction(entry: TimelineEntry): boolean {
@@ -1177,6 +1185,8 @@ function deriveTurnFolds(input: {
   standaloneTrailingWorkEntryIds?: Set<string>;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
+  // Interrupt events stay out of turn groups, but a stopped turn ran until its stop landed.
+  const stoppedAtByRunId = new Map<RunId, string>();
   const promptIndexByRunId = new Map<RunId, number>();
   for (const [index, entry] of input.timelineEntries.entries()) {
     if (timelineEntryStartsResponse(entry)) {
@@ -1189,7 +1199,14 @@ function deriveTurnFolds(input: {
       (entry.projectedItem.item.type === "run_interrupt_request" ||
         entry.projectedItem.item.type === "run_interrupt_result")
     ) {
-      interruptedRunIds.add(entry.projectedItem.item.runId);
+      const { runId } = entry.projectedItem.item;
+      interruptedRunIds.add(runId);
+      if (entry.projectedItem.item.type === "run_interrupt_result") {
+        stoppedAtByRunId.set(
+          runId,
+          maxIsoTimestamp(stoppedAtByRunId.get(runId) ?? null, entry.createdAt) ?? entry.createdAt,
+        );
+      }
     }
   }
 
@@ -1318,7 +1335,11 @@ function deriveTurnFolds(input: {
         }
       }
     }
-    if (interruptedRunIds.has(runId)) {
+    // A stopped run stays itemized only until a newer run starts.
+    if (
+      interruptedRunIds.has(runId) &&
+      (input.latestRun === null || input.latestRun.runId === runId)
+    ) {
       continue;
     }
     const hiddenEntryIds = new Set<string>();
@@ -1372,8 +1393,9 @@ function deriveTurnFolds(input: {
       continue;
     }
 
-    const isLatestInterruptedTurn =
-      input.latestRun?.runId === runId && input.latestRun.status === "interrupted";
+    const isStoppedTurn =
+      interruptedRunIds.has(runId) ||
+      (input.latestRun?.runId === runId && input.latestRun.status === "interrupted");
     // A turn cut short by a steer leaves trailing work entries behind its
     // terminal message — take whichever ended last. A subagent card after it was
     // spawned by background work once the turn settled, so it adds no turn time.
@@ -1390,18 +1412,21 @@ function deriveTurnFolds(input: {
         (entry) =>
           entry.kind === "message" && input.terminalAssistantMessageIds.has(entry.message.id),
       );
-      const end = entries.reduce<string | null>((end, entry, entryIndex) => {
-        if (
-          finalAssistantIndex >= 0 &&
-          entryIndex > finalAssistantIndex &&
-          entry.kind === "event" &&
-          entry.projectedItem.item.type === "subagent"
-        ) {
-          lateSubagentIds.add(entry.id);
-          return end;
-        }
-        return maxIsoTimestamp(end, timelineEntryEnd(entry));
-      }, null);
+      const end = entries.reduce<string | null>(
+        (end, entry, entryIndex) => {
+          if (
+            finalAssistantIndex >= 0 &&
+            entryIndex > finalAssistantIndex &&
+            entry.kind === "event" &&
+            entry.projectedItem.item.type === "subagent"
+          ) {
+            lateSubagentIds.add(entry.id);
+            return end;
+          }
+          return maxIsoTimestamp(end, timelineEntryEnd(entry));
+        },
+        stoppedAtByRunId.get(span.runId) ?? null,
+      );
       const elapsed =
         latestRun?.runId === span.runId && latestRun.startedAt && latestRun.completedAt
           ? computeElapsedMs(latestRun.startedAt, latestRun.completedAt)
@@ -1410,7 +1435,7 @@ function deriveTurnFolds(input: {
     }, 0);
     const { resolve } = input;
     const duration = elapsedMs !== null ? formatDuration(elapsedMs, resolve) : null;
-    const label = isLatestInterruptedTurn
+    const label = isStoppedTurn
       ? duration
         ? resolve(msg("You stopped after {duration}", { duration }))
         : resolve(msg("You stopped this response"))
@@ -1439,7 +1464,8 @@ function deriveTurnFolds(input: {
       const endIndex = startIndex + entries.length;
       const segmentMs = spans.reduce<number | null>((total, span, spanIndex) => {
         const overlapStart = Math.max(span.startIndex, startIndex);
-        const overlapEnd = Math.min(spans[spanIndex + 1]?.startIndex ?? endIndex, endIndex);
+        const spanEnd = spans[spanIndex + 1]?.startIndex ?? group.entries.length;
+        const overlapEnd = Math.min(spanEnd, endIndex);
         if (overlapStart >= overlapEnd) return total;
         const start =
           overlapStart === startIndex ? steer.createdAt : group.entries[overlapStart]!.createdAt;
@@ -1447,7 +1473,10 @@ function deriveTurnFolds(input: {
           .slice(overlapStart, overlapEnd)
           .filter((entry) => !lateSubagentIds.has(entry.id))
           .map(timelineEntryEnd)
-          .reduce<string | null>(maxIsoTimestamp, null);
+          .reduce<string | null>(
+            maxIsoTimestamp,
+            overlapEnd === spanEnd ? (stoppedAtByRunId.get(span.runId) ?? null) : null,
+          );
         const elapsed = computeElapsedMs(start, end ?? start);
         return total === null || elapsed === null ? null : total + elapsed;
       }, 0);
@@ -1503,7 +1532,8 @@ function attachTrailingToolGroupsToAssistant(
       }
       if (
         candidate.kind === "event" &&
-        candidate.resourceSummary &&
+        (candidate.resourceSummary ||
+          candidate.projectedItem.item.type === "run_interrupt_result") &&
         candidate.projectedItem.item.runId === runId
       ) {
         hasTrailingToolGroup = true;
@@ -1552,7 +1582,12 @@ function attachTrailingToolGroupsToAssistant(
   const result: MessagesTimelineRow[] = [];
   for (const [index, row] of rows.entries()) {
     if (row.kind === "message" && messageRowsWithoutMeta.has(row.id)) {
-      result.push({ ...row, showAssistantMeta: false, showAssistantCopyButton: false });
+      result.push({
+        ...row,
+        showAssistantMeta: false,
+        showAssistantCopyButton: false,
+        assistantMetaBelow: true,
+      });
     } else {
       result.push(row);
     }
@@ -2074,6 +2109,7 @@ export function deriveMessagesTimelineRows(
     });
   };
   let hasActivityRow = false;
+  let lastCompactionRunId: RunId | null = null;
   const hasActiveCompaction =
     activeCompactionEntry !== undefined || (activeRunIsCompaction && !compactionRunFinished);
   const appendActiveWorkRows = () => {
@@ -2112,18 +2148,6 @@ export function deriveMessagesTimelineRows(
       appendActiveWorkRows();
     }
 
-    // A stopped compaction's own divider already says it stopped.
-    if (
-      timelineEntry.kind === "event" &&
-      (timelineEntry.projectedItem.item.type === "run_interrupt_request" ||
-        (timelineEntry.projectedItem.item.type === "run_interrupt_result" &&
-          timelineEntry.projectedItem.item.runId !== null &&
-          compactionRuns.has(timelineEntry.projectedItem.item.runId) &&
-          compactedRunIds.has(timelineEntry.projectedItem.item.runId)))
-    ) {
-      continue;
-    }
-
     const turnFold = foldsByAnchorEntryId.get(timelineEntry.id);
     if (turnFold) {
       const expanded = input.expandedRunIds?.has(turnFold.runId) ?? false;
@@ -2149,6 +2173,18 @@ export function deriveMessagesTimelineRows(
         label: turnFold.label,
         expanded,
       });
+    }
+
+    // A stopped compaction's own divider already says it stopped.
+    if (
+      timelineEntry.kind === "event" &&
+      (timelineEntry.projectedItem.item.type === "run_interrupt_request" ||
+        (timelineEntry.projectedItem.item.type === "run_interrupt_result" &&
+          timelineEntry.projectedItem.item.runId !== null &&
+          compactionRuns.has(timelineEntry.projectedItem.item.runId) &&
+          compactedRunIds.has(timelineEntry.projectedItem.item.runId)))
+    ) {
+      continue;
     }
 
     if (collapsedEntryIds.has(timelineEntry.id)) {
@@ -2207,7 +2243,7 @@ export function deriveMessagesTimelineRows(
         compaction.status !== "cancelled" &&
         compaction.status !== "interrupted" &&
         !isOrchestrationV2WorkActive(compaction.status);
-      nextRows.push({
+      const compactionRow: MessagesTimelineRow = {
         kind: "context-compaction",
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntryHistoryOrdinal(timelineEntry),
@@ -2221,7 +2257,20 @@ export function deriveMessagesTimelineRows(
         tokenCounts:
           compaction?.type === "compaction" ? contextCompactionTokenCounts(compaction) : null,
         active,
-      });
+      };
+      const previousRow = nextRows.at(-1);
+      if (
+        previousRow?.kind === "context-compaction" &&
+        !previousRow.failed &&
+        // A compact-on-return title says why it ran, so that row stays.
+        previousRow.title === undefined &&
+        lastCompactionRunId === (compactionRunId ?? null)
+      ) {
+        nextRows[nextRows.length - 1] = compactionRow;
+      } else {
+        nextRows.push(compactionRow);
+      }
+      lastCompactionRunId = compactionRunId ?? null;
       continue;
     }
 
@@ -2493,6 +2542,7 @@ export function deriveMessagesTimelineRows(
           tokenCounts: null,
           active: pending,
         });
+        lastCompactionRunId = compactionRunId;
       }
       continue;
     }
@@ -2661,7 +2711,9 @@ function timelineRowIsWorkLog(row: MessagesTimelineRow | undefined): boolean {
       row.kind === "work-toggle" ||
       row.kind === "work-live" ||
       row.kind === "thinking" ||
-      (row.kind === "event" && row.projectedItem.item.type === "subagent"))
+      (row.kind === "event" &&
+        (row.projectedItem.item.type === "subagent" ||
+          row.projectedItem.item.type === "run_interrupt_result")))
   );
 }
 
@@ -3110,6 +3162,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.message === bm.message &&
         a.projectedItem === bm.projectedItem &&
         a.showAssistantMeta === bm.showAssistantMeta &&
+        a.assistantMetaBelow === bm.assistantMetaBelow &&
         a.suppressEmptyResponse === bm.suppressEmptyResponse &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&

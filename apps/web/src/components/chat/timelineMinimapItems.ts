@@ -54,8 +54,8 @@ function resolveFinalAssistantTextForTurn(
     if (row.message.role === "user") {
       break;
     }
-    if (row.message.role === "assistant") {
-      finalAssistantText = row.message.text ?? null;
+    if (row.message.role === "assistant" && /\S/.test(row.message.text)) {
+      finalAssistantText = row.message.text;
     }
   }
   return finalAssistantText;

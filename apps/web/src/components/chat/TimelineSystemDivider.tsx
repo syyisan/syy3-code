@@ -12,7 +12,6 @@ export function TimelineSystemDivider(props: {
   readonly tone?: "neutral" | "danger";
   readonly icon?: LucideIcon;
   readonly showDetailSeparator?: boolean;
-  readonly wrapDetail?: boolean;
   readonly actionLabel?: string;
   readonly onAction?: () => void;
 }) {
@@ -32,13 +31,7 @@ export function TimelineSystemDivider(props: {
     >
       <span className="max-w-full shrink-0 font-medium">{props.label}</span>
       {props.detail ? (
-        <span
-          className={cn(
-            "min-w-0 opacity-70",
-            typeof props.detail === "string" &&
-              (props.wrapDetail ? "wrap-anywhere whitespace-pre-wrap" : "truncate"),
-          )}
-        >
+        <span className={cn("min-w-0 opacity-70", typeof props.detail === "string" && "truncate")}>
           {props.showDetailSeparator === false ? null : "·\u00a0"}
           {props.detail}
         </span>
