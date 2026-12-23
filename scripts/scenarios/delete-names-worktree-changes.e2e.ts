@@ -14,7 +14,7 @@ const decodeThread = Schema.decodeUnknownSync(
 test(
   "Deleting a thread's worktree names the repositories whose changes go with it",
   WEB,
-  async ({ t3, app, screen }) => {
+  async ({ t3, app, browser, screen }) => {
     const project = await t3.project("shop", { ".gitignore": "/api/\n/docs/\n" });
     const git = async (cwd: string, ...args: ReadonlyArray<string>) =>
       (await runPromise(run("git", args, { cwd }))).stdout.trim();
@@ -80,6 +80,14 @@ test(
     await dialog.getByText(`Delete thread "${title}"?`, { exact: false }).waitFor();
     await dialog.getByRole("button", "Confirm", { exact: true }).tap();
     await dialog.getByText("Delete the worktree too?", { exact: false }).waitFor();
+    // The dialog fades in, and a capture taken before that shows none of its text.
+    await expect
+      .poll(() =>
+        browser.evaluate(
+          () => getComputedStyle(document.querySelector('[role="alertdialog"]')!).opacity,
+        ),
+      )
+      .toBe("1");
     await app.screenshot("worktree-confirmation");
     await expect(
       dialog.getByText("Uncommitted changes and untracked files in api will be", { exact: false }),
