@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   resolveToolCallDiffTarget,
+  selectThreadDiffPanelSelection,
   useDiffPanelSessionStore,
   useDiffPanelStore,
 } from "./diffPanelStore";
@@ -16,6 +17,7 @@ describe("diffPanelStore", () => {
   beforeEach(() => {
     useDiffPanelStore.setState({
       byThreadKey: {},
+      defaultScope: "branch",
       branchBaseRefByThreadKey: {},
     });
     useDiffPanelSessionStore.setState({ collapsedFileKeysByScopeKey: {} });
@@ -163,5 +165,30 @@ describe("diffPanelStore", () => {
     store.selectTurnRepository(ref, RunId.make("run-2"), "/work/api");
     store.selectTurnRepository(ref, RunId.make("run-2"), null);
     expect(selection()).not.toHaveProperty("repository");
+  });
+
+  it("opens threads on the scope picked last and keeps a thread's base ref", () => {
+    const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+    const other = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("other") };
+    const selection = (threadRef: typeof ref) =>
+      selectThreadDiffPanelSelection(useDiffPanelStore.getState(), threadRef);
+    const store = useDiffPanelStore.getState();
+    expect(selection(other)).toEqual({ kind: "branch", baseRef: null });
+
+    store.selectBranchBaseRef(ref, "origin/dev");
+    store.setDefaultScope("latest-turn");
+    expect(selection(other)).toEqual({ kind: "latest-turn" });
+    store.selectDefaultScope(ref);
+    expect(selection(ref)).toEqual({ kind: "latest-turn" });
+
+    store.setDefaultScope("unstaged");
+    store.selectGitScope(other, "branch");
+    expect(selection(other)).toEqual({ kind: "branch", baseRef: null });
+    store.selectDefaultScope(other);
+    expect(selection(other)).toEqual({ kind: "unstaged" });
+
+    store.setDefaultScope("branch");
+    store.selectDefaultScope(ref);
+    expect(selection(ref)).toEqual({ kind: "branch", baseRef: "origin/dev" });
   });
 });

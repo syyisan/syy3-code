@@ -1,3 +1,5 @@
+import { isBinaryFormat } from "../vcs/binaryFormatDiff.ts";
+
 export interface TurnDiffFileSummary {
   readonly path: string;
   readonly previousPath?: string;
@@ -23,11 +25,16 @@ export function parseTurnDiffFilesFromNumstat(numstat: string): ReadonlyArray<Tu
     }
     if (path.length === 0) continue;
 
+    // The old name counts too, as it does for the patch in `collapseBinaryFormatPatches`.
+    const binary =
+      counts[1] === "-" ||
+      isBinaryFormat(path) ||
+      (previousPath !== undefined && isBinaryFormat(previousPath));
     files.push({
       path,
       ...(previousPath === undefined ? {} : { previousPath }),
-      additions: counts[1] === "-" ? 0 : Number(counts[1]),
-      deletions: counts[2] === "-" ? 0 : Number(counts[2]),
+      additions: binary ? 0 : Number(counts[1]),
+      deletions: binary ? 0 : Number(counts[2]),
     });
   }
 
