@@ -536,11 +536,74 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("a database with upstream 179's index opens, and stores and reads handoffs", () =>
+    Effect.gen(function* () {
+      // Copied from upstream, because no upstream tag has this migration yet.
+      const { file } = yield* upstreamDatabase(newest, (db) => {
+        db.exec(`
+          CREATE INDEX orchestration_v2_projection_context_handoffs_window_idx
+          ON orchestration_v2_projection_context_handoffs(
+            thread_id,
+            status,
+            context_handoff_id,
+            CASE WHEN json_valid(payload_json) THEN json_replace(
+              json_remove(payload_json, '$.history', '$.delivery.omittedItemIds', '$.delivery.runId'),
+              '$.summaryText', '', '$.delivery.itemIds', json('[]')
+            ) END
+          );
+          INSERT INTO effect_sql_migrations (migration_id, name)
+          VALUES (179, 'ContextHandoffWindowIndex');
+        `);
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        assert.isFalse(yield* hasPendingMigrations());
+        const summaryText = "The lighthouse is lit. ".repeat(1_000);
+        const handoff = {
+          id: "handoff:main",
+          threadId,
+          targetRunId: runId,
+          fromProviderThreadIds: [],
+          toProviderThreadId: "provider-thread:main",
+          coveredRunOrdinals: { from: 1, to: 1 },
+          strategy: "full_thread_summary",
+          status: "pending",
+          summaryMessageId: null,
+          summaryText,
+          createdByProviderInstanceId: null,
+          createdAt: at,
+          updatedAt: at,
+        };
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_context_handoffs
+            (context_handoff_id, thread_id, target_run_id, to_provider_thread_id, strategy, status, updated_at, payload_json)
+          VALUES (${handoff.id}, ${threadId}, ${runId}, ${handoff.toProviderThreadId},
+            ${handoff.strategy}, ${handoff.status}, ${at}, ${encodeJson(handoff)})
+        `;
+        yield* sql`
+          UPDATE orchestration_v2_projection_context_handoffs
+          SET status = 'ready', payload_json = ${encodeJson({ ...handoff, status: "ready" })}
+        `;
+        const window = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 50 });
+        const full = yield* store.getThreadProjection(threadId);
+        for (const { contextHandoffs } of [window.projection, full]) {
+          assert.deepEqual(
+            contextHandoffs.map(({ id, status }) => [String(id), status]),
+            [[handoff.id, "ready"]],
+          );
+        }
+        assert.equal(full.contextHandoffs[0]!.summaryText, summaryText);
+        assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
+      }).pipe(Effect.provide(openedBy(file)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "a database with a migration this build has not checked is refused and left as it was",
     () =>
       Effect.gen(function* () {
-        const later = [179, "LaterUpstreamMigration"] as const;
+        const later = [180, "LaterUpstreamMigration"] as const;
         const { file, ledger } = yield* upstreamDatabase(newest, (db) =>
           db
             .prepare("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)")
