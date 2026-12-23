@@ -287,14 +287,14 @@ function repointServiceUnit(contents: string, version: string): string {
   return contents;
 }
 
-const SERVICE_LOG_MAX_BYTES = 10 * 1024 * 1024;
-const SERVICE_LOG_CHECK_INTERVAL_MS = 10 * 60_000;
+export const SERVICE_LOG_MAX_BYTES = 10 * 1024 * 1024;
+export const SERVICE_LOG_CHECK_INTERVAL_MS = 10 * 60_000;
 
 /**
  * The service manager holds the log open for appending, so it is copied aside and emptied in
  * place rather than renamed. The copy is best effort: on a full disk the truncate frees space.
  */
-async function boundServiceLog(logPath: string): Promise<void> {
+export async function boundServiceLog(logPath: string): Promise<void> {
   const size = await NodeFSP.stat(logPath).then(
     (stats) => stats.size,
     () => 0,
@@ -427,6 +427,7 @@ async function copyDatabaseFile(
 }
 
 const GIB = 1024 ** 3;
+const COPY_CHUNK_BYTES = 4 * 1024 ** 2;
 // Cloned backups still need headroom for trial writes and migrations to diverge.
 const CLONED_BACKUP_MIN_HEADROOM_BYTES = GIB;
 const CLONED_BACKUP_HEADROOM_FRACTION = 0.1;
@@ -678,6 +679,24 @@ export async function databaseBackupBlocker(
   return `Not enough free disk space to back up the database before updating: ${gb(needed)} GB needed, ${gb(free)} GB free. Free up disk space and try again. The server was not stopped.`;
 }
 
+// fs.copyFile cannot be cancelled. Both files are closed before this rejects, as Windows cannot
+// remove a directory while a file in it is open.
+async function copyInChunks(
+  source: string,
+  destination: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await using input = await NodeFSP.open(source, "r");
+  await using output = await NodeFSP.open(destination, "w");
+  const buffer = Buffer.allocUnsafe(COPY_CHUNK_BYTES);
+  while (true) {
+    signal?.throwIfAborted();
+    const { bytesRead } = await input.read(buffer, 0, buffer.length);
+    if (bytesRead === 0) return;
+    await output.writeFile(buffer.subarray(0, bytesRead));
+  }
+}
+
 // A child-process copy: closing any descriptor this process opens on the database drops the snapshot's POSIX locks.
 async function copyWithoutOpening(
   source: string,
@@ -686,7 +705,7 @@ async function copyWithoutOpening(
   cpFlags: ReadonlyArray<string> = [],
 ): Promise<void> {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
-  if (process.platform === "win32") return NodeFSP.copyFile(source, destination);
+  if (process.platform === "win32") return copyInChunks(source, destination, signal);
   if (!(await runCp([...cpFlags, source, destination], signal))) {
     throw new Error(`cp ${[...cpFlags, source].join(" ")} failed.`);
   }
@@ -900,7 +919,7 @@ async function backupDatabaseOnce(
   }
 }
 
-const restoreMarkerPath = (baseDir: string, updateId: string) =>
+export const restoreMarkerPath = (baseDir: string, updateId: string) =>
   NodePath.join(databaseBackupDir(baseDir, updateId), RESTORE_MARKER);
 
 const databaseRestorePending = (baseDir: string, pending: PendingServiceUpdate) =>
@@ -1341,6 +1360,35 @@ const servingLockPath = (baseDir: string) =>
 /** Whether a launcher has, or is about to start, a server for this home. An idle one does not. */
 export const serviceLauncherIsServing = (baseDir: string): Promise<boolean> =>
   serviceLauncherIsRunning(servingLockPath(baseDir)).catch(() => false);
+
+/**
+ * Whether a launcher or server holds a lock on this home. A lock that cannot be checked counts as
+ * held. Off Windows a launcher waiting for disk space or for another server holds none.
+ */
+export async function serviceHomeInUse(baseDir: string): Promise<boolean> {
+  try {
+    for (const lockPath of [
+      serviceLauncherLockPath(baseDir),
+      servingLockPath(baseDir),
+      NodePath.join(baseDir, "userdata", "server-owner.sqlite"),
+    ]) {
+      const missing = await NodeFSP.stat(lockPath).then(
+        () => false,
+        (cause: NodeJS.ErrnoException) => {
+          if (cause.code === "ENOENT") return true;
+          throw cause;
+        },
+      );
+      if (missing) continue;
+      const lock = await tryAcquireSqliteLock(lockPath);
+      if (lock === undefined) return true;
+      lock.close();
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 /** Resolves once no launcher holds the lock; the caller bounds the wait through `signal`. */
 export async function waitForServiceLauncherExit(

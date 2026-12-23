@@ -13,11 +13,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -981,6 +983,164 @@ describe("AcpRegistrySupport", () => {
       ),
     );
   });
+
+  it.effect("prunes superseded npm installs that no session, terminal or other server uses", () => {
+    let current = makeAgent({ npx: { package: "@example/acp@1.0.0" } });
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-acp-registry-prune-npm-",
+      });
+      const toolchain = yield* makeFakeNpmToolchain(cacheDir);
+      yield* fileSystem.remove(`${cacheDir}/tools/example-agent`, { recursive: true });
+      // No receipt names this folder, so it is not a superseded install.
+      const unrelated = `${cacheDir}/tools/my-agent/1.0.0/npm/notes.txt`;
+      yield* fileSystem.makeDirectory(`${cacheDir}/tools/my-agent/1.0.0/npm`, { recursive: true });
+      yield* fileSystem.writeFileString(unrelated, "mine");
+      const makeCatalog = (isToolsDirShared: Effect.Effect<boolean>) =>
+        AcpRegistrySupport.makeAcpRegistryCatalog({
+          cacheDir,
+          toolsDir: `${cacheDir}/tools`,
+          registryUrl,
+          isToolsDirShared,
+        }).pipe(Effect.provideService(HostProcess.Environment, toolchain.environment));
+      const installedVersions = fileSystem
+        .readDirectory(`${cacheDir}/tools/example-agent`)
+        .pipe(Effect.map((entries) => entries.toSorted()));
+      const resolveVersion = (
+        catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
+        version: string,
+        installableVersion = version,
+      ) =>
+        Effect.suspend(() => {
+          current = { ...makeAgent({ npx: { package: `@example/acp@${version}` } }), version };
+          return catalog.refreshIndex({ maxAgeMs: 0 });
+        }).pipe(
+          Effect.andThen(
+            catalog.resolve(settings(), "/workspace", {
+              ...toolchain.environment,
+              FAKE_NPM_MANIFEST: encodeUnknownJson({
+                name: "@example/acp",
+                version: installableVersion,
+                bin: { "example-agent": "dist/cli.js" },
+              }),
+            }),
+          ),
+        );
+
+      const running = yield* makeCatalog(Effect.succeed(false));
+      const session = yield* Scope.make();
+      yield* resolveVersion(running, "1.0.0").pipe(Scope.provide(session));
+      yield* resolveVersion(running, "2.0.0").pipe(Effect.scoped);
+      expect(yield* installedVersions).toEqual(["1.0.0", "2.0.0"]);
+
+      yield* Scope.close(session, Exit.void);
+      yield* resolveVersion(running, "3.0.0").pipe(Effect.scoped);
+      expect(yield* installedVersions).toEqual(["3.0.0"]);
+
+      yield* AcpRegistrySupport.acpRegistryManagedBinaryDirectories({
+        cacheDir,
+        toolsDir: `${cacheDir}/tools`,
+        platform: HOST_PLATFORM,
+        architecture: "x64",
+      });
+      yield* resolveVersion(running, "4.0.0").pipe(Effect.scoped);
+      expect(yield* installedVersions).toEqual(["3.0.0", "4.0.0"]);
+
+      const other = yield* makeCatalog(Effect.succeed(true));
+      yield* resolveVersion(other, "5.0.0").pipe(Effect.scoped);
+      expect(yield* installedVersions).toEqual(["3.0.0", "4.0.0", "5.0.0"]);
+
+      // The other server installs 6.0.0 and exits after this start read the 5.0.0 receipt.
+      let otherServerRunning = true;
+      const starting = yield* makeCatalog(
+        Effect.suspend(() => {
+          if (!otherServerRunning) return Effect.succeed(false);
+          otherServerRunning = false;
+          return resolveVersion(other, "6.0.0").pipe(Effect.scoped, Effect.orDie, Effect.as(false));
+        }),
+      );
+      // A reinstall would fail, so this resolves only if the 6.0.0 install survived the prune.
+      yield* resolveVersion(starting, "6.0.0", "0.0.0").pipe(Effect.scoped);
+      expect(yield* installedVersions).toEqual(["3.0.0", "6.0.0"]);
+      expect(yield* fileSystem.readFileString(unrelated)).toBe("mine");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerResolver((request) =>
+          Effect.succeed(HttpClientResponse.fromWeb(request, new Response(makeRegistry(current)))),
+        ),
+      ),
+    );
+  });
+
+  it.effect.each(["fails", "is interrupted"] as const)(
+    "lets every agent start after the startup prune %s",
+    (outcome) => {
+      const agent = makeAgent({ npx: { package: "@example/acp@1.2.3" } });
+      return Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cacheDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-acp-registry-prune-permits-",
+        });
+        const toolchain = yield* makeFakeNpmToolchain(cacheDir);
+        const makeCatalog = (isToolsDirShared: Effect.Effect<boolean>) =>
+          AcpRegistrySupport.makeAcpRegistryCatalog({
+            cacheDir,
+            toolsDir: `${cacheDir}/tools`,
+            registryUrl,
+            isToolsDirShared,
+          }).pipe(Effect.provideService(HostProcess.Environment, toolchain.environment));
+        yield* (yield* makeCatalog(Effect.succeed(false))).resolve(
+          settings(),
+          "/workspace",
+          toolchain.environment,
+        );
+        // Agents on either side, so the prune stops with this agent's permit still held.
+        const [receiptFile] = yield* fileSystem
+          .readDirectory(cacheDir, { recursive: true })
+          .pipe(
+            Effect.map((entries) =>
+              entries.filter((entry) => /package-installs.+json$/.test(entry)),
+            ),
+          );
+        const receiptPath = `${cacheDir}/${receiptFile}`;
+        const receipt = yield* fileSystem.readFileString(receiptPath);
+        for (const other of ["aaa-agent", "zzz-agent"]) {
+          yield* fileSystem.writeFileString(
+            receiptPath.replace(/example-agent(?=[^\\/]*$)/, other),
+            receipt.replace('"agentId":"example-agent"', `"agentId":"${other}"`),
+          );
+        }
+        const superseded = `${cacheDir}/tools/example-agent/0.9.0/npm`;
+        yield* fileSystem.makeDirectory(superseded, { recursive: true });
+
+        const pruning = yield* Deferred.make<void>();
+        const server = yield* Scope.make();
+        const catalog = yield* makeCatalog(
+          Deferred.succeed(pruning, undefined).pipe(
+            Effect.andThen(outcome === "fails" ? Effect.die("prune failed") : Effect.never),
+          ),
+        ).pipe(Scope.provide(server));
+        yield* Deferred.await(pruning);
+        if (outcome === "is interrupted") yield* Scope.close(server, Exit.void);
+
+        const resolved = yield* catalog
+          .resolve(settings(), "/workspace", toolchain.environment)
+          .pipe(Effect.timeoutOption("10 seconds"), TestClock.withLive);
+        expect(resolved._tag).toBe("Some");
+        expect(yield* fileSystem.exists(superseded)).toBe(true);
+        yield* Scope.close(server, Exit.void);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerResolver((request) =>
+            Effect.succeed(HttpClientResponse.fromWeb(request, new Response(makeRegistry(agent)))),
+          ),
+        ),
+      );
+    },
+  );
 
   it.effect("launches the managed uv command over a PATH command named after the agent", () => {
     const agent = makeAgent({
