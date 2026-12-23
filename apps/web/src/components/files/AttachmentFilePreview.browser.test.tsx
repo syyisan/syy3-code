@@ -1004,6 +1004,56 @@ describe("large text preview recovery", () => {
     }
   });
 
+  it("indexes the file when its first-screen response body stalls", async () => {
+    const src = URL.createObjectURL(
+      new Blob(["Event,Details\n" + `Build finished,${"x".repeat(220)}\n`.repeat(5_000)]),
+    );
+    const originalFetch = window.fetch;
+    const stalledSignals: AbortSignal[] = [];
+    using _fetch = stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        if (
+          input !== src ||
+          new Headers(init?.headers).get("Range") !== "bytes=0-16383" ||
+          !signal
+        ) {
+          return originalFetch(input, init);
+        }
+        stalledSignals.push(signal);
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              signal.addEventListener("abort", () => controller.error(signal.reason));
+            },
+          }),
+          {
+            status: 206,
+            headers: { "content-length": "16384", "content-range": "bytes 0-16383/1130014" },
+          },
+        );
+      }),
+    );
+    try {
+      using _timers = fakeTimers();
+      await using screen = await render(
+        <div style={{ display: "flex", height: 600, width: 600 }}>
+          <LargeTextViewer src={src} name="events.csv" delimiter="," />
+        </div>,
+      );
+      await vi.waitFor(() => expect(stalledSignals).toHaveLength(1));
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      // The stalled request must release its connection once the worker takes over.
+      expect(stalledSignals[0]!.aborted).toBe(true);
+      await vi.waitFor(() =>
+        expect(screen.container.textContent).toContain("5,000 rows · 2 columns"),
+      );
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  });
+
   it("fills the horizontal viewport using measured column widths", async () => {
     const header = Array.from({ length: 20 }, (_, i) => "C" + i);
     await using screen = await render(
@@ -1329,6 +1379,191 @@ describe("large text preview recovery", () => {
     expect(load).not.toHaveBeenCalled();
     await screen.rerender(view(2));
     await vi.waitFor(() => expect(load).toHaveBeenCalledWith(0));
+  });
+
+  it("scrolls one screen per Space and Shift+Space press on a scaled track", async () => {
+    await using screen = await render(
+      <div style={{ display: "flex", height: 580, width: 600 }}>
+        <VirtualTablePreview
+          name="big.txt"
+          count={1_000_000}
+          columns={1}
+          source
+          getRows={(page) => Array.from({ length: 32 }, (_, i) => [`line-${page * 32 + i + 1}`])}
+        />
+      </div>,
+    );
+    const viewport = () => screen.container.querySelector<HTMLElement>('[tabindex="0"]')!;
+    const firstVisibleRow = () =>
+      [...screen.container.querySelectorAll<HTMLElement>("[data-preview-row]")].find(
+        (row) => row.getBoundingClientRect().bottom > viewport().getBoundingClientRect().top + 1,
+      );
+    await vi.waitFor(() => expect(firstVisibleRow()?.dataset.previewRow).toBe("0"));
+    viewport().focus();
+    await userEvent.keyboard(" ");
+    await vi.waitFor(() => expect(firstVisibleRow()?.dataset.previewRow).toBe("20"));
+    await userEvent.keyboard(" ");
+    await vi.waitFor(() => expect(firstVisibleRow()?.dataset.previewRow).toBe("40"));
+    await userEvent.keyboard("{Shift>} {/Shift}");
+    await vi.waitFor(() => expect(firstVisibleRow()?.dataset.previewRow).toBe("20"));
+  });
+
+  it("ignores modified and defaultPrevented navigation keys", async () => {
+    await using screen = await render(
+      <div style={{ display: "flex", height: 580, width: 600 }}>
+        <VirtualTablePreview
+          name="big.txt"
+          count={200}
+          columns={1}
+          source
+          getRows={(page) => Array.from({ length: 32 }, (_, i) => [`line-${page * 32 + i + 1}`])}
+        />
+      </div>,
+    );
+    const viewport = () => screen.container.querySelector<HTMLElement>('[tabindex="0"]')!;
+    await vi.waitFor(() => expect(screen.container.textContent).toContain("line-1"));
+    viewport().focus();
+    expect(viewport().scrollTop).toBe(0);
+
+    const dispatchKey = async (init: KeyboardEventInit, preventBeforeDispatch = false) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      if (preventBeforeDispatch) event.preventDefault();
+      await act(() => viewport().dispatchEvent(event));
+      return event;
+    };
+
+    for (const init of [
+      { key: "PageDown", ctrlKey: true },
+      { key: "End", altKey: true },
+      { key: "ArrowDown", metaKey: true },
+      { key: "ArrowDown", shiftKey: true },
+    ]) {
+      expect((await dispatchKey(init)).defaultPrevented).toBe(false);
+    }
+    await dispatchKey({ key: "End" }, true);
+    expect(viewport().scrollTop).toBe(0);
+
+    expect((await dispatchKey({ key: "ArrowDown", altKey: true })).defaultPrevented).toBe(true);
+    const afterAltDown = viewport().scrollTop;
+    expect(afterAltDown).toBeGreaterThan(0);
+    expect((await dispatchKey({ key: "End", ctrlKey: true })).defaultPrevented).toBe(true);
+    expect(viewport().scrollTop).toBeGreaterThan(afterAltDown);
+  });
+
+  it("reloads page 1 after the first worker meta reports fewer than a full page", async () => {
+    const src = "https://example.test/gb18030-chunked.txt";
+    const encoder = new TextEncoder();
+    const gbWord = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4]);
+    const encodeLine = (index: number) => {
+      const prefix = encoder.encode(`row-${String(index).padStart(3, "0")} `);
+      const line = new Uint8Array(prefix.length + gbWord.length * 12 + 1);
+      line.set(prefix);
+      for (let i = 0; i < 12; i++) line.set(gbWord, prefix.length + i * gbWord.length);
+      line[line.length - 1] = 0x0a;
+      return line;
+    };
+    const concat = (parts: Uint8Array[]) => {
+      const total = parts.reduce((sum, part) => sum + part.length, 0);
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const part of parts) {
+        out.set(part, offset);
+        offset += part.length;
+      }
+      return out;
+    };
+    const firstChunk = concat(Array.from({ length: 10 }, (_, i) => encodeLine(i)));
+    const secondChunk = concat(Array.from({ length: 110 }, (_, i) => encodeLine(i + 10)));
+    const full = concat([firstChunk, secondChunk]);
+    const realFetch = globalThis.fetch.bind(globalThis);
+    using _fetch = stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) !== src) return realFetch(input, init);
+        return new Response(full, {
+          status: 206,
+          headers: {
+            "content-length": String(full.length),
+            "content-range": `bytes 0-${full.length - 1}/${full.length}`,
+          },
+        });
+      }),
+    );
+    const workerUrls: string[] = [];
+    const NativeWorker = Worker;
+    let firstMetaSeen = false;
+    let indexed = false;
+    using _worker = stubGlobal(
+      "Worker",
+      class extends NativeWorker {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          const target = String(url);
+          const wrapperUrl = URL.createObjectURL(
+            new Blob(
+              [
+                `const queued = [];
+const forward = (event) => queued.push(event);
+self.addEventListener("message", forward);
+const realFetch = self.fetch.bind(self);
+const firstChunk = new Uint8Array(${JSON.stringify([...firstChunk])});
+const secondChunk = new Uint8Array(${JSON.stringify([...secondChunk])});
+self.fetch = async (input, init) => {
+  if (String(input) !== ${JSON.stringify(src)}) return realFetch(input, init);
+  let sent = 0;
+  return new Response(
+    new ReadableStream({
+      pull(controller) {
+        if (sent === 0) controller.enqueue(firstChunk);
+        else if (sent === 1) controller.enqueue(secondChunk);
+        else controller.close();
+        sent++;
+      },
+    }),
+    {
+      status: 200,
+      headers: { "content-length": String(firstChunk.length + secondChunk.length) },
+    },
+  );
+};
+await import(${JSON.stringify(target)});
+self.removeEventListener("message", forward);
+for (const event of queued) self.dispatchEvent(new MessageEvent("message", { data: event.data }));`,
+              ],
+              { type: "text/javascript" },
+            ),
+          );
+          workerUrls.push(wrapperUrl);
+          super(wrapperUrl, options);
+          this.addEventListener("message", (event: MessageEvent<TextPreviewResult>) => {
+            if (event.data.type !== "meta") return;
+            if (!firstMetaSeen && event.data.count <= 32) firstMetaSeen = true;
+            if (event.data.complete) indexed = true;
+          });
+        }
+      },
+    );
+    try {
+      await using screen = await render(
+        <div style={{ display: "flex", flexDirection: "column", height: 400, width: 600 }}>
+          <LargeTextViewer name="gb18030-chunked.txt" src={src} delimiter={null} />
+        </div>,
+      );
+      await vi.waitFor(() => expect(firstMetaSeen && indexed).toBe(true), { timeout: 10_000 });
+      await vi.waitFor(() => expect(screen.container.textContent).toContain("120 lines"));
+      const viewport = screen.container.querySelector<HTMLElement>('[tabindex="0"]')!;
+      await act(() => {
+        viewport.scrollTop = 32 * 29;
+        viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      await vi.waitFor(() => {
+        const row = screen.container.querySelector('[data-preview-row="32"]')?.textContent ?? "";
+        expect(row).toContain("row-032 ");
+        expect(row).toContain("中文");
+        expect(row).not.toContain("\uFFFD");
+      });
+    } finally {
+      for (const workerUrl of workerUrls) URL.revokeObjectURL(workerUrl);
+    }
   });
 });
 describe("standalone Mermaid previews", () => {
@@ -1915,6 +2150,54 @@ it("copies the whole CSV after Select All, also when the browser refuses the asy
     expect(copy().defaultPrevented).toBe(false);
   } finally {
     frame.remove();
+    URL.revokeObjectURL(src);
+  }
+});
+
+it("copies every row of the selected ODS sheet after Select All, including rows not on screen", async () => {
+  const cell = (type: string, value: string) =>
+    `<table:table-row><table:table-cell office:value-type="${type}"><text:p>${value}</text:p></table:table-cell></table:table-row>`;
+  const shipments = Array.from({ length: 147 }, (_, i) => `Shipment ${i + 1}`);
+  const bytes = await new JSZip()
+    .file(
+      "content.xml",
+      `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Shipments">${shipments.map((name) => cell("string", name)).join("")}${cell("float", "-12.50")}${cell("string", "+3")}${cell("string", "Final shipment")}</table:table><table:table table:name="Returns">${cell("string", "Returned crate")}</table:table></office:spreadsheet></office:body></office:document-content>`,
+    )
+    .generateAsync({ type: "arraybuffer" });
+  const src = URL.createObjectURL(new Blob([bytes]));
+  try {
+    await using screen = await render(
+      <div style={{ display: "flex", height: 400, width: 600 }}>
+        <OfficeFilePreview name="shipments.ods" src={src} kind="ods" sizeBytes={bytes.byteLength} />
+      </div>,
+    );
+    const copySheet = async (firstCell: string) => {
+      const target = screen.getByRole("cell", { name: firstCell, exact: true });
+      await expect.element(target).toBeVisible();
+      await userEvent.click(target);
+      await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
+      const event = new ClipboardEvent("copy", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: new DataTransfer(),
+      });
+      target.element().dispatchEvent(event);
+      return event.clipboardData!.getData("text/plain").split(/\r?\n/);
+    };
+    await vi.waitFor(async () =>
+      // The signed number stays a number; text that a spreadsheet would run as a formula is quoted.
+      expect(await copySheet("Shipment 1")).toEqual([
+        ...shipments,
+        "-12.50",
+        "'+3",
+        "Final shipment",
+      ]),
+    );
+    await screen.getByRole("button", { name: "Next sheet", exact: true }).click();
+    await vi.waitFor(async () =>
+      expect(await copySheet("Returned crate")).toEqual(["Returned crate"]),
+    );
+  } finally {
     URL.revokeObjectURL(src);
   }
 });

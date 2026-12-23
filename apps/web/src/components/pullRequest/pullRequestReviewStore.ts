@@ -4,7 +4,6 @@ import { create } from "zustand";
 import { persist, type PersistStorage } from "zustand/middleware";
 
 import { subscribeLocalStorageKey } from "../../hooks/useLocalStorage";
-import { resolveStorage } from "../../lib/storage";
 import { randomUUID } from "../../lib/utils";
 
 export type PendingReviewComment = PullRequestReviewCommentDraft & { readonly id: string };
@@ -105,7 +104,67 @@ function browserStorage() {
   }
 }
 
-const storage = resolveStorage(browserStorage());
+/** Joins what both tabs wrote; each keystroke in the other tab replaces only its own part. */
+function mergeText(base = "", mine = "", theirs = "") {
+  if (theirs === base) return mine;
+  if (mine === base || theirs.startsWith(mine)) return theirs;
+  if (base && mine.startsWith(`${base}\n\n`)) {
+    const added = mine.slice(base.length + 2);
+    return theirs ? `${theirs}\n\n${added}` : added;
+  }
+  return mine.startsWith(theirs) ? mine : `${theirs}\n\n${mine}`;
+}
+
+/** A comment never changes under its id, so only added and removed ids count. */
+function mergeComments(
+  base: ReadonlyArray<PendingReviewComment> = EMPTY,
+  mine: ReadonlyArray<PendingReviewComment> = EMPTY,
+  theirs: ReadonlyArray<PendingReviewComment> = EMPTY,
+) {
+  const has = (comments: ReadonlyArray<PendingReviewComment>, id: string) =>
+    comments.some((comment) => comment.id === id);
+  return [
+    ...theirs.filter(({ id }) => has(mine, id) || !has(base, id)),
+    ...mine.filter(({ id }) => !has(theirs, id) && !has(base, id)),
+  ];
+}
+
+function mergeEntries<T extends { readonly length: number }>(
+  base: Readonly<Record<string, T>>,
+  mine: Readonly<Record<string, T>>,
+  theirs: Readonly<Record<string, T>>,
+  merge: (base?: T, mine?: T, theirs?: T) => T,
+) {
+  return Object.fromEntries(
+    [...new Set([...Object.keys(theirs), ...Object.keys(mine)])]
+      .map((key) => [key, merge(base[key], mine[key], theirs[key])] as const)
+      .filter(([, value]) => value.length > 0),
+  );
+}
+
+/**
+ * Merges the drafts this tab could not save with what another tab saved since `base`. A draft only
+ * one tab changed takes that change. One both changed keeps both: every added comment, and the
+ * other tab's text followed by this tab's. An edit wins over a removal.
+ */
+function mergeReviewDrafts(
+  base: PersistedReviewDrafts,
+  mine: PersistedReviewDrafts,
+  theirs: PersistedReviewDrafts,
+): PersistedReviewDrafts {
+  return {
+    drafts: mergeEntries(base.drafts, mine.drafts, theirs.drafts, mergeComments),
+    summaries: mergeEntries(base.summaries, mine.summaries, theirs.summaries, mergeText),
+    commentBodies: mergeEntries(
+      base.commentBodies,
+      mine.commentBodies,
+      theirs.commentBodies,
+      mergeText,
+    ),
+  };
+}
+
+const storage = browserStorage();
 
 // Drafts for every PR share one stored value. What this build cannot restore from it is appended
 // to `state.unrestored` and written back by each save in the same setItem, so a save never erases
@@ -113,9 +172,18 @@ const storage = resolveStorage(browserStorage());
 const NOTHING_CARRIED: Record<string, unknown> = { version: 0 };
 let carried = NOTHING_CARRIED;
 
+const NO_DRAFTS: PersistedReviewDrafts = { drafts: {}, summaries: {}, commentBodies: {} };
+// The stored value as this tab last read or wrote it.
+let saved: { readonly raw: string | null; readonly state: PersistedReviewDrafts } = {
+  raw: null,
+  state: NO_DRAFTS,
+};
+// Drafts the browser refused to store, such as over its quota; the next save retries them.
+let unsaved: PersistedReviewDrafts | undefined;
+
 function readReviewDrafts(raw: string | null) {
   carried = NOTHING_CARRIED;
-  if (raw === null) return null;
+  if (raw === null) return NO_DRAFTS;
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -125,7 +193,7 @@ function readReviewDrafts(raw: string | null) {
   const state = ours && isRecord(value) ? value.state : undefined;
   if (!isRecord(value) || !isRecord(state)) {
     carried = { version: 0, state: { unrestored: [raw] } };
-    return null;
+    return NO_DRAFTS;
   }
   const { restored, unrestored } = restoreReviewDrafts(state);
   const earlier =
@@ -140,7 +208,7 @@ function readReviewDrafts(raw: string | null) {
     ...value,
     state: { ...state, ...(list.length > 0 ? { unrestored: list } : {}) },
   };
-  return { state: restored, version: 0 };
+  return restored;
 }
 
 function writeReviewDrafts(state: PersistedReviewDrafts) {
@@ -152,13 +220,35 @@ function writeReviewDrafts(state: PersistedReviewDrafts) {
 
 const reviewDraftStorage: PersistStorage<PersistedReviewDrafts> = {
   getItem: (name) => {
-    const raw = storage.getItem(name);
-    return raw instanceof Promise ? raw.then(readReviewDrafts) : readReviewDrafts(raw);
+    try {
+      const raw = storage?.getItem(name) ?? null;
+      const base = saved.state;
+      saved = { raw, state: readReviewDrafts(raw) };
+      if (unsaved) unsaved = mergeReviewDrafts(base, unsaved, saved.state);
+    } catch {}
+    return { state: unsaved ?? saved.state, version: 0 };
   },
-  setItem: (name, value) => storage.setItem(name, writeReviewDrafts(value.state)),
+  setItem: (name, { state }) => {
+    unsaved = state;
+    if (!storage) return;
+    try {
+      // Another tab saved and its storage event is still on the way; this merges it into `unsaved`.
+      if (storage.getItem(name) !== saved.raw) {
+        void usePullRequestReviewStore.persist.rehydrate();
+      }
+      const raw = writeReviewDrafts(unsaved);
+      storage.setItem(name, raw);
+      saved = { raw, state: unsaved };
+      unsaved = undefined;
+    } catch {}
+  },
   removeItem: (name) => {
     carried = NOTHING_CARRIED;
-    return storage.removeItem(name);
+    saved = { raw: null, state: NO_DRAFTS };
+    unsaved = undefined;
+    try {
+      storage?.removeItem(name);
+    } catch {}
   },
 };
 

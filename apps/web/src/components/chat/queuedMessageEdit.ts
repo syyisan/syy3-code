@@ -13,6 +13,7 @@ import type {
 import * as Equal from "effect/Equal";
 import {
   composerDraftHasUserContent,
+  resolveComposerDraftKey,
   useComposerDraftStore,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
@@ -89,7 +90,13 @@ export function discardQueuedEditDraft(target: ComposerThreadTarget): void {
   useComposerDraftStore.getState().clearDraftThread(target);
 }
 
-export function recoverQueuedMessageEdit(input: {
+function threadSendUnsettled(target: ComposerThreadTarget): boolean {
+  const state = useComposerDraftStore.getState();
+  const key = resolveComposerDraftKey(state, target);
+  return key !== null && state.unsettledSendsByThreadKey[key] !== undefined;
+}
+
+interface QueuedMessageEditRecovery {
   readonly editTarget: ComposerThreadTarget;
   readonly threadTarget: ComposerThreadTarget;
   readonly originalText: string;
@@ -97,7 +104,14 @@ export function recoverQueuedMessageEdit(input: {
   readonly originalReplyTo: ResponseContextRecord | null;
   readonly removedExistingAttachment?: boolean;
   readonly existingAttachmentContextIds?: ReadonlyArray<string>;
-}): "kept" | "discarded" | "clean" {
+  /** Waits for a thread draft in the way instead of dropping the edit. */
+  readonly waitForThreadDraft?: boolean;
+}
+
+/** "waiting" leaves both drafts alone; `settleQueuedMessageEdit` tries again later. */
+export function recoverQueuedMessageEdit(
+  input: QueuedMessageEditRecovery,
+): "kept" | "discarded" | "clean" | "waiting" {
   const store = useComposerDraftStore.getState();
   const draft = store.getComposerDraft(input.editTarget);
   const strippedPrompt =
@@ -116,17 +130,22 @@ export function recoverQueuedMessageEdit(input: {
     : undefined;
   const modelChanged =
     modelSelection !== undefined && !Equal.equals(modelSelection, input.originalModelSelection);
+  const editChanged =
+    modelChanged ||
+    input.removedExistingAttachment === true ||
+    !Equal.equals(draft?.replyTo ?? null, input.originalReplyTo) ||
+    (draft !== null &&
+      (draft.prompt !== input.originalText || draft.images.length > 0 || draft.files.length > 0));
+  // A cleared edit has nothing to put back, so it can only be discarded.
+  const hasEdit = composerDraftHasUserContent(recoveredDraft);
+  const threadHasDraft = composerDraftHasUserContent(store.getComposerDraft(input.threadTarget));
+  const waits = threadHasDraft
+    ? input.waitForThreadDraft === true
+    : threadSendUnsettled(input.threadTarget);
+  if (editChanged && hasEdit && waits) return "waiting";
   const recovery = resolveQueuedEditExit({
-    editChanged:
-      modelChanged ||
-      input.removedExistingAttachment === true ||
-      !Equal.equals(draft?.replyTo ?? null, input.originalReplyTo) ||
-      (draft !== null &&
-        (draft.prompt !== input.originalText || draft.images.length > 0 || draft.files.length > 0)),
-    // A cleared edit has nothing to put back, so it can only be discarded.
-    threadDraftEmpty:
-      composerDraftHasUserContent(recoveredDraft) &&
-      !composerDraftHasUserContent(store.getComposerDraft(input.threadTarget)),
+    editChanged,
+    threadDraftEmpty: hasEdit && !threadHasDraft,
   });
   if (recovery === "kept") {
     if (draft && strippedPrompt !== undefined && strippedPrompt !== draft.prompt) {
@@ -144,6 +163,41 @@ export function recoverQueuedMessageEdit(input: {
     discardQueuedEditDraft(input.editTarget);
   }
   return recovery;
+}
+
+/** Edits whose run left the queue and whose draft waits for the thread's composer to be free. */
+const waitingEditTargets = new Set<ComposerThreadTarget>();
+
+export const isQueuedEditWaiting = (editTarget: ComposerThreadTarget) =>
+  waitingEditTargets.has(editTarget);
+
+/**
+ * Recovers an edit whose run left the queue. The composer looks empty during a send, but a failed
+ * send needs it to restore the message, so the edit then stays in its own draft until the composer
+ * is free. `onSettled` is not called when the waiting edit is gone by then.
+ */
+export function settleQueuedMessageEdit(
+  input: QueuedMessageEditRecovery,
+  onSettled: (recovery: "kept" | "discarded" | "clean") => void,
+): void {
+  const { editTarget, threadTarget } = input;
+  const recovery = recoverQueuedMessageEdit(input);
+  if (recovery !== "waiting") {
+    onSettled(recovery);
+    return;
+  }
+  if (waitingEditTargets.has(editTarget)) return;
+  waitingEditTargets.add(editTarget);
+  const unsubscribe = useComposerDraftStore.subscribe((state) => {
+    const hasEdit = composerDraftHasUserContent(state.getComposerDraft(editTarget));
+    const threadBusy =
+      threadSendUnsettled(threadTarget) ||
+      composerDraftHasUserContent(state.getComposerDraft(threadTarget));
+    if (hasEdit && threadBusy) return;
+    unsubscribe();
+    waitingEditTargets.delete(editTarget);
+    if (hasEdit) settleQueuedMessageEdit(input, onSettled);
+  });
 }
 
 export async function prepareQueuedEditAttachments(input: {

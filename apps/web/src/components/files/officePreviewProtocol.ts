@@ -15,7 +15,8 @@ export type WorkbookView = {
 
 export type OfficeWorkerRequest =
   | { readonly type: "open"; readonly kind: OfficePreviewKind; readonly bytes: ArrayBuffer }
-  | { readonly type: "sheet-page"; readonly sheet: number; readonly index: number };
+  | { readonly type: "sheet-page"; readonly sheet: number; readonly index: number }
+  | { readonly type: "sheet-copy"; readonly sheet: number };
 
 export type NotebookCell = {
   readonly kind: "markdown" | "code" | "raw";
@@ -53,4 +54,5 @@ export type OfficeWorkerResult =
       readonly sheet: number;
       readonly index: number;
       readonly rows: string[][];
-    };
+    }
+  | { readonly type: "sheet-copy"; readonly sheet: number; readonly text: string };
