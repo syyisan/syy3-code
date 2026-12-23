@@ -296,3 +296,18 @@ it("names the Changes row's line counts in words for screen readers", async () =
   const changes = page.getByRole("button", { name: /^Changes/ });
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
 });
+
+it("shortens a very large change total in the Changes row", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/repo",
+    folder: "/work/repo",
+    repo: { currentBranch: "feature" },
+    workingTree: { insertions: 2_345_678, deletions: 99_999 },
+  });
+
+  await using _screen = await render(<Panel fixture={fixture} isGitRepo />);
+
+  const changes = page.getByRole("button", { name: /^Changes/ });
+  await expect.element(changes.getByText("+2.3m", { exact: true })).toBeVisible();
+  await expect.element(changes.getByText("-99,999", { exact: true })).toBeVisible();
+});
