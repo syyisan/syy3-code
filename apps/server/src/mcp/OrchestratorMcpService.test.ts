@@ -12,6 +12,7 @@ import {
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpListScheduledTasksInput,
+  type OrchestratorMcpThreadListResult,
   type Project,
   OrchestratorMcpTarget,
   type OrchestrationV2ThreadShell,
@@ -3927,6 +3928,21 @@ describe("OrchestratorMcpService provider resolution", () => {
             );
           assert.equal(promptedCommits[0]?.commandId, promptedCommits[1]?.commandId);
 
+          for (const [index, prompt] of [
+            `${"a".repeat(76)}🇯🇵 and more work.`,
+            // Segmenter splits the Myanmar vowel sign ာ off its letter, so the letter goes too.
+            `${"a".repeat(76)}\u1000\u102c and more work.`,
+          ].entries()) {
+            const created = yield* service.createThreads(scope, {
+              threads: [{ ...request.threads[0]!, prompt }],
+              clientRequestId: `whole-character-title-${index}`,
+            });
+            const projection = yield* orchestrator.getThreadProjection(
+              created.threads[0]!.threadId,
+            );
+            assert.equal(projection.thread.title, `${"a".repeat(76)}...`);
+          }
+
           yield* settings.updateSettings({
             projectSettingsOverrides: {
               [projectId]: {
@@ -6062,60 +6078,61 @@ describe("OrchestratorMcpService thread list", () => {
     },
   ];
   const shellRequests: Array<ReadonlyArray<ThreadId>> = [];
-  const service = layerOrchestratorService.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        NodeServices.layer,
-        NodeCrypto.layer,
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
-          listProjectThreads: (input) =>
-            Effect.succeed(
-              shells.filter(
-                (thread) => input.projectId === undefined || thread.projectId === input.projectId,
-              ),
-            ),
-          listActiveShellIndex: () =>
-            Effect.succeed(
-              shells.map((thread) => ({
-                ...thread,
-                mayBeLive: isLiveSubagentShell(thread),
-                hasRemoteTasks: false,
-              })),
-            ),
-          getShellSnapshot: (options) => {
-            const threadIds = options?.threadIds ?? shells.map((thread) => thread.id);
-            shellRequests.push(threadIds);
-            return Effect.succeed({
-              threads: shells.filter((thread) => threadIds.includes(thread.id)),
-            } as never);
-          },
-        }),
-        ServerSettings.layerTest(),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-          list: () => Effect.succeed([]),
-        }),
-        Layer.mock(ProjectService.ProjectService)({
-          getById: (id) =>
-            shells.some((thread) => thread.projectId === id)
-              ? Effect.succeedSome({
-                  id,
-                  title: id,
-                  workspaceRoot: `/projects/${id}`,
-                  defaultModelSelection: null,
-                  scripts: [],
-                  createdAt: "2026-10-18T00:00:00.000Z",
-                  updatedAt: "2026-10-18T00:00:00.000Z",
-                  deletedAt: null,
-                })
-              : Effect.succeedNone,
-        }),
-        Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+  const serviceWith = (
+    threads: Pick<
+      ThreadManagementService.ThreadManagementService["Service"],
+      "listProjectThreads" | "getShellSnapshot"
+    >,
+  ) =>
+    layerOrchestratorService.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)(threads),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) =>
+              shells.some((thread) => thread.projectId === id)
+                ? Effect.succeedSome({
+                    id,
+                    title: id,
+                    workspaceRoot: `/projects/${id}`,
+                    defaultModelSelection: null,
+                    scripts: [],
+                    createdAt: "2026-10-18T00:00:00.000Z",
+                    updatedAt: "2026-10-18T00:00:00.000Z",
+                    deletedAt: null,
+                  })
+                : Effect.succeedNone,
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        ),
       ),
-    ),
-  );
+    );
+  const service = serviceWith({
+    listProjectThreads: (input) =>
+      Effect.succeed(
+        shells.filter(
+          (thread) =>
+            (input.projectId === undefined || thread.projectId === input.projectId) &&
+            (!input.liveCandidatesOnly || isLiveSubagentShell(thread)),
+        ),
+      ),
+    getShellSnapshot: (options) => {
+      const threadIds = options?.threadIds ?? shells.map((thread) => thread.id);
+      shellRequests.push(threadIds);
+      return Effect.succeed({
+        threads: shells.filter((thread) => threadIds.includes(thread.id)),
+      } as never);
+    },
+  });
 
   it.effect("lists snoozed threads across every project with allProjects", () =>
     Effect.gen(function* () {
@@ -6225,6 +6242,80 @@ describe("OrchestratorMcpService thread list", () => {
       assert.equal(error.code, "target_required");
       assert.include(error.message, "allProjects");
     }).pipe(Effect.provide(service)),
+  );
+
+  it.effect("keeps a page within the result budget and resumes at the thread left out", () => {
+    // One page by `limit`, so only the size cap can split it.
+    const threads = Array.from({ length: 100 }, (_, index) =>
+      shell(`thread:paged-${index}`, "project:paged", false),
+    );
+    // The first thread has no shell, so the cursor runs one ahead of the rows listed.
+    const withShells = threads.slice(1);
+    const paged = serviceWith({
+      listProjectThreads: () => Effect.succeed(threads),
+      getShellSnapshot: (options) => {
+        const threadIds = options?.threadIds ?? [];
+        return Effect.succeed({
+          threads: withShells.filter((thread) => threadIds.includes(thread.id)),
+        } as never);
+      },
+    });
+    return Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const listed: Array<ThreadId> = [];
+      let pages = 0;
+      let cursor: number | null = 0;
+      while (cursor !== null) {
+        const page: OrchestratorMcpThreadListResult = yield* mcp.listThreads(client, {
+          allProjects: true,
+          limit: 100,
+          cursor,
+        });
+        // Claude Code saves MCP results over ~25k tokens to a file instead of showing them.
+        assert.isAtMost(Buffer.byteLength(JSON.stringify(page), "utf8"), 30_000);
+        listed.push(...page.threads.map((thread) => thread.threadId));
+        pages += 1;
+        cursor = page.nextCursor;
+      }
+      assert.isAbove(pages, 1);
+      assert.deepStrictEqual(
+        listed,
+        withShells.map((thread) => thread.id),
+      );
+    }).pipe(Effect.provide(paged));
+  });
+
+  it.effect(
+    "keeps a page within the result budget when one row's background command is long",
+    () => {
+      const threads = [
+        {
+          ...shell("thread:long-command", "project:long", false),
+          pendingBackgroundTasks: [
+            { taskId: "shell-1", kind: "command" as const, description: "x".repeat(40_000) },
+          ],
+        },
+        shell("thread:after-long-command", "project:long", false),
+      ];
+      const long = serviceWith({
+        listProjectThreads: () => Effect.succeed(threads),
+        getShellSnapshot: (options) => {
+          const threadIds = options?.threadIds ?? [];
+          return Effect.succeed({
+            threads: threads.filter((thread) => threadIds.includes(thread.id)),
+          } as never);
+        },
+      });
+      return Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const page = yield* mcp.listThreads(client, { allProjects: true, limit: 1 });
+        assert.deepStrictEqual(
+          [page.threads.map((thread) => thread.threadId), page.nextCursor],
+          [["thread:long-command"], 1],
+        );
+        assert.isAtMost(Buffer.byteLength(JSON.stringify(page), "utf8"), 30_000);
+      }).pipe(Effect.provide(long));
+    },
   );
 });
 
