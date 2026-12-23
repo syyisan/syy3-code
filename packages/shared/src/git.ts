@@ -293,7 +293,6 @@ function parseGitConfigValue(raw: string): string {
 }
 
 // Git trims only ASCII whitespace; String#trim would also drop U+2028/U+2029 from a value.
-// Git trims only ASCII whitespace; String#trim would also drop U+2028/U+2029 from a value.
 function trimGitWhitespaceStart(value: string): string {
   let start = 0;
   while (start < value.length && GIT_WHITESPACE.has(value[start]!)) start += 1;
