@@ -2554,25 +2554,32 @@ describe("pullCurrentBranch", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("pulls into an unborn branch that tracks an unfetched upstream", () =>
-    Effect.gen(function* () {
-      const { remote, initialBranch, remoteHead } = yield* cloneBehindRemote;
-      const cwd = yield* makeTmpDir();
-      yield* git(cwd, ["init", "--initial-branch", initialBranch]);
-      yield* git(cwd, ["remote", "add", "origin", remote]);
-      yield* git(cwd, ["config", `branch.${initialBranch}.remote`, "origin"]);
-      yield* git(cwd, ["config", `branch.${initialBranch}.merge`, `refs/heads/${initialBranch}`]);
-      const driver = yield* makeGitVcsDriverCore();
+  it.effect.each([false, true])(
+    "pulls into an unborn branch that tracks an unfetched upstream (reference lock: %s)",
+    (referenceLock) =>
+      Effect.gen(function* () {
+        const { remote, updater, initialBranch, remoteHead } = yield* cloneBehindRemote;
+        const cwd = yield* makeTmpDir();
+        yield* git(cwd, ["init", "--initial-branch", initialBranch]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["config", `branch.${initialBranch}.remote`, "origin"]);
+        yield* git(cwd, ["config", `branch.${initialBranch}.merge`, `refs/heads/${initialBranch}`]);
+        if (referenceLock) {
+          // An unrelated branch's lock fails the full fetch, so only the retry can succeed.
+          yield* git(updater, ["push", "origin", "HEAD:refs/heads/other"]);
+          yield* writeTextFile(cwd, ".git/refs/remotes/origin/other.lock", "");
+        }
+        const driver = yield* makeGitVcsDriverCore();
 
-      const result = yield* driver.pullCurrentBranch(cwd);
+        const result = yield* driver.pullCurrentBranch(cwd);
 
-      assert.deepEqual(result, {
-        status: "pulled",
-        refName: initialBranch,
-        upstreamRef: `origin/${initialBranch}`,
-      });
-      assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
-    }).pipe(Effect.provide(layerTest)),
+        assert.deepEqual(result, {
+          status: "pulled",
+          refName: initialBranch,
+          upstreamRef: `origin/${initialBranch}`,
+        });
+        assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("pulls a branch whose configured upstream's tracking ref is missing", () =>
