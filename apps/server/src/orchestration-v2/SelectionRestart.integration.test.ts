@@ -1172,7 +1172,7 @@ it.live.each([
   ["shutdown", "user"],
 ] as const)(
   "a %s during worktree setup keeps the next %s message out of the project checkout",
-  (trigger, sender) =>
+  ([trigger, sender]) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
