@@ -750,9 +750,10 @@ export function useComposerSend(input: ComposerSendInput) {
       const sendsDraft = hasSendableContent && !sendCtx.answeringPendingUserInput;
       sendInFlightRef.current = true;
       if (capabilities.supportsAttachmentUploads) startDraftAttachmentUploads(snapshot.attachments);
+      const sendSettled = Promise.withResolvers<void>();
       // Cleared at send, like a regular message, so nothing in it can change or vanish mid-start.
       if (sendsDraft) {
-        clearComposerDraftContent(composerDraftTarget);
+        clearComposerDraftContent(composerDraftTarget, { settled: sendSettled.promise });
         writeToEditor("");
       }
       const started = await settlePromise(async () => {
@@ -809,6 +810,7 @@ export function useComposerSend(input: ComposerSendInput) {
         // A restore clones the images first, so the sent previews can go either way.
         if (!startedOk)
           restoreComposerDraft(composerDraftTarget, { ...snapshot, draftText: promptAtSend });
+        sendSettled.resolve();
         for (const image of snapshot.images) {
           if (image.previewUrl.startsWith("blob:")) URL.revokeObjectURL(image.previewUrl);
         }
