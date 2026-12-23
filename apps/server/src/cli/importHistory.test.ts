@@ -12,6 +12,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -19,7 +20,9 @@ import { Command } from "effect/cli";
 import { vi } from "vite-plus/test";
 
 import { cli } from "../binCli.ts";
+import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import { importedThreadId } from "../historyImport/HistoryImport.ts";
+import { sourceAt } from "../historyImport/HistorySource.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
 
 const NIGHTLY = "v0.1.18-nightly.20261222.6640";
@@ -246,6 +249,11 @@ const contents = (directory: string, except?: string) =>
       }),
   );
 
+const failPartway: typeof NodeFS.promises.copyFile = async (_from, to) => {
+  NodeFS.writeFileSync(String(to), "par");
+  throw new Error("no space left on device");
+};
+
 const layer = Layer.mergeAll(NodeServices.layer, NodeCryptoLayer.layer, NetService.layer);
 
 it.layer(layer)("syy3code import-history", (it) => {
@@ -310,7 +318,7 @@ it.layer(layer)("syy3code import-history", (it) => {
         assert.include(preview, `Adds the project ${home.workspace}`);
         assert.include(preview, "No project folder: /nonexistent/moved");
         assert.include(preview, "Dry run: nothing changed.");
-        assert.isFalse(NodeFS.existsSync(NodePath.join(home.baseDir, "userdata/statev2.sqlite")));
+        assert.isFalse(NodeFS.existsSync(home.baseDir));
         assert.include(yield* run(home), "Pass --yes to import.");
 
         const imported = yield* run(home, "--yes");
@@ -371,6 +379,9 @@ it.layer(layer)("syy3code import-history", (it) => {
           assert.deepEqual(query(home, `SELECT COUNT(*) AS rows FROM ${table}`), [{ rows: 0 }]);
         }
 
+        const current = contents(home.baseDir);
+        assert.include(yield* run(home, "--dry-run"), "2 already here");
+        assert.deepEqual(contents(home.baseDir), current);
         const again = yield* run(home, "--yes");
         assert.include(again, "2 already here");
         assert.include(again, "Nothing to import.");
@@ -482,6 +493,255 @@ it.layer(layer)("syy3code import-history", (it) => {
     }),
   );
 
+  it.effect("keeps every attachment reachable by its new id, whatever the old id was", () =>
+    Effect.gen(function* () {
+      const uuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+      const files = [
+        { ...attachment(`thread-a-${uuid}`), name: "notes.md" },
+        { ...attachment(`thread-b-${uuid}-txt`), name: "notes.md" },
+        { ...attachment("plain"), name: "no extension" },
+        { ...attachment(`thread-c-${uuid}`), type: "image", name: "a.png", mimeType: "image/png" },
+      ];
+      const home = yield* homes(({ thread, message }) => {
+        thread("thread:a");
+        message("thread:a", 1, "user", "Hello", { attachments: files });
+      });
+      for (const [index, extension] of [".md", ".md", ".bin", ".png"].entries()) {
+        NodeFS.writeFileSync(
+          NodePath.join(home.userdata, "attachments", `${files[index]!.id}${extension}`),
+          `file ${index}`,
+        );
+      }
+      assert.include(yield* run(home, "--yes"), "4 attachments.");
+      const attachmentsDir = NodePath.join(home.baseDir, "userdata", "attachments");
+      assert.deepEqual(
+        messagePayloads(home)[0]!.attachments.map(({ id }: { id: string }) => {
+          const path = resolveAttachmentPathById({ attachmentsDir, attachmentId: id });
+          return path === null ? null : NodeFS.readFileSync(path, "utf8");
+        }),
+        ["file 0", "file 1", "file 2", "file 3"],
+      );
+    }),
+  );
+
+  it.effect("never copies a file from outside the source's attachments folder", () =>
+    Effect.gen(function* () {
+      const home = yield* homes(({ thread, message, insert }) => {
+        thread("thread:a");
+        message("thread:a", 1, "user", "Hello", {
+          attachments: [attachment("linked/secret")],
+        });
+        thread("thread:b");
+        message("thread:b", 1, "user", "Hello", { attachments: [attachment("linked-file")] });
+        insert("projection_threads", {
+          thread_id: "thread:v1",
+          project_id: "project:1",
+          title: "Old",
+          created_at: at,
+          updated_at: later,
+          model_selection_json: encodeJson(modelSelection),
+        });
+        insert("projection_thread_messages", {
+          message_id: "message:v1",
+          thread_id: "thread:v1",
+          role: "user",
+          text: "Hello",
+          is_streaming: 0,
+          created_at: at,
+          updated_at: at,
+          attachments_json: encodeJson([attachment("linked/secret"), attachment("linked-file")]),
+        });
+      });
+      const outside = NodePath.join(home.root, "outside");
+      NodeFS.mkdirSync(outside);
+      NodeFS.writeFileSync(NodePath.join(outside, "secret.txt"), "private");
+      const attachments = NodePath.join(home.userdata, "attachments");
+      NodeFS.symlinkSync(outside, NodePath.join(attachments, "linked"), "junction");
+      // Windows needs a privilege for file links.
+      if (NodePath.sep !== "\\") {
+        NodeFS.symlinkSync(
+          NodePath.join(outside, "secret.txt"),
+          NodePath.join(attachments, "linked-file.txt"),
+        );
+      }
+      const output = yield* run(home, "--yes");
+      assert.include(output, "Imported 2 threads, 2 messages, 0 attachments.");
+      assert.include(output, 'Could not read "Title of thread:a"');
+      assert.deepEqual(NodeFS.readdirSync(NodePath.join(home.baseDir, "userdata/attachments")), []);
+    }),
+  );
+
+  it.effect("removes the files it copied for a thread that fails, and only those", () =>
+    Effect.gen(function* () {
+      const home = yield* homes(({ thread, message }) => {
+        thread("thread:a");
+        for (let index = 1; index <= 60; index++) {
+          message("thread:a", index, "user", `Line ${index}`, {
+            attachments: index === 1 ? [attachment("earlier"), attachment("new")] : [],
+          });
+        }
+      });
+      const source = NodePath.join(home.userdata, "attachments");
+      for (const name of ["earlier", "new"]) {
+        NodeFS.writeFileSync(NodePath.join(source, `${name}.txt`), name);
+      }
+      yield* run(home, "--yes");
+      const id = importedThreadId("thread:a");
+      const copies = NodePath.join(home.baseDir, "userdata", "attachments");
+      const [earlier, added] = messagePayloads(home)[0]!.attachments.map(
+        (file: { id: string }) => `${file.id}.txt`,
+      );
+      assert.sameMembers(NodeFS.readdirSync(copies), [earlier, added]);
+
+      inCurrent(home, (db) => {
+        db.exec("PRAGMA foreign_keys = OFF");
+        for (const table of [
+          "orchestration_v2_projection_threads",
+          "orchestration_v2_projection_messages",
+          "orchestration_v2_projection_turn_items",
+          "orchestration_v2_turn_item_positions",
+        ]) {
+          db.prepare(`DELETE FROM ${table} WHERE thread_id = ?`).run(id);
+        }
+        db.prepare("DELETE FROM orchestration_events WHERE stream_id = ?").run(id);
+        db.exec(`CREATE TRIGGER stop_partway BEFORE INSERT ON orchestration_v2_projection_messages
+          WHEN NEW.message_id = '${id}:000055' BEGIN SELECT RAISE(ABORT, 'stopped'); END`);
+      });
+      NodeFS.rmSync(NodePath.join(copies, added));
+      yield* Effect.flip(run(home, "--yes"));
+      assert.deepEqual(NodeFS.readdirSync(copies), [earlier]);
+
+      // A full disk fails the copy itself, partway through the file.
+      inCurrent(home, (db) => db.exec("DROP TRIGGER stop_partway"));
+      const copyFile = vi.spyOn(NodeFS.promises, "copyFile").mockImplementation(failPartway);
+      yield* Effect.addFinalizer(() => Effect.sync(() => copyFile.mockRestore()));
+      const error = yield* Effect.flip(run(home, "--yes"));
+      assert.include(String(error), "Could not copy the attachment");
+      assert.deepEqual(NodeFS.readdirSync(copies), [earlier]);
+
+      // Interrupted while a file is being copied.
+      const copying = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      copyFile.mockImplementation(async (from, to) => {
+        copying.resolve();
+        await finish.promise;
+        NodeFS.copyFileSync(from, to);
+      });
+      const importing = yield* Effect.forkChild(run(home, "--yes"));
+      yield* Effect.promise(() => copying.promise);
+      const interrupting = yield* Effect.forkChild(Fiber.interrupt(importing), {
+        startImmediately: true,
+      });
+      finish.resolve();
+      yield* Fiber.join(interrupting);
+      assert.deepEqual(NodeFS.readdirSync(copies), [earlier]);
+      assert.deepEqual(threadPayloads(home), []);
+
+      copyFile.mockRestore();
+      assert.include(yield* run(home, "--yes"), "Imported 1 thread, 60 messages, 2 attachments.");
+    }),
+  );
+
+  it.effect("uses the project that has the folder under another spelling", () =>
+    Effect.gen(function* () {
+      const home = yield* homes(({ thread, message }, db) => {
+        thread("thread:a");
+        message("thread:a", 1, "user", "Hello");
+        db.exec(
+          "UPDATE projection_projects SET workspace_root = workspace_root || '/../workspace'",
+        );
+      });
+      yield* Command.runWith(cli, { version: "0.0.0" })([
+        "project",
+        "add",
+        home.workspace,
+        "--base-dir",
+        home.baseDir,
+      ]);
+      const output = yield* run(home, "--yes");
+      assert.include(output, "Imported 1 thread");
+      assert.notInclude(output, "the project");
+      assert.lengthOf(query(home, "SELECT project_id FROM projection_projects"), 1);
+    }),
+  );
+
+  it.effect("leaves this app's folder alone when its server runs", () =>
+    Effect.gen(function* () {
+      const home = yield* homes(({ thread, message }) => {
+        thread("thread:a");
+        message("thread:a", 1, "user", "Hello");
+      });
+      const attachments = NodePath.join(home.baseDir, "userdata", "attachments");
+      NodeFS.mkdirSync(attachments, { recursive: true });
+      const upload = NodePath.join(attachments, "expired.part");
+      NodeFS.writeFileSync(upload, "");
+      NodeFS.utimesSync(upload, 1, 1);
+      const before = contents(home.baseDir);
+      assert.include(yield* run(home, "--dry-run"), "To import: 1 thread");
+      assert.deepEqual(contents(home.baseDir), before);
+      yield* holdServerOwnershipLock(NodePath.join(home.baseDir, "userdata/server-runtime.json"));
+      yield* Effect.flip(run(home, "--yes"));
+      assert.isTrue(NodeFS.existsSync(upload));
+      assert.isFalse(NodeFS.existsSync(NodePath.join(home.baseDir, "userdata", "logs")));
+    }),
+  );
+
+  it.effect("imports read-only files, and can write and delete its copies", () =>
+    Effect.gen(function* () {
+      const home = yield* homes(({ thread, message }) => {
+        thread("thread:a");
+        message("thread:a", 1, "user", "Hello", { attachments: [attachment("kept")] });
+      });
+      const kept = NodePath.join(home.userdata, "attachments", "kept.txt");
+      NodeFS.writeFileSync(kept, "hello");
+      for (const path of [kept, home.database]) NodeFS.chmodSync(path, 0o400);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const path of [kept, home.database]) NodeFS.chmodSync(path, 0o600);
+        }),
+      );
+      assert.include(yield* run(home, "--yes"), "Imported 1 thread, 1 message, 1 attachment.");
+      const copies = NodePath.join(home.baseDir, "userdata", "attachments");
+      for (const name of NodeFS.readdirSync(copies)) {
+        NodeFS.accessSync(NodePath.join(copies, name), NodeFS.constants.W_OK);
+        assert.notEqual(NodeFS.statSync(NodePath.join(copies, name)).mode & 0o200, 0);
+      }
+    }),
+  );
+
+  it.effect("finds the log, lock and attachments of a database behind a link", () =>
+    Effect.gen(function* () {
+      const home = yield* homes();
+      const linkDir = NodePath.join(home.root, "linked");
+      NodeFS.mkdirSync(NodePath.join(linkDir, "attachments"), { recursive: true });
+      const link = NodePath.join(linkDir, "statev2.sqlite");
+      // Windows needs a privilege for file links.
+      if (NodePath.sep === "\\") return;
+      NodeFS.symlinkSync(home.database, link);
+      assert.deepEqual(sourceAt(link, true), {
+        database: home.database,
+        attachmentsDir: NodePath.join(linkDir, "attachments"),
+        stateDirs: [linkDir, home.userdata],
+      });
+      NodeFS.writeFileSync(`${link}-wal`, "");
+      assert.equal(sourceAt(link, true).database, link);
+      assert.equal(sourceAt(link, false).database, home.database);
+    }),
+  );
+
+  it.effect("counts an attachment's extracted text among the disk space it needs", () =>
+    Effect.gen(function* () {
+      const home = yield* homes(({ thread, message }) => {
+        thread("thread:a");
+        message("thread:a", 1, "user", "Hello", { attachments: [attachment("kept")] });
+      });
+      const kept = NodePath.join(home.userdata, "attachments", "kept.txt");
+      NodeFS.writeFileSync(kept, "x".repeat(1024));
+      NodeFS.writeFileSync(`${kept}.txt`, "x".repeat(4096));
+      assert.include(yield* run(home, "--dry-run"), "1 attachment (5 KiB)");
+    }),
+  );
+
   it.effect("imports nothing when the disk cannot hold it, for the copy or for the threads", () =>
     Effect.gen(function* () {
       const home = yield* homes(({ thread, message }) => {
@@ -562,6 +822,18 @@ it.layer(layer)("syy3code import-history", (it) => {
       assert.include(yield* run(home, "--yes"), "Imported 1 thread, 1 message");
       assert.equal(messagePayloads(home)[0]!.text, "Only in the log");
       assert.deepEqual(files(), before);
+    }),
+  );
+
+  it.effect("refuses a running T3 Code whose database has no shared index to read through", () =>
+    Effect.gen(function* () {
+      const home = yield* homes(({ thread, message }) => {
+        thread("thread:a");
+        message("thread:a", 1, "user", "Hello");
+      });
+      yield* holdServerOwnershipLock(NodePath.join(home.userdata, "server-runtime.json"));
+      const error = yield* Effect.flip(run(home, "--yes"));
+      assert.include(String(error), "without a WAL shared-memory index");
     }),
   );
 

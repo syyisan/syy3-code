@@ -8,7 +8,6 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
-import * as NodeURL from "node:url";
 
 import { APP_HOME_DIR_NAME, UPSTREAM_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
 import {
@@ -16,10 +15,11 @@ import {
   incompatibleBackupPrefix,
 } from "@t3tools/shared/databaseBackupNames";
 import {
-  copyLiveDatabase,
+  copyDatabase,
   isOwnedByLiveServer,
   OWNER_LOCK_FILE,
   removeDatabaseArtifacts,
+  sqliteFileUri,
   verifyQuickCheck,
 } from "@t3tools/shared/databaseCopy";
 import {
@@ -253,47 +253,6 @@ function emptyDatabaseError(database: string) {
   });
 }
 
-const LIVE_NO_SHM_ERROR =
-  "Source server is actively writing without a WAL shared-memory index; retry after startup or shutdown.";
-
-function copyLiveOrThrow(source: string, destination: string, cause?: unknown): true {
-  if (NodeFS.existsSync(`${source}-shm`)) {
-    // A live server already holds -shm and writes concurrently; VACUUM INTO avoids torn pages.
-    copyLiveDatabase(source, destination, emptyDatabaseError);
-    return true;
-  }
-  removeDatabaseArtifacts(destination);
-  throw new Error(LIVE_NO_SHM_ERROR, cause === undefined ? undefined : { cause });
-}
-
-/** Copies or snapshots a SQLite database without opening an unindexed closed database. */
-function copyDatabase(source: string, destination: string, stateDir: string): boolean {
-  if (isOwnedByLiveServer(stateDir)) {
-    return copyLiveOrThrow(source, destination);
-  }
-
-  removeDatabaseArtifacts(destination);
-  try {
-    NodeFS.copyFileSync(source, destination);
-    const wal = `${source}-wal`;
-    if (NodeFS.existsSync(wal)) {
-      // Never copy source -shm: SQLite rebuilds the index safely from db + -wal when opened.
-      NodeFS.copyFileSync(wal, `${destination}-wal`);
-    }
-  } catch (error) {
-    if ((isMissing(error) || isLocked(error)) && isOwnedByLiveServer(stateDir)) {
-      return copyLiveOrThrow(source, destination, error);
-    }
-    throw error;
-  }
-
-  if (isOwnedByLiveServer(stateDir)) {
-    return copyLiveOrThrow(source, destination);
-  }
-
-  return false;
-}
-
 function stagedDatabaseIssue(path: string): HomeImportReport["databaseIssue"] {
   using database = new NodeSqlite.DatabaseSync(path);
   if (NodeFS.existsSync(`${path}-wal`)) {
@@ -340,27 +299,6 @@ const hasPendingWrites = (file: string) =>
     const info = fileInfo(path);
     return info !== undefined && (!info.isFile() || info.size !== 0n);
   });
-
-/**
- * SQLite rejects a URI authority other than `localhost`, so a UNC path (`\\server\share`) keeps its
- * server in the path: `file:////server/share/...`, which Windows reads as the same UNC path. The
- * server comes from the path, because a URL drops `localhost` and punycodes other names.
- */
-export function sqliteFileUri(
-  file: string,
-  params: Readonly<Record<string, string>>,
-  windows = NodePath.sep === "\\",
-) {
-  const url = NodeURL.pathToFileURL(file, { windows });
-  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-  const uncServer = windows
-    ? /^(?:[\\/]{2}\?[\\/]UNC[\\/]|[\\/]{2})([^\\/]+)[\\/]/i.exec(file)?.[1]
-    : undefined;
-  // `\\?\C:\...` is a local path; `\\.\` names a device, which the URL keeps as its host.
-  const server = uncServer === undefined || uncServer === "?" ? url.hostname : uncServer;
-  if (server === "") return url.href;
-  return `file:////${encodeURIComponent(server)}${url.pathname}${url.search}`;
-}
 
 function checkRecoveryDatabase(file: string, { immutable = false } = {}) {
   // `immutable` reads the file alone, creating no -wal or -shm and ignoring any log.
@@ -588,7 +526,12 @@ function stageHome(input: {
   if (databaseName !== undefined) {
     const database = NodePath.join(staged, databaseName);
     const sourceDatabase = NodePath.join(source, databaseName);
-    const dbUsedLive = copyDatabase(sourceDatabase, database, source);
+    const dbUsedLive = copyDatabase({
+      source: sourceDatabase,
+      destination: database,
+      isLive: () => isOwnedByLiveServer(source),
+      emptyError: emptyDatabaseError,
+    });
     // SQLite opens an empty file as a valid database, and importing it would end all retries.
     if (NodeFS.statSync(database).size === 0) throw emptyDatabaseError(sourceDatabase);
     sourceWasRunning ||= dbUsedLive;

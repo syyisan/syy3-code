@@ -57,7 +57,8 @@ them. Add `--dry-run` to only look, which also works while syy3code is running. 
 `--project <folder>` to bring over one project.
 
 - **T3 Code keeps its data.** The import reads a temporary copy, which needs about twice the
-  database's size in free disk space.
+  database's size in free disk space. With `--dry-run`, the copy goes to your system's temporary
+  folder instead of the syy3code data folder.
 - **Threads arrive settled**, in the project that uses the same folder. A project you do not have yet
   is added. If its folder is no longer on this computer, its threads are skipped.
 - **Only conversations and attachments come over.** Tool activity, checkpoints, queued messages,

@@ -1,4 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off - The preview reads databases without leaving files beside them.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+
 import { APP_NAME, UPSTREAM_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
+import { isOwnedByLiveServer, sqliteFileUri } from "@t3tools/shared/databaseCopy";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Console from "effect/Console";
@@ -56,6 +61,10 @@ const describeSkipped = (
     `Skipped ${count(skipped.length, "thread")}:`,
     ...Array.from(counts, ([reason, threads]) => `  ${threads.length} ${reasons[reason]}`),
     ...Array.from(folders, (folder) => `  No project folder: ${folder}`),
+    ...Array.from(
+      new Set((counts.get("noProject") ?? []).map((thread) => thread.detail)),
+      (detail) => `  ${detail}`,
+    ),
     ...(counts.get("unreadable") ?? []).map(
       (thread) => `  Could not read "${thread.title}" (${thread.threadId}): ${thread.detail}`,
     ),
@@ -101,7 +110,17 @@ const currentDatabase = Effect.fn("importHistory.currentDatabase")(function* (st
   );
   for (const name of DATABASE_NAMES) {
     const filename = path.join(stateDir, name);
-    if (yield* fs.exists(filename)) return NodeSqliteClient.layer({ filename, readonly: true });
+    if (!(yield* fs.exists(filename))) continue;
+    const database = yield* fs.realPath(filename);
+    const hasLog = [filename, database].some(
+      (file) => (NodeFS.statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0,
+    );
+    // Even a read-only connection leaves a log and its index beside a database that has neither.
+    const settled = !hasLog && !isOwnedByLiveServer(stateDir);
+    return NodeSqliteClient.layer({
+      filename: settled ? sqliteFileUri(database, { immutable: "1" }) : filename,
+      readonly: true,
+    });
   }
   return NodeSqliteClient.layer({ filename: ":memory:" });
 });
@@ -133,7 +152,10 @@ export const importHistoryCommand = Command.make("import-history", {
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: true });
+      const config = yield* resolveCliAuthConfig(flags, logLevel, {
+        quietLogs: true,
+        leaveDirectories: true,
+      });
       const path = yield* Path.Path;
       const platform = yield* HostProcess.Platform;
       const { stateDir, serverRuntimeStatePath } = config;
@@ -183,13 +205,16 @@ export const importHistoryCommand = Command.make("import-history", {
           return yield* serverRunning;
         }
         yield* refuseDuringServiceUpdate(serverRuntimeStatePath);
+        yield* ServerConfig.ensureServerDirectories(config).pipe(
+          Effect.provideService(References.MinimumLogLevel, "Error"),
+        );
       }
       const source = yield* choose;
       if (source === undefined) return;
       const projectRoots = yield* Effect.forEach(flags.project, resolve);
 
       yield* Console.log(`Reading ${source.database}`);
-      const stores = yield* openHistorySource(source, stateDir);
+      const stores = yield* openHistorySource(source, flags.dryRun ? NodeOS.tmpdir() : stateDir);
       const plan = yield* planHistoryImport({ source, stores, projectRoots }).pipe(
         Effect.provide(yield* currentDatabase(stateDir)),
       );

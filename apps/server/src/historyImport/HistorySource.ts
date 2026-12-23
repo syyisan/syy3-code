@@ -6,8 +6,9 @@ import * as NodeSqlite from "node:sqlite";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { databaseNameCount, incompatibleBackupPrefix } from "@t3tools/shared/databaseBackupNames";
 import {
-  copyLiveDatabase,
+  copyDatabase,
   isOwnedByLiveServer,
+  isTakenByAnotherProcess,
   verifyQuickCheck,
 } from "@t3tools/shared/databaseCopy";
 import * as Cause from "effect/Cause";
@@ -41,19 +42,34 @@ export class HistorySourceError extends Schema.TaggedError<HistorySourceError>()
 
 const isHistorySourceError = Schema.is(HistorySourceError);
 
-/** A database whose threads can be imported. Its attachments are in the folder beside it. */
+/** A database whose threads can be imported. */
 export interface HistorySource {
   readonly database: string;
   readonly attachmentsDir: string;
+  /** The folders a server that uses the database can hold its lock in. */
+  readonly stateDirs: ReadonlyArray<string>;
 }
 
 const isFile = (path: string) =>
   NodeFS.statSync(path, { throwIfNoEntry: false })?.isFile() === true;
 
-const sourceAt = (path: string): HistorySource => {
-  // SQLite keeps the log beside the real file, so a link must not hide it.
-  const database = NodeFS.realpathSync(path);
-  return { database, attachmentsDir: NodePath.join(NodePath.dirname(database), "attachments") };
+/**
+ * Where a database behind a link keeps its other files. The server keeps the lock and attachments
+ * beside the name it opens. SQLite keeps the log beside the real file, except on Windows, where it
+ * is beside the opened name, so a log there marks the name in use.
+ */
+export const sourceAt = (path: string, windows = NodePath.sep === "\\"): HistorySource => {
+  const named = NodePath.join(NodeFS.realpathSync(NodePath.dirname(path)), NodePath.basename(path));
+  const real = NodeFS.realpathSync(path);
+  const stateDirs = [...new Set([named, real].map((file) => NodePath.dirname(file)))];
+  const attachments = stateDirs.map((directory) => NodePath.join(directory, "attachments"));
+  return {
+    database:
+      windows && SIDECARS.some((suffix) => NodeFS.existsSync(named + suffix)) ? named : real,
+    attachmentsDir:
+      attachments.find((directory) => NodeFS.existsSync(directory)) ?? attachments[0]!,
+    stateDirs,
+  };
 };
 
 /** Resolves a database file, or a home or data folder that holds one. */
@@ -96,7 +112,7 @@ export const listHistorySources = (input: {
       ...setAside.toSorted().map((entry) => NodePath.join(input.stateDir, entry)),
     ]
       .filter(isFile)
-      .map(sourceAt);
+      .map((path) => sourceAt(path));
   });
 
 /** Changes whenever the database or its log does. */
@@ -113,10 +129,19 @@ export const freeBytesOf = (directory: string) => {
   return stats.bavail * stats.bsize;
 };
 
+const canRead = (path: string) => {
+  try {
+    NodeFS.accessSync(path, NodeFS.constants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const emptyError = (database: string) =>
   new HistorySourceError({ reason: `The database at ${database} is empty.` });
 
-/** Copies the source with its log. Never opens the source file unless a running server holds it. */
+/** Copies the source with its log. Never opens the source unless a running server holds it. */
 function copySource(source: HistorySource, destination: string) {
   const { database } = source;
   // SQLite finds a log by the file's name, so another name can hold newer rows this copy would miss.
@@ -135,29 +160,33 @@ function copySource(source: HistorySource, destination: string) {
   const free = freeBytesOf(NodePath.dirname(destination));
   if (free < needed) {
     throw new HistorySourceError({
-      reason: `Reading ${database} needs ${formatDatabaseBytes(needed)} of free disk space for a working copy, and ${formatDatabaseBytes(free)} is free.`,
+      reason: `Reading ${database} needs ${formatDatabaseBytes(needed)} of free disk space in ${NodePath.dirname(NodePath.dirname(destination))} for a working copy, and ${formatDatabaseBytes(free)} is free.`,
     });
   }
   const isHomeDatabase = DATABASE_NAMES.some((name) => name === NodePath.basename(database));
-  if (
-    isHomeDatabase &&
-    NodeFS.existsSync(`${database}-shm`) &&
-    isOwnedByLiveServer(NodePath.dirname(database))
-  ) {
-    copyLiveDatabase(database, destination, emptyError);
-  } else {
-    const before = fingerprint(database);
-    NodeFS.copyFileSync(database, destination, NodeFS.constants.COPYFILE_FICLONE);
-    for (const suffix of SIDECARS) {
-      if (NodeFS.existsSync(database + suffix)) {
-        NodeFS.copyFileSync(database + suffix, destination + suffix);
-      }
-    }
-    if (fingerprint(database) !== before) {
-      throw new HistorySourceError({
-        reason: `Another app changed ${database} while it was being read. Quit the app that uses it, then retry.`,
-      });
-    }
+  const before = fingerprint(database);
+  const inUse = (cause?: unknown) =>
+    new HistorySourceError({
+      reason: `Another app changed or locked ${database} while it was being read. Quit the app that uses it, then retry.`,
+      cause,
+    });
+  let wasLive: boolean;
+  try {
+    wasLive = copyDatabase({
+      source: database,
+      destination,
+      isLive: () => isHomeDatabase && source.stateDirs.some(isOwnedByLiveServer),
+      emptyError,
+      sidecars: SIDECARS,
+    });
+  } catch (error) {
+    // A file nobody may read stays that way, so quitting an app would not help.
+    throw isTakenByAnotherProcess(error) && canRead(database) ? inUse(error) : error;
+  }
+  if (!wasLive && fingerprint(database) !== before) throw inUse();
+  // A copy keeps the source's mode, and the upgrade writes to this one.
+  for (const suffix of ["", ...SIDECARS]) {
+    if (NodeFS.existsSync(destination + suffix)) NodeFS.chmodSync(destination + suffix, 0o600);
   }
   if (NodeFS.statSync(destination).size === 0) throw emptyError(database);
   using copy = new NodeSqlite.DatabaseSync(destination);
@@ -170,18 +199,18 @@ const layerSourceStores = Layer.mergeAll(
 );
 
 /**
- * Copies the source beside the current data, brings the copy to this build's schema, and opens it.
+ * Copies the source into a temporary folder under `workDir`, brings the copy to this build's schema, and opens it.
  * A history this build does not know fails here, before anything reads or writes a thread.
  */
 export const openHistorySource = Effect.fn("HistorySource.open")(function* (
   source: HistorySource,
-  stateDir: string,
+  workDir: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  yield* removeAbandonedCopies(stateDir, COPY_PREFIX).pipe(Effect.ignore({ log: true }));
+  yield* removeAbandonedCopies(workDir, COPY_PREFIX).pipe(Effect.ignore({ log: true }));
   const directory = yield* fs.makeTempDirectoryScoped({
-    directory: stateDir,
+    directory: workDir,
     prefix: `${COPY_PREFIX}${process.pid}-`,
   });
   const copy = path.join(directory, "source.sqlite");

@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import {
+  attachmentFileExtension,
   createDeterministicAttachmentId,
   parseAttachmentFileExtension,
   resolveAttachmentPath,
@@ -50,6 +51,7 @@ export const SKIP_REASONS = {
   empty: "no messages",
   otherProject: "in another project",
   missingFolder: "project folder not found",
+  noProject: "project could not be added",
   unreadable: "could not be read",
 } as const;
 export type SkipReason = keyof typeof SKIP_REASONS;
@@ -255,10 +257,7 @@ const readProjectRoots = Effect.gen(function* () {
     SELECT project_id, workspace_root FROM projection_projects WHERE deleted_at IS NULL
   `;
   return new Map(
-    rows.map((row) => [
-      normalizeProjectPathForComparison(row.workspace_root),
-      ProjectId.make(row.project_id),
-    ]),
+    rows.map((row) => [projectKey(row.workspace_root), ProjectId.make(row.project_id)]),
   );
 });
 
@@ -271,17 +270,34 @@ const fileSize = (path: string | null) => {
   return info?.isFile() === true ? info.size : undefined;
 };
 
-/** The size of a source file this user can copy. */
-const readableSize = (path: string | null) => {
-  const size = fileSize(path);
-  if (path === null || size === undefined) return undefined;
+interface SourceFile {
+  readonly path: string;
+  readonly size: number;
+}
+
+/** A file directly in the source's attachments folder that this user can copy. */
+const sourceFile = (attachmentsDir: string, path: string): SourceFile | undefined => {
   try {
+    const size = fileSize(path);
+    if (size === undefined) return undefined;
+    const folder = NodeFS.realpathSync(attachmentsDir);
+    if (NodePath.dirname(NodeFS.realpathSync(path)) !== folder) return undefined;
     NodeFS.accessSync(path, NodeFS.constants.R_OK);
-    return size;
+    return { path, size };
   } catch {
     return undefined;
   }
 };
+
+/** An attachment's file and the text extracted from it. */
+const sourceFiles = (attachmentsDir: string, attachment: ChatAttachment) => {
+  const path = resolveAttachmentPath({ attachmentsDir, attachment });
+  const file = path === null ? undefined : sourceFile(attachmentsDir, path);
+  if (file === undefined) return undefined;
+  return { file, text: sourceFile(attachmentsDir, `${file.path}.txt`) };
+};
+
+const projectKey = (root: string) => normalizeProjectPathForComparison(NodePath.resolve(root));
 
 /** Decides what an import would do, reading both databases and writing neither. */
 export const planHistoryImport = Effect.fn("HistoryImport.plan")(function* (input: {
@@ -293,7 +309,7 @@ export const planHistoryImport = Effect.fn("HistoryImport.plan")(function* (inpu
   const source = openSource(input.stores);
   const findHere = yield* makeFindHere;
   const projects = yield* readProjectRoots;
-  const only = new Set(input.projectRoots.map(normalizeProjectPathForComparison));
+  const only = new Set(input.projectRoots.map(projectKey));
   const threads: Array<PlannedThread> = [];
   const skipped: Array<SkippedThread> = [];
   const newProjects = new Set<string>();
@@ -314,7 +330,7 @@ export const planHistoryImport = Effect.fn("HistoryImport.plan")(function* (inpu
       skip("deletedThere");
       continue;
     }
-    if (only.size > 0 && (root === null || !only.has(normalizeProjectPathForComparison(root)))) {
+    if (only.size > 0 && (root === null || !only.has(projectKey(root)))) {
       skip("otherProject");
       continue;
     }
@@ -332,13 +348,11 @@ export const planHistoryImport = Effect.fn("HistoryImport.plan")(function* (inpu
           counts.messages += messages.length;
           for (const message of messages) counts.text += Buffer.byteLength(message.text);
           for (const attachment of messages.flatMap((message) => message.attachments)) {
-            const size = readableSize(
-              resolveAttachmentPath({ attachmentsDir: input.source.attachmentsDir, attachment }),
-            );
-            if (size === undefined) counts.missing += 1;
+            const files = sourceFiles(input.source.attachmentsDir, attachment);
+            if (files === undefined) counts.missing += 1;
             else {
               counts.attachments += 1;
-              counts.bytes += size;
+              counts.bytes += files.file.size + (files.text?.size ?? 0);
             }
           }
         }),
@@ -357,7 +371,7 @@ export const planHistoryImport = Effect.fn("HistoryImport.plan")(function* (inpu
       skip("unreadable", "Its project is missing from the source.");
       continue;
     }
-    const key = normalizeProjectPathForComparison(root);
+    const key = projectKey(root);
     if (!projects.has(key)) {
       if (!isDirectory(root)) {
         skip("missingFolder", root);
@@ -458,16 +472,28 @@ class AttachmentCopyError extends Schema.TaggedError<AttachmentCopyError>()("Att
   }
 }
 
-/** Publishes the whole file under its final name, so an interrupted copy is never taken for one. */
-const copyAttachmentFile = (from: string, to: string, size: number) =>
+/**
+ * Publishes the whole file under its final name, so an interrupted copy is never taken for one.
+ * Returns whether the name is new: a file from an earlier import stays when this thread fails.
+ */
+const copyAttachmentFile = ({ path, size }: SourceFile, to: string) =>
   Effect.tryPromise({
     try: async () => {
-      if (fileSize(to) === size) return;
-      const partial = `${to}.part`;
-      await NodeFS.promises.copyFile(from, partial, NodeFS.constants.COPYFILE_FICLONE);
-      await NodeFS.promises.rename(partial, to);
+      const present = fileSize(to);
+      if (present === size) return false;
+      const partial = `${to}.${NodeCrypto.randomUUID()}.part`;
+      try {
+        await NodeFS.promises.copyFile(path, partial, NodeFS.constants.COPYFILE_FICLONE);
+        // A copy keeps the source's mode, and a read-only file could not be deleted on Windows.
+        await NodeFS.promises.chmod(partial, 0o600);
+        await NodeFS.promises.rename(partial, to);
+      } catch (error) {
+        await NodeFS.promises.rm(partial, { force: true });
+        throw error;
+      }
+      return present === undefined;
     },
-    catch: (cause) => new AttachmentCopyError({ path: from, cause }),
+    catch: (cause) => new AttachmentCopyError({ path, cause }),
   });
 
 /**
@@ -497,7 +523,7 @@ export const runHistoryImport = Effect.fn("HistoryImport.run")(function* (input:
   const total = { threads: 0, messages: 0, attachments: 0, missing: 0 };
 
   const projectFor = Effect.fn("HistoryImport.projectFor")(function* (planned: PlannedThread) {
-    const key = normalizeProjectPathForComparison(planned.workspaceRoot);
+    const key = projectKey(planned.workspaceRoot);
     const existing = projects.get(key);
     if (existing !== undefined || failedProjects.has(key)) return existing;
     const created = yield* projectService
@@ -508,7 +534,14 @@ export const runHistoryImport = Effect.fn("HistoryImport.run")(function* (input:
         workspaceRoot: planned.workspaceRoot,
       })
       .pipe(
-        Effect.map((project) => Option.some(project.id)),
+        Effect.map((project) => {
+          createdProjects.push(planned.workspaceRoot);
+          return Option.some(project.id);
+        }),
+        // Another spelling of its folder.
+        Effect.catchTags({
+          ProjectConflictError: (conflict) => Effect.succeedSome(conflict.conflictingProjectId),
+        }),
         Effect.catch((error) =>
           Effect.sync(() => {
             const cause = "cause" in error ? error.cause : undefined;
@@ -519,13 +552,13 @@ export const runHistoryImport = Effect.fn("HistoryImport.run")(function* (input:
       );
     if (Option.isNone(created)) return undefined;
     projects.set(key, created.value);
-    createdProjects.push(planned.workspaceRoot);
     return created.value;
   });
 
   const writeThread = Effect.fn("HistoryImport.writeThread")(function* (
     planned: PlannedThread,
     projectId: ProjectId,
+    createdFiles: Array<string>,
   ) {
     const thread = importedThread(
       yield* source.thread(planned.sourceId),
@@ -534,6 +567,15 @@ export const runHistoryImport = Effect.fn("HistoryImport.run")(function* (input:
     );
     const counts = { messages: 0, attachments: 0, missing: 0 };
     const eventBase = { threadId: thread.id, providerInstanceId: thread.providerInstanceId };
+
+    // Interruption waits, or a copy could appear after the thread's files were removed.
+    const copyFile = (file: SourceFile, to: string) =>
+      copyAttachmentFile(file, to).pipe(
+        Effect.map((isNew) => {
+          if (isNew) createdFiles.push(to);
+        }),
+        Effect.uninterruptible,
+      );
 
     const importAttachments = Effect.fn("HistoryImport.importAttachments")(function* (
       message: SourceMessage,
@@ -547,26 +589,22 @@ export const runHistoryImport = Effect.fn("HistoryImport.run")(function* (input:
             id: createDeterministicAttachmentId(
               thread.id,
               attachment.id,
-              parseAttachmentFileExtension(attachment.id) ?? undefined,
+              // A file is found by the extension in its id, and an image by trying each kind.
+              attachment.type === "file"
+                ? attachmentFileExtension(attachment.name)
+                : (parseAttachmentFileExtension(attachment.id) ?? undefined),
             ) as ChatAttachment["id"],
           };
           ids.set(attachment.id, imported.id);
-          const from = resolveAttachmentPath({
-            attachmentsDir: input.source.attachmentsDir,
-            attachment,
-          });
+          const files = sourceFiles(input.source.attachmentsDir, attachment);
           const to = resolveAttachmentPath({ attachmentsDir, attachment: imported });
-          const size = readableSize(from);
           // The message keeps naming a missing file, so the reader sees that there was one.
-          if (from === null || to === null || size === undefined) {
+          if (files === undefined || to === null) {
             counts.missing += 1;
             return imported;
           }
-          yield* copyAttachmentFile(from, to, size);
-          const text = readableSize(`${from}.txt`);
-          if (text !== undefined) {
-            yield* copyAttachmentFile(`${from}.txt`, `${to}.txt`, text);
-          }
+          yield* copyFile(files.file, to);
+          if (files.text !== undefined) yield* copyFile(files.text, `${to}.txt`);
           counts.attachments += 1;
           return imported;
         }),
@@ -648,11 +686,26 @@ export const runHistoryImport = Effect.fn("HistoryImport.run")(function* (input:
     }
     const projectId = yield* projectFor(planned);
     if (projectId === undefined) {
-      const key = normalizeProjectPathForComparison(planned.workspaceRoot);
-      skip("missingFolder", failedProjects.get(key) ?? planned.workspaceRoot);
+      const key = projectKey(planned.workspaceRoot);
+      skip("noProject", failedProjects.get(key) ?? planned.workspaceRoot);
       continue;
     }
-    const counts = yield* sql.withTransaction(writeThread(planned, projectId)).pipe(
+    const createdFiles: Array<string> = [];
+    // Uninterruptible outside the writing, so an interruption cannot follow the commit and remove
+    // the files of a thread that is there.
+    const counts = yield* Effect.uninterruptibleMask((restore) =>
+      sql
+        .withTransaction(restore(writeThread(planned, projectId, createdFiles)))
+        .pipe(
+          Effect.onError(() =>
+            Effect.promise(() =>
+              Promise.allSettled(
+                createdFiles.map((path) => NodeFS.promises.rm(path, { force: true })),
+              ),
+            ),
+          ),
+        ),
+    ).pipe(
       Effect.catchIf(isSourceReadError, (error) =>
         Effect.sync(() => {
           skip("unreadable", error.message);
