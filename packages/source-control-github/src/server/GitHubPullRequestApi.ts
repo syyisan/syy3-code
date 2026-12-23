@@ -74,6 +74,7 @@ import {
   pullRequestChecksFromContexts,
   decodeWorkflowRunsJson,
   decodeUnfinishedWorkflowRunsJson,
+  toJobsAwaitingReview,
   type GitHubPullRequestCore,
   type GitHubPullRequestFileStat,
   type GitHubPullRequestWatchFingerprint,
@@ -124,6 +125,7 @@ import {
   type GitHubReviewThreadComments,
   type GitHubRepositoryAccess,
   type GitHubWorkflowRunApproval,
+  type GitHubUnfinishedWorkflowRun,
   type GitHubReviewThreadEntry,
   type GitHubReviewThreadPage,
   type GitHubViewerAccess,
@@ -610,7 +612,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly host: string;
       readonly headSha: string;
-    }) => Effect.Effect<ReadonlyArray<GitHubWorkflowRunApproval>, GitHubPullRequestApiError>;
+    }) => Effect.Effect<ReadonlyArray<GitHubUnfinishedWorkflowRun>, GitHubPullRequestApiError>;
 
     readonly getPullRequestStack: (input: {
       readonly cwd: string;
@@ -1569,8 +1571,8 @@ export const make = Effect.gen(function* () {
   /** Older Enterprise servers may lack `isRequired`. */
   const asksRequired = (host: string) => host.toLowerCase() === "github.com";
 
-  /** GitHub Enterprise Cloud (`*.ghe.com`) has merge queues like github.com. */
-  const asksMergeQueue = (host: string) => {
+  /** GitHub Enterprise Cloud (`*.ghe.com`) has merge queues and environment holds like github.com. */
+  const isCloud = (host: string) => {
     const normalized = normalizeHost(host);
     return normalized === "github.com" || normalized.endsWith(".ghe.com");
   };
@@ -1651,7 +1653,7 @@ export const make = Effect.gen(function* () {
           headRef: `refs/pull/${input.number}/head`,
           required: asksRequired(input.host),
           requestedReviewers,
-          mergeQueue: asksMergeQueue(input.host),
+          mergeQueue: isCloud(input.host),
         })
         .pipe(toleratingMissingPullRef(decodePullRequestCore));
     return SourceControlRateLimit.Interactive.pipe(
@@ -1955,7 +1957,7 @@ export const make = Effect.gen(function* () {
       const lookup = pullRequestLookup(input);
       if (lookup === null) return Effect.succeed(null);
       return GraphQLResolver.request(
-        { ...lookup, mergeQueue: asksMergeQueue(input.host) },
+        { ...lookup, mergeQueue: isCloud(input.host) },
         watchFingerprintResolver,
       ).pipe(
         Effect.map((result) => {
@@ -2246,16 +2248,41 @@ export const make = Effect.gen(function* () {
     ),
     listWorkflowRunsRequiringApproval,
     listUnfinishedWorkflowRuns: Effect.fn("GitHubPullRequestApi.listUnfinishedWorkflowRuns")(
-      function (input) {
+      function* (input) {
         const { owner, name } = parseRepositorySelector(input.repository);
+        const operation = "listUnfinishedWorkflowRuns";
         // Read with every pull request detail, so revalidate it.
-        return revalidatedRestRead({
+        const runs = yield* revalidatedRestRead({
           cwd: input.cwd,
           host: input.host,
-          operation: "listUnfinishedWorkflowRuns",
+          operation,
           path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100`,
           decode: decodeUnfinishedWorkflowRunsJson,
         });
+        const ids = runs.flatMap((run) => run.waitingNodeId ?? []);
+        if (ids.length === 0) return runs;
+        const heldJobs = isCloud(input.host)
+          ? yield* client.WaitingWorkflowRuns({ ids }).pipe(
+              graphql({ ...input, operation }),
+              Effect.map(toJobsAwaitingReview),
+              Effect.catchIf(
+                (error) =>
+                  error._tag !== "GitHubApiRateLimitError" &&
+                  error._tag !== "SourceControlRateLimitPausedError",
+                () => Effect.undefined,
+              ),
+            )
+          : undefined;
+        // Name the held jobs as the check rollup does, so a hold reads the same from either.
+        return runs.flatMap(
+          ({ waitingNodeId, ...run }): ReadonlyArray<GitHubUnfinishedWorkflowRun> =>
+            heldJobs?.get(waitingNodeId ?? "")?.map((job) => ({
+              ...run,
+              name: job.name,
+              url: job.detailsUrl ?? run.url,
+              status: "action-required",
+            })) ?? [run],
+        );
       },
     ),
 
