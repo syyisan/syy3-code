@@ -220,6 +220,15 @@ describe("SidebarUpdatePill update everything", () => {
     expect(checkForUpdate).toHaveBeenCalledOnce();
   });
 
+  it("shows what is new in this app while confirming", async () => {
+    setup(nightlyUpdate(RELEASE_NOTES), { hasUpdates: true });
+    await using screen = await render(<SidebarUpdatePill />);
+    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+
+    const dialog = page.getByRole("alertdialog");
+    await expect.element(dialog.getByText("Faster sidebar.")).toBeVisible();
+  });
+
   it("exposes the machines as a table with each value in its column", async () => {
     const label = "DESKTOP-WORKSTATION-UPSTAIRS";
     setup(null, {
