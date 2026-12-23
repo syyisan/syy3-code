@@ -1444,11 +1444,18 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
       } as unknown as OrchestrationV2ThreadProjection;
     };
     let steerWaits = 0;
+    const waitReads: Array<ReadonlyArray<RunId> | undefined> = [];
     const layer = layerOrchestratorService.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadRecords: () => Effect.sync(projection),
+            getThreadRecords: (_threadId, fields, filter) =>
+              Effect.sync(() => {
+                if (fields.includes("runs") && filter?.turnItemTypes?.includes("secret_request")) {
+                  waitReads.push(filter.runIds);
+                }
+                return projection();
+              }),
             getThreadShell: () =>
               Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
             dispatch: (command) => Effect.sync(() => void dispatched.push(command) as never),
@@ -1482,6 +1489,11 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* TestClock.adjust("2 seconds");
       const result = yield* Fiber.join(request);
+      // The wait must not read the thread's other runs.
+      expect(waitReads.length).toBeGreaterThan(0);
+      expect(waitReads.every((runIds) => runIds?.length === 1 && runIds[0] === activeRunId)).toBe(
+        true,
+      );
       return { result, recorded: dispatched.map((command) => command.secretStatus), steerWaits };
     }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())));
   }).pipe(Effect.runPromise);
