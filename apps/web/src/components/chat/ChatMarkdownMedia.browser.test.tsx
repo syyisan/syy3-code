@@ -2,9 +2,11 @@ import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { markdownTree } from "~/markdown/wordsHast";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { cdp } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
-import { ChatMarkdownAssetImage, markdownImageCopy } from "./ChatMarkdownMedia";
+import { downloadMedia } from "../media/mediaContent";
+import { ChatMarkdownAssetImage, ChatMarkdownImage, markdownImageCopy } from "./ChatMarkdownMedia";
 
 // Every evaluation of the URL query is one mint: the first read, then one per refresh.
 const assetQuery = vi.hoisted(() => ({ mints: 0 }));
@@ -84,6 +86,69 @@ describe("ChatMarkdownAssetImage", () => {
     await expect.element(screen.getByRole("img", { name: "diagram" })).toBeInTheDocument();
     expect(assetQuery.mints).toBe(2);
   });
+});
+
+describe("ChatMarkdownImage", () => {
+  it.each([true, false])(
+    "closing cancels its own request but not a save, and reopening loads again (standalone: %s)",
+    async (standalone) => {
+      const session = cdp();
+      const paused =
+        vi.fn<(event: { requestId: string; networkId?: string; resourceType: string }) => void>();
+      const failed = vi.fn<(event: { requestId: string }) => void>();
+      session.on("Fetch.requestPaused", paused);
+      session.on("Network.loadingFailed", failed);
+      const saved = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      const requests = (type: string) =>
+        paused.mock.calls.map(([event]) => event).filter((event) => event.resourceType === type);
+      const src = `/pending-chat-${standalone}.png`;
+      const image = (
+        <ChatMarkdownImage
+          src={src}
+          alt="shot"
+          standalone={standalone}
+          copyMarkdown={undefined}
+          actionsSource={{ kind: "image", name: "shot.png", src }}
+        />
+      );
+      await session.send("Network.enable");
+      await session.send("Fetch.enable", { patterns: [{ urlPattern: "*/pending-chat-*.png" }] });
+      try {
+        let save: Promise<void>;
+        {
+          await using _screen = await render(image);
+          await vi.waitFor(() => expect(requests("Image")).toHaveLength(1));
+          save = downloadMedia(src, "shot.png");
+          await vi.waitFor(() => expect(paused).toHaveBeenCalledTimes(2));
+        }
+        const [first] = requests("Image");
+        await vi.waitFor(() =>
+          expect(failed).toHaveBeenCalledWith(
+            expect.objectContaining({ requestId: first!.networkId, canceled: true }),
+          ),
+        );
+
+        const transfer = paused.mock.calls.find(([event]) => event.resourceType !== "Image")![0];
+        await session.send("Fetch.fulfillRequest", {
+          requestId: transfer.requestId,
+          responseCode: 200,
+          responseHeaders: [{ name: "Content-Type", value: "image/png" }],
+          body: btoa("saved"),
+        });
+        await save;
+        expect(saved).toHaveBeenCalledOnce();
+
+        await using _reopened = await render(image);
+        await vi.waitFor(() => expect(requests("Image")).toHaveLength(2));
+      } finally {
+        saved.mockRestore();
+        session.off("Fetch.requestPaused", paused);
+        session.off("Network.loadingFailed", failed);
+        await session.send("Fetch.disable");
+        await session.send("Network.disable");
+      }
+    },
+  );
 });
 
 describe("markdownImageCopy", () => {
