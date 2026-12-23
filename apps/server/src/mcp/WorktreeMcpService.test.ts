@@ -801,6 +801,24 @@ describe("t3_worktree_status", () => {
       expect(harness.refreshAfterCheckout).toHaveBeenCalledWith("/worktrees/project/feature/start");
     }).pipe(Effect.provide(harness.layer));
   });
+
+  it.effect.each([
+    { worktree: "a detached HEAD", root: "/worktrees/project/start", branch: null },
+    { worktree: "a removed worktree", root: null, branch: "feature/start" },
+  ])("reports $branch for $worktree", ({ root, branch }) => {
+    const harness = makeHarness({
+      thread: { branch: "feature/start", worktreePath: "/worktrees/project/start" },
+      git: {
+        currentBranch: () => Effect.succeed(null),
+        repositoryRoot: () => Effect.succeed(root),
+      },
+    });
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      expect((yield* service.status(harness.scope)).branch).toBe(branch);
+      expect(harness.refreshAfterCheckout).toHaveBeenCalledTimes(branch === null ? 1 : 0);
+    }).pipe(Effect.provide(harness.layer));
+  });
 });
 
 describe("t3_worktree_list", () => {
