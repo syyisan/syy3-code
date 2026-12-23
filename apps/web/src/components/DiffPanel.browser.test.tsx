@@ -337,7 +337,7 @@ it.each([
   { repository: `${cwd}/api`, surface: "file:api/notes.txt" },
   { repository: `${cwd}/~`, surface: null },
   { repository: `${cwd}/api\\..`, surface: null },
-  { repository: `${cwd}/a:repo`, surface: null },
+  { repository: `${cwd}/a:repo`, surface: "file:a:repo/notes.txt" },
   { repository: "/elsewhere/api", surface: null },
 ])("opens a selected repository's changed file at $repository", async ({ repository, surface }) => {
   using context = setup(null);
