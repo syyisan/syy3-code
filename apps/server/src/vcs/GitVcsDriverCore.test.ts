@@ -2810,6 +2810,40 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each(["not put back", "put back while another stash appears"] as const)(
+    "reports the autostash only when it stays in the stash: %s",
+    (outcome) =>
+      Effect.gen(function* () {
+        const { cwd } = yield* cloneBehindRemote;
+        yield* git(cwd, ["config", "merge.autoStash", "true"]);
+        yield* writeTextFile(cwd, "README.md", "other edit\n");
+        const other = yield* git(cwd, ["stash", "create"]);
+        yield* writeTextFile(cwd, "README.md", "local edit\n");
+        // The hook runs after the merge and before Git puts the changes back.
+        const hook =
+          outcome === "not put back"
+            ? "echo hook > README.md"
+            : `git stash store -m other ${other}`;
+        yield* writeTextFile(cwd, ".git/hooks/post-merge", `#!/bin/sh\n${hook}\n`);
+        NodeFS.chmodSync(`${cwd}/.git/hooks/post-merge`, 0o755);
+        const driver = yield* makeGitVcsDriverCore();
+
+        const pull = yield* Effect.result(driver.pullCurrentBranch(cwd));
+
+        assert.equal(
+          yield* git(cwd, ["stash", "list", "--format=%gs"]),
+          outcome === "not put back" ? "autostash" : "other",
+        );
+        if (outcome === "not put back") {
+          assert.isTrue(Result.isFailure(pull));
+          if (Result.isFailure(pull)) assert.include(pull.failure.detail, "in the Git stash");
+          assert.equal(yield* git(cwd, ["show", "stash@{0}:README.md"]), "local edit");
+        } else {
+          assert.isTrue(Result.isSuccess(pull));
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("keeps every worktree's uncommitted changes when they pull at the same time", () =>
     Effect.gen(function* () {
       const { cwd, updater, initialBranch } = yield* cloneBehindRemote;

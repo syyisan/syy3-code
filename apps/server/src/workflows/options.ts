@@ -1,15 +1,15 @@
 import * as Duration from "effect/Duration";
 import * as Option from "effect/Option";
 
+/** The error for a duration `what` cannot use, which shows one that reads. */
+export const unreadableDuration = (what: string, input: unknown) =>
+  new Error(
+    `${what} cannot read ${JSON.stringify(input)} as a duration. Write one such as "5 minutes".`,
+  );
+
 /** The duration `input` is, or an error that names `what` and shows one that reads. */
 export const durationOf = (what: string, input: Duration.Input): Duration.Duration =>
-  Option.getOrThrowWith(
-    Duration.fromInput(input),
-    () =>
-      new Error(
-        `${what} cannot read ${JSON.stringify(input)} as a duration. Write one such as "5 minutes".`,
-      ),
-  );
+  Option.getOrThrowWith(Duration.fromInput(input), () => unreadableDuration(what, input));
 
 /**
  * Refuses an option the call does not take. A workflow file is not type-checked, so a misspelt or

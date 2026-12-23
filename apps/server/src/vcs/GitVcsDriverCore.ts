@@ -6844,7 +6844,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ["ls-files", "--unmerged", "--", ":/"],
         { maxOutputBytes: 1, appendTruncationMarker: true },
       ).pipe(Effect.orElseSucceed(() => ""))) !== "";
-    if (result.exitCode !== 0 || conflicted || unstored !== undefined) {
+    // Git can also fail to put the changes back without leaving a conflict, and keep them only
+    // in the stash. Every worktree shares the stash, so look for this pull's own autostash
+    // commit. The line naming it is the same from Git 2.27 on.
+    const autostash = /^Created autostash: ([0-9a-f]{4,64})\r?$/m.exec(result.stdout)?.[1];
+    const stranded =
+      !conflicted &&
+      autostash !== undefined &&
+      (yield* runGitStdout("GitVcsDriver.pullCurrentBranch.stashList", cwd, [
+        "stash",
+        "list",
+        "--format=%H",
+      ]).pipe(
+        Effect.map((stashes) => stashes.split("\n").some((oid) => oid.startsWith(autostash))),
+        Effect.orElseSucceed(() => false),
+      ));
+    if (result.exitCode !== 0 || conflicted || stranded || unstored !== undefined) {
       const reason = result.exitCode === 0 ? null : classifyGitFailure(result.stderr);
       let detail =
         result.exitCode !== 0
@@ -6856,7 +6871,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         detail = `${detail.replace(/\.$/, "")}. Git could not save your uncommitted changes to the stash. They are in commit ${unstored}${conflicted ? " and in the conflict markers" : ""}. Run \`git stash store ${unstored}\` before discarding anything.`;
       } else if (conflicted) {
         detail = `${detail.replace(/\.$/, "")}; your changes are also in the Git stash.`;
-      } else if (unstored !== undefined) {
+      } else if (stranded || unstored !== undefined) {
         detail = `${detail.replace(/\.$/, "")}. Your uncommitted changes are in the Git stash.`;
       }
       return yield* new GitCommandError({
