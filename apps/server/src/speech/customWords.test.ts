@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { makeSpeechTextCorrector } from "./customWords.ts";
 
 it("corrects each streaming partial the same as a fresh corrector would", () => {
@@ -29,4 +29,15 @@ it("prefers the longest exact match while keeping shorter fuzzy ties", () => {
   expect(correct(["GitHub", "GitHub Actions"], "git hub actions")).toBe("GitHub Actions");
   expect(correct(["T3", "T3 Code"], "t 3 codex")).toBe("T3 codex");
   expect(correct(["PostgreSQL"], "postgres is fast")).toBe("PostgreSQL is fast");
+});
+
+it("finds a capitalized match on a server with a Turkish locale", () => {
+  const localeLower = String.prototype.toLocaleLowerCase;
+  using _turkish = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (
+    this: string,
+  ) {
+    return localeLower.call(this, "tr");
+  });
+  const correct = makeSpeechTextCorrector([], [{ term: "GitHub", aliases: ["git hub"] }]);
+  expect(correct("open GIT HUB and GITHUB")).toBe("open GitHub and GitHub");
 });
