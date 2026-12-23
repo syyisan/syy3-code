@@ -31,7 +31,11 @@ import { retainedModelWhileProviderLocked } from "./ProviderModelPicker.logic";
 import { ChatGptSharingControl } from "./ChatGptSharingControl";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ModelEsque, getDisplayModelName, getTriggerDisplayModelName } from "./providerIconUtils";
-import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
+import {
+  resolveProviderInstanceInitials,
+  shouldShowInstanceBadge,
+  type ProviderInstanceEntry,
+} from "../../providerInstances";
 import { ComposerControl, type ComposerControlSize } from "./ComposerControl";
 import { takeOpenTarget, useComposerMenuProps } from "./composerEventScope";
 import { shortcutLabelForCommand } from "../../keybindings";
@@ -159,6 +163,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   triggerAriaLabel?: string;
   onOpenChange?: (open: boolean) => void;
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
+  /** Shows a + under the provider rail; the picker closes before this runs. */
+  onAddProvider?: () => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
   /** Shown after the model name inside the same trigger, such as the effort level. */
@@ -244,6 +250,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       : null;
   // A managed model's name ends with its server's name; the chip says where instead.
   const repeatedPlace = linkedServer === null ? null : ` (${linkedServer.name})`;
+  const instanceBadgeText =
+    activeEntry !== null && showInstanceBadge
+      ? resolveProviderInstanceInitials(activeEntry, props.instanceEntries)
+      : undefined;
 
   const setIsMenuOpen = (open: boolean) => {
     props.onOpenChange?.(open);
@@ -379,6 +389,14 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       terminalOpen={props.terminalOpen ?? false}
       onRequestClose={() => setIsMenuOpen(false)}
       {...(props.onOpenProviderSetup ? { onOpenProviderSetup: props.onOpenProviderSetup } : {})}
+      {...(props.onAddProvider
+        ? {
+            onAddProvider: () => {
+              setIsMenuOpen(false);
+              props.onAddProvider?.();
+            },
+          }
+        : {})}
       getModelDisabledReason={(instanceId, model) =>
         props.disabled
           ? gt("Model picker is disabled")
@@ -489,13 +507,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                 acpRegistryAgentId={activeEntry.acpRegistryAgentId}
                 acpRegistryIconUrl={activeEntry.acpRegistryIconUrl}
                 showBadge={showInstanceBadge}
-                className="size-4"
-                iconClassName={cn("size-4", props.activeProviderIconClassName)}
+                badgeText={instanceBadgeText}
+                className="h-4"
+                size="compact"
+                // The control's -mx-0.5 on SVGs would let the tab cover more of the logo.
+                iconClassName={cn("size-4 mx-0!", props.activeProviderIconClassName)}
                 indicatorBackground={props.instanceIndicatorBackground ?? "var(--contrast-input)"}
-                badgeClassName={cn(
-                  "right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs",
-                  size === "xs" && "shadow-none",
-                )}
               />
             </span>
           ) : null}
@@ -526,6 +543,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       </PopoverTrigger>
       <PopoverPopup
         {...(props.isComposerOwned ? composerFloatingLayerProps : {})}
+        aria-label={gt("Choose model")}
         ref={(popup) => {
           popupRef.current = popup;
           const unlock = lockBackgroundScroll(popup);
@@ -547,7 +565,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       >
         {props.effortColumn ? (
           <DockedPickerContext value={{ modelLabel: triggerTitle }}>
-            <div className="flex max-h-(--available-height) flex-col">
+            <div className="flex max-h-(--available-height) max-w-(--available-width) flex-col">
               {/* One fixed height, so a model with more options never resizes the popup. Short
                   windows shrink it and keep the footer. */}
               <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:flex-col">

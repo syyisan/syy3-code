@@ -1152,7 +1152,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   };
   const pinEndOnResize = useStableCallback((previousHeight?: number) => {
-    if (maintainScrollAtEnd !== TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH) return;
+    if (
+      maintainScrollAtEnd !== TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH &&
+      !(maintainScrollAtEnd && insetSettling)
+    ) {
+      return;
+    }
     const list = listRef.current;
     if (!list) return;
     const state = list.getState();
@@ -1181,6 +1186,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
       pinEndOnResize(previous.height);
     },
   );
+  // Legend queues the instant follow behind a running smooth scroll, whose target predates the
+  // earlier rows a shrinking inset reveals, so stop that scroll before they are measured.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves the list's DOM scroll position in the commit that shrinks its inset
+  useLayoutEffect(() => {
+    if (insetShrink.rows === rows) pinEndOnResize();
+  }, [insetShrink, rows, pinEndOnResize]);
   const handleItemSizeChanged = useStableCallback(() => {
     scheduleMinimapRefresh();
     if (layoutResizedRef.current) pinEndOnResize();

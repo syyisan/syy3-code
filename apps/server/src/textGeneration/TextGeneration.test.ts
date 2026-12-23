@@ -49,6 +49,7 @@ function setup(input: {
   const instance = (provider: ServerProvider) =>
     ({
       instanceId: provider.instanceId,
+      investigatesCheckout: provider.driver === "codex" || provider.driver === "claudeAgent",
       snapshot: { getSnapshot: Effect.succeed(provider) },
       textGeneration: {
         generateCommitMessage: ({ modelSelection }: { modelSelection: ModelSelection }) =>
