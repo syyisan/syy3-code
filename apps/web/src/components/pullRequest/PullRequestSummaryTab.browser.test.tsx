@@ -4,7 +4,7 @@ import {
   type ClientSettings,
 } from "@t3tools/contracts";
 import { EnvironmentId, ProjectId, type PullRequestDetailView } from "@t3tools/contracts";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
@@ -56,6 +56,7 @@ function setup() {
 import "~/index.css";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { act, render as renderUi } from "../../../test/render";
+import { PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY } from "./pullRequestDetail.logic";
 import { PullRequestSummaryTab } from "./PullRequestSummaryTab";
 
 const detail: PullRequestDetailView = {
@@ -286,8 +287,10 @@ it("shows a comment's exact time in the chosen 24-hour clock", async () => {
   );
 });
 
-it("keeps the chosen comment order when the right panel remounts the tab", async () => {
+it("keeps the chosen comment order on remount and for other pull requests", async () => {
   setup();
+  window.localStorage.removeItem(PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY);
+  onTestFinished(() => window.localStorage.removeItem(PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY));
   const comment = (id: string, createdAt: string) => ({
     id,
     kind: "review-comment" as const,
@@ -311,10 +314,12 @@ it("keeps the chosen comment order when the right panel remounts the tab", async
       .toBeVisible();
   }
   // Switching to another right-panel tab unmounts the pull request surface.
-  await using screen = await render(value);
-  await expect
-    .element(screen.getByRole("button", { name: "Show newest comments first" }))
-    .toBeVisible();
+  for (const reopened of [value, { ...value, number: 2, url: `${value.url}2` }]) {
+    await using screen = await render(reopened);
+    await expect
+      .element(screen.getByRole("button", { name: "Show newest comments first" }))
+      .toBeVisible();
+  }
 });
 
 it("comes back at the scroll position it left when the right panel remounts the tab", async () => {
