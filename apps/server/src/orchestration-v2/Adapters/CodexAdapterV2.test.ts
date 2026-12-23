@@ -6763,6 +6763,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* TestClock.adjust("5 minutes");
         assert.isTrue(Option.isSome(yield* Fiber.join(sent)), "the held rename was never sent");
         assert.deepEqual(renames, [{ threadId: nativeThreadId, name: "Newest title" }]);
+        const refused = yield* Effect.flip(
+          harness.runtime.ensureThread({
+            threadId: ThreadId.make("thread-after-unanswered-resume"),
+            modelSelection: CODEX_TEST_MODEL_SELECTION,
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+          }),
+        );
+        assert.isTrue(
+          Predicate.hasProperty(refused, "cause") &&
+            Predicate.isTagged(refused.cause, "CodexAppServerRetiredError"),
+          "the app-server that never answered the resume was not retired",
+        );
         return;
       }
       yield* Deferred.succeed(releaseResume, undefined);
@@ -8673,6 +8685,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         repeat("final-c", "completed"),
         repeat("final-d", "completed"),
       ],
+    },
+    // regression: a later final answer that completes empty is hidden like a repeat.
+    {
+      name: "streamed, then completed empty",
+      repeats: [repeat("final-c", "open"), { ...repeat("final-c", "completed"), text: "" }],
     },
   ])(
     "keeps a partial answer when hidden repeats of the final answer complete ($name)",

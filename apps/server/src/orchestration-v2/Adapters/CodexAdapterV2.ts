@@ -1525,7 +1525,7 @@ interface ActiveCodexTurnContext {
   recoveredProviderRetries?: number;
   /** The latest non-async reply to show text or complete; earlier unfinished ones are dropped. */
   latestAgentMessageId?: string | undefined;
-  /** The reply each one superseded, restored when it completes as a hidden duplicate. */
+  /** The reply each one superseded, restored when it completes hidden. */
   supersededAgentMessageIds?: Map<string, string | undefined>;
   latestProviderFailure?: {
     readonly needsQuotaCheck?: boolean;
@@ -1567,6 +1567,10 @@ const markLatestAgentMessage = (context: ActiveCodexTurnContext, itemId: string)
   if (!superseded.has(itemId)) superseded.set(itemId, context.latestAgentMessageId);
   context.latestAgentMessageId = itemId;
 };
+
+// Once a turn has a final answer, a later one that repeats it or completes empty stays hidden.
+const isHiddenFinalAnswer = (completedTexts: ReadonlySet<string>, text: string) =>
+  completedTexts.size > 0 && (text.length === 0 || completedTexts.has(text));
 
 // Unlinks a hidden reply so neither it nor a later reply's rollback can make it the latest.
 const forgetHiddenAgentMessage = (context: ActiveCodexTurnContext, itemId: string) => {
@@ -4752,14 +4756,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   (yield* Ref.get(completedFinalAnswerTextsByTurn)).get(update.turnId) ??
                   new Set<string>();
                 const firstFinalAnswerItemId = finalAnswerItemIds?.values().next().value;
-                const duplicateCompletion =
-                  update.completed &&
-                  completedTexts.size > 0 &&
-                  (update.text.length === 0 || completedTexts.has(update.text));
+                const hiddenCompletion =
+                  update.completed && isHiddenFinalAnswer(completedTexts, update.text);
                 const deferredStreamingUpdate =
                   !update.completed &&
                   (completedTexts.size > 0 || firstFinalAnswerItemId !== update.itemId);
-                if (deferredStreamingUpdate || duplicateCompletion) {
+                if (deferredStreamingUpdate || hiddenCompletion) {
                   return;
                 }
               }
@@ -6757,10 +6759,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const completedTextsBefore =
               (yield* Ref.get(completedFinalAnswerTextsByTurn)).get(payload.turnId) ??
               new Set<string>();
-            // A repeated final answer stays hidden, so it must not supersede another reply.
-            const hiddenDuplicate = finalAnswer && completedTextsBefore.has(payload.item.text);
+            // A hidden final answer must not supersede another reply.
+            const hiddenCompletion =
+              finalAnswer && isHiddenFinalAnswer(completedTextsBefore, payload.item.text);
             if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
-            else if (hiddenDuplicate) forgetHiddenAgentMessage(context, payload.item.id);
+            else if (hiddenCompletion) forgetHiddenAgentMessage(context, payload.item.id);
             // An empty completion replaces nothing, so it must not supersede a reply that showed text.
             else if (payload.item.text.trim().length > 0)
               markLatestAgentMessage(context, payload.item.id);
@@ -6793,11 +6796,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
               return updated;
             });
-            const emitted =
-              !finalAnswer ||
-              completedTextsBefore.size === 0 ||
-              (text.length > 0 && !completedTextsBefore.has(text));
-            if (emitted && context.subagent !== null && finalAnswer) {
+            if (!hiddenCompletion && context.subagent !== null && finalAnswer) {
               yield* emitSubagentTaskUpdate({
                 subagent: context.subagent,
                 status: context.subagent.task.status,
