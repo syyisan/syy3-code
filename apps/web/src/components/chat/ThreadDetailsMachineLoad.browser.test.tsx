@@ -42,7 +42,10 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
     ...actual,
     useAtomValue: (atom: unknown, select?: (value: unknown) => unknown) => {
       state.subscribed.push(atom);
-      const faked = atom === state.resourcesAtom || atom === state.presentationsAtom;
+      const faked =
+        atom === state.resourcesAtom ||
+        atom === state.presentationsAtom ||
+        atom === state.hostPressureAtom;
       // Keep the hook count stable when the component swaps between a faked and a real atom.
       const real = (actual.useAtomValue as (...args: ReadonlyArray<unknown>) => unknown)(
         faked ? state.dummyAtom : atom,
@@ -58,8 +61,7 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
         const presentations = new Map([[environmentId, { connection: { phase: state.phase } }]]);
         return select ? select(presentations) : presentations;
       }
-      if (atom === state.hostPressureAtom) return undefined;
-      return real;
+      return undefined;
     },
   };
 });
