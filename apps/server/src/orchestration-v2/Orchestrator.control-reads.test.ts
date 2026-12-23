@@ -3125,6 +3125,69 @@ it.effect("explicit settle clears snooze atomically and stays idempotent after r
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each(["thread.settle", "thread.auto-settle"] as const)(
+  "%s does not read finished runs or answered requests",
+  (type) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:settle-long-history");
+      yield* finishedThreadToSettle(threadId, false);
+      const base = { commandId: CommandId.make("settle-long-history"), threadId };
+      yield* orchestrator.dispatch(
+        type === "thread.settle"
+          ? { type, ...base }
+          : { type, ...base, snapshotAt: (yield* projections.getThread(threadId)).updatedAt },
+      );
+      assert.equal((yield* projections.getThread(threadId)).settledOverride, "settled");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("background work blocks settling when an automatic message is queued after it", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:settle-under-queue");
+    const run = yield* finishedThreadToSettle(threadId, true);
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("event:settle-under-queue"),
+      type: "turn-item.updated",
+      threadId,
+      runId: run.id,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make("item:settle-under-queue"),
+        threadId,
+        runId: run.id,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1000,
+        status: "running",
+        title: "Background task",
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "dynamic_tool",
+        toolName: "task",
+        input: {},
+      },
+    });
+    const blocked = yield* orchestrator
+      .dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("settle-under-queue"),
+        threadId,
+      })
+      .pipe(Effect.flip);
+    assert.include(String(blocked.cause), "still running background agents or commands");
+    assert.isNull((yield* projections.getThread(threadId)).settledOverride);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("keeps a snooze when a live question is cancelled or an approval is answered", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
