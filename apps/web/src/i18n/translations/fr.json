@@ -5149,6 +5149,8 @@
   "850da199488a3ccb": "Les machines mises de côté ne peuvent pas aller dans une réponse",
   "93e1adec217df51c": "Les fichiers mis de côté appartiennent à un autre environnement",
   "76397941c373a853": "Restaurez ce prompt dans l’environnement qui a reçu ses fichiers.",
+  "4189c0611ab4e4e7": "Les mentions de threads mises de côté appartiennent à un autre environnement",
+  "207e5bc4ca80fef4": "Restaurez ce prompt dans un environnement qui peut lire ces threads.",
   "6c87804065564ac9": "Restaurez ce prompt une fois ses images enregistrées.",
   "8c8ed1f4569eb83a": "Le prompt restauré peut réapparaître dans la réserve",
   "c809a3c353e67a28": "Le stockage du navigateur a refusé la mise à jour ; cette entrée pourrait donc encore être là après un rechargement.",

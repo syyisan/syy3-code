@@ -36,6 +36,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#313 会話の保存・削除・移行で復元に必要な履歴を保つ](upstream-ledger/313.md)
 - [#314 作業ツリーの準備と再試行で作業を失わない](upstream-ledger/314.md)
 - [#315 新規スレッドと追加リポジトリの基準ブランチをそろえる](upstream-ledger/syy3-315.md)
+- [#318 保存した入力を復元して使い直せるようにする](upstream-ledger/syy3-318.md)
 - [#319 添付を含む入力を、編集中と送信のときに保つ](upstream-ledger/syy3-319.md)
 - [#320 キューと停止・割り込みを処理して次の入力へ進む](upstream-ledger/syy3-320.md)
 - [#321 開始を再試行しても重複せず処理を続ける](upstream-ledger/syy3-321.md)

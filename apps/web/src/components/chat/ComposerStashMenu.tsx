@@ -1,3 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
+import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { BookmarkIcon, FileIcon, FileTextIcon } from "lucide-react";
 import { memo, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
@@ -11,9 +14,11 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { type PromptStashEntry } from "../../promptStashStore";
 import { ComposerBanner } from "./ComposerBanner";
+import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
 
 const SNIPPET_MAX_CHARS = 90;
 const COMPOSER_TEXTBOX_SELECTOR = 'textarea, [role="textbox"]';
+const NO_MODEL_KEYS: ReadonlySet<string> = new Set();
 
 // A stash action can close the menu before the held key stops repeating.
 function suppressHeldKey(key: "Backspace" | "Enter", composerForm: HTMLFormElement | null) {
@@ -41,10 +46,19 @@ function missingImageCount(entry: PromptStashEntry): number {
   return entry.droppedImageNames.length + (entry.unreadableImageNames?.length ?? 0);
 }
 
-export function stashEntrySnippet(entry: PromptStashEntry, resolve: MessageResolver = m): string {
+export function stashEntrySnippet(
+  entry: PromptStashEntry,
+  resolve: MessageResolver = m,
+  modelKeys: ReadonlySet<string> = NO_MODEL_KEYS,
+): string {
+  // Only a model the composer draws as a chip reads as its slug, as in the thread's title.
   const trimmed = assistantCitationsToPlainText(
-    composerFileLinksToPlainText(
-      replaceComposerContextReferences(entry.prompt, (reference) => reference.label),
+    composerModelMentionsToPlainText(
+      composerFileLinksToPlainText(
+        replaceComposerContextReferences(entry.prompt, (reference) => reference.label),
+      ),
+      (_source, { instanceId, model }) =>
+        modelKeys.has(modelMentionKey(instanceId, model)) ? model : undefined,
     ),
   )
     .trim()
@@ -84,6 +98,7 @@ export function stashEntrySnippet(entry: PromptStashEntry, resolve: MessageResol
 
 /** Window capture gives the open menu priority over composer key handlers. */
 export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
+  environmentId?: EnvironmentId | null;
   entries: ReadonlyArray<PromptStashEntry>;
   stashShortcutLabel: string | null;
   composerFormRef: RefObject<HTMLFormElement | null>;
@@ -92,6 +107,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
   onClose: () => void;
 }) {
   const { entries, stashShortcutLabel, composerFormRef, onRestore, onDelete, onClose } = props;
+  const modelKeys = useAtomValue(modelMentionKeysAtom(props.environmentId ?? ""));
   const gt = useGT();
   const m = useMessages();
   const view = useOwnerWindow();
@@ -170,7 +186,12 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       onRestore(highlightedEntry);
       return;
     }
-    if (event.key === "Backspace" && (event.metaKey || event.ctrlKey)) {
+    if (
+      event.key === "Backspace" &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey &&
+      !event.altKey
+    ) {
       if (!highlightedEntry) return;
       event.preventDefault();
       event.stopPropagation();
@@ -281,12 +302,12 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                     className="min-w-0 flex-1 cursor-pointer truncate text-left text-foreground/80 outline-none before:absolute before:inset-0 before:rounded-sm focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-ring"
                     data-stash-restore={entry.id}
                     aria-label={gt("Restore stashed prompt: {snippet}", {
-                      snippet: stashEntrySnippet(entry, m),
+                      snippet: stashEntrySnippet(entry, m, modelKeys),
                     })}
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => onRestore(entry)}
                   >
-                    {stashEntrySnippet(entry, m)}
+                    {stashEntrySnippet(entry, m, modelKeys)}
                   </button>
                 </ComposerBanner.Content>
                 <ComposerBanner.Actions>

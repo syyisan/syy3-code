@@ -5148,6 +5148,8 @@
   "850da199488a3ccb": "Las máquinas del stash no pueden ir en una respuesta",
   "93e1adec217df51c": "Los archivos del stash pertenecen a otro entorno",
   "76397941c373a853": "Restaura este prompt en el entorno que recibió sus archivos.",
+  "4189c0611ab4e4e7": "Las menciones de hilos del stash pertenecen a otro entorno",
+  "207e5bc4ca80fef4": "Restaura este prompt en un entorno que pueda leer esos hilos.",
   "6c87804065564ac9": "Restaura este prompt cuando se hayan guardado sus imágenes.",
   "8c8ed1f4569eb83a": "Puede que el prompt restaurado vuelva a aparecer en el stash",
   "c809a3c353e67a28": "El almacenamiento del navegador rechazó la actualización, así que esta entrada podría seguir ahí tras recargar.",

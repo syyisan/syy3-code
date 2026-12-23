@@ -5148,6 +5148,8 @@
   "850da199488a3ccb": "Máquinas guardadas não podem ir em uma resposta",
   "93e1adec217df51c": "Os arquivos guardados pertencem a outro ambiente",
   "76397941c373a853": "Restaure este prompt no ambiente que recebeu os arquivos dele.",
+  "4189c0611ab4e4e7": "As menções a threads guardadas pertencem a outro ambiente",
+  "207e5bc4ca80fef4": "Restaure este prompt em um ambiente que consiga ler essas threads.",
   "6c87804065564ac9": "Restaure este prompt quando as imagens dele forem salvas.",
   "8c8ed1f4569eb83a": "O prompt restaurado pode reaparecer nos guardados",
   "c809a3c353e67a28": "O armazenamento do navegador rejeitou a atualização, então este item ainda pode estar lá após recarregar.",

@@ -5151,6 +5151,8 @@
   "850da199488a3ccb": "Abgelegte Rechner können nicht in eine Antwort",
   "93e1adec217df51c": "Abgelegte Dateien gehören zu einer anderen Umgebung",
   "76397941c373a853": "Stelle diesen Prompt in der Umgebung wieder her, die seine Dateien erhalten hat.",
+  "4189c0611ab4e4e7": "Abgelegte Thread-Erwähnungen gehören zu einer anderen Umgebung",
+  "207e5bc4ca80fef4": "Stelle diesen Prompt in einer Umgebung wieder her, die diese Threads lesen kann.",
   "6c87804065564ac9": "Stelle diesen Prompt wieder her, sobald seine Bilder gespeichert sind.",
   "8c8ed1f4569eb83a": "Wiederhergestellter Prompt erscheint möglicherweise wieder in der Ablage",
   "c809a3c353e67a28": "Der Browserspeicher hat die Aktualisierung abgelehnt, daher könnte dieser Eintrag nach dem Neuladen noch da sein.",
