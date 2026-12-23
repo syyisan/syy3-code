@@ -1,7 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off -- fake systemd binaries live in a temp dir.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import type * as NodeStream from "node:stream";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -33,6 +36,7 @@ vi.mock("node:os", async (importOriginal) => ({
 // systemd scopes exist only on Linux. A Windows host cannot stand in for one where a test
 // needs a drive path in a colon-delimited PATH or "/"-rooted cgroup paths.
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+const linuxHost = HostProcess.Platform.defaultValue() === "linux";
 
 const running: ScopeState = {
   loadState: "loaded",
@@ -312,6 +316,46 @@ describe("AgentScope service", () => {
           ).toEqual([]);
         }),
       ),
+  );
+
+  it.effect.skipIf(!linuxHost)("a scope's sleeper outlives the agent but not the server", () =>
+    withFakeSystemd(({ scope }) =>
+      Effect.gen(function* () {
+        const { args } = yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "t",
+          threadId: "a",
+        });
+        const [shell, ...script] = args.slice(args.indexOf("--") + 1, -1);
+        const server = script.indexOf(String(process.pid));
+        expect(server).toBeGreaterThan(0);
+        // The sleeper inherits fd 3, so the pipe ends only once the sleeper is gone too.
+        const launch = (serverPid: number) => {
+          const agent = NodeChildProcess.spawn(
+            shell!,
+            script.with(server, String(serverPid)).concat("true"),
+            { stdio: ["ignore", "ignore", "ignore", "pipe"] },
+          );
+          const held = agent.stdio[3] as NodeStream.Readable;
+          held.resume();
+          return {
+            held,
+            exited: NodeEvents.EventEmitter.once(agent, "exit"),
+            ended: NodeEvents.EventEmitter.once(held, "end"),
+          };
+        };
+
+        const killed = NodeChildProcess.spawn("sleep", ["60"], { stdio: "ignore" });
+        const running = launch(killed.pid!);
+        yield* Effect.promise(() => running.exited);
+        expect(running.held.readableEnded).toBe(false);
+
+        killed.kill("SIGKILL");
+        yield* Effect.promise(() => NodeEvents.EventEmitter.once(killed, "exit"));
+        yield* Effect.promise(() => running.ended);
+      }),
+    ),
   );
 
   it.effect.skipIf(windowsHost)("labels a continuing scope only for the agent's own OOM kill", () =>

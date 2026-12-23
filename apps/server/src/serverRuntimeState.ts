@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -112,6 +113,32 @@ export const persistServerRuntimeState = (input: {
         }),
     ),
   );
+
+// Outlives `server-runtime.json`, which a clean shutdown removes.
+const lastPortPath = (statePath: string) =>
+  Effect.map(Path.Path, (path) => path.join(path.dirname(statePath), "last-port"));
+
+/** Remembers a port other than the default, so the address survives a restart while the default is taken. */
+export const persistLastPort = Effect.fn("serverRuntimeState.persistLastPort")(function* (
+  statePath: string,
+  port: number,
+) {
+  yield* writeFileStringAtomically({
+    filePath: yield* lastPortPath(statePath),
+    contents: `${port}\n`,
+  });
+});
+
+export const readLastPort = Effect.fn("serverRuntimeState.readLastPort")(function* (
+  statePath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const contents = yield* fs
+    .readFileString(yield* lastPortPath(statePath))
+    .pipe(Effect.orElseSucceed(() => ""));
+  const port = Number(contents.trim());
+  return Number.isInteger(port) && port > 0 && port <= 65_535 ? Option.some(port) : Option.none();
+});
 
 export const clearPersistedServerRuntimeState = Effect.fn(
   "serverRuntimeState.clearPersistedServerRuntimeState",
