@@ -2897,14 +2897,23 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
               type: "runtime-request.updated",
               threadId,
               occurredAt: now,
-              payload: { ...request, id: approvalId, kind: "command" },
+              payload: {
+                ...request,
+                id: approvalId,
+                nodeId: NodeId.make(`${approvalId}:node`),
+                kind: "command",
+              },
             },
             {
               id: EventId.make(`recovery-missing-text-${trigger}-${scope}`),
               type: "runtime-request.updated",
               threadId,
               occurredAt: now,
-              payload: { ...request, id: missingTextId },
+              payload: {
+                ...request,
+                id: missingTextId,
+                nodeId: NodeId.make(`${missingTextId}:node`),
+              },
             },
             {
               id: EventId.make(`recovery-native-thread-${trigger}-${scope}`),
@@ -3380,6 +3389,70 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.equal(request?.status, "resolved");
       assert.deepEqual(request?.answers, answers);
     }),
+  );
+
+  it.effect("a question card answer runs without releasing or joining the held queue", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-question-held-queue");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}:create`),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make("runtime-question-held-queue-project"),
+        title: "Question beside a held queue",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const send = (text: string, createdBy: "user" | "agent") =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:${text}`),
+          messageId: MessageId.make(`${threadId}:${text}`),
+          threadId,
+          createdBy,
+          creationSource: createdBy === "user" ? "web" : "server",
+          text,
+          attachments: [],
+          dispatchMode: {
+            type: createdBy === "user" ? "queue_after_active" : "start_immediately",
+          },
+        });
+      yield* send("ask", "user");
+      yield* send("later", "user");
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      const { requestId } = yield* seedPendingQuestion(threadId, runs[0]!.id, { type: "message" });
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make(`${threadId}:stop`),
+        threadId,
+      });
+      const stopped = yield* orchestrator.getThreadProjection(threadId);
+      const held = stopped.runs.find((run) => run.status === "queued");
+      assert.isTrue(held?.queueHeld);
+
+      // An agent can start a turn without releasing the user's queue. The answer must wait its turn.
+      yield* send("agent follow-up", "agent");
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make(`${threadId}:answer`),
+        threadId,
+        requestId,
+        answers: { color: "Blue", sizes: [], note: "" },
+      });
+      const answered = yield* orchestrator.getThreadProjection(threadId);
+      const answerRun = answered.runs.find(
+        (run) => run.userMessageId === `async-answer:${requestId}`,
+      );
+      assert.equal(answerRun?.status, "queued");
+      assert.isNotTrue(answerRun?.queueHeld);
+      assert.isTrue(answered.runs.find((run) => run.id === held?.id)?.queueHeld);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect("dismisses message-capable questions directly and while settling", () =>
@@ -14172,6 +14245,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const sink = yield* EventSink.EventSinkV2;
+      const projectId = ProjectId.make("runtime-layer-queued-edit-project");
       const threadId = ThreadId.make("runtime-layer-queued-edit-thread");
       const attachment = (name: string) =>
         ({
@@ -14195,7 +14271,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         creationSource: "web",
         commandId: CommandId.make("runtime-layer-queued-edit-create"),
         threadId,
-        projectId: ProjectId.make("runtime-layer-queued-edit-project"),
+        projectId,
         title: "Edit queued work",
         modelSelection,
         runtimeMode: "full-access",
@@ -14355,6 +14431,31 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         "removed queued message must not surface as a transcript row",
       );
       assert.equal(yield* orchestrator.resumeQueuedRuns, 0);
+
+      const active = afterCancel.runs.find((run) => run.id !== queuedRun.id)!;
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:runtime-layer-queued-edit-active-completed"),
+            type: "run.updated",
+            threadId,
+            runId: active.id,
+            providerInstanceId: active.providerInstanceId,
+            occurredAt: now,
+            payload: { ...active, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      const waited = yield* threads.waitForThread({
+        projectId,
+        threadId,
+        runId: queuedRun.id,
+        untilDelegatedWorkSettled: true,
+        timeoutMs: 1_000,
+      });
+      assert.isFalse(waited.timedOut);
+      assert.equal((waited.resultRun ?? waited.run)?.status, "cancelled");
 
       const cancelAgainError = yield* orchestrator
         .dispatch({

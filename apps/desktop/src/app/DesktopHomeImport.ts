@@ -8,13 +8,20 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
-import * as NodeURL from "node:url";
 
 import { APP_HOME_DIR_NAME, UPSTREAM_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
 import {
   findLinkedIncompatibleBackup,
   incompatibleBackupPrefix,
 } from "@t3tools/shared/databaseBackupNames";
+import {
+  copyDatabase,
+  isOwnedByLiveServer,
+  OWNER_LOCK_FILE,
+  removeDatabaseArtifacts,
+  sqliteFileUri,
+  verifyQuickCheck,
+} from "@t3tools/shared/databaseCopy";
 import {
   LAST_SHARED_MIGRATION_ID,
   migrationManifest,
@@ -123,7 +130,6 @@ const SAFE_STORAGE_FILES = ["connection-catalog.json", "saved-environments.json"
 const CONNECT_SECRET_PREFIX = "cloud-";
 const STAGING_PREFIX = ".home-import-";
 const LOCK_FILE = "home-import.lock.sqlite";
-const OWNER_LOCK_FILE = "server-owner.sqlite";
 // V1 homes only have state.sqlite, which the server imports on its first start.
 const DATABASES = ["statev2.sqlite", "state.sqlite"];
 
@@ -165,12 +171,6 @@ function copyEntry(source: string, destination: string, options: CopyOptions = {
   }
 }
 
-const isSqliteBusy = (error: unknown): boolean =>
-  error instanceof Error &&
-  "errcode" in error &&
-  typeof error.errcode === "number" &&
-  (error.errcode & 0xff) === 5;
-
 const RENAME_PAUSE = new Int32Array(new SharedArrayBuffer(4));
 
 function renameWithRetry(from: string, to: string, attempts = 8) {
@@ -182,39 +182,6 @@ function renameWithRetry(from: string, to: string, attempts = 8) {
       if (attempt >= attempts || !isLocked(error)) throw error;
       Atomics.wait(RENAME_PAUSE, 0, 0, attempt * 25);
     }
-  }
-}
-
-/** A running server holds an exclusive transaction on `server-owner.sqlite`. */
-function isOwnedByLiveServer(stateDir: string): boolean {
-  const ownerPath = NodePath.join(stateDir, OWNER_LOCK_FILE);
-  if (!NodeFS.existsSync(ownerPath)) return false;
-  try {
-    const database = new NodeSqlite.DatabaseSync(ownerPath, { readOnly: true });
-    try {
-      database.exec("PRAGMA busy_timeout = 0");
-      database.prepare("SELECT count(*) FROM sqlite_master").get();
-      return false;
-    } finally {
-      database.close();
-    }
-  } catch (error) {
-    return isSqliteBusy(error);
-  }
-}
-
-function removeDatabaseArtifacts(databasePath: string) {
-  for (const candidate of [databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
-    NodeFS.rmSync(candidate, { force: true });
-  }
-}
-
-function verifyQuickCheck(database: NodeSqlite.DatabaseSync, databasePath: string) {
-  const rows = database.prepare("PRAGMA quick_check").all() as ReadonlyArray<{
-    readonly quick_check?: unknown;
-  }>;
-  if (rows.length !== 1 || rows[0]?.quick_check !== "ok") {
-    throw new Error(`Staged SQLite database failed PRAGMA quick_check at ${databasePath}.`);
   }
 }
 
@@ -286,62 +253,6 @@ function emptyDatabaseError(database: string) {
   });
 }
 
-function copyLiveDatabase(source: string, destination: string) {
-  removeDatabaseArtifacts(destination);
-  const database = new NodeSqlite.DatabaseSync(source, { readOnly: true });
-  try {
-    database.exec("PRAGMA busy_timeout = 30000");
-    // VACUUM INTO turns an empty source into a database of one page.
-    if (database.prepare("PRAGMA page_count").get()?.page_count === 0) {
-      throw emptyDatabaseError(source);
-    }
-    database.prepare("VACUUM INTO ?").run(destination);
-  } finally {
-    database.close();
-  }
-}
-
-const LIVE_NO_SHM_ERROR =
-  "Source server is actively writing without a WAL shared-memory index; retry after startup or shutdown.";
-
-function copyLiveOrThrow(source: string, destination: string, cause?: unknown): true {
-  if (NodeFS.existsSync(`${source}-shm`)) {
-    // A live server already holds -shm and writes concurrently; VACUUM INTO avoids torn pages.
-    copyLiveDatabase(source, destination);
-    return true;
-  }
-  removeDatabaseArtifacts(destination);
-  throw new Error(LIVE_NO_SHM_ERROR, cause === undefined ? undefined : { cause });
-}
-
-/** Copies or snapshots a SQLite database without opening an unindexed closed database. */
-function copyDatabase(source: string, destination: string, stateDir: string): boolean {
-  if (isOwnedByLiveServer(stateDir)) {
-    return copyLiveOrThrow(source, destination);
-  }
-
-  removeDatabaseArtifacts(destination);
-  try {
-    NodeFS.copyFileSync(source, destination);
-    const wal = `${source}-wal`;
-    if (NodeFS.existsSync(wal)) {
-      // Never copy source -shm: SQLite rebuilds the index safely from db + -wal when opened.
-      NodeFS.copyFileSync(wal, `${destination}-wal`);
-    }
-  } catch (error) {
-    if ((isMissing(error) || isLocked(error)) && isOwnedByLiveServer(stateDir)) {
-      return copyLiveOrThrow(source, destination, error);
-    }
-    throw error;
-  }
-
-  if (isOwnedByLiveServer(stateDir)) {
-    return copyLiveOrThrow(source, destination);
-  }
-
-  return false;
-}
-
 function stagedDatabaseIssue(path: string): HomeImportReport["databaseIssue"] {
   using database = new NodeSqlite.DatabaseSync(path);
   if (NodeFS.existsSync(`${path}-wal`)) {
@@ -388,27 +299,6 @@ const hasPendingWrites = (file: string) =>
     const info = fileInfo(path);
     return info !== undefined && (!info.isFile() || info.size !== 0n);
   });
-
-/**
- * SQLite rejects a URI authority other than `localhost`, so a UNC path (`\\server\share`) keeps its
- * server in the path: `file:////server/share/...`, which Windows reads as the same UNC path. The
- * server comes from the path, because a URL drops `localhost` and punycodes other names.
- */
-export function sqliteFileUri(
-  file: string,
-  params: Readonly<Record<string, string>>,
-  windows = NodePath.sep === "\\",
-) {
-  const url = NodeURL.pathToFileURL(file, { windows });
-  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-  const uncServer = windows
-    ? /^(?:[\\/]{2}\?[\\/]UNC[\\/]|[\\/]{2})([^\\/]+)[\\/]/i.exec(file)?.[1]
-    : undefined;
-  // `\\?\C:\...` is a local path; `\\.\` names a device, which the URL keeps as its host.
-  const server = uncServer === undefined || uncServer === "?" ? url.hostname : uncServer;
-  if (server === "") return url.href;
-  return `file:////${encodeURIComponent(server)}${url.pathname}${url.search}`;
-}
 
 function checkRecoveryDatabase(file: string, { immutable = false } = {}) {
   // `immutable` reads the file alone, creating no -wal or -shm and ignoring any log.
@@ -636,7 +526,12 @@ function stageHome(input: {
   if (databaseName !== undefined) {
     const database = NodePath.join(staged, databaseName);
     const sourceDatabase = NodePath.join(source, databaseName);
-    const dbUsedLive = copyDatabase(sourceDatabase, database, source);
+    const dbUsedLive = copyDatabase({
+      source: sourceDatabase,
+      destination: database,
+      isLive: () => isOwnedByLiveServer(source),
+      emptyError: emptyDatabaseError,
+    });
     // SQLite opens an empty file as a valid database, and importing it would end all retries.
     if (NodeFS.statSync(database).size === 0) throw emptyDatabaseError(sourceDatabase);
     sourceWasRunning ||= dbUsedLive;

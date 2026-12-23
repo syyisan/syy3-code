@@ -18,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import {
   contextBoundaryOrdinal,
   providerThreadsRetiredByCompaction,
+  scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 
@@ -173,5 +174,23 @@ describe("providerThreadsRetiredByCompaction", () => {
     );
 
     assert.strictEqual(retired.size, 0);
+  });
+});
+
+describe("scheduledRunTaskId", () => {
+  it("prefers the run's earliest prompt over a later steering prompt and its userMessageId row", () => {
+    const steered = run(2, "running");
+    const turnItems = [
+      prompt(1, null, "message-2", "task-by-message"),
+      prompt(5, "run-2", "message-2", "task-steering"),
+      prompt(3, "run-2", "message-original", "task-original"),
+    ];
+
+    assert.strictEqual(scheduledRunTaskId(steered, turnItems), "task-original");
+    assert.strictEqual(scheduledRunTaskId(run(3, "running"), turnItems), undefined);
+    assert.strictEqual(
+      scheduledRunTaskId(run(2, "running"), [prompt(1, null, "message-2", "task-by-message")]),
+      "task-by-message",
+    );
   });
 });

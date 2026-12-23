@@ -30,6 +30,36 @@ import * as ServerSettings from "../serverSettings.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 
+/** Runs one poll, then waits for the task runs it started, which the poll itself does not await. */
+const pollAndSettle = Effect.fn(function* (poll: Effect.Effect<void>) {
+  const settled = yield* Deferred.make<void>();
+  let open = 1;
+  const close = () => {
+    open -= 1;
+    if (open === 0) Deferred.doneUnsafe(settled, Effect.void);
+  };
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      if (
+        options.name === "ScheduledTaskService.runTask" ||
+        options.name === "ScheduledTaskService.rescheduleMissedRun"
+      ) {
+        open += 1;
+        const end = span.end.bind(span);
+        span.end = (endTime, exit) => {
+          end(endTime, exit);
+          close();
+        };
+      }
+      return span;
+    },
+  });
+  yield* poll.pipe(Effect.withTracer(tracer));
+  close();
+  yield* Deferred.await(settled);
+});
+
 it.effect("rejects a stale form save after deletion while preserving explicit-id creates", () =>
   Effect.gen(function* () {
     const layerDependencies = Layer.mergeAll(
@@ -297,7 +327,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
 
       for (let interval = 0; interval < 3; interval++) {
         yield* TestClock.adjust("61 seconds");
-        yield* Effect.flatten(Ref.get(runDueWork));
+        yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
         // Each late poll keeps the next occurrence on the task's minute cadence.
         expect((yield* service.list()).tasks[0]?.nextRunAt).toBe(
           `2026-07-01T09:0${interval + 2}:00.000Z`,
@@ -329,7 +359,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         ),
       }));
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
       const [blocked] = (yield* service.list()).tasks;
       expect(blocked?.lastRunStatus).toBe("failed");
       expect(blocked?.lastRunError).toBe(
@@ -342,7 +372,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         WHERE task_id = ${task.id}`;
       yield* Ref.set(outcomeDuringLookup, true);
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
       const [raced] = (yield* service.list()).tasks;
       expect(raced?.lastRunStatus).toBe("failed");
       expect(raced?.lastRunError).toBe("Provider failed");
@@ -362,7 +392,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         ),
       }));
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
       expect(yield* queuedOccurrences).toBe(1);
       const [resumed] = (yield* service.list()).tasks;
       expect(resumed?.lastRunStatus).toBe("succeeded");
@@ -386,7 +416,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       );
       yield* service.runNow({ id: once.id });
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
       expect(yield* queuedOccurrencesOf(once.id)).toBe(2);
     }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -533,7 +563,7 @@ it.effect.each([
                 ),
           ),
         );
-        yield* Effect.flatten(Ref.get(runDueWork));
+        yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
         expect(yield* Ref.get(sends)).toBe(0);
         const [saved] = (yield* service.list()).tasks;
         expect(saved?.enabled).toBe(edit !== "pause");
@@ -619,7 +649,7 @@ const startingRun = Effect.fn(function* (
     yield* Ref.set(lookup, duringLookup(service, input));
     return yield* Effect.forEach(Array.from({ length: polls }), () =>
       Effect.gen(function* () {
-        yield* Effect.flatten(Ref.get(runDueWork));
+        yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
         const [saved] = (yield* service.list()).tasks;
         return { sends: yield* Ref.get(sends), saved };
       }),
@@ -844,18 +874,18 @@ it.effect("a fixed-time slot fires once when the wall clock steps back during it
       );
 
       yield* TestClock.setTime(slotMs + 142);
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
       // The clock reaches the slot a second time.
       yield* TestClock.setTime(slotMs + 3_000);
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
 
       expect(yield* Ref.get(launches)).toBe(1);
       expect((yield* service.list()).tasks[0]?.nextRunAt).toBe(
         DateTime.formatIso(DateTime.toUtc(DateTime.add(slot, { days: 1 }))),
       );
 
-      // Both tasks miss the next day's slots. Back at 09:00 the day after, the 08:55 task runs
-      // first and the clock steps back during it: the missed 09:00 task waits for 09:00.
+      // Both tasks miss the next day's slots. Back at 09:00 the day after, both start and the
+      // clock steps back during their launches: neither runs again at the repeated 09:00.
       yield* service.upsert(
         yield* decodeUpsertInput({
           title: "Standup notes",
@@ -871,9 +901,9 @@ it.effect("a fixed-time slot fires once when the wall clock steps back during it
       );
       const laterSlotMs = DateTime.toEpochMillis(DateTime.add(slot, { days: 2 }));
       yield* TestClock.setTime(laterSlotMs + 142);
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
       yield* TestClock.setTime(laterSlotMs + 3_000);
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
 
       expect(yield* Ref.get(launches)).toBe(3);
     }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
@@ -995,7 +1025,7 @@ it.effect.each([
         );
 
         yield* TestClock.adjust("61 seconds");
-        yield* Effect.flatten(Ref.get(runDueWork));
+        yield* Effect.flatMap(Ref.get(runDueWork), pollAndSettle);
 
         expect(yield* Ref.get(sends)).toBe(0);
       }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
@@ -1236,5 +1266,58 @@ it.effect("a due task with a gate script does not keep the poll from resting", (
       Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))),
       Effect.withTracer(tracer),
     );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a dispatch that never returns does not stop other due tasks", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+    const launched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const layerDependencies = Layer.mergeAll(
+      NodeCrypto.layer,
+      Scheduler.layer,
+      ServerSettings.layerTest(),
+      ManagedPolicy.layerTest(),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: (input) =>
+          Ref.update(launched, (titles) => [...titles, input.title]).pipe(
+            Effect.andThen(
+              input.title === "Hangs"
+                ? Effect.never
+                : Effect.succeed({ threadId: `thread-${input.title}`, resumed: false } as never),
+            ),
+          ),
+        isNonGitProject: () => Effect.succeed(false),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        isScratchProject: () => Effect.succeed(false),
+      }),
+      Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const upsert = (title: string) =>
+        decodeUpsertInput({
+          title,
+          prompt: "Review the open pull requests.",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: "project-hung-dispatch",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }).pipe(Effect.flatMap(service.upsert));
+      yield* upsert("Hangs");
+      yield* TestClock.adjust("1 second");
+      yield* upsert("Healthy");
+      // Both are due within one tick; the first one's launch never returns.
+      for (let minute = 0; minute < 5; minute++) yield* TestClock.adjust("61 seconds");
+      expect(yield* Ref.get(launched)).toContain("Healthy");
+      // Its later slots do not start it again while the first launch is still out.
+      expect((yield* Ref.get(launched)).filter((title) => title === "Hangs")).toHaveLength(1);
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

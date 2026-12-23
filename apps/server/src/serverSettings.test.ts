@@ -16,12 +16,14 @@ import {
   resolveProviderInstanceEnabled,
   SecretProviderId,
   ServerSettings,
+  ServerSettingsError,
   ServerSettingsPatch,
   UsageLimitSourceConfig,
   UsageLimitSourceId,
   type SettingsSecretValue,
   type SimlockDeviceHostConfig,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -39,16 +41,21 @@ import * as SchemaAST from "effect/SchemaAST";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import { updateSettingsFile } from "./cli/theme.ts";
 import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as ServerSettingsModule from "./serverSettings.ts";
+import { listUnsupportedSettings } from "./unsupportedSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { resolveProviderInstanceTerminalEnvironment } from "./terminal/Manager.ts";
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
+const encodeServerSettingsError = Schema.encodeSync(ServerSettingsError);
+const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 it.effect("keeps malformed MCP variables out of settings logs and update errors", () =>
   Effect.gen(function* () {
@@ -88,6 +95,359 @@ it.effect("keeps malformed MCP variables out of settings logs and update errors"
     assert.include(logs, "mcpServers.tracker.transport.headers.0.value");
     assert.notInclude(logs, secret);
   }),
+);
+
+it.effect("copies settings this version does not support before a save drops them", () =>
+  Effect.gen(function* () {
+    const logged: string[] = [];
+    const logger = Logger.map(Logger.formatJson, (entry) => {
+      logged.push(entry);
+    });
+    const secret = "private-export-header";
+    const unsupported = {
+      observability: { otlpTracesUrl: `https://${secret}@example.test` },
+      disabledAgentMcpServers: ["tracker"],
+      speechNested: null,
+    };
+    yield* Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const readCopies = () => listUnsupportedSettings(config.settingsPath);
+      yield* fs.writeFileString(
+        config.settingsPath,
+        encodeUnknownJson({
+          ...unsupported,
+          // Read as this version's own settings, in the shapes older and other builds wrote.
+          providers: { codex: { binaryPath: "/opt/codex" } },
+          github: { tokens: {} },
+          responseStreamingMode: "token",
+          compactIdleThreads: true,
+          mcpServers: { tracker: { url: "https://example.test/mcp", headers: { "X-Value": "v" } } },
+          providerInstances: { codex: { driver: "codex", binaryPath: "/opt/codex" } },
+          projectSettingsOverrides: { project: { notInThisVersion: true } },
+        }),
+      );
+      yield* settings.getSettings;
+
+      const [copy, ...others] = yield* readCopies();
+      assert.lengthOf(others, 0);
+      assert.deepEqual(copy?.settings, Object.keys(unsupported));
+      assert.notInclude(encodeUnknownJson(copy), secret);
+      assert.deepEqual(yield* decodeUnknownJson(yield* fs.readFileString(copy!.path)), unsupported);
+      if ((yield* HostProcess.Platform) !== "win32") {
+        assert.equal((yield* fs.stat(copy!.path)).mode & 0o777, 0o600);
+      }
+
+      yield* settings.updateSettings({ disabledSkills: ["review"] });
+      yield* settings.updateSettings({ disabledSkills: [] });
+      assert.notInclude(yield* fs.readFileString(config.settingsPath), "observability");
+      assert.deepEqual(yield* readCopies(), [copy!]);
+
+      // The same settings written back need no second copy; different ones do.
+      yield* fs.writeFileString(config.settingsPath, encodeUnknownJson(unsupported));
+      yield* settings.updateSettings({ disabledSkills: ["review"] });
+      assert.lengthOf(yield* readCopies(), 1);
+      yield* fs.writeFileString(
+        config.settingsPath,
+        encodeUnknownJson({ environmentName: "Desk" }),
+      );
+      yield* settings.updateSettings({ disabledSkills: [] });
+      // Both were written in the same instant of the test clock, and neither replaced the other.
+      assert.sameDeepMembers(
+        (yield* readCopies()).map(({ settings }) => [...settings]),
+        [Object.keys(unsupported), ["environmentName"]],
+      );
+    }).pipe(
+      Effect.provide(
+        layerServerSettingsWithSecrets().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      ),
+    );
+    const logs = logged.join("\n");
+    assert.include(logs, "copied settings this version does not support");
+    assert.include(logs, "disabledAgentMcpServers");
+    assert.notInclude(logs, secret);
+  }),
+);
+
+it.effect("copies an ignored provider that is not the older name of a model's instance", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const instance = { driver: "codex" };
+    const unknown = { provider: "codex", instanceId: "codex", model: "gpt-5.5" };
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({
+        ...unknown,
+        providerInstances: {
+          provider: { ...instance, note: "kept" },
+          instanceId: instance,
+          model: instance,
+        },
+      }),
+    );
+    yield* settings.updateSettings({ disabledSkills: ["review"] });
+    const [copy, ...others] = yield* listUnsupportedSettings(config.settingsPath);
+    assert.lengthOf(others, 0);
+    assert.deepEqual(yield* decodeUnknownJson(yield* fs.readFileString(copy!.path)), {
+      ...unknown,
+      providerInstances: { provider: { note: "kept" } },
+    });
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.effect("copies only what is ignored, not older shapes, nulls, or values beside it", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const readable = {
+      defaultThreadEnvMode: null,
+      textGenerationModelSelection: { provider: "codex", model: "gpt-5.5", options: null },
+      sourceControlWriterModelSelection: {
+        provider: "codex",
+        instanceId: "codex",
+        model: "gpt-5.5",
+      },
+      compactIdleThreads: true,
+      projectSettingsOverrides: { project: { worktreeSubmodules: null } },
+    };
+    const snippet = { type: "http", url: "https://example.test/mcp", headers: { "X-Value": "v" } };
+    const variable = { name: "API_KEY", value: "private-inline-key", sensitive: true };
+    const project = "project";
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({
+        ...readable,
+        mcpServers: {
+          remote: snippet,
+          local: { type: "stdio", command: "mcp", args: ["a"], env: { A: "b" }, disabled: false },
+        },
+      }),
+    );
+    yield* settings.updateSettings({ disabledSkills: ["review"] });
+    assert.deepEqual(yield* listUnsupportedSettings(config.settingsPath), []);
+
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({
+        ...readable,
+        mcpServers: { remote: { ...snippet, timeoutMs: 5 }, local: { command: "mcp", cwd: "/x" } },
+        projectSettingsOverrides: {
+          [project]: { mcpServers: { remote: { ...snippet, timeoutMs: 6 } } },
+        },
+        providerInstances: {
+          codex: {
+            driver: "codex",
+            environment: [variable, { name: "MODE", value: "x", sensitive: false, note: "kept" }],
+          },
+        },
+      }),
+    );
+    yield* settings.updateSettings({ disabledSkills: [] });
+    const [copy, ...others] = yield* listUnsupportedSettings(config.settingsPath);
+    assert.lengthOf(others, 0);
+    assert.deepEqual(yield* decodeUnknownJson(yield* fs.readFileString(copy!.path)), {
+      mcpServers: { remote: { timeoutMs: 5 }, local: { cwd: "/x" } },
+      projectSettingsOverrides: { [project]: { mcpServers: { remote: { timeoutMs: 6 } } } },
+      providerInstances: { codex: { environment: { "1": { note: "kept" } } } },
+    });
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "keeps the settings file when the copy of unsupported settings cannot be written",
+  () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const raw = encodeUnknownJson({ environmentName: "Desk" });
+      const elsewhere = yield* fs.makeTempDirectoryScoped();
+      const target = `${elsewhere}/settings.json`;
+      yield* fs.writeFileString(target, raw);
+      yield* fs.symlink(target, config.settingsPath);
+      const directory = config.settingsPath.slice(0, -"/settings.json".length);
+      yield* fs.chmod(directory, 0o500);
+      yield* Effect.addFinalizer(() => fs.chmod(directory, 0o700).pipe(Effect.ignore));
+
+      yield* settings.getSettings;
+      const error = yield* Effect.flip(settings.updateSettings({ disabledSkills: ["review"] }));
+      assert.equal(error.operation, "write-file");
+      assert.equal(yield* fs.readFileString(target), raw);
+
+      yield* fs.chmod(directory, 0o700);
+      yield* settings.updateSettings({ disabledSkills: ["review"] });
+      // Beside the link, not beside the file it points to, which may be in a shared repository.
+      assert.lengthOf(yield* listUnsupportedSettings(config.settingsPath), 1);
+      assert.deepEqual(yield* fs.readDirectory(elsewhere), ["settings.json"]);
+    }).pipe(
+      Effect.provide(
+        layerServerSettingsWithSecrets().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
+it.effect("copies nothing out of a file it rejects and leaves as it is", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const raw = encodeUnknownJson({ environmentName: "Desk", providers: "not a record" });
+    yield* fs.writeFileString(config.settingsPath, raw);
+    yield* settings.getSettings;
+    yield* Effect.flip(settings.updateSettings({ disabledSkills: ["review"] }));
+    assert.equal(yield* fs.readFileString(config.settingsPath), raw);
+    assert.deepEqual(yield* listUnsupportedSettings(config.settingsPath), []);
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.effect("keeps both changes when the CLI writes while this server saves", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.writeFileString(config.settingsPath, encodeUnknownJson({ environmentName: "Desk" }));
+    yield* settings.getSettings;
+
+    // The server saves after the CLI has read the file and before the CLI replaces it.
+    let saved = false;
+    const racingFs = FileSystem.FileSystem.of({
+      ...fs,
+      makeTempDirectory: (options) =>
+        Effect.suspend(() => {
+          if (saved) return fs.makeTempDirectory(options);
+          saved = true;
+          return settings
+            .updateSettings({ disabledSkills: ["review"] })
+            .pipe(Effect.orDie, Effect.andThen(fs.makeTempDirectory(options)));
+        }),
+    });
+    yield* updateSettingsFile(config.settingsPath, (current) => ({
+      ...current,
+      defaultTheme: "nord",
+    })).pipe(Effect.provideService(FileSystem.FileSystem, racingFs));
+
+    const stored = yield* decodeUnknownJson(yield* fs.readFileString(config.settingsPath));
+    assert.deepInclude(stored, { disabledSkills: ["review"], defaultTheme: "nord" });
+    // The server's save dropped what it cannot read, after copying it. The CLI leaves it dropped.
+    assert.notProperty(stored, "environmentName");
+    assert.deepEqual(
+      (yield* listUnsupportedSettings(config.settingsPath)).map((copy) => copy.settings),
+      [["environmentName"]],
+    );
+    const reloaded = yield* settings.updateSettings({});
+    assert.deepEqual(reloaded.disabledSkills, ["review"]);
+    assert.equal(reloaded.defaultTheme, "nord");
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+/** The real file system, except that no copy of unsupported settings can be created. */
+const layerCopiesRefused = Layer.effect(
+  FileSystem.FileSystem,
+  Effect.map(FileSystem.FileSystem, (fs): FileSystem.FileSystem => ({
+    ...fs,
+    open: (path, options) =>
+      path.includes("settings.unsupported-")
+        ? Effect.fail(
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "FileSystem",
+              method: "open",
+              description: "no space left on device",
+              pathOrDescriptor: path,
+            }),
+          )
+        : fs.open(path, options),
+  })),
+).pipe(Layer.provideMerge(NodeServices.layer));
+
+it.effect("loads, saves nothing, and says why when unsupported settings cannot be copied", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    // `providers` is moved into the current settings, and saved, on load.
+    const raw = encodeUnknownJson({
+      environmentName: "Desk",
+      disabledSkills: ["review"],
+      providers: { codex: { binaryPath: "/opt/codex" } },
+    });
+    yield* fs.writeFileString(config.settingsPath, raw);
+    assert.deepEqual((yield* settings.getSettings).disabledSkills, ["review"]);
+    assert.equal(yield* fs.readFileString(config.settingsPath), raw);
+
+    const error = yield* Effect.flip(settings.updateSettings({ disabledSkills: [] }));
+    assert.include(error.message, "could not be copied");
+    const sent = encodeServerSettingsError(error);
+    assert.notInclude(encodeUnknownJson(sent), "settings.unsupported-");
+    assert.equal(yield* fs.readFileString(config.settingsPath), raw);
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(layerCopiesRefused, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.live("saves when an earlier copy of unsupported settings cannot be read", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(
+      config.settingsPath.replace(/settings\.json$/, "settings.unsupported-unreadable.json"),
+    );
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({
+        environmentName: "Desk",
+        providers: { codex: { binaryPath: "/opt/codex" } },
+      }),
+    );
+    yield* settings.getSettings;
+    yield* settings.updateSettings({ disabledSkills: ["review"] });
+    assert.notInclude(yield* fs.readFileString(config.settingsPath), "environmentName");
+    assert.lengthOf(yield* listUnsupportedSettings(config.settingsPath), 1);
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );
 
 it.effect("logs that settings.json is not valid JSON without quoting the file", () =>
