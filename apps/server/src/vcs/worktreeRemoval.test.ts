@@ -1,21 +1,24 @@
 // @effect-diagnostics nodeBuiltinImport:off -- a folder is held open the way another program does it.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { removeWorktreeContents } from "./worktreeContentsWorker.ts";
 import { removeLinkedWorktree } from "./worktreeRemoval.ts";
 
 const layerTest = GitVcsDriver.layer.pipe(
@@ -103,7 +106,7 @@ const removeHeldWorktree = Effect.fn("removeHeldWorktree")(function* (input: {
       });
     }),
   );
-  const exit = yield* removeLinkedWorktree({
+  const result = yield* removeLinkedWorktree({
     operation: "worktree-removal-test",
     cwd: repo,
     worktreePath,
@@ -113,10 +116,11 @@ const removeHeldWorktree = Effect.fn("removeHeldWorktree")(function* (input: {
   }).pipe(
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     Effect.provideService(HostProcess.Platform, "win32"),
-    Effect.exit,
+    Effect.result,
   );
   return {
-    removed: exit._tag === "Success",
+    removed: Result.isSuccess(result),
+    cause: Result.isFailure(result) ? String(result.failure.cause) : "",
     attempts,
     worktreePath,
     beside: (yield* fileSystem.readDirectory(root)).toSorted(),
@@ -280,6 +284,24 @@ it.live.skipIf(!holdsFolders)("keeps a commit made before a removal is tried aga
     assert.isFalse(result.removed);
     assert.equal(result.attempts, 1);
     assert.isTrue(result.registered);
+    assert.match(result.cause, /E(?:BUSY|ACCES)[^]*Not tried again: the worktree changed/);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live.skipIf(!holdsFolders)("keeps a worktree locked before a removal is tried again", () =>
+  Effect.gen(function* () {
+    const result = yield* removeHeldWorktree({
+      force: true,
+      afterFirstAttempt: async (worktreePath) =>
+        NodeChildProcess.execFileSync("git", ["worktree", "lock", "--reason", "mine", "."], {
+          cwd: worktreePath,
+        }),
+    });
+
+    assert.isFalse(result.removed);
+    assert.equal(result.attempts, 1);
+    assert.isTrue(result.registered);
+    assert.match(result.cause, /Not tried again: [^]*lock reason: mine/);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
@@ -293,4 +315,58 @@ it.live.skipIf(!holdsFolders)("does not try again when the worktree already held
     assert.deepEqual(result.beside, ["repo", "worktree"]);
     assert.isTrue(result.registered);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+// The other program is stood in for at the moment the folder it writes into is removed.
+it.effect.each([
+  ["file", (target: string) => NodeFS.writeFileSync(target, "new work")],
+  ["folder", (target: string) => NodeFS.mkdirSync(target)],
+] as const)("puts a worktree back without replacing a %s written meanwhile", ([name, occupy]) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-contents-" });
+    const worktreePath = path.join(root, "worktree");
+    const build = path.join(worktreePath, "build");
+    const output = path.join(build, "out.txt");
+    yield* fileSystem.makeDirectory(build, { recursive: true });
+    yield* fileSystem.writeFileString(output, "output");
+    yield* fileSystem.writeFileString(path.join(build, "other.txt"), "other");
+    yield* fileSystem.writeFileString(path.join(worktreePath, ".git"), "gitdir: elsewhere");
+    const exitCode = process.exitCode;
+    const rmdirSync = NodeFS.rmdirSync;
+    const spy = vi
+      .spyOn(process.getBuiltinModule("node:fs"), "rmdirSync")
+      .mockImplementation((target, options) => {
+        if (target !== build) return rmdirSync(target, options);
+        occupy(output);
+        throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+      });
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        spy.mockRestore();
+        process.exitCode = exitCode;
+      }),
+    );
+
+    let failure: unknown;
+    try {
+      removeWorktreeContents(worktreePath);
+    } catch (cause) {
+      failure = cause;
+    }
+
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"));
+    assert.isDefined(aside);
+    assert.include(String(failure), aside);
+    if (name === "file") assert.equal(NodeFS.readFileSync(output, "utf8"), "new work");
+    else assert.isTrue(NodeFS.statSync(output).isDirectory());
+    assert.equal(
+      NodeFS.readFileSync(path.join(root, aside!, "build", "out.txt"), "utf8"),
+      "output",
+    );
+    // Everything else is back, so the folder is still a worktree.
+    assert.deepEqual(NodeFS.readdirSync(worktreePath).toSorted(), [".git", "build"]);
+    assert.equal(NodeFS.readFileSync(path.join(build, "other.txt"), "utf8"), "other");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

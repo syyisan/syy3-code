@@ -21,7 +21,15 @@ export function removeWorktreeContents(worktreePath: string) {
     process.getBuiltinModule("node:fs");
   // Links move as links, so nothing outside the tree is followed. `from` goes only once empty.
   const movedLinks: string[] = [];
+  // What stays aside while putting back, because another process has since taken its path.
+  const blocked: string[] = [];
+  let restoring = false;
+  const isTaken = (entry: NodeFS.Dirent, target: string) => {
+    const present = fs.lstatSync(target, { throwIfNoEntry: false });
+    return present !== undefined && !(entry.isDirectory() && present.isDirectory());
+  };
   const moveTree = (from: string, to: string) => {
+    const blockedBefore = blocked.length;
     const { mode } = fs.statSync(from);
     // Moving back, a directory that was never removed is already there and keeps its mode.
     const created = fs.mkdirSync(to, { recursive: true }) !== undefined;
@@ -31,14 +39,15 @@ export function removeWorktreeContents(worktreePath: string) {
     for (const entry of entries) {
       const source = NodePath.join(from, entry.name);
       const target = NodePath.join(to, entry.name);
-      if (entry.isDirectory()) moveTree(source, target);
+      if (restoring && isTaken(entry, target)) blocked.push(source);
+      else if (entry.isDirectory()) moveTree(source, target);
       else {
         fs.renameSync(source, target);
         if (entry.isSymbolicLink()) movedLinks.push(target);
       }
     }
     if (created) fs.chmodSync(to, mode);
-    fs.rmdirSync(from);
+    if (blocked.length === blockedBefore) fs.rmdirSync(from);
   };
   // Beside the worktree, so the moves stay on its filesystem.
   const aside = fs.mkdtempSync(`${worktreePath}.removing-`);
@@ -46,7 +55,12 @@ export function removeWorktreeContents(worktreePath: string) {
     moveTree(worktreePath, aside);
   } catch (cause) {
     try {
+      restoring = true;
       moveTree(aside, worktreePath);
+      if (blocked.length > 0)
+        throw new Error(
+          `something else is now where these were: ${blocked.slice(0, 5).join(", ")}`,
+        );
     } catch (restoreCause) {
       throw new Error(`could not put back the files moved to '${aside}'`, {
         cause: new AggregateError([cause, restoreCause]),

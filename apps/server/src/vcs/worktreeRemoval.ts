@@ -2,13 +2,13 @@ import { GitCommandError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
@@ -296,9 +296,40 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   );
   if (!pointsBack || !(yield* samePath(path.dirname(adminDir), path.join(commonDir, "worktrees"))))
     return yield* notAWorktree;
-  yield* refuseLockedWorktree({ ...input, adminDir });
   // Bound like Git's own check, so `core.worktree` can't point it elsewhere.
   const boundEnv = { GIT_DIR: gitFile, GIT_WORK_TREE: worktreePath };
+  // The commit, changes and ignored files a retry must find unchanged. Null when it holds changes,
+  // forced or not: an edit to a file that already differs would not show.
+  const unchangedState = gitOutput(
+    worktreePath,
+    [
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "--no-ahead-behind",
+      "--ignored",
+      "--untracked-files=normal",
+      "--ignore-submodules=none",
+    ],
+    boundEnv,
+  ).pipe(
+    Effect.map((status) =>
+      status.split("\n").every(
+        (line) =>
+          // A deleted file, or a nested worktree removed before this one, leaves nothing to lose.
+          /^(?:$|# |! |1 [.D]{2} )/.test(line) ||
+          (input.allowUntracked === true && line.startsWith("? ")),
+      )
+        ? status
+        : null,
+    ),
+    Effect.orElseSucceed(() => null),
+  );
+  // Read before the checks below, so it does not delay the first attempt after them.
+  // Windows refuses to move what another process, such as a virus scanner, has open for a moment.
+  // Elsewhere the same errors are permissions, which waiting does not change.
+  const before = (yield* HostProcess.isWindows) ? yield* unchangedState : null;
+  yield* refuseLockedWorktree({ ...input, adminDir });
   if (!input.force) {
     const submodules = refuse("working trees containing submodules cannot be moved or removed");
     // An unreadable path counts as present, so a doubt refuses.
@@ -332,42 +363,15 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       );
   }
 
-  // The commit, changes and ignored files a retry must find unchanged. Null when it holds changes,
-  // forced or not: an edit to a file that already differs would not show.
-  const unchangedState = gitOutput(
-    worktreePath,
-    [
-      "status",
-      "--porcelain=v2",
-      "--branch",
-      "--no-ahead-behind",
-      "--ignored",
-      "--untracked-files=normal",
-      "--ignore-submodules=none",
-    ],
-    boundEnv,
-  ).pipe(
-    Effect.map((status) =>
-      status.split("\n").every(
-        (line) =>
-          // A deleted file, or a nested worktree removed before this one, leaves nothing to lose.
-          /^(?:$|# |! |1 [.D]{2} )/.test(line) ||
-          (input.allowUntracked === true && line.startsWith("? ")),
-      )
-        ? status
-        : null,
-    ),
-    Effect.orElseSucceed(() => null),
-  );
-  // Windows refuses to move what another process, such as a virus scanner, has open for a moment.
-  // Elsewhere the same errors are permissions, which waiting does not change.
-  const before = (yield* HostProcess.isWindows) ? yield* unchangedState : null;
   const retryUntil = (yield* Clock.currentTimeMillis) + IN_USE_RETRY_WINDOW_MS;
   let inUse: string | undefined;
   const folderFailure = yield* Effect.gen(function* () {
     if (inUse !== undefined) {
-      const unlocked = yield* refuseLockedWorktree({ ...input, adminDir }).pipe(Effect.exit);
-      if (Exit.isFailure(unlocked) || (yield* unchangedState) !== before) return { cause: inUse };
+      const stop = (reason: string) => ({ cause: `${inUse}\nNot tried again: ${reason}` });
+      if ((yield* unchangedState) !== before) return stop("the worktree changed");
+      const lock = yield* refuseLockedWorktree({ ...input, adminDir }).pipe(Effect.result);
+      if (Result.isFailure(lock)) return stop(lock.failure.detail);
+      if ((yield* Clock.currentTimeMillis) > retryUntil) return stop("it took too long");
     }
     const failure = yield* removeFolder(worktreePath).pipe(
       Effect.catch((cause) => Effect.succeed({ inUse: false as const, cause })),
