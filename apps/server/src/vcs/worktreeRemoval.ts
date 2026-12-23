@@ -1,14 +1,19 @@
 import { GitCommandError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
 
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
+import { retryIndexPublish } from "./GitVcsDriverCore.ts";
+import { WORKTREE_IN_USE_EXIT_CODE } from "./worktreeContentsWorker.ts";
 
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
 const STATUS_CHECK_MAX_BYTES = 64 * 1024;
@@ -17,6 +22,8 @@ const CREATION_LOCK_REASON =
   /^t3-create-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // Git's own removal and the checks that mirror it share one bound.
 export const WORKTREE_REMOVE_TIMEOUT_MS = 5 * 60_000;
+// Each attempt moves every file out and back, so a large worktree does not repeat that for long.
+const IN_USE_RETRY_WINDOW_MS = 30_000;
 
 /**
  * git-annex replaces a linked worktree's `.git` file with a symlink to its admin
@@ -145,7 +152,10 @@ const removeFolder = Effect.fn("WorktreeRemoval.removeFolder")(function* (worktr
   );
   return exitCode === 0
     ? undefined
-    : stderr.trim().slice(-STDERR_TAIL_CHARS) || `exited with code ${exitCode}`;
+    : {
+        inUse: exitCode === WORKTREE_IN_USE_EXIT_CODE,
+        cause: stderr.trim().slice(-STDERR_TAIL_CHARS) || `exited with code ${exitCode}`,
+      };
 }, Effect.scoped);
 
 /**
@@ -287,9 +297,9 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   if (!pointsBack || !(yield* samePath(path.dirname(adminDir), path.join(commonDir, "worktrees"))))
     return yield* notAWorktree;
   yield* refuseLockedWorktree({ ...input, adminDir });
+  // Bound like Git's own check, so `core.worktree` can't point it elsewhere.
+  const boundEnv = { GIT_DIR: gitFile, GIT_WORK_TREE: worktreePath };
   if (!input.force) {
-    // Bound like Git's own check, so `core.worktree` can't point it elsewhere.
-    const boundEnv = { GIT_DIR: gitFile, GIT_WORK_TREE: worktreePath };
     const submodules = refuse("working trees containing submodules cannot be moved or removed");
     // An unreadable path counts as present, so a doubt refuses.
     const present = (target: string) =>
@@ -322,13 +332,64 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       );
   }
 
-  const failedToDelete = (cause: unknown) => refuse(`failed to delete '${worktreePath}'`, cause);
-  const folderFailure = yield* removeFolder(worktreePath).pipe(
-    Effect.mapError(failedToDelete),
-    // Synchronous spawn throws (such as E2BIG) arrive as defects.
-    Effect.catchDefect((cause) => Effect.fail(failedToDelete(cause))),
+  // The commit, changes and ignored files a retry must find unchanged. Null when it holds changes,
+  // forced or not: an edit to a file that already differs would not show.
+  const unchangedState = gitOutput(
+    worktreePath,
+    [
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "--no-ahead-behind",
+      "--ignored",
+      "--untracked-files=normal",
+      "--ignore-submodules=none",
+    ],
+    boundEnv,
+  ).pipe(
+    Effect.map((status) =>
+      status.split("\n").every(
+        (line) =>
+          // A deleted file, or a nested worktree removed before this one, leaves nothing to lose.
+          /^(?:$|# |! |1 [.D]{2} )/.test(line) ||
+          (input.allowUntracked === true && line.startsWith("? ")),
+      )
+        ? status
+        : null,
+    ),
+    Effect.orElseSucceed(() => null),
   );
-  if (folderFailure !== undefined) return yield* failedToDelete(folderFailure);
+  // Windows refuses to move what another process, such as a virus scanner, has open for a moment.
+  // Elsewhere the same errors are permissions, which waiting does not change.
+  const before = (yield* HostProcess.isWindows) ? yield* unchangedState : null;
+  const retryUntil = (yield* Clock.currentTimeMillis) + IN_USE_RETRY_WINDOW_MS;
+  let inUse: string | undefined;
+  const folderFailure = yield* Effect.gen(function* () {
+    if (inUse !== undefined) {
+      const unlocked = yield* refuseLockedWorktree({ ...input, adminDir }).pipe(Effect.exit);
+      if (Exit.isFailure(unlocked) || (yield* unchangedState) !== before) return { cause: inUse };
+    }
+    const failure = yield* removeFolder(worktreePath).pipe(
+      Effect.catch((cause) => Effect.succeed({ inUse: false as const, cause })),
+      // Synchronous spawn throws (such as E2BIG) arrive as defects.
+      Effect.catchDefect((cause) => Effect.succeed({ inUse: false as const, cause })),
+    );
+    if (!failure?.inUse || before === null || (yield* Clock.currentTimeMillis) > retryUntil)
+      return failure;
+    inUse = failure.cause;
+    return yield* PlatformError.systemError({
+      _tag: "Busy",
+      module: "WorktreeRemoval",
+      method: "removeFolder",
+      pathOrDescriptor: worktreePath,
+      description: failure.cause,
+    });
+  }).pipe(
+    retryIndexPublish,
+    Effect.catch((cause) => Effect.succeed({ cause })),
+  );
+  if (folderFailure !== undefined)
+    return yield* refuse(`failed to delete '${worktreePath}'`, folderFailure.cause);
   // The folder is gone, so Git only drops the worktree's metadata. The caller's `cwd` may
   // have been inside it; the common Git directory survives, and is named explicitly
   // because `safe.bareRepository=explicit` refuses to discover it.

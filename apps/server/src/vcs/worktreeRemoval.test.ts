@@ -1,11 +1,18 @@
+// @effect-diagnostics nodeBuiltinImport:off -- a folder is held open the way another program does it.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
@@ -16,6 +23,106 @@ const layerTest = GitVcsDriver.layer.pipe(
   Layer.provide(NodeCrypto.layer),
   Layer.provideMerge(NodeServices.layer),
 );
+
+// On Windows a running process holds its working directory. A read-only folder is the closest
+// thing elsewhere, except for root.
+const holdsFolders = HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() !== 0;
+const holdFolder = async (folder: string) => {
+  if (HostProcess.Platform.defaultValue() !== "win32") {
+    await NodeFSP.chmod(folder, 0o555);
+    return () => NodeFSP.chmod(folder, 0o755);
+  }
+  const holder = NodeChildProcess.spawn(
+    process.execPath,
+    ["-e", "console.log('held'); setInterval(() => {}, 1000)"],
+    { cwd: folder, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  await new Promise((resolve) => holder.stdout.once("data", resolve));
+  return async () => {
+    if (holder.exitCode !== null || holder.signalCode !== null) return;
+    const exited = new Promise((resolve) => holder.once("exit", resolve));
+    holder.kill();
+    await exited;
+  };
+};
+
+/** Removes a worktree whose `build` folder is held until the first attempt has failed. */
+const removeHeldWorktree = Effect.fn("removeHeldWorktree")(function* (input: {
+  readonly force: boolean;
+  readonly changedBefore?: boolean;
+  readonly afterFirstAttempt?: (worktreePath: string) => Promise<unknown>;
+}) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  const command = (cwd: string, args: string[]) =>
+    git.execute({ operation: "worktree-removal-test", cwd, args });
+  const root = yield* fileSystem.realPath(
+    yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-removal-" }),
+  );
+  const repo = path.join(root, "repo");
+  const worktreePath = path.join(root, "worktree");
+  yield* fileSystem.makeDirectory(path.join(repo, "build"), { recursive: true });
+  yield* fileSystem.writeFileString(path.join(repo, "build", "out.txt"), "output");
+  yield* fileSystem.writeFileString(path.join(repo, ".gitignore"), ".env\n");
+  yield* command(repo, ["init", "-b", "main"]);
+  yield* command(repo, ["config", "user.email", "removal@example.test"]);
+  yield* command(repo, ["config", "user.name", "Removal test"]);
+  yield* command(repo, ["add", "."]);
+  yield* command(repo, ["commit", "-m", "initial"]);
+  yield* command(repo, ["worktree", "add", "-b", "held", worktreePath]);
+  if (input.changedBefore)
+    yield* fileSystem.writeFileString(path.join(worktreePath, "draft.txt"), "draft");
+
+  const release = yield* Effect.acquireRelease(
+    Effect.promise(() => holdFolder(path.join(worktreePath, "build"))),
+    (letGo) => Effect.promise(() => letGo().catch(() => {})),
+  );
+  let attempts = 0;
+  const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const spawner = ChildProcessSpawner.make((child) =>
+    Effect.gen(function* () {
+      const handle = yield* delegate.spawn(child);
+      if (
+        !ChildProcess.isStandardCommand(child) ||
+        !child.args.includes("__remove-worktree-contents")
+      )
+        return handle;
+      attempts += 1;
+      if (attempts > 1) return handle;
+      return ChildProcessSpawner.makeHandle({
+        ...handle,
+        exitCode: handle.exitCode.pipe(
+          Effect.tap(() =>
+            Effect.promise(async () => {
+              await release();
+              await input.afterFirstAttempt?.(worktreePath);
+            }),
+          ),
+        ),
+      });
+    }),
+  );
+  const exit = yield* removeLinkedWorktree({
+    operation: "worktree-removal-test",
+    cwd: repo,
+    worktreePath,
+    force: input.force,
+    execute: git.execute,
+    run: (args) => command(repo, [...args]),
+  }).pipe(
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    Effect.provideService(HostProcess.Platform, "win32"),
+    Effect.exit,
+  );
+  return {
+    removed: exit._tag === "Success",
+    attempts,
+    worktreePath,
+    beside: (yield* fileSystem.readDirectory(root)).toSorted(),
+    registered: yield* fileSystem.exists(path.join(repo, ".git", "worktrees", "worktree")),
+  };
+});
 
 it.layer(layerTest)("removeLinkedWorktree", (it) => {
   // A crash between replacing the link and restoring it would leave no `.git` at all.
@@ -118,3 +225,72 @@ it.layer(layerTest)("removeLinkedWorktree", (it) => {
     }),
   );
 });
+
+for (const force of [false, true])
+  it.live.skipIf(!holdsFolders)(
+    `removes a worktree another program had open for a moment, forced: ${force}`,
+    () =>
+      Effect.gen(function* () {
+        const result = yield* removeHeldWorktree({ force });
+
+        assert.isTrue(result.removed);
+        assert.isAtLeast(result.attempts, 2);
+        assert.deepEqual(result.beside, ["repo"]);
+        assert.isFalse(result.registered);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+for (const [name, file] of [
+  ["a new file", "notes.txt"],
+  ["a file Git ignores", ".env"],
+  ["an edit", "build/out.txt"],
+] as const)
+  it.live.skipIf(!holdsFolders)(`keeps ${name} written before a removal is tried again`, () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const result = yield* removeHeldWorktree({
+        force: true,
+        afterFirstAttempt: (worktreePath) =>
+          NodeFSP.writeFile(path.join(worktreePath, file), "new work"),
+      });
+
+      assert.isFalse(result.removed);
+      assert.equal(result.attempts, 1);
+      assert.deepEqual(result.beside, ["repo", "worktree"]);
+      assert.isTrue(result.registered);
+      assert.equal(
+        yield* fileSystem.readFileString(path.join(result.worktreePath, file)),
+        "new work",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+it.live.skipIf(!holdsFolders)("keeps a commit made before a removal is tried again", () =>
+  Effect.gen(function* () {
+    const result = yield* removeHeldWorktree({
+      force: true,
+      afterFirstAttempt: async (worktreePath) =>
+        NodeChildProcess.execFileSync("git", ["commit", "--allow-empty", "-m", "new work"], {
+          cwd: worktreePath,
+          stdio: "ignore",
+        }),
+    });
+
+    assert.isFalse(result.removed);
+    assert.equal(result.attempts, 1);
+    assert.isTrue(result.registered);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+// Another edit to a file that already differs could not be told apart.
+it.live.skipIf(!holdsFolders)("does not try again when the worktree already held changes", () =>
+  Effect.gen(function* () {
+    const result = yield* removeHeldWorktree({ force: true, changedBefore: true });
+
+    assert.isFalse(result.removed);
+    assert.equal(result.attempts, 1);
+    assert.deepEqual(result.beside, ["repo", "worktree"]);
+    assert.isTrue(result.registered);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);

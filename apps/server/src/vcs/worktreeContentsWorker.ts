@@ -2,6 +2,12 @@
 import type * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+/** The folder is as it was, and another process had something in it open. */
+export const WORKTREE_IN_USE_EXIT_CODE = 75;
+
+const isInUse = (cause: unknown) =>
+  ["EBUSY", "EPERM", "EACCES"].includes((cause as NodeJS.ErrnoException | null)?.code ?? "");
+
 /**
  * Removes a worktree's folder, or leaves it as it was. Deleting in place cannot be undone when
  * it stops partway, so every file is first moved into a folder beside the worktree and each
@@ -46,7 +52,10 @@ export function removeWorktreeContents(worktreePath: string) {
         cause: new AggregateError([cause, restoreCause]),
       });
     }
-    throw cause;
+    if (!isInUse(cause)) throw cause;
+    process.stderr.write(`${String(cause)}\n`);
+    process.exitCode = WORKTREE_IN_USE_EXIT_CODE;
+    return;
   }
   // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
   // Electron 44's rmSync on Windows returns without deleting anything from a tree that holds one.
