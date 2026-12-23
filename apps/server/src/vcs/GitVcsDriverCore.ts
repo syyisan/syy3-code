@@ -1899,26 +1899,28 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     },
   );
 
-  const makeRepositoryLock = () => {
+  const makeRepositoryLock = (lockKey: (paths: GitRepositoryPaths) => string) => {
     const locks = new Map<string, Semaphore.Semaphore>();
     return <A, E>(cwd: string, effect: Effect.Effect<A, E>) =>
       resolveRepositoryPaths(cwd).pipe(
         Effect.orElseSucceed(() => null),
         Effect.flatMap((repositoryPaths) => {
           if (repositoryPaths === null) return effect;
-          let lock = locks.get(repositoryPaths.gitCommonDir);
+          const key = lockKey(repositoryPaths);
+          let lock = locks.get(key);
           if (lock === undefined) {
             lock = Semaphore.makeUnsafe(1);
-            locks.set(repositoryPaths.gitCommonDir, lock);
+            locks.set(key, lock);
           }
           return lock.withPermit(effect);
         }),
       );
   };
-  const withSharedConfigLock = makeRepositoryLock();
+  const withSharedConfigLock = makeRepositoryLock((paths) => paths.gitCommonDir);
   // Pulls from one checkout share FETCH_HEAD, so concurrent ones (several projects in
-  // subfolders of one repository) fail with "Cannot fast-forward to multiple branches".
-  const withPullLock = makeRepositoryLock();
+  // subfolders of one repository) fail with "Cannot fast-forward to multiple branches". Each
+  // worktree has its own FETCH_HEAD, and a waiting pull keeps turns from starting in its checkout.
+  const withPullLock = makeRepositoryLock((paths) => paths.worktreeRoot ?? paths.gitCommonDir);
   // Concurrent creations for one branch would both pass Git's check that no worktree has it,
   // and would pick the same folder, which the loser's failed checkout then deletes.
   const worktreeCreationLocks = yield* KeyedLock.make<string>();
@@ -2783,7 +2785,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               ? Effect.void
               : Deferred.await(finished).pipe(
                   Effect.flatMap((succeeded) =>
-                    succeeded ? Effect.void : fetch.pipe(statusFetchProcesses.withPermits(1)),
+                    succeeded
+                      ? Effect.void
+                      : Effect.suspend(() => {
+                          state.phase = "running";
+                          return fetch;
+                        }).pipe(statusFetchProcesses.withPermits(1)),
                   ),
                 ),
           ),
@@ -6662,7 +6669,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             return true;
           }),
         );
-        if (!claimed) yield* Fiber.await(pending.fiber);
+        // A fetch claimed by a pull in another worktree ends only with that pull. The two may race
+        // for a tracking ref, which the retry below recovers from.
+        if (!claimed && pending.state.phase === "running") yield* Fiber.await(pending.fiber);
       }
     }
     const beforeSha = yield* runGitStdout(
