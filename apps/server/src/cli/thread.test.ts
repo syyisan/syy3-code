@@ -1257,6 +1257,55 @@ it.live("resolves a file that does not exist yet through a linked folder to its 
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.live("does not pick between linked registrations of one folder by their order", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem
+      .makeTempDirectoryScoped({ prefix: "t3-thread-aliases-" })
+      .pipe(Effect.flatMap((directory) => fileSystem.realPath(directory)));
+    const physicalRoot = path.join(root, "physical");
+    const cwd = path.join(root, "current");
+    yield* fileSystem.makeDirectory(path.join(physicalRoot, "models"), { recursive: true });
+    yield* fileSystem.makeDirectory(cwd);
+    const link = (name: string) =>
+      fileSystem.symlink(physicalRoot, path.join(root, name)).pipe(
+        Effect.as({
+          id: ProjectId.make(name),
+          title: name,
+          workspaceRoot: path.join(root, name),
+        }),
+      );
+    const alias = yield* link("alias");
+    const other = yield* link("other");
+    const physical = {
+      id: ProjectId.make("physical"),
+      title: "Physical",
+      workspaceRoot: physicalRoot,
+    };
+    yield* fileSystem.symlink(path.join(physicalRoot, "models"), path.join(cwd, "models"));
+    const resolve = (projects: ReadonlyArray<typeof alias>, identifier: string) =>
+      resolveProject(
+        scriptedTools({ t3_project_list: [{ projects, nextCursor: null }] }).tools,
+        identifier,
+      ).pipe(
+        Effect.map((project) => project.id),
+        Effect.provideService(HostProcess.WorkingDirectory, cwd),
+      );
+
+    for (const identifier of ["models", "models/new.ts"]) {
+      assert.strictEqual(yield* resolve([alias, physical], identifier), physical.id);
+      const ambiguous = yield* Effect.flip(resolve([alias, other], identifier));
+      assert.strictEqual(ambiguous._tag, "ThreadUsageError");
+      assert.include(ambiguous.message, "alias (alias), other (other)");
+    }
+    assert.strictEqual(
+      yield* resolve([other, alias], path.join(alias.workspaceRoot, "models")),
+      alias.id,
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it("start lets a /compact launch be retitled unless --title chose it", () => {
   assert.deepStrictEqual(launchTitle(Option.none(), "/compact"), {
     title: "/compact",
