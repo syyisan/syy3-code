@@ -6643,6 +6643,69 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("counts no lines in a PDF whose first 8 KB has no NUL byte", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const header = "%PDF-1.4\n" + "1 0 obj << /Type /Catalog >> endobj\n".repeat(250);
+        const body = new Uint8Array(4000).map((_, index) => (index % 40 === 39 ? 10 : index % 7));
+        yield* (yield* FileSystem.FileSystem).writeFile(
+          NodePath.join(cwd, "Watch Later.pdf"),
+          new Uint8Array([...new TextEncoder().encode(header), ...body]),
+        );
+
+        const preview = yield* driver.getReviewDiffPreview({ cwd, ignoreWhitespace: false });
+        const source = preview.sources.find((candidate) => candidate.kind === "working-tree")!;
+        assert.deepStrictEqual(
+          source.files?.map((file) => [file.path, file.additions, file.deletions]),
+          [["Watch Later.pdf", 0, 0]],
+        );
+        assert.include(source.diff, "Binary files /dev/null and b/Watch Later.pdf differ");
+        assert.notInclude(source.diff, "%PDF-1.4");
+
+        yield* git(cwd, ["add", "Watch Later.pdf"]);
+        const status = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+        assert.deepStrictEqual(
+          [status.workingTree.insertions, status.workingTree.deletions, status.branchChanges],
+          [0, 0, { baseRef: null, insertions: 0, deletions: 0 }],
+        );
+      }),
+    );
+
+    it.effect("collapses a renamed PDF in a commit but keeps a link named like an image", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const page = "1 0 obj << /Type /Catalog >> endobj\n".repeat(20);
+        yield* writeTextFile(cwd, "scan.pdf", `%PDF-1.4\n${page}`);
+        yield* git(cwd, ["add", "scan.pdf"]);
+        yield* git(cwd, ["commit", "-m", "add scan"]);
+        yield* git(cwd, ["mv", "scan.pdf", "scan.txt"]);
+        yield* writeTextFile(cwd, "scan.txt", `%PDF-1.4\n${page}trailer\n`);
+        yield* writeTextFile(cwd, "target", "images/logo-v2.png");
+        // Written to the index only, so the test needs no symlink support.
+        const target = (yield* git(cwd, ["hash-object", "-w", "target"])).trim();
+        yield* git(cwd, ["add", "scan.txt"]);
+        yield* git(cwd, ["update-index", "--add", "--cacheinfo", `120000,${target},logo.png`]);
+        yield* git(cwd, ["commit", "-m", "rename scan and link logo"]);
+        const commitSha = (yield* git(cwd, ["rev-parse", "HEAD"])).trim();
+
+        const preview = yield* driver.getReviewDiffPreview({ cwd, commitSha });
+        const source = preview.sources[0]!;
+        assert.deepStrictEqual(
+          source.files?.map((file) => [file.path, file.additions, file.deletions]),
+          [
+            ["logo.png", 1, 0],
+            ["scan.txt", 0, 0],
+          ],
+        );
+        assert.include(source.diff, "+images/logo-v2.png");
+        assert.include(source.diff, "Binary files a/scan.pdf and b/scan.txt differ");
+      }),
+    );
+
     it.effect("Changes on the default branch compares with its remote copy", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

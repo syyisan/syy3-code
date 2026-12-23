@@ -30,7 +30,7 @@ it("explains a denied clipboard write and lets the same path be copied again", a
   expect(write).toHaveBeenLastCalledWith("apps/web/src/index.ts");
 });
 
-it("copies a Windows workspace's file path with Windows separators", async () => {
+it("copies a Windows workspace's file path with Windows separators and says it was copied", async () => {
   await using screen = await render(
     <AnchoredToastProvider timeout={0}>
       <DiffFilePathCopyButton filePath="apps/web/src/index.ts" workspaceRoot="C:\repo" />
@@ -41,4 +41,5 @@ it("copies a Windows workspace's file path with Windows separators", async () =>
   await screen.getByRole("button", { name: "Copy file path" }).click();
 
   await vi.waitFor(() => expect(write).toHaveBeenCalledWith("apps\\web\\src\\index.ts"));
+  await expect.element(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
 });

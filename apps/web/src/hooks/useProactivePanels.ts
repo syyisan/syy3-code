@@ -15,6 +15,7 @@ import {
   observeProactivePanelUserChoice,
   resolveProactiveSubagentsOfferRevision,
   resolveProactiveTurnDiffAction,
+  resolveProactiveTurnDiffRevision,
   shouldOpenProactivePullRequest,
   shouldOpenProactiveSubagents,
   shouldOpenProactiveTurnDiff,
@@ -23,6 +24,8 @@ import {
 
 // Settings and drafts unmount ChatView; remember links until the page reloads.
 const observedThreadPullRequests = new Map<string, ThreadLinkedPullRequest | null>();
+// Diffs waiting for their checkpoint, by thread; see resolveProactiveTurnDiffRevision.
+const deferredTurnDiffRevisions = new Map<string, { turnId: RunId; revision: number }>();
 
 /**
  * Opens the right panel on its own when there is something new to look at:
@@ -239,17 +242,26 @@ export function useProactivePanels(input: {
           ? previousRunningTurnId
           : activeRunningTurnId,
     };
-    if (diffAction !== "open" || newlyCompletedTurnId === null) return;
+    if (newlyCompletedTurnId === null) return;
+    const diff = resolveProactiveTurnDiffRevision({
+      deferral: deferredTurnDiffRevisions.get(threadKey),
+      completedTurnId: newlyCompletedTurnId,
+      diffAction,
+      userActionRevision,
+    });
+    if (diff.deferral === undefined) deferredTurnDiffRevisions.delete(threadKey);
+    else deferredTurnDiffRevisions.set(threadKey, diff.deferral);
+    if (diffAction !== "open") return;
     if (
       !panels.openProactive(
         threadRef,
         { kind: "diff", turnId: newlyCompletedTurnId },
-        userActionRevision,
+        diff.revision,
       )
     ) {
       return;
     }
-    useDiffPanelStore.getState().selectGitScope(threadRef, "branch");
+    useDiffPanelStore.getState().selectDefaultScope(threadRef);
     onDiffPanelOpen?.();
   }, [
     activeLatestRun?.runId,

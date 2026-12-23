@@ -51,7 +51,7 @@ import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { resolveSpawnCommand, runsGitWithoutConsole } from "@t3tools/shared/shell";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import { resolveProjectFileBackedSetting } from "@t3tools/shared/projectSettings";
-import { collapseBinaryFormatPatches } from "./binaryFormatDiff.ts";
+import { collapseBinaryFormatPatches, isBinaryFormat } from "./binaryFormatDiff.ts";
 import { branchNameFromHeadRef } from "./gitRefs.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
@@ -319,13 +319,17 @@ function rawChangeType(status: string): ReviewDiffChangeType {
 function parseReviewNumstat(stdout: string): ReviewDiffFileStat[] {
   const fields = stdout.split("\0");
   const changeTypes = new Map<string, ReviewDiffChangeType>();
+  const linkPaths = new Set<string>();
   const files: ReviewDiffFileStat[] = [];
   for (let index = 0; index < fields.length; index++) {
     const field = fields[index]!;
     if (field.startsWith(":")) {
       const status = field.slice(field.lastIndexOf(" ") + 1);
       if (/^[RC]/.test(status)) index++;
-      changeTypes.set(fields[++index]!, rawChangeType(status));
+      const path = fields[++index]!;
+      changeTypes.set(path, rawChangeType(status));
+      // Symlinks and gitlinks contain paths and commit IDs regardless of their extension.
+      if (/^:(?:120000|160000|000000) (?:120000|160000|000000) /.test(field)) linkPaths.add(path);
       continue;
     }
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(field);
@@ -333,12 +337,17 @@ function parseReviewNumstat(stdout: string): ReviewDiffFileStat[] {
     const previousPath = match[3] === "" ? fields[++index]! : null;
     const path = previousPath !== null ? fields[++index]! : match[3]!;
     const changeType = changeTypes.get(path);
+    // The old name counts too, as it does for the patch in `collapseBinaryFormatPatches`.
+    const binary =
+      match[1] === "-" ||
+      (!linkPaths.has(path) &&
+        (isBinaryFormat(path) || (previousPath !== null && isBinaryFormat(previousPath))));
     files.push({
       path,
       previousPath,
       ...(changeType === undefined ? {} : { changeType }),
-      additions: match[1] === "-" ? 0 : Number(match[1]),
-      deletions: match[2] === "-" ? 0 : Number(match[2]),
+      additions: binary ? 0 : Number(match[1]),
+      deletions: binary ? 0 : Number(match[2]),
     });
   }
   return files;
@@ -7163,6 +7172,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               cwd,
               [...diffArgs, "--patch", commit.parent, commit.sha, "--", ...pathArgs],
               { maxOutputBytes: patchLimit, appendTruncationMarker: true },
+            ).pipe(
+              Effect.map((result) => ({
+                ...result,
+                stdout: collapseBinaryFormatPatches(result.stdout),
+              })),
             );
       const diffHash = yield* hashDiff(patch.stdout, files);
       return {
@@ -7262,7 +7276,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         [...diffArgs, "--patch", stat.ref, "--", ...pathArgs],
         { maxOutputBytes: patchLimit, appendTruncationMarker: true, env },
       );
-      return { ...patch, files: stat.files };
+      return {
+        ...patch,
+        stdout: collapseBinaryFormatPatches(patch.stdout),
+        files: stat.files,
+      };
     });
     const [dirtyTrackedResult, baseResult] = yield* Effect.gen(function* () {
       const untracked =

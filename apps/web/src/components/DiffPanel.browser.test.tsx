@@ -35,6 +35,7 @@ const state = vi.hoisted(() => ({
   threadRef: null as ScopedThreadRef | null,
   previews: new Map<string | null, ResultAtom<ReviewDiffPreviewResult>>(),
   patch: null as unknown as ResultAtom<ReviewDiffPreviewSource>,
+  patchByPath: new Map<string, ResultAtom<ReviewDiffPreviewSource>>(),
   diffFilesCollapsed: false,
   project: { workspaceRoot: "/project", repositoryIdentity: null } as {
     workspaceRoot: string;
@@ -62,7 +63,8 @@ vi.mock("~/state/review", () => ({
     diffPreview: ({ input }: { input: { baseRef?: string } }) =>
       state.previews.get(input.baseRef ?? null)!,
     branchCommits: () => state.commits,
-    diffFilePatch: () => state.patch,
+    diffFilePatch: ({ input }: { input: { request: { file: { path: string } } } }) =>
+      state.patchByPath.get(input.request.file.path) ?? state.patch,
     diffFileContents: {},
   },
 }));
@@ -112,7 +114,17 @@ vi.mock("~/editorPreferences", () => ({ useOpenInPreferredEditor: () => async ()
 vi.mock("~/fileContextMenu", () => ({ useFileContextMenuHandler: () => () => {} }));
 vi.mock("~/browser/useOpenLink", () => ({ useOpenLink: () => async () => {} }));
 vi.mock("./diffs/DiffCommentAnnotation", () => ({ DiffCommentAnnotation: () => null }));
-vi.mock("./diffs/DiffFileTree", () => ({ DiffFileTree: () => null }));
+vi.mock("./diffs/DiffFileTree", () => ({
+  DiffFileTree: (props: {
+    entries: ReadonlyArray<{ path: string }>;
+    onSelectFile: (path: string) => void;
+  }) =>
+    props.entries.map(({ path }) => (
+      <button key={path} type="button" onClick={() => props.onSelectFile(path)}>
+        {`Jump to ${path}`}
+      </button>
+    )),
+}));
 vi.mock("./DiffFilePathCopyButton", () => ({ DiffFilePathCopyButton: () => null }));
 
 import DiffPanel from "./DiffPanel";
@@ -151,6 +163,7 @@ function setup(failedBaseRef: string | null) {
   const reset = () => {
     useDiffPanelStore.setState({
       byThreadKey: {},
+      defaultScope: "branch",
       branchBaseRefByThreadKey: {},
     });
     useDiffPanelSessionStore.setState({ collapsedFileKeysByScopeKey: {} });
@@ -160,6 +173,7 @@ function setup(failedBaseRef: string | null) {
   state.diffFilesCollapsed = false;
   state.project = { workspaceRoot: "/project", repositoryIdentity: null };
   state.statusByCwd.clear();
+  state.patchByPath.clear();
   state.taskFolder = null;
   state.toolCallItem = null;
   state.checkpoints = [];
@@ -607,7 +621,7 @@ it("moves off a selected turn a rewind discarded", async () => {
     </RegistryContext.Provider>
   );
   const selection = () =>
-    selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, context.threadRef);
+    selectThreadDiffPanelSelection(useDiffPanelStore.getState(), context.threadRef);
   useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run-2"));
 
   // The thread has not loaded, so its missing turns say nothing about a rewind.
@@ -782,4 +796,156 @@ it("drops the collapse and file tree buttons when every file is a hidden test", 
   await userEvent.click(hideTests);
   await expect.element(collapse).toBeVisible();
   await expect.element(tree).toBeVisible();
+});
+
+it("hides Latest turn and the Turn submenu in the diff scope menu until a turn completes", async () => {
+  using context = setup("origin/orphan");
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>,
+  );
+
+  const scopeButton = screen.getByRole("button", { name: "Diff scope: Changes" });
+  await userEvent.click(scopeButton);
+  await expect
+    .element(page.getByRole("menuitemradio", { name: "Changes", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("menuitemradio", { name: "Latest turn", exact: true }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("menuitem", { name: "Turn", exact: true }))
+    .not.toBeInTheDocument();
+
+  await userEvent.keyboard("{Escape}");
+  state.checkpoints = [
+    {
+      runId: RunId.make("run-1"),
+      checkpointTurnCount: 1,
+      checkpointRef: CheckpointRef.make("refs/t3/root-1"),
+      status: "ready",
+      files: [],
+      assistantMessageId: null,
+      completedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  await screen.rerender(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>,
+  );
+
+  await userEvent.click(scopeButton);
+  const latestTurnItem = page.getByRole("menuitemradio", { name: "Latest turn", exact: true });
+  await expect.element(latestTurnItem).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: "Turn", exact: true })).toBeVisible();
+  await userEvent.click(latestTurnItem);
+  await expect
+    .element(screen.getByRole("button", { name: "Diff scope: Latest turn" }))
+    .toBeVisible();
+
+  // A thread without its own pick opens on the scope picked last.
+  await act(async () => useDiffPanelStore.getState().removeThread(context.threadRef));
+  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), context.threadRef)).toEqual({
+    kind: "latest-turn",
+  });
+  await expect
+    .element(screen.getByRole("button", { name: "Diff scope: Latest turn" }))
+    .toBeVisible();
+});
+
+it.each([
+  { scrolls: false, shown: "z.txt" },
+  { scrolls: true, shown: "b.txt" },
+])(
+  "shows $shown once a picked file loads (user scrolled: $scrolls)",
+  async ({ scrolls, shown }) => {
+    using context = setup("origin/orphan");
+    // Its own thread, because the panel restores where a thread's diff was last scrolled.
+    // Its own file names too, because loaded patches are shared by path. Short, so no line
+    // wraps in the narrow panel.
+    const [first, last] = scrolls ? ["b.txt", "y.txt"] : ["a.txt", "z.txt"];
+    const threadRef = { ...context.threadRef, threadId: ThreadId.make(`jump-${scrolls}`) };
+    const metadata = preview();
+    const source = {
+      ...metadata.sources[0]!,
+      files: [first, last].map((path) => ({
+        path,
+        previousPath: null,
+        additions: 200,
+        deletions: 0,
+      })),
+    };
+    const loaded = (path: string) =>
+      AsyncResult.success({
+        ...source,
+        diff: `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,200 @@\n${Array.from({ length: 200 }, (_, index) => `+${path} line ${index + 1}\n`).join("")}`,
+      });
+    const lastPatch = Atom.make<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>(
+      AsyncResult.initial(),
+    );
+    state.patchByPath.set(first, Atom.make(loaded(first)));
+    state.patchByPath.set(last, lastPatch);
+    state.previews.set("main", Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+    useDiffPanelStore.getState().selectBranchBaseRef(threadRef, "main");
+    await using screen = await render(
+      <RegistryContext.Provider value={context.registry}>
+        <div style={{ height: 600, width: 900, display: "flex", flexDirection: "column" }}>
+          <DiffPanel
+            threadRef={threadRef}
+            composerDraftTarget={threadRef}
+            workspaceMutationId={null}
+            visible
+          />
+        </div>
+      </RegistryContext.Provider>,
+    );
+    const firstLine = screen.getByText(`${first} line 1`, { exact: true });
+    await expect.element(firstLine).toBeInViewport();
+    // The panel remembers an open file tree.
+    const showTree = screen.getByRole("button", { name: "Show file tree" });
+    if (showTree.query()) await userEvent.click(showTree);
+    await userEvent.click(screen.getByRole("button", { name: `Jump to ${last}` }));
+    if (scrolls) await userEvent.wheel(firstLine, { delta: { y: 1 } });
+    await act(() => context.registry.set(lastPatch, loaded(last)));
+    await expect.element(screen.getByText(`${shown} line 1`, { exact: true })).toBeInViewport();
+  },
+);
+
+it("keeps the comparison inside a narrow panel", async () => {
+  using context = setup("origin/orphan");
+  const baseRef = "main-with-a-long-branch-name";
+  state.previews.set(baseRef, Atom.make(AsyncResult.success(preview())));
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, baseRef);
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, width: 380, display: "flex", flexDirection: "column" }}>
+        <DiffPanel
+          mode="embedded"
+          threadRef={context.threadRef}
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  const selector = screen.getByRole("combobox", { name: /Change comparison target/ });
+  await expect.element(selector).toBeVisible();
+  const comparison = selector.element().parentElement!;
+  expect(selector.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+    comparison.getBoundingClientRect().right,
+  );
 });
