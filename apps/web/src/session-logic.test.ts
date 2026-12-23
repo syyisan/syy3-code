@@ -1,5 +1,5 @@
 import { DEFAULT_LOCALE } from "./i18n/locales";
-import { setActiveLocale } from "./i18n/messages";
+import { type MessageResolver, setActiveLocale } from "./i18n/messages";
 import {
   MessageId,
   RuntimeRequestId,
@@ -195,10 +195,9 @@ describe("V2 session presentation", () => {
     try {
       setActiveLocale("de");
       expect(
-        providerErrorPresentation(retryItem, (message, variables) =>
-          String(variables?.delay ?? message),
-        ).detail,
-      ).toBe("Claude API overloaded. 1,5");
+        providerErrorPresentation(retryItem, ((message: string) => message) as MessageResolver)
+          .detail,
+      ).toContain("Retrying in 1,5s.");
     } finally {
       setActiveLocale(DEFAULT_LOCALE);
     }
