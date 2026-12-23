@@ -35,6 +35,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     lstat: vi.fn(actual.lstat),
     open: vi.fn(actual.open),
     writeFile: vi.fn(actual.writeFile),
+    rename: vi.fn(actual.rename),
   };
 });
 
@@ -1008,6 +1009,144 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         expect(deleted._tag).toBe("WorkspaceFileChangedError");
         expect(yield* fileSystem.exists(file)).toBe(false);
       }),
+    );
+
+    it.effect.each([
+      { name: "line endings", disk: Buffer.from("one\r\n") },
+      { name: "encoding", disk: Buffer.from([0x6f, 0x6e, 0xe9, 0x0a]) },
+      { name: "size", disk: Buffer.alloc(8 * 1024 * 1024 + 1, "x") },
+    ])("keeps a file whose $name changed after it was opened", ({ disk }) =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const file = path.join(cwd, "notes.md");
+        yield* Effect.promise(() => NodeFSP.writeFile(file, disk));
+
+        const error = yield* Effect.flip(
+          workspaceFileSystem.writeFile({
+            cwd,
+            relativePath: "notes.md",
+            contents: "mine\n",
+            ifRevisions: [fileContentRevision("one\n")],
+          }),
+        );
+
+        expect(error._tag).toBe("WorkspaceFileChangedError");
+        expect(disk.equals(yield* Effect.promise(() => NodeFSP.readFile(file)))).toBe(true);
+      }),
+    );
+
+    it.effect("keeps a change that lands between the comparison and the write", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const file = path.join(cwd, "notes.md");
+        yield* writeTextFile(cwd, "notes.md", "one\n");
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        const writeFile = vi
+          .mocked(NodeFSP.writeFile)
+          .mockImplementationOnce(async (target, contents, options) => {
+            await native.writeFile(file, "from an agent\n");
+            await native.writeFile(target, contents, options);
+          });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => writeFile.mockImplementation(native.writeFile)),
+        );
+
+        const error = yield* Effect.flip(
+          workspaceFileSystem.writeFile({
+            cwd,
+            relativePath: "notes.md",
+            contents: "mine\n",
+            ifRevisions: [fileContentRevision("one\n")],
+          }),
+        );
+
+        expect(error._tag).toBe("WorkspaceFileChangedError");
+        expect(yield* Effect.promise(() => native.readFile(file, "utf8"))).toBe("from an agent\n");
+        expect(yield* Effect.promise(() => native.readdir(cwd))).toEqual(["notes.md"]);
+      }),
+    );
+
+    it.effect("keeps the file whole when a write stops halfway", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "notes.md", "one\n");
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        vi.mocked(NodeFSP.writeFile).mockImplementationOnce(async (target, _contents, options) => {
+          await native.writeFile(target, "tw", options);
+          throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+        });
+
+        const error = yield* Effect.flip(
+          workspaceFileSystem.writeFile({ cwd, relativePath: "notes.md", contents: "two\n" }),
+        );
+
+        expect(error).toMatchObject({ operation: "write-file" });
+        expect(
+          yield* Effect.promise(() => native.readFile(path.join(cwd, "notes.md"), "utf8")),
+        ).toBe("one\n");
+        expect(yield* Effect.promise(() => native.readdir(cwd))).toEqual(["notes.md"]);
+      }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "keeps the mode, links, and write protection of the file it replaces",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const at = (name: string) => path.join(cwd, name);
+          const read = (name: string) => Effect.promise(() => NodeFSP.readFile(at(name), "utf8"));
+          const save = (relativePath: string, contents: string) =>
+            workspaceFileSystem.writeFile({ cwd, relativePath, contents });
+          yield* writeTextFile(cwd, "run.sh", "one\n");
+          yield* writeTextFile(cwd, "linked.md", "one\n");
+          yield* Effect.promise(async () => {
+            await NodeFSP.chmod(at("run.sh"), 0o755);
+            await NodeFSP.symlink("run.sh", at("alias.sh"));
+            await NodeFSP.link(at("linked.md"), at("twin.md"));
+          });
+
+          yield* save("alias.sh", "two\n");
+          yield* save("linked.md", "two\n");
+          expect(yield* read("run.sh")).toBe("two\n");
+          expect(yield* read("twin.md")).toBe("two\n");
+          const [script, alias] = yield* Effect.promise(() =>
+            Promise.all([NodeFSP.stat(at("run.sh")), NodeFSP.lstat(at("alias.sh"))]),
+          );
+          expect(script.mode & 0o777).toBe(0o755);
+          expect(alias.isSymbolicLink()).toBe(true);
+
+          vi.mocked(NodeFSP.rename).mockRejectedValueOnce(
+            Object.assign(new Error("resource busy"), { code: "EBUSY" }),
+          );
+          yield* save("run.sh", "three\n");
+          expect(yield* read("run.sh")).toBe("three\n");
+          expect((yield* Effect.promise(() => NodeFSP.readdir(cwd))).sort()).toEqual([
+            "alias.sh",
+            "linked.md",
+            "run.sh",
+            "twin.md",
+          ]);
+
+          // Root may write to any file.
+          if (process.getuid?.() === 0) return;
+          yield* Effect.promise(() => NodeFSP.chmod(at("run.sh"), 0o444));
+          expect(yield* Effect.flip(save("run.sh", "four\n"))).toMatchObject({
+            operation: "write-file",
+          });
+          expect(yield* read("run.sh")).toBe("three\n");
+        }),
     );
 
     it.effect("lets a client leave while the disk hangs, and keeps the next save waiting", () =>

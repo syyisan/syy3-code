@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import type {
   FilesystemEntryMetadata,
@@ -182,6 +184,87 @@ async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
     return false;
   } finally {
     await handle.close();
+  }
+}
+
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code ?? "";
+
+/** Changes with every write to the file and with every file put in its place. */
+async function fileVersion(filePath: string): Promise<string | null> {
+  const stat = await NodeFSP.lstat(filePath, { bigint: true }).catch(() => null);
+  return stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+/**
+ * Writes the new text beside the file, to be renamed over it. Null when there is no file yet, or
+ * when a rename would cut a hard link, change the owner, or need write access to the folder.
+ */
+async function stageReplacement(filePath: string, contents: string): Promise<string | null> {
+  let stat: NodeFS.Stats;
+  try {
+    // A rename also replaces a file that this process may not write, so opening it asks first.
+    const handle = await NodeFSP.open(
+      filePath,
+      NodeFS.constants.O_WRONLY |
+        (NodeFS.constants.O_NOFOLLOW ?? 0) |
+        (NodeFS.constants.O_NONBLOCK ?? 0),
+    );
+    stat = await handle.stat().finally(() => handle.close());
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return null;
+    throw error;
+  }
+  if (!stat.isFile() || stat.nlink > 1) return null;
+  const staged = NodePath.join(
+    NodePath.dirname(filePath),
+    `.t3-save-${NodeCrypto.randomUUID()}.tmp`,
+  );
+  try {
+    await NodeFSP.writeFile(staged, contents, { flag: "wx", mode: 0o600, flush: true });
+    const { uid, gid } = await NodeFSP.lstat(staged);
+    if (uid === stat.uid && gid === stat.gid) {
+      await NodeFSP.chmod(staged, stat.mode & 0o777);
+      return staged;
+    }
+    await NodeFSP.rm(staged, { force: true });
+    return null;
+  } catch (error) {
+    await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
+    // Any other failure, such as a full disk, would hit the file itself too.
+    if (["EACCES", "EPERM"].includes(errorCode(error))) return null;
+    throw error;
+  }
+}
+
+/** False, with the file left alone, when it no longer has the expected version. */
+async function saveFile(
+  filePath: string,
+  contents: string,
+  expectedVersion: string | null,
+): Promise<boolean> {
+  const staged = await stageReplacement(filePath, contents);
+  try {
+    if (expectedVersion !== null && (await fileVersion(filePath)) !== expectedVersion) return false;
+    if (staged !== null) {
+      try {
+        await NodeFSP.rename(staged, filePath);
+        return true;
+      } catch (error) {
+        // Windows refuses while another program has the file open, Linux when it is a mount point.
+        if (!["EACCES", "EPERM", "EBUSY", "EXDEV"].includes(errorCode(error))) throw error;
+      }
+    }
+    // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
+    await NodeFSP.writeFile(filePath, contents, {
+      flag:
+        NodeFS.constants.O_WRONLY |
+        NodeFS.constants.O_CREAT |
+        NodeFS.constants.O_TRUNC |
+        (NodeFS.constants.O_NOFOLLOW ?? 0),
+    });
+    return true;
+  } finally {
+    if (staged !== null) await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
   }
 }
 
@@ -721,7 +804,15 @@ export const make = Effect.gen(function* () {
       (yield* Effect.promise(() => startsWithUtf8Bom(realTargetPath)));
     const contents = keepsBom ? UTF8_BOM + input.contents : input.contents;
 
+    const changedError = new WorkspaceFileChangedError({
+      workspaceRoot: input.cwd,
+      relativePath: input.relativePath,
+      resolvedPath: realTargetPath,
+    });
+    let expectedVersion: string | null = null;
     if (input.ifRevisions !== undefined) {
+      // Taken before the read, so a change during or after the read shows up as another version.
+      expectedVersion = yield* Effect.promise(() => fileVersion(realTargetPath));
       // The text to write is fine too: another client, or a save whose answer got lost, wrote it.
       const accepted = [...input.ifRevisions, fileContentRevision(input.contents)];
       const expected = yield* readTarget(
@@ -737,13 +828,7 @@ export const make = Effect.gen(function* () {
         ),
         Effect.catchTags({ WorkspaceBinaryFileError: () => Effect.succeed(false) }),
       );
-      if (!expected) {
-        return yield* new WorkspaceFileChangedError({
-          workspaceRoot: input.cwd,
-          relativePath: input.relativePath,
-          resolvedPath: realTargetPath,
-        });
-      }
+      if (!expected || expectedVersion === null) return yield* changedError;
     }
 
     yield* fileSystem.makeDirectory(path.dirname(realTargetPath), { recursive: true }).pipe(
@@ -759,16 +844,8 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
-    yield* Effect.tryPromise({
-      // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
-      try: () =>
-        NodeFSP.writeFile(realTargetPath, contents, {
-          flag:
-            NodeFS.constants.O_WRONLY |
-            NodeFS.constants.O_CREAT |
-            NodeFS.constants.O_TRUNC |
-            (NodeFS.constants.O_NOFOLLOW ?? 0),
-        }),
+    const saved = yield* Effect.tryPromise({
+      try: () => saveFile(realTargetPath, contents, expectedVersion),
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,
@@ -780,6 +857,7 @@ export const make = Effect.gen(function* () {
         }),
       // An interrupted write goes on in the OS, so the lock is kept until it is done.
     }).pipe(Effect.uninterruptible);
+    if (!saved) return yield* changedError;
     // Editor autosave overwrites existing files, which leaves the indexed paths unchanged, and
     // fff's watcher applies the new contents on its own. A forced rescan re-walks the whole
     // workspace, and the save would wait for it.
