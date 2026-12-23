@@ -13853,5 +13853,8 @@
   "015a485547489ae6": "Aún no hay mensajes",
   "e521f1f15ac6c263": "Cancelada",
   "3327191bffdb36d5": "Se detuvo antes de que el agente confirmara la lectura. Es posible que el mensaje no se haya entregado.",
+  "391827e2ecaa3170": "No se pudieron insertar las instrucciones de la habilidad. Elige un archivo de habilidad local completo y legible.",
+  "4c9831cf4c1c7b39": "Aún se están insertando las instrucciones de la habilidad en este mensaje.",
+  "8f9a7ffd7b224c5c": "Vuelve a enviar cuando aparezcan en el borrador.",
   "7a3e1434021a96ad": "Propietario"
 }

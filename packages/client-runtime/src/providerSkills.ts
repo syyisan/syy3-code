@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  type ProjectReadFileResult,
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
@@ -11,10 +12,18 @@ import {
 import { Atom } from "effect/reactivity";
 
 import { deadlineStore } from "./clock.ts";
+import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { getProviderClient } from "./providerClients.ts";
 import { type AtomCommand, runAtomCommand } from "./state/runtime.ts";
 
-/** Built-in provider skills can have a virtual path, such as `builtin://name`, with no file to open. */
+export function providerSkillInstructions(
+  file: Pick<ProjectReadFileResult, "contents" | "exists" | "truncated">,
+): string | null {
+  if (file.exists === false || file.truncated) return null;
+  return maskMarkdownFrontmatter(file.contents).trim() || null;
+}
+
+/** A provider names a skill it keeps in memory with a URI (`acp://`, OpenCode's `skill://`). */
 export function providerSkillHasFile(skill: Pick<ServerProviderSkill, "path">): boolean {
   return !/^[a-z][a-z\d+.-]*:\/\//i.test(skill.path);
 }
@@ -23,6 +32,11 @@ export type ProviderSkillSourceKind = "app" | "repo" | "project" | "personal" | 
 
 function normalizePathSeparators(pathValue: string): string {
   return pathValue.replaceAll("\\", "/");
+}
+
+/** Lowercase before NFC: lowercasing can leave decomposed text, so composing comes last. */
+export function providerSkillSearchText(value: string | undefined): string {
+  return value?.toLowerCase().normalize("NFC") ?? "";
 }
 
 export function dedupeProviderSkillsByName(
