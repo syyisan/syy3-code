@@ -1868,7 +1868,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     const normalizeUnit = (contents: string) =>
       manager.kind === "launchd"
         ? contents.replace(/(<key>PATH<\/key>\n\s*<string>)[^<]*(<\/string>)/, "$1$2")
-        : contents;
+        : manager.kind === "schtasks"
+          ? // Windows spells the same account in another case over SSH than on the desktop.
+            contents.replace(/<UserId>[^<]*<\/UserId>/g, (userId) => userId.toLowerCase())
+          : contents;
     const problems: BootServiceProblem[] =
       manager.kind === "systemd"
         ? [...(yield* readSystemdProblems(true))]

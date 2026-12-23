@@ -2053,6 +2053,29 @@ process.disconnect();
       }),
   );
 
+  it.effect("finds the service current when its session spells the account in another case", () =>
+    Effect.gen(function* () {
+      const { service, makeService } = yield* makeHarness("win32");
+      const plan = yield* service.install();
+      const launcher = new NodeSqlite.DatabaseSync(serviceLauncherLockPath(plan.baseDir));
+      launcher.exec("BEGIN EXCLUSIVE");
+
+      const desktop = yield* makeService(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "pc",
+      );
+      const status = yield* desktop.status;
+      launcher.close();
+      expect(status).toMatchObject({ current: true, problems: [] });
+    }),
+  );
+
   it.effect("stops a Windows launcher by ending its task, and restarts one left disabled", () =>
     Effect.gen(function* () {
       const { service, commands, control, makeService } = yield* makeHarness("win32");
