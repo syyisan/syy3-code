@@ -4160,8 +4160,6 @@ it.effect("keeps a live question's answer after the provider reports it resolved
       threadId,
       requestId,
       answers,
-      createdBy: "user",
-      creationSource: "web",
     });
 
     // A live adapter (Pi) reports the resolution from its own copy of the request and item.
