@@ -719,9 +719,12 @@ describe("orchestrator MCP toolkit", () => {
           messageReads.filter((query) => query.includes("$.notification.source.kind")),
         ).toHaveLength(1);
         // The earlier delegated run is not this run's work, so no thread-wide pending read runs.
-        expect(
-          messageReads.filter((query) => !query.includes("$.notification.source.kind")),
-        ).toHaveLength(0);
+        // The one other read is bounded to the named run, to tell whether it is a wake.
+        const otherReads = messageReads.filter(
+          (query) => !query.includes("$.notification.source.kind"),
+        );
+        expect(otherReads).toHaveLength(1);
+        expect(otherReads[0]).toContain("AND run_id IN (");
         const parentlessRead = yield* invoke(
           "t3_thread_read",
           {

@@ -294,6 +294,130 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
   return threadId;
 });
 
+const addSideChatCommands = Effect.fn("addSideChatCommands")(function* (
+  threadId: ThreadId,
+  commands: ReadonlyArray<{
+    readonly id: string;
+    readonly runId: RunId | null;
+    readonly ordinal: number;
+    readonly input: string;
+  }>,
+) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const source = yield* store.getThreadRecords(threadId, ["runs", "attempts", "turnItems"]);
+  const template = source.turnItems[0]!;
+  if (template.type !== "command_execution") return yield* Effect.die("Expected a command");
+  for (const command of commands) {
+    yield* store.apply({
+      id: EventId.make(`event:${command.id}`),
+      type: "turn-item.updated",
+      threadId,
+      driver,
+      occurredAt: template.updatedAt,
+      payload: { ...template, ...command, id: TurnItemId.make(command.id) },
+    });
+  }
+  return source;
+});
+
+it.effect("reads the side chat digest without loading parent history past the cap", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = yield* addRolledBackRecoveryCandidate("side-tail");
+    // Tied ordinals make the page cursor break ties on the item id.
+    const source = yield* addSideChatCommands(
+      threadId,
+      Array.from({ length: 80 }, (_, i) => ({
+        id: `item:side-tail:${i}`,
+        runId: null,
+        ordinal: 2 + Math.floor(i / 2),
+        input: `command-${i} ${"x".repeat(180)}`,
+      })),
+    );
+    const { turnItems } = yield* store.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunIds: [null],
+    });
+    // The oldest row is past the cap. Decoding it fails, so the read must not reach it.
+    yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json = '{}'
+      WHERE turn_item_id = 'item:side-tail:0'`;
+    const digest = yield* ContextHandoffService.readSideChatDigest(store, source, [null]);
+    const render = (digest: ReadonlyArray<string | OrchestrationV2TurnItem>) =>
+      ContextHandoffService.makeSideChatContext({ parentThreadId: threadId, digest });
+    assert.isBelow(digest.length, turnItems.length);
+    assert.equal(render(digest.map(({ line }) => line)), render(turnItems));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+// 2,000 rows older than the digest must not add to its cost. `short` ends before a full page and
+// must stop at the run's first row; `mixed` selects imported rows too and needs twelve pages.
+it.effect.each([
+  { name: "short", recent: 3, lines: 3, width: 240, imported: false, sameRun: false },
+  { name: "full", recent: 32, lines: 32, width: 240, imported: false, sameRun: true },
+  { name: "mixed", recent: 400, lines: 364, width: 10, imported: true, sameRun: false },
+])(
+  "reads a $name side chat digest without walking older history",
+  ({ name, recent, lines, width, imported, sameRun }) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* addRolledBackRecoveryCandidate(name);
+      const tailRunId = RunId.make(`run:${name}:tail`);
+      const historyRunId = imported ? null : sameRun ? tailRunId : `run:${name}:old`;
+      const ids = Array.from({ length: recent }, (_, i) => `item:${name}:${i}`);
+      const source = yield* addSideChatCommands(
+        threadId,
+        ids.map((id, i) => ({
+          id,
+          // Imported rows open the thread; the live run's rows follow them.
+          runId: imported && i < recent - 32 ? null : tailRunId,
+          ordinal: 5000 + i,
+          input: String(i).padStart(width, "x"),
+        })),
+      );
+      yield* sql`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+          parent_item_id, ordinal, type, status, updated_at, payload_json
+        )
+        SELECT ${`item:${name}:old:`} || i, ${threadId}, ${historyRunId}, NULL,
+          NULL, NULL, NULL, 1 + i, 'command_execution', 'completed', updated_at, '{}'
+        FROM n, orchestration_v2_projection_turn_items WHERE turn_item_id = ${ids[0]!}`;
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const digest = yield* ContextHandoffService.readSideChatDigest(
+        store,
+        source,
+        imported ? [tailRunId, null] : [tailRunId],
+      ).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          statements.push(statement.compile());
+          return Effect.succeed(statement);
+        }),
+      );
+      assert.deepEqual(
+        digest.map(({ line }) => line),
+        ids
+          .slice(-lines)
+          .map((_, i) => `- Command: ${String(recent - lines + i).padStart(width, "x")}`),
+      );
+      const path = `file:/side-chat-${name}-steps?vfs=memdb`;
+      using copy = new NodeSqlite.DatabaseSync(path);
+      yield* sql`VACUUM INTO ${path}`;
+      const steps = () =>
+        statements.reduce((total, [query, params]) => {
+          const statement = copy.prepare(query);
+          statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
+          return total + statement.stat("vmStep");
+        }, 0);
+      const withHistory = steps();
+      copy.exec(
+        `DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id LIKE 'item:${name}:old:%'`,
+      );
+      assert.isAtMost(withHistory, steps() * 1.1);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("routes full projection reads to readers and retains uncommitted writer state", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -5204,6 +5328,157 @@ it.effect("lists every thread in the shell snapshot past SQLite's bound variable
     ]);
     assert.strictEqual(unscoped.threads.length, threadCount);
     assert.strictEqual(active.threads.length, threadCount);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a fork's bounded snapshot pages into an inherited turn longer than a window", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 11, 12));
+    const instanceId = ProviderInstanceId.make("codex");
+    const modelSelection = { instanceId, model: "gpt-5.5" };
+    const parentId = ThreadId.make("thread:fork-long-turn:parent");
+    const forkId = ThreadId.make("thread:fork-long-turn:fork");
+    const parentRunId = RunId.make("run:fork-long-turn:parent");
+    const created = (threadId: ThreadId, isFork: boolean) =>
+      store.apply({
+        id: EventId.make(`event:${threadId}:created`),
+        type: "thread.created",
+        threadId,
+        occurredAt: at,
+        payload: {
+          createdBy: "user",
+          creationSource: "web",
+          id: threadId,
+          projectId: ProjectId.make("project:fork-long-turn"),
+          title: threadId,
+          providerInstanceId: instanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: isFork
+            ? { parentThreadId: parentId, relationshipToParent: "fork", rootThreadId: parentId }
+            : { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: isFork ? { type: "run", threadId: parentId, runId: parentRunId } : null,
+          createdAt: at,
+          updatedAt: at,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+      });
+    const completedTurn = Effect.fn(function* (
+      threadId: ThreadId,
+      runId: RunId,
+      assistantRows: number,
+    ) {
+      const nodeId = NodeId.make(`node:${runId}`);
+      const userMessageId = MessageId.make(`message:${runId}:user`);
+      yield* store.apply({
+        id: EventId.make(`event:${runId}`),
+        type: "run.updated",
+        threadId,
+        runId,
+        occurredAt: at,
+        payload: {
+          id: runId,
+          threadId,
+          ordinal: 1,
+          providerInstanceId: instanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId,
+          rootNodeId: nodeId,
+          activeAttemptId: null,
+          status: "completed",
+          requestedAt: at,
+          startedAt: at,
+          completedAt: at,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      const item = (index: number) =>
+        ({
+          id: TurnItemId.make(`turn-item:${runId}:${index}`),
+          threadId,
+          runId,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: index,
+          status: "completed",
+          title: null,
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+        }) as const;
+      yield* store.apply({
+        id: EventId.make(`event:${runId}:user`),
+        type: "turn-item.updated",
+        threadId,
+        runId,
+        occurredAt: at,
+        payload: {
+          ...item(0),
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId: userMessageId,
+          inputIntent: "turn_start",
+          text: "Start",
+          attachments: [],
+        },
+      });
+      for (let index = 1; index <= assistantRows; index++) {
+        yield* store.apply({
+          id: EventId.make(`event:${runId}:${index}`),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          occurredAt: at,
+          payload: {
+            ...item(index),
+            type: "assistant_message",
+            messageId: MessageId.make(`message:${runId}:${index}`),
+            text: `Step ${index}`,
+            streaming: false,
+          },
+        });
+      }
+    });
+
+    yield* created(parentId, false);
+    yield* completedTurn(parentId, parentRunId, THREAD_HISTORY_PAGE_POLICY.maxTurnItems + 40);
+    yield* created(forkId, true);
+    yield* completedTurn(forkId, RunId.make("run:fork-long-turn:fork"), 20);
+
+    const full = yield* store.getThreadSnapshot(forkId);
+    const window = yield* store.getThreadSnapshotWindow(forkId, {
+      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+      userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+    });
+    const bounded = buildBoundedThreadProjection(window);
+    assert.isTrue(bounded.hasMoreHistory);
+
+    const seen = bounded.projection.visibleTurnItems.map((row) => row.sourceItemId);
+    let cursor = bounded.historyCursor;
+    while (cursor !== null) {
+      const page = yield* store.getThreadHistoryPage(forkId, cursor);
+      seen.unshift(...page.items.map((row) => row.sourceItemId));
+      cursor = page.hasMoreHistory ? page.nextCursor : null;
+    }
+    assert.deepEqual(
+      seen,
+      full.projection.visibleTurnItems.map((row) => row.sourceItemId),
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

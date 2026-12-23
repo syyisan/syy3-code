@@ -25,6 +25,7 @@ describe("projectThreadAwarenessV2", () => {
         OrchestrationV2ThreadShell,
         | "activityRunStatus"
         | "latestRunBackgroundWake"
+        | "latestRunQuiet"
         | "latestRunStopRequested"
         | "status"
         | "pendingBackgroundTasks"
@@ -60,6 +61,16 @@ describe("projectThreadAwarenessV2", () => {
       projectThreadAwarenessV2({
         ...input,
         thread: { ...input.thread, latestRunStopRequested: true },
+      }),
+    ).toBeNull();
+  });
+
+  it("does not announce a scheduled check that said nothing", () => {
+    expect(
+      projectThreadAwarenessV2({
+        environmentId: "env-1" as EnvironmentId,
+        project,
+        thread: v2Thread({ status: "completed", latestRunQuiet: true }),
       }),
     ).toBeNull();
   });

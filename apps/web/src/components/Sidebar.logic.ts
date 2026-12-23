@@ -725,7 +725,9 @@ type ThreadStatusInput = Pick<
 > & {
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
-  source?: Pick<SidebarThreadSummary["source"], "pendingRuntimeRequest"> | undefined;
+  source?:
+    | Pick<SidebarThreadSummary["source"], "latestRunQuiet" | "pendingRuntimeRequest">
+    | undefined;
   blockedOnThreadWait?: boolean | undefined;
 };
 
@@ -846,6 +848,8 @@ export function hasUnseenCompletion(thread: ThreadStatusInput): boolean {
   if (thread.latestRun.status === "interrupted" || thread.latestRun.status === "cancelled") {
     return false;
   }
+  // A scheduled check that said nothing has no result to mark Done.
+  if (thread.source?.latestRunQuiet === true) return false;
   const completedAt = Date.parse(thread.latestRun.completedAt);
   if (Number.isNaN(completedAt)) return false;
   if (!thread.lastVisitedAt) return false;
