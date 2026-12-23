@@ -67,6 +67,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#502 待っている Webhook の配信をタスクごとに探す索引](upstream-ledger/syy3-502.md)
 - [#504 送信に失敗したメッセージのコピーと、再接続中の送信](upstream-ledger/504.md)
 - [#506 「今すぐ送信」で動いた追加の依頼の待機](upstream-ledger/506.md)
+- [#515 チェックポイントのスナップショット待ち、submodule の索引、差分の上限](upstream-ledger/515.md)
 - [#516 期限切れのシステム CA・SSH の Include の循環・CLI の設定書き込みの競合](upstream-ledger/syy3-516.md)
 
 ## 台帳の書き方
