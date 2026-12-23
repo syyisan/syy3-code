@@ -785,6 +785,8 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly driver: ProviderDriverKind;
   readonly providerSessionId: ProviderSessionId;
   readonly providerSession: OrchestrationV2ProviderSession;
+  /** Whether something outside T3 deleted or replaced the program this process runs. */
+  readonly programReplaced?: Effect.Effect<boolean>;
   /** False keeps conversations alive when the provider cannot restore them after a restart. */
   readonly canResumeAfterRestart?: boolean;
   /** Overrides how long this session may sit idle before its process is released. */

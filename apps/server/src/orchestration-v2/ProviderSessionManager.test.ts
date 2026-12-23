@@ -1,7 +1,7 @@
 import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import {
   EnvironmentId,
@@ -587,6 +587,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly unloads?: Queue.Queue<string>;
     readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly spawnBeforeOpen?: boolean;
+    readonly programReplaced?: Effect.Effect<boolean>;
     readonly scopeCloseReached?: Deferred.Deferred<void>;
     readonly scopeCloseGate?: Deferred.Deferred<void>;
     readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
@@ -701,6 +702,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.backgroundTasksEndWithProcess === false
             ? {}
             : { backgroundTasksEndWithProcess: true as const }),
+          ...(options.programReplaced === undefined
+            ? {}
+            : { programReplaced: options.programReplaced }),
           ...(options.hasPendingBackgroundWork === undefined
             ? {}
             : { hasPendingBackgroundWork: options.hasPendingBackgroundWork }),
@@ -788,6 +792,7 @@ function layerTest(input: {
   readonly unloads?: Queue.Queue<string>;
   readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly spawnBeforeOpen?: boolean;
+  readonly programReplaced?: Effect.Effect<boolean>;
   readonly scopeCloseReached?: Deferred.Deferred<void>;
   readonly scopeCloseGate?: Deferred.Deferred<void>;
   readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
@@ -849,6 +854,7 @@ function layerTest(input: {
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
       ...(input.archive === undefined ? {} : { archive: input.archive }),
       ...(input.spawnBeforeOpen === undefined ? {} : { spawnBeforeOpen: input.spawnBeforeOpen }),
+      ...(input.programReplaced === undefined ? {} : { programReplaced: input.programReplaced }),
       ...(input.scopeCloseReached === undefined
         ? {}
         : { scopeCloseReached: input.scopeCloseReached }),
@@ -1597,6 +1603,163 @@ it.effect("ProviderSessionManagerV2 opens provider sessions inside the installat
     );
   }),
 );
+
+describe("ProviderSessionManagerV2 after an outside update replaced the program", () => {
+  const setup = Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const now = yield* DateTime.now;
+    const providerSessionId = idAllocator.derive.providerSession({
+      providerInstanceId: modelSelection.instanceId,
+    });
+    const open = Effect.fnUntraced(function* (name: string) {
+      const threadId = ThreadId.make(`thread-provider-session-manager-${name}`);
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      return manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+    });
+    return { manager, idAllocator, providerSessionId, open };
+  });
+
+  it.effect("reopens a shared session unless another thread is starting on it", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const { open } = yield* setup;
+        const openFirst = Effect.scoped(yield* open("first"));
+        const openSecond = yield* open("second");
+        const original = yield* openFirst;
+        yield* Ref.set(replaced, true);
+        const reopened = yield* openFirst;
+        assert.notStrictEqual(reopened, original);
+        // The replaced process closed, so only one is left running.
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+        yield* Ref.set(replaced, false);
+        yield* Effect.gen(function* () {
+          assert.strictEqual(yield* openSecond, reopened);
+          yield* Ref.set(replaced, true);
+          assert.strictEqual(yield* openFirst, reopened);
+        }).pipe(Effect.scoped);
+        // The second thread's start ended without a turn.
+        assert.notStrictEqual(yield* openFirst, reopened);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 3, closeCount: 2 });
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 60_000, programReplaced: Ref.get(replaced) }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("opens one replacement when two threads start at once", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const { open } = yield* setup;
+        const openFirst = yield* open("first");
+        const openSecond = yield* open("second");
+        const original = yield* Effect.scoped(openFirst);
+        yield* Ref.set(replaced, true);
+        // Neither start ends before both have a session, so the second finds the first starting.
+        const bothOpened = yield* Deferred.make<void>();
+        let opened = 0;
+        const start = (open: typeof openFirst) =>
+          Effect.scoped(
+            open.pipe(
+              Effect.tap(() =>
+                ++opened === 2
+                  ? Deferred.succeed(bothOpened, undefined)
+                  : Deferred.await(bothOpened),
+              ),
+            ),
+          );
+        const [first, second] = yield* Effect.all([start(openFirst), start(openSecond)], {
+          concurrency: "unbounded",
+        });
+        assert.notStrictEqual(first, original);
+        assert.strictEqual(first, second);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 60_000, programReplaced: Ref.get(replaced) }),
+        ),
+      );
+    }),
+  );
+
+  // The clock never moves, so an open that waited for the idle timer would hang here.
+  it.effect("keeps a session with a running turn or background work, without waiting", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      const pending = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const { manager, idAllocator, open, providerSessionId } = yield* setup;
+        const openFirst = Effect.scoped(yield* open("first"));
+        const openSecond = Effect.scoped(yield* open("second"));
+        const original = yield* openFirst;
+        yield* Ref.set(replaced, true);
+        const during = yield* manager.holdForTurnStart(
+          {
+            providerSessionId,
+            providerThreadId: idAllocator.derive.providerThread({
+              driver: CODEX_DRIVER,
+              nativeThreadId: "native-program-replaced",
+            }),
+            runOrdinal: 1,
+          },
+          openSecond,
+        );
+        assert.strictEqual(during, original);
+        yield* Ref.set(pending, true);
+        assert.strictEqual(yield* openSecond, original);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 0 });
+        yield* Ref.set(pending, false);
+        assert.notStrictEqual(yield* openSecond, original);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            programReplaced: Ref.get(replaced),
+            hasPendingBackgroundWork: Ref.get(pending),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("leaves the replacement its own full idle time", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const { manager, open, providerSessionId } = yield* setup;
+        const openFirst = Effect.scoped(yield* open("first"));
+        yield* openFirst;
+        yield* TestClock.adjust("50 seconds");
+        yield* Ref.set(replaced, true);
+        yield* openFirst;
+        // The first session's timer would end now.
+        yield* TestClock.adjust("30 seconds");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+        yield* TestClock.adjust("31 seconds");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 2 });
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 60_000, programReplaced: Ref.get(replaced) }),
+        ),
+      );
+    }),
+  );
+});
 
 it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
   Effect.gen(function* () {

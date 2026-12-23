@@ -46,6 +46,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import { resolveAttachmentPathById } from "../../attachmentStore.ts";
@@ -1146,6 +1147,7 @@ describe("CodexAdapterV2 process exit", () => {
   it.effect("retries SDK loading before tracking the app-server as a running agent", () => {
     let runningAgents = 0;
     const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
+      Layer.provide(NodeServices.layer),
       Layer.provide(
         Layer.mock(PortScanner.PortDiscovery)({
           trackAgent: () => {
@@ -1209,6 +1211,63 @@ describe("CodexAdapterV2 process exit", () => {
     }).pipe(Effect.provide(factoryLayer));
   });
 
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "notices when the file its running program came from is replaced",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "codex-program-" });
+        const program = path.join(directory, "codex");
+        const update = path.join(directory, "update");
+        // Any long-running program will do; only the name of its file has to be Codex's.
+        const install = Effect.fnUntraced(function* (file: string) {
+          yield* fileSystem.copyFile(process.execPath, file);
+          yield* fileSystem.chmod(file, 0o755);
+        });
+        yield* install(program);
+        const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
+          Layer.provide(Layer.mock(PortScanner.PortDiscovery)({ trackAgent: () => () => {} })),
+          Layer.provide(
+            Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
+              native: undefined,
+              canonical: undefined,
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make(() =>
+                spawner.spawn(ChildProcess.make(program, ["-e", "process.stdin.resume()"])),
+              ),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const factory = yield* CodexAdapterV2.CodexAppServerClientFactory;
+          const open = factory.open({
+            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+            threadId: ThreadId.make("thread-codex-program"),
+            providerSessionId: ProviderSessionId.make("session-codex-program"),
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            settings: DEFAULT_CODEX_SETTINGS,
+            environment: {},
+          });
+          const client = yield* open;
+          const replaced = yield* client.watchProgram!;
+          assert.isFalse(yield* replaced);
+          yield* install(update);
+          yield* fileSystem.rename(update, program);
+          assert.isTrue(yield* replaced);
+          // Looked up only after the update, the running program is already marked as deleted.
+          assert.isTrue(yield* yield* client.watchProgram!);
+          const reopened = yield* open;
+          assert.isFalse(yield* yield* reopened.watchProgram!);
+        }).pipe(Effect.provide(factoryLayer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("stops the app-server's systemd scope once its session closes", () => {
     const stoppedUnits: Array<string> = [];
     const agentScope: AgentScopeShape = {
@@ -1222,6 +1281,7 @@ describe("CodexAdapterV2 process exit", () => {
       clear: () => Effect.void,
     };
     const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
+      Layer.provide(NodeServices.layer),
       Layer.provide(Layer.mock(PortScanner.PortDiscovery)({ trackAgent: () => () => {} })),
       Layer.provide(
         Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
@@ -1930,7 +1990,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
     models?: CodexAdapterV2.CodexAdapterV2Options["models"],
-    windowsShellThreads?: Effect.Effect<ReadonlyArray<string>>,
+    clientExtras: Pick<
+      Effect.Success<ReturnType<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>>,
+      "windowsShellThreads" | "watchProgram"
+    > = {},
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1966,7 +2029,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   (client) =>
                     ({
                       ...client,
-                      ...(windowsShellThreads === undefined ? {} : { windowsShellThreads }),
+                      ...clientExtras,
                       request: (method, params) =>
                         onRequest(method, params).pipe(
                           Effect.andThen(client.request(method, params)),
@@ -2079,6 +2142,81 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       };
     });
 
+  it.effect.each([true, false])(
+    "tells the user when Codex was replaced while a turn ran (replaced=%s)",
+    (replacedDuringTurn) =>
+      Effect.gen(function* () {
+        const replaced = yield* Ref.make(false);
+        const nativeThreadId = "native-program-replaced-thread";
+        const nativeTurnId = "native-program-replaced-turn";
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "codex-program-replaced",
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Run a tool." }),
+              {
+                type: "emit_inbound",
+                afterMs: 1_000,
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { watchProgram: Effect.succeed(Ref.get(replaced)) },
+        );
+        assert.isFalse(yield* harness.runtime.programReplaced!);
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-program-replaced"),
+            text: "Run a tool.",
+          }),
+        );
+        yield* Ref.set(replaced, replacedDuringTurn);
+        assert.equal(yield* harness.runtime.programReplaced!, replacedDuringTurn);
+        yield* TestClock.adjust("1 second");
+        yield* harness.awaitTerminal(1);
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed"],
+        );
+        const notices = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+            ? [[event.turnItem.title, event.turnItem.level]]
+            : [],
+        );
+        assert.deepEqual(
+          notices,
+          replacedDuringTurn ? [["Codex was updated outside T3 Code", "warning"]] : [],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect("keeps the shared Windows job alive only while a thread's shell worker remains", () =>
     Effect.gen(function* () {
       const nativeThreadId = "native-windows-worker-thread";
@@ -2100,7 +2238,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         undefined,
         undefined,
         undefined,
-        Ref.get(workers),
+        { windowsShellThreads: Ref.get(workers) },
       );
       yield* Ref.set(workers, ["another-runtime"]);
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
@@ -13929,7 +14067,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         undefined,
         undefined,
         undefined,
-        Ref.get(workers),
+        { windowsShellThreads: Ref.get(workers) },
       );
       yield* harness.runtime.startTurn(
         makeCodexTestTurnInput({
