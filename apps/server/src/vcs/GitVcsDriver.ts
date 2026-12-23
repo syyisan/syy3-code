@@ -57,6 +57,7 @@ import {
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import { IN_PROCESS_INDEX_DIFF_MAX_BYTES, indexHasAdditionalEntries } from "./gitIndexStat.ts";
+import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -2945,10 +2946,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
     snapshotIndex: Effect.fn("GitVcsDriver.checkpoints.snapshotIndex")(function* (input) {
       const { cwd } = input;
-      const scope = [".", ...excludedPathspecs(input.excludePaths)];
-      const excluded = new Set(
-        (input.excludePaths ?? []).map((relativePath) => path.join(cwd, relativePath)),
-      );
+      const excludePaths = (input.excludePaths ?? []).map((entry) => entry.replace(/\/+$/, ""));
+      const isExcluded = (checkout: string) =>
+        excludePaths.some((entry) => isWithinRoot(path, checkout, path.resolve(cwd, entry)));
+      const scope = [".", ...excludedPathspecs(excludePaths)];
       const operation = "GitVcsDriver.checkpoints.snapshotIndex";
       const failed = (detail: string) => (cause: PlatformError.PlatformError) =>
         new VcsProcessExitError({
@@ -3174,7 +3175,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         restores.push(restore);
         // A folder left to another scope's restore has its own copy there.
         pending.push(
-          ...(yield* nestedCheckouts(folder)).filter((checkout) => !excluded.has(checkout)),
+          ...(yield* nestedCheckouts(folder)).filter((checkout) => !isExcluded(checkout)),
         );
       }
       return Effect.gen(function* () {

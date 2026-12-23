@@ -3243,6 +3243,34 @@ it.effect("puts back only what its own folder had staged", () =>
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("leaves the staging of a repository below an excluded folder alone", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    // Not in .gitmodules, so the copies follow the index's gitlinks. "nested-too" only looks nested.
+    for (const name of ["nested/deep", "nested-too"]) {
+      yield* git(["init", name]);
+      const commit = ["commit", "--allow-empty", "-m", "initial"];
+      yield* git(["-C", name, "-c", "user.name=T", "-c", "user.email=t@test.com", ...commit]);
+      yield* git(["add", name]);
+      yield* fs.writeFileString(path.join(cwd, name, "a.txt"), "a\n");
+    }
+    yield* git(["-C", "nested-too", "add", "a.txt"]);
+    const restoreIndex = yield* driver.checkpoints.snapshotIndex({
+      cwd,
+      excludePaths: ["nested/"],
+    });
+    yield* git(["-C", "nested-too", "reset", "--quiet"]);
+    yield* git(["-C", "nested/deep", "add", "a.txt"]);
+    yield* restoreIndex;
+    assert.equal((yield* git(["-C", "nested/deep", "show", ":a.txt"])).stdout, "a\n");
+    assert.equal((yield* git(["-C", "nested-too", "show", ":a.txt"])).stdout, "a\n");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("keeps another folder's merge conflict when putting its own staging back", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
