@@ -4270,12 +4270,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  // A steer retired without an answer may have reached the agent, so it is reported, not resent.
-  const reportCancelledSteers = Effect.fn("Orchestrator.reportCancelledSteers")(function* (
+  // A steer retired without an answer or given up after its retries may have reached the agent,
+  // so it is reported, not resent.
+  const reportUndeliveredSteers = Effect.fn("Orchestrator.reportUndeliveredSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
   ) {
-    const steers = (yield* effectOutbox.listCancelledSteers(threadId)).flatMap(({ request }) =>
+    const steers = (yield* effectOutbox.listUndeliveredSteers(threadId)).flatMap(({ request }) =>
       request.type === "provider-turn.steer" ? [request] : [],
     );
     if (steers.length === 0) return;
@@ -4325,7 +4326,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
   ) {
-    yield* reportCancelledSteers(threadId, runIds).pipe(
+    yield* reportUndeliveredSteers(threadId, runIds).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("Failed to report a steer without an answer", { threadId, cause }),
       ),
