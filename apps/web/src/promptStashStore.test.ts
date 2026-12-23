@@ -605,6 +605,38 @@ describe("promptStashStore", () => {
       vi.resetModules();
     }
   });
+
+  // A saved stash this build cannot decode (damage, or a newer shape) is still the user's data.
+  it("sets aside stored content it cannot read before writing over it", async () => {
+    const sharedStorage = createMemoryStorage();
+    const unreadable = '{"version":2,"state":{"entries":[{"id":"only-id"}]}}';
+    sharedStorage.setItem(PROMPT_STASH_STORAGE_KEY, unreadable);
+    let full = true;
+    vi.stubGlobal("localStorage", {
+      ...sharedStorage,
+      setItem: (key: string, value: string) => {
+        if (full && key !== PROMPT_STASH_STORAGE_KEY) throw new Error("QuotaExceededError");
+        sharedStorage.setItem(key, value);
+      },
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    vi.resetModules();
+    try {
+      const { usePromptStashStore: store } = await import("./promptStashStore");
+      expect(store.getState().stashEntry(makeEntry({ id: "refused" })).written).toBe(false);
+      expect(sharedStorage.getItem(PROMPT_STASH_STORAGE_KEY)).toBe(unreadable);
+
+      full = false;
+      expect(store.getState().stashEntry(makeEntry({ id: "new" })).written).toBe(true);
+      expect(sharedStorage.getItem(`${PROMPT_STASH_STORAGE_KEY}:unreadable:1000`)).toBe(unreadable);
+    } finally {
+      logged.mockRestore();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
 });
 
 describe("prompt stash context records", () => {

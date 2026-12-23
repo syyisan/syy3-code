@@ -155,6 +155,14 @@ function watchOtherTabEncoding(entryId: string): void {
   check();
 }
 
+// A stored stash this build cannot decode (damage, or a newer shape) reads as absent, so the next
+// write would destroy it. Throwing here keeps that write from happening.
+function setAsideUnreadableStorage(): void {
+  const raw = baseStashStorage.getItem(PROMPT_STASH_STORAGE_KEY);
+  if (!raw || readStoredEntries()) return;
+  baseStashStorage.setItem(`${PROMPT_STASH_STORAGE_KEY}:unreadable:${Date.now()}`, raw);
+}
+
 // Clear the composer only after a durable write; debounce cannot confirm durability.
 function persistEntries(entries: ReadonlyArray<PromptStashEntry>): {
   written: boolean;
@@ -165,6 +173,7 @@ function persistEntries(entries: ReadonlyArray<PromptStashEntry>): {
       ? entries
       : entries.map((entry) => orphanedEntries.get(entry.id) ?? entry);
   try {
+    setAsideUnreadableStorage();
     baseStashStorage.setItem(
       PROMPT_STASH_STORAGE_KEY,
       JSON.stringify({
