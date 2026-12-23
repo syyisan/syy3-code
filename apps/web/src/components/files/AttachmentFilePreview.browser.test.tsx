@@ -3,6 +3,7 @@ import { act, fakeTimers, render, stubGlobal, type Screen } from "../../../test/
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { ToastProvider } from "~/components/ui/toast";
 import "~/index.css";
 
 // Prepare the real worker before tests; Vite's worker transform adds a large inline source map.
@@ -1248,6 +1249,46 @@ describe("large text preview recovery", () => {
     );
     expect(screen.container.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it("shows quoted CSV column headers on the first paint after a BOM and blank line", async () => {
+    using _worker = stubGlobal(
+      "Worker",
+      class extends EventTarget {
+        postMessage = vi.fn();
+        terminate = vi.fn();
+      },
+    );
+    await using screen = await render(
+      <div className="flex h-64 w-[600px]">
+        <LargeTextViewer
+          name="inventory.csv"
+          text={'\uFEFF\r\n"Item, name",Quantity\r\nBolts,30\r\n'}
+          delimiter=","
+        />
+      </div>,
+    );
+    await expect.element(screen.getByRole("columnheader", { name: "Item, name" })).toBeVisible();
+    await expect.element(screen.getByRole("columnheader", { name: "Quantity" })).toBeVisible();
+  });
+
+  it.each([
+    [1024, false],
+    [1025, true],
+  ] as const)(
+    "shows the column truncation banner only when a CSV exceeds 1,024 columns (%i columns)",
+    async (columnCount, truncated) => {
+      const row = Array.from({ length: columnCount }, (_, i) => i).join(",");
+      await using screen = await render(
+        <LargeTextViewer name="wide.csv" text={`${row}\n${row}\n`} delimiter="," />,
+      );
+      const hasBanner = () =>
+        screen.container.textContent?.includes("Showing the first 1,024 columns") ?? false;
+      expect(hasBanner()).toBe(truncated);
+      const status = () => screen.container.querySelector('[role="status"]')?.textContent ?? "";
+      await vi.waitFor(() => expect(status()).toContain("1 row · 1,024 columns"), 10_000);
+      expect(hasBanner()).toBe(truncated);
+    },
+  );
 
   it("reloads a partial page when the indexed row count grows", async () => {
     const load = vi.fn();
@@ -2551,4 +2592,56 @@ it("offers to save audio the browser cannot decode instead of a player that alwa
   );
   await expect.element(screen.getByText("No preview for this file")).toBeVisible();
   expect(screen.container.querySelector("audio")).toBeNull();
+});
+
+it("selects only rendered Markdown attachment content on Cmd/Ctrl+A", async () => {
+  const file = new Blob(["# Heading\n\nRendered attachment body.\n"], { type: "text/markdown" });
+  await using screen = await render(
+    <>
+      <p>Surrounding chat thread.</p>
+      <div className="flex h-80 flex-col">
+        <AttachmentFilePreview
+          name="notes.md"
+          mimeType="text/markdown"
+          sizeBytes={file.size}
+          file={file}
+        />
+      </div>
+    </>,
+  );
+  const body = screen.getByText("Rendered attachment body.");
+  await expect.element(body).toBeVisible();
+
+  await userEvent.click(body);
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
+
+  const selection = window.getSelection()?.toString() ?? "";
+  expect(selection).toContain("Rendered attachment body.");
+  expect(selection).not.toContain("Surrounding chat thread.");
+  expect(selection).not.toContain("notes.md");
+});
+
+it("reports a denied clipboard write when copying an attached file's contents", async () => {
+  const file = new File(["attached notes\n"], "notes.txt", { type: "text/plain" });
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <AttachmentFilePreview
+        name="notes.txt"
+        mimeType="text/plain"
+        sizeBytes={file.size}
+        file={file}
+      />
+    </ToastProvider>,
+  );
+  using write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockRejectedValue(new DOMException("Write permission denied.", "NotAllowedError"));
+  // The fork also tries execCommand when the clipboard refuses.
+  using _exec = vi.spyOn(document, "execCommand").mockReturnValue(false);
+  await screen.getByRole("button", { name: "Copy contents" }).click();
+  await expect
+    .element(page.getByText("Could not copy file", { exact: true }).first())
+    .toBeVisible();
+  expect(write).toHaveBeenCalledWith("attached notes\n");
+  expect(screen.getByRole("button", { name: "Copied" }).query()).toBeNull();
 });

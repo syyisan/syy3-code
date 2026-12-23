@@ -148,6 +148,7 @@ export const migrationManifest = [
   [168, "ProviderTurnUsageIndex"],
   [169, "WebhookTaskDueIndex"],
   [170, "TaskFolderBaseBranch"],
+  [171, "WorkflowStepThreadIndexes"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -208,8 +209,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [172, "PullRequestWatchCandidateIndex"],
   [174, "DeletedThreadIndex"],
   [175, "RunProviderInstanceIndex"],
-  // Adds a column to the active shell index that this fork names; the ones it reads are still there.
-  [176, "WorkflowStepThreadIndexes"],
   // A provider_auto_update_releases table nothing here reads.
   [177, "ProviderAutoUpdateReleases"],
   // scheduled_tasks.created_from_json, null for every task saved here.

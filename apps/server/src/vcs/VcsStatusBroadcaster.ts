@@ -716,7 +716,20 @@ export const make = Effect.gen(function* () {
           // A pull or its follow-up reads can fail after local state has changed.
           // Let a failed reconciliation reach the caller instead of publishing old status.
           yield* refreshLocalStatusCore(cwd);
-          yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
+          const divergence = yield* workflow.upstreamDivergence(cwd);
+          const value =
+            divergence?.refName === expectedBranch
+              ? {
+                  ...remote,
+                  aheadCount: divergence.aheadCount,
+                  behindCount: divergence.behindCount,
+                }
+              : remote;
+          yield* updateCachedRemoteStatus(
+            cwd,
+            { branch: expectedBranch, value, fingerprint: fingerprintStatusPart(value) },
+            { publish: true },
+          );
           return yield* getStatusParts(cwd);
         }),
       ),

@@ -646,7 +646,7 @@ const make = Effect.gen(function* () {
     // The token goes under a name of its own before the row points at it,
     // so the row and its token are replaced together. Once begun, this runs to its end,
     // so stopping the command leaves no token without its row.
-    yield* Effect.gen(function* () {
+    const replaced = yield* Effect.gen(function* () {
       const secretName = yield* newSecretName;
       yield* secrets
         .set(secretName, new TextEncoder().encode(issued.access_token))
@@ -678,11 +678,24 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
       // Linking again replaces the old token. A racing link may leave its own
       // behind, which the next link or unlink removes.
-      if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
-        yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
-      }
+      if (Option.isNone(previous) || previous.value.secret_name === secretName) return undefined;
+      const token = yield* secrets
+        .get(previous.value.secret_name)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
+      return Option.isNone(token)
+        ? undefined
+        : { urlsJson: previous.value.urls_json, token: token.value };
     }).pipe(Effect.uninterruptible);
     yield* removeUnnamedTokens;
+    // The replaced token's session ends there too, as unlinking does.
+    if (replaced !== undefined) {
+      yield* revokeAtPeer(
+        peer.environmentId,
+        replaced.urlsJson,
+        new TextDecoder().decode(replaced.token),
+      );
+    }
     return { link: linked, alreadyLinked: false };
   });
 
