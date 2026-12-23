@@ -47,6 +47,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#327 Webhook のフィルター・埋め込み・重複判定の食い違いと、設定の保存](upstream-ledger/syy3-327.md)
 - [#328 選択した変更のステージとコミット](upstream-ledger/328.md)
 - [#331 デスクトップの更新を完了し再起動できるようにする](upstream-ledger/syy3-331.md)
+- [#332 接続し直しても正しい環境と権限で作業を続ける](upstream-ledger/syy3-332.md)
 - [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
 - [#335 大きな差分を開き直してもスレッドが落ちないようにする](upstream-ledger/335.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
