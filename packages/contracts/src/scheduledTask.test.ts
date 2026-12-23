@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import {
   MIN_SCHEDULED_TASK_INTERVAL_MS,
+  reportedScheduledRunStatus,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
@@ -127,4 +128,14 @@ describe("WebhookFilterPath", () => {
       filters: [{ path, op: "exists" }],
     });
   });
+});
+
+it("reports an accepted run as running until its turn ends, and a failed one at once", () => {
+  expect(reportedScheduledRunStatus({ lastRunStatus: "succeeded", lastRunInProgress: true })).toBe(
+    "running",
+  );
+  expect(reportedScheduledRunStatus({ lastRunStatus: "succeeded" })).toBe("succeeded");
+  expect(reportedScheduledRunStatus({ lastRunStatus: "failed", lastRunInProgress: true })).toBe(
+    "failed",
+  );
 });
