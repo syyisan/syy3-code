@@ -320,7 +320,7 @@ const columns = Effect.gen(function* () {
 });
 
 // The nightly stands for upstream's main branch when this was last checked, past the newest release.
-const newest = "v0.1.18-nightly.20261221.6587";
+const newest = "v0.1.18-nightly.20261222.6640";
 const adopted = [
   "v0.1.8",
   "v0.1.9",
@@ -351,6 +351,8 @@ const INDEXES_UPSTREAM_CHANGED = [
   "orchestration_v2_effect_outbox_claim_idx",
   // 158_WorkflowRunsParentWaitIndex
   "workflow_runs_parent",
+  // 176_WorkflowStepThreadIndexes, which only adds a column: queries here can still name it.
+  "orchestration_v2_projection_threads_active_shell_idx",
 ];
 
 const indexes = Effect.gen(function* () {
@@ -454,6 +456,12 @@ describe("databases upstream releases created", () => {
           (yield* store.getThreadProjection(threadId)).turnItems.map((item) => item.id),
           ["item:prompt", "item:command", "item:reply"],
         );
+        // Reads the active shell index by name.
+        const older = yield* store.listOlderSettledThreads({
+          before: { settledAt: "9999", threadId: ThreadId.make("thread:~") },
+          limit: 5,
+        });
+        assert.deepEqual(older.threadIds, []);
         const window = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 50 });
         assert.lengthOf(window.projection.visibleTurnItems, 3);
 
@@ -536,7 +544,7 @@ describe("databases upstream releases created", () => {
     "a database with a migration this build has not checked is refused and left as it was",
     () =>
       Effect.gen(function* () {
-        const later = [174, "LaterUpstreamMigration"] as const;
+        const later = [179, "LaterUpstreamMigration"] as const;
         const { file, ledger } = yield* upstreamDatabase(newest, (db) =>
           db
             .prepare("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)")
