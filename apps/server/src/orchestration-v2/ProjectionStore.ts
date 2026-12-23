@@ -6143,13 +6143,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     THEN json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
                     ELSE 0 END
                 UNION
-                -- A steer cut before its provider answered has no pending item left to find it by.
+                -- A steer cut before its provider answered, or given up, has no pending item left to find it by.
                 SELECT steer.thread_id
                 FROM orchestration_v2_effect_outbox AS steer
                   INDEXED BY orchestration_v2_effect_outbox_claim_idx
                 JOIN orchestration_v2_projection_threads AS thread
                   ON thread.thread_id = steer.thread_id
-                WHERE steer.status = 'cancelled'
+                WHERE steer.status IN ('cancelled', 'failed')
                   AND steer.effect_type = 'provider-turn.steer'
                   AND thread.deleted_at IS NULL
               `;
