@@ -348,6 +348,10 @@ and their marks follow the same rules as on web and desktop.
 - **GitHub sign-in cannot be verified:** update GitHub CLI to at least 2.81.0, or save a token in Settings → Source control & issues.
 - **Push fails despite a connected account:** check the Git remote's credentials. SSH and HTTPS
   remotes can require separate setup from the hosting provider's API access.
+- **A background fetch cannot authenticate, but `git fetch` works:** these fetches never prompt, so
+  syy3code clears `GIT_ASKPASS` for them. If a helper that never opens a dialog or waits for input
+  supplies your credentials, set `T3CODE_GIT_PRESERVE_ASKPASS=1` in the server's environment (for the
+  background service, in [`service.env`](./background-service.md#configure-the-service-environment)).
 - **A review cannot load:** open it on the host website while resolving connectivity, permissions,
   or rate limits.
 

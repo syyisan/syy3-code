@@ -46,6 +46,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#325 予約タスクを予定どおり一度だけ起動する](upstream-ledger/syy3-325.md)
 - [#327 Webhook のフィルター・埋め込み・重複判定の食い違いと、設定の保存](upstream-ledger/syy3-327.md)
 - [#328 選択した変更のステージとコミット](upstream-ledger/328.md)
+- [#329 同期・チェックアウトで追跡ブランチと作業ツリーを保つ](upstream-ledger/syy3-329.md)
+- [#330 CLI とサーバーを更新・再起動して起動状態を回復する](upstream-ledger/syy3-330.md)
 - [#331 デスクトップの更新を完了し再起動できるようにする](upstream-ledger/syy3-331.md)
 - [#333 再接続や並行操作のあとスレッドの状態を同期する](upstream-ledger/syy3-333.md)
 - [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
@@ -69,9 +71,11 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#504 送信に失敗したメッセージのコピーと、再接続中の送信](upstream-ledger/504.md)
 - [#506 「今すぐ送信」で動いた追加の依頼の待機](upstream-ledger/506.md)
 - [#510 開いたファイルの保存で、エージェントの変更を上書きしない](upstream-ledger/syy3-510.md)
+- [#514 Windows の起動の警告・ウィンドウの復帰と、Linux のメモリ判定・スコープ・タブの描画](upstream-ledger/syy3-514.md)
 - [#515 チェックポイントのスナップショット待ち、submodule の索引、差分の上限](upstream-ledger/515.md)
 - [#516 期限切れのシステム CA・SSH の Include の循環・CLI の設定書き込みの競合](upstream-ledger/syy3-516.md)
 - [#528 再起動で切れたターンの続きを、後の依頼より先に処理する](upstream-ledger/syy3-528.md)
+- [#532 差分パネルの、一覧から漏れていた修正](upstream-ledger/532.md)
 
 ## 台帳の書き方
 

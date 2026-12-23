@@ -317,6 +317,58 @@ describe("FileBrowserPanel", () => {
     expect(onOpenFile).not.toHaveBeenCalled();
   });
 
+  it("keeps the collapse icon with its label when a folder arrives during a search", async () => {
+    using _listing = withDirectoryListing([...entries, { path: "src/notes.md", kind: "file" }]);
+    const renderPanel = () => (
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files")}
+        cwd="/repo-expand-all"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />
+    );
+    await using screen = await render(renderPanel());
+    const icon = (name: string) =>
+      screen.getByRole("button", { name }).element().querySelector("svg")!.innerHTML;
+    const expandIcon = icon("Expand all folders");
+    await screen.getByRole("button", { name: "Expand all folders" }).click();
+    await vi.waitFor(() => expect(findTreeRow("src/")!.getAttribute("aria-expanded")).toBe("true"));
+    const collapseIcon = icon("Collapse all folders");
+    expect(collapseIcon).not.toBe(expandIcon);
+
+    // A folder that arrives during a search stays closed until the search ends.
+    await userEvent.type(page.getByRole("searchbox", { name: "Search repo files" }), "notes");
+    directory.entries = [...directory.entries, { path: "docs", kind: "directory" }];
+    await screen.rerender(renderPanel());
+    expect(icon("Collapse all folders")).toBe(collapseIcon);
+  });
+
+  it("search keeps typed spaces and casing while filtering", async () => {
+    using _listing = withDirectoryListing([...entries, { path: "my notes.md", kind: "file" }]);
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files")}
+        cwd="/repo-search-spaces"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+    const search = page.getByRole("searchbox", { name: "Search repo files" });
+    await userEvent.type(search, "My notes");
+
+    await expect.element(search).toHaveValue("My notes");
+    await vi.waitFor(() => {
+      expect(findTreeRow("my notes.md")).not.toBeNull();
+      expect(findTreeRow("README.md")).toBeNull();
+    });
+  });
+
   it("keeps an open search accurate when a very large folder listing arrives", async () => {
     const renderPanel = () => (
       <FileBrowserPanel

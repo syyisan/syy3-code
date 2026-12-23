@@ -55,6 +55,19 @@ const lockServerHome = Effect.fn("runDoctor.lockServerHome")(function* (paths: {
   );
 });
 
+// A closed terminal or dropped SSH session sends SIGHUP, which kills the process without finalizers.
+// Interrupt as SIGTERM does instead, so the stopped service starts again.
+const interruptOnHangup = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const onSighup = () => void process.emit("SIGTERM");
+      process.on("SIGHUP", onSighup);
+      return onSighup;
+    }),
+    () => effect,
+    (onSighup) => Effect.sync(() => process.removeListener("SIGHUP", onSighup)),
+  );
+
 export const runDoctor = Effect.fn("runDoctor")(function* (
   paths: { readonly dbPath: string; readonly serverRuntimeStatePath: string },
   options: { readonly fix: boolean; readonly dryRun: boolean; readonly interactive?: boolean },
@@ -169,23 +182,25 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
         ),
       );
     // Report the repair before restarting, which can fail independently.
-    yield* service.withStopped(
-      lockServerHome(paths).pipe(
-        Effect.andThen(maintenance.compact(databasePath, status, reportStep)),
-        Effect.scoped,
-        // Inside the stop: an update can begin until the launcher exits, and again once it restarts.
-        outsideServiceUpdate(paths.serverRuntimeStatePath),
-        Effect.tap((result) =>
-          Clock.monotonicTimeNanos.pipe(
-            Effect.flatMap((now) =>
-              Console.log(
-                `Done in ${formatElapsed(now - startedAt)}: ${formatBytes(result.beforeBytes)} -> ${formatBytes(result.afterBytes)}, ${result.deletedEventCount} superseded events removed.`,
+    yield* service
+      .withStopped(
+        lockServerHome(paths).pipe(
+          Effect.andThen(maintenance.compact(databasePath, status, reportStep)),
+          Effect.scoped,
+          // Inside the stop: an update can begin until the launcher exits, and again once it restarts.
+          outsideServiceUpdate(paths.serverRuntimeStatePath),
+          Effect.tap((result) =>
+            Clock.monotonicTimeNanos.pipe(
+              Effect.flatMap((now) =>
+                Console.log(
+                  `Done in ${formatElapsed(now - startedAt)}: ${formatBytes(result.beforeBytes)} -> ${formatBytes(result.afterBytes)}, ${result.deletedEventCount} superseded events removed.`,
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
+      )
+      .pipe(interruptOnHangup);
   }
   if (selected.includes("legacy")) {
     // Only pre-0.1.0 servers use this file; removal refuses while they hold it open.

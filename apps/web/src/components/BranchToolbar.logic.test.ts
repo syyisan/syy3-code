@@ -15,6 +15,7 @@ import {
   resolveEffectiveEnvMode,
   resolveEnvironmentSelectionAfterBranchChange,
   resolveBranchToolbarPrBranch,
+  resolveBranchToolbarValue,
   resolveConfirmedSelectedRef,
   resolveDefaultWorktreeBaseBranch,
   resolveLocalCheckoutBranchMismatch,
@@ -389,6 +390,19 @@ describe("shouldIncludeBranchPickerItem", () => {
       }),
     ).toBe(true);
   });
+
+  it("matches a Greek branch when the lowercased query ends in final sigma", () => {
+    for (const normalizedQuery of ["feature/ΟΣ".toLowerCase(), "feature/οσ"]) {
+      expect(
+        shouldIncludeBranchPickerItem({
+          itemValue: "feature/ΟΣΑ",
+          normalizedQuery,
+          createBranchItemValue: null,
+          checkoutPullRequestItemValue: null,
+        }),
+      ).toBe(true);
+    }
+  });
 });
 
 describe("isBranchHoldCurrent", () => {
@@ -481,11 +495,29 @@ describe("resolveConfirmedSelectedRef", () => {
       "/worktree-b",
     ],
     ["the claimed worktree has moved to another branch", [], null],
-    ["the claimed worktree lists it but not as current", [listed], null],
+    ["the claimed worktree lists it but not as current", [{ ...listed, worktreePath: null }], null],
+    ["the claimed worktree is detached while rebasing it", [listed], "/worktree-b"],
     ["the read failed", null, null],
   ] as const)("%s", (_label, refs, expected) => {
     expect(resolveConfirmedSelectedRef(listed, refs === null ? null : { refs }).worktreePath).toBe(
       expected,
     );
+  });
+});
+
+describe("resolveBranchToolbarValue", () => {
+  it.each([
+    ["the checkout's branch", "local", null, "feature", "feature"],
+    ["no branch on a detached HEAD", "local", null, null, null],
+    ["the new worktree's base, not the checkout's", "worktree", null, null, "main"],
+  ] as const)("shows %s", (_label, envMode, activeWorktreePath, currentGitBranch, expected) => {
+    expect(
+      resolveBranchToolbarValue({
+        envMode,
+        activeWorktreePath,
+        activeThreadBranch: "main",
+        currentGitBranch,
+      }),
+    ).toBe(expected);
   });
 });

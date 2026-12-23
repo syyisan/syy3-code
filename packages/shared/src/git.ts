@@ -241,7 +241,8 @@ export function normalizeGitRemoteUrl(value: string): string {
 function* gitConfigLines(configText: string) {
   let pending = "";
   let quoted = false;
-  for (const line of configText.split(/\r?\n/)) {
+  // Git accepts one UTF-8 BOM at the start of a config file.
+  for (const line of configText.replace(/^\uFEFF/u, "").split(/\r?\n/)) {
     let continued = false;
     if (line.endsWith("\\") || pending.length > 0) {
       for (const [token] of line.matchAll(/\\[\s\S]?|["#;]/g)) {
@@ -261,13 +262,24 @@ function* gitConfigLines(configText: string) {
   if (pending.length > 0 && !quoted) yield pending;
 }
 
+// Mirrors Git's parse_value: unquoted whitespace is dropped at the edges and written as one
+// space per character between other characters, which includes `""` and escapes.
 function parseGitConfigValue(raw: string): string {
   let out = "";
+  let pendingSpaces = 0;
   let quoted = false;
   for (let index = 0; index < raw.length; index += 1) {
     const char = raw[index]!;
+    if (!quoted && GIT_WHITESPACE.has(char)) {
+      if (out.length > 0) pendingSpaces += 1;
+      continue;
+    }
+    if (!quoted && (char === "#" || char === ";")) break;
+    out += " ".repeat(pendingSpaces);
+    pendingSpaces = 0;
     if (char === "\\" && index + 1 < raw.length) {
-      out += raw[index + 1];
+      const escape = raw[index + 1]!;
+      out += escape === "t" ? "\t" : escape === "n" ? "\n" : escape === "b" ? "\b" : escape;
       index += 1;
       continue;
     }
@@ -275,15 +287,25 @@ function parseGitConfigValue(raw: string): string {
       quoted = !quoted;
       continue;
     }
-    if (!quoted && (char === "#" || char === ";")) break;
     out += char;
   }
-  return out.trim();
+  return out;
 }
+
+// Git trims only ASCII whitespace; String#trim would also drop U+2028/U+2029 from a value.
+function trimGitWhitespaceStart(value: string): string {
+  let start = 0;
+  while (start < value.length && GIT_WHITESPACE.has(value[start]!)) start += 1;
+  return value.slice(start);
+}
+
+const GIT_WHITESPACE = new Set([" ", "\t", "\n", "\r", "\f", "\v"]);
 
 function isTrueGitConfigValue(value: string): boolean {
   if (value === "true" || value === "yes" || value === "on") return true;
-  const numeric = /^([+-]?)(0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)([kmg]?)$/.exec(value);
+  const numeric = /^([+-]?)(0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)([kmg]?)$/.exec(
+    trimGitWhitespaceStart(value),
+  );
   if (numeric === null) return false;
   const digits = numeric[2]!;
   const magnitude = digits.startsWith("0x")
@@ -302,13 +324,13 @@ export function isBareGitConfig(configText: string): boolean {
   for (const rawLine of gitConfigLines(configText)) {
     let line = rawLine.trim();
     // Git accepts the first setting on the section header's own line.
-    const header = /^\[\s*([^\]]*?)\s*\](.*)$/.exec(line);
+    const header = /^\[\s*([^\]]*?)\s*\](.*)$/s.exec(line);
     if (header !== null) {
       inCore = header[1]!.toLowerCase() === "core";
       line = header[2]!.trim();
     }
     if (!inCore) continue;
-    const match = /^bare\s*(?:=(.*)|[#;].*)?$/i.exec(line);
+    const match = /^bare\s*(?:=(.*)|[#;].*)?$/is.exec(line);
     if (match === null) continue;
     const value = match[1] === undefined ? "true" : parseGitConfigValue(match[1]).toLowerCase();
     bare = isTrueGitConfigValue(value);
@@ -318,33 +340,49 @@ export function isBareGitConfig(configText: string): boolean {
 
 export function parseOriginUrlFromGitConfig(configText: string): string | null {
   let section: string | null = null;
-  let originUrl: string | null = null;
-  let firstRemoteUrl: string | null = null;
+  const fetchUrls = new Map<string, string>();
   for (const rawLine of gitConfigLines(configText)) {
-    let line = rawLine.trim();
+    let line = trimGitWhitespaceStart(rawLine);
     if (line.length === 0 || line.startsWith("#") || line.startsWith(";")) continue;
     // Git preserves case in quoted remote subsections but lowercases legacy dotted ones,
     // and accepts the first setting on the section header's own line.
-    const header = /^\[\s*remote(?:\s+"([^"]+)"|\.([^\]\s]+))\s*\](.*)$/i.exec(line);
+    const header = /^\[\s*remote(?:\s+"((?:\\.|[^"\\])+)"|\.([^\]\s]+))\s*\](.*)$/is.exec(line);
     if (header) {
-      section = header[1] ?? header[2]?.toLowerCase() ?? null;
-      line = header[3]!.trim();
+      section = header[1]?.replace(/\\(.)/g, "$1") ?? header[2]?.toLowerCase() ?? null;
+      line = trimGitWhitespaceStart(header[3]!);
     } else if (line.startsWith("[")) {
       section = null;
       continue;
     }
     if (section === null) continue;
-    const match = /^url\s*=\s*(.*)$/i.exec(line);
+    const match = /^url\s*=(.*)$/is.exec(line);
     if (!match) continue;
-    const url = parseGitConfigValue(match[1] ?? "");
-    if (url.length === 0) continue;
-    if (section === "origin") {
-      originUrl ??= url;
-    } else {
-      firstRemoteUrl ??= url;
+    const raw = match[1]!;
+    // Only a genuinely empty value resets the list. Normalizing first loses quoted spaces.
+    if (/^(?:[ \t\r]|"")*(?:[#;]|$)/.test(raw)) {
+      fetchUrls.delete(section);
+    } else if (!fetchUrls.has(section)) {
+      const url = parseGitConfigValue(raw);
+      if (url.length > 0) fetchUrls.set(section, url);
     }
   }
-  return originUrl ?? firstRemoteUrl;
+  const url = fetchUrls.get("origin") ?? fetchUrls.values().next().value;
+  // Git keeps a whitespace-only URL, but it names no repository and would key unrelated projects alike.
+  return url === undefined || trimGitWhitespaceStart(url).length === 0 ? null : url;
+}
+
+// Lowercasing a query that ends in Σ yields final ς, while the longer ref name keeps σ.
+function foldRefSearchText(value: string): string {
+  return value.toLowerCase().replace(/ς/g, "σ");
+}
+
+// NFD makes composed and decomposed accents equal, but its mark reordering can split a
+// literal match (`café` in `café` + U+0327), so both comparisons count.
+export function refSearchMatches(name: string, query: string): boolean {
+  return (
+    foldRefSearchText(name).includes(foldRefSearchText(query)) ||
+    foldRefSearchText(name.normalize("NFD")).includes(foldRefSearchText(query.normalize("NFD")))
+  );
 }
 
 // Replace only Git-rejected whitespace; nonbreaking spaces are valid ref characters.

@@ -60,11 +60,13 @@ it.layer(NodeServices.layer)("syy3code-icons", (it) => {
       const path = yield* Path.Path;
       const repoRoot = yield* path.fromFileUrl(new URL("..", import.meta.url));
       const outputRoot = yield* fs.makeTempDirectoryScoped({ prefix: "syy3code-icons-" });
-      const input = { sourceRoot: repoRoot, outputRoot };
-      yield* generateSyy3codeIcons({ ...input, check: false });
-
       const pngPath = "apps/web/public/favicon-16x16.png";
       const icoPath = "apps/web/public/favicon.ico";
+      // Rendering every icon for each broken file nearly takes the whole timeout on Windows.
+      const jobs = ICON_JOBS.filter((job) => job.path === pngPath || job.path === icoPath);
+      const input = { sourceRoot: repoRoot, outputRoot, jobs };
+      yield* generateSyy3codeIcons({ ...input, check: false });
+
       const ico = Buffer.from(yield* fs.readFile(path.join(outputRoot, icoPath)));
       const patched = (patch: (copy: Buffer) => void) => {
         const copy = Buffer.from(ico);
@@ -102,10 +104,11 @@ it.layer(NodeServices.layer)("syy3code-icons", (it) => {
       const path = yield* Path.Path;
       const repoRoot = yield* path.fromFileUrl(new URL("..", import.meta.url));
       const outputRoot = yield* fs.makeTempDirectoryScoped({ prefix: "syy3code-icons-" });
-      const input = { sourceRoot: repoRoot, outputRoot };
+      const icoPath = "apps/web/public/favicon.ico";
+      const jobs = ICON_JOBS.filter((job) => job.path === icoPath);
+      const input = { sourceRoot: repoRoot, outputRoot, jobs };
       yield* generateSyy3codeIcons({ ...input, check: false });
 
-      const icoPath = "apps/web/public/favicon.ico";
       const target = path.join(outputRoot, icoPath);
       const ico = Buffer.from(yield* fs.readFile(target));
       const rgba = (contents: Buffer) => sharp(contents).ensureAlpha().raw().toBuffer();

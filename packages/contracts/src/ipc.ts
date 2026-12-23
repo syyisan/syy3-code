@@ -1154,6 +1154,8 @@ export interface DesktopBridge {
   getDatabaseMigrationProgress?: () => Promise<DatabaseMigrationProgress | null>;
   getPathForFile: (file: File) => string;
   getClientPlatform: () => string;
+  /** Writes localStorage to disk now. Chromium can take minutes, and a killed app loses the rest. */
+  flushLocalStorage?: () => Promise<void>;
   restartAudioService?: () => Promise<boolean>;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;

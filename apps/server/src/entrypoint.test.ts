@@ -3,11 +3,13 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "vite-plus/test";
 
+import { BOOT_SERVICE_UNIT_FILE, renderBootServiceUnit } from "./cloud/bootService.ts";
 import { isEntrypoint } from "./entrypoint.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
@@ -122,6 +124,92 @@ describe("isEntrypoint", () => {
 });
 
 describe("t3 CLI", () => {
+  it.skipIf(!isLinux)("serve exits 0 when a supervisor stops it while it is starting", () => {
+    const dir = makeTempDir();
+    try {
+      const probePath = NodePath.join(dir, "probe.mjs");
+      // Stopping from the server module's load needs no timing.
+      NodeFS.writeFileSync(
+        probePath,
+        [
+          'import * as NodeModule from "node:module";',
+          "NodeModule.registerHooks({",
+          "  load(url, context, nextLoad) {",
+          `    if (url === ${JSON.stringify(new URL("./server.ts", import.meta.url).href)}) process.kill(process.pid, "SIGTERM");`,
+          "    return nextLoad(url, context);",
+          "  },",
+          "});",
+        ].join("\n"),
+      );
+
+      const result = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "--import",
+          NodeURL.pathToFileURL(probePath).href,
+          binPath,
+          "serve",
+          "--base-dir",
+          NodePath.join(dir, "home"),
+        ],
+        { encoding: "utf8", env: { HOME: dir, PATH: "/usr/bin:/bin" } },
+      );
+
+      expect(result.signal).toBeNull();
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // regression: upstream issue `62813`
+  it.skipIf(!isLinux)("doctor restarts the service when its terminal hangs up", () => {
+    const dir = makeTempDir();
+    try {
+      const baseDir = NodePath.join(dir, "t3-home");
+      const stateDir = NodePath.join(baseDir, "userdata");
+      const binDir = NodePath.join(dir, "bin");
+      const unitPath = NodePath.join(dir, ".config", "systemd", "user", BOOT_SERVICE_UNIT_FILE);
+      const calls = NodePath.join(dir, "calls.log");
+      for (const path of [stateDir, binDir, NodePath.dirname(unitPath)]) {
+        NodeFS.mkdirSync(path, { recursive: true });
+      }
+      const database = new NodeSqlite.DatabaseSync(NodePath.join(stateDir, "statev2.sqlite"));
+      database.exec("CREATE TABLE fixture (id INTEGER)");
+      database.close();
+      NodeFS.writeFileSync(
+        unitPath,
+        renderBootServiceUnit({
+          program: ["/usr/bin/syy3code", "__service-launcher"],
+          baseDir,
+          logPath: NodePath.join(dir, "boot-service.log"),
+          unitPath,
+        }),
+      );
+      // Closing an SSH session sends SIGHUP; sending it from the stop step needs no timing.
+      NodeFS.writeFileSync(
+        NodePath.join(binDir, "systemctl"),
+        `#!/bin/sh\necho "$2" >> "${calls}"\nif [ "$2" = stop ]; then kill -HUP "$PPID"; fi\n`,
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(NodePath.join(binDir, "busctl"), "#!/bin/sh\nexit 1\n", {
+        mode: 0o755,
+      });
+
+      const result = NodeChildProcess.spawnSync(
+        process.execPath,
+        [binPath, "doctor", "--fix", "--base-dir", baseDir],
+        { encoding: "utf8", env: { HOME: dir, PATH: `${binDir}:/usr/bin:/bin` } },
+      );
+
+      const steps = NodeFS.readFileSync(calls, "utf8").trim().split("\n");
+      expect(steps, `${result.stdout}\n${result.stderr}`).toContain("stop");
+      expect(steps.slice(steps.indexOf("stop"))).toContain("restart");
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reports an unexpected failure on stderr, so --json stdout stays empty", () => {
     const dir = makeTempDir();
     try {
