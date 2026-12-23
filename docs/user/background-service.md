@@ -120,6 +120,8 @@ Scheduler starts it again within a minute if it exits. Lock the screen instead
 of signing out, and keep the PC awake, for unattended remote access. Installing
 over SSH while nobody is signed in at the PC can fail at the final start step;
 the service is still installed and will start at the next sign-in.
+A service installed from an administrator terminal, or over SSH as an administrator, may refuse
+changes from a normal desktop session. Update, restart, or uninstall it the way you installed it.
 
 `syy3code up` installs the service, but the two are managed separately. Stopping local
 network access does not stop or uninstall the service.
