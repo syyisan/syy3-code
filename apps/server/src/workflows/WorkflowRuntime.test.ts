@@ -725,8 +725,8 @@ it.live("a load that cannot find a helper counts it among the files it imports",
         const loaded = yield* loadDefinitions(file, 2, found);
         return [
           failed._tag,
-          [...missing].map((path) => NodePath.relative(NodePath.dirname(file), path)),
-          [...found].map((path) => NodePath.relative(NodePath.dirname(file), path)),
+          [...missing].map((path) => NodePath.relative(NodePath.dirname(file), path).replaceAll(NodePath.sep, "/")),
+          [...found].map((path) => NodePath.relative(NodePath.dirname(file), path).replaceAll(NodePath.sep, "/")),
           loaded.length,
         ];
       });
