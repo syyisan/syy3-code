@@ -9145,6 +9145,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* git(cwd, ["reset", "--hard", "HEAD~1"]);
         yield* git(cwd, ["update-ref", `refs/remotes/origin/${initialBranch}`, "HEAD"]);
 
+        // Nothing refers to this commit: only its object can bring dropped local work back.
+        const dropped = yield* git(cwd, ["commit-tree", "HEAD^{tree}", "-m", "dropped work"]);
+        yield* writeTextFile(cwd, "README.md", "edited locally\n");
+        yield* writeTextFile(cwd, "untracked.txt", "untracked\n");
+
         const status = yield* driver.statusDetailsRemote(cwd).pipe(Effect.forkChild);
         yield* Deferred.await(repackStarted);
         assert.equal((yield* Fiber.join(status)).behindCount, 1);
@@ -9162,10 +9167,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(yield* Queue.take(repackExits), 0);
         assert.isAtMost(yield* packCount, 2);
         yield* git(cwd, ["fsck", "--strict"]);
+        assert.equal(yield* git(cwd, ["cat-file", "-t", dropped]), "commit");
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "M README.md\n?? untracked.txt");
       }),
     );
 
-    // regression: #56907 a server protected at a low OOM score handed it to its background repack
+    // regression: upstream issue `56907` a server protected at a low OOM score handed it to its background repack
     it.effect(
       "runs the background repack no more protected from the OOM killer than an agent",
       (ctx) =>
@@ -15949,7 +15956,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    // regression: #56332 a failed pre-push hook whose output has its own `error:` line
+    // regression: upstream issue `56332` a failed pre-push hook whose output has its own `error:` line
     it.effect("names a pre-push hook that stopped the push", () =>
       Effect.gen(function* () {
         const repo = yield* repoToPush();
@@ -15979,7 +15986,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    // regression: #56608 a git wrapper on PATH that invokes git before exec'ing the push
+    // regression: upstream issue `56608` a git wrapper on PATH that invokes git before exec'ing the push
     it.effect("names a pre-push hook when a git wrapper runs git before the push", () =>
       Effect.gen(function* () {
         if ((yield* HostProcess.Platform) === "win32") return;

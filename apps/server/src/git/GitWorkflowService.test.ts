@@ -314,6 +314,85 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
     ),
   );
 
+  it.effect.each([
+    { local: "an edited tracked file", auto: "working-tree-changes", manual: "refused" },
+    {
+      local: "an untracked file the pull would add",
+      auto: "working-tree-changes",
+      manual: "refused",
+    },
+    { local: "an unrelated untracked file", auto: "working-tree-changes", manual: "pulled" },
+    { local: "a staged file", auto: "working-tree-changes", manual: "pulled" },
+    { local: "a local-only commit", auto: "checkout-changed", manual: "refused" },
+    { local: "another branch", auto: "checkout-changed", manual: "refused" },
+  ] as const)("a pull never discards $local", ({ local, auto, manual }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const workflow = yield* GitWorkflowService.GitWorkflowService;
+      const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-pull-keeps-" });
+      const cwd = path.join(parent, "repo");
+      const git = (...args: ReadonlyArray<string>) =>
+        driver
+          .execute({
+            operation: "test.git",
+            cwd,
+            args: ["-c", "user.email=t@t", "-c", "user.name=t", ...args],
+          })
+          .pipe(Effect.map((result) => result.stdout.trim()));
+      const write = (name: string, contents: string) =>
+        fileSystem.writeFileString(path.join(cwd, name), contents);
+      yield* fileSystem.makeDirectory(cwd);
+      yield* git("init", "-b", "main");
+      yield* git("init", "--bare", "-b", "main", path.join(parent, "remote.git"));
+      yield* write("tracked.txt", "one\n");
+      yield* git("add", ".");
+      yield* git("commit", "-m", "one");
+      const oldHead = yield* git("rev-parse", "HEAD");
+      yield* write("tracked.txt", "two\n");
+      yield* write("added.txt", "from the remote\n");
+      yield* git("add", ".");
+      yield* git("commit", "-m", "two");
+      const remoteHead = yield* git("rev-parse", "HEAD");
+      yield* git("remote", "add", "origin", path.join(parent, "remote.git"));
+      yield* git("push", "-u", "origin", "main");
+      yield* git("reset", "--hard", oldHead);
+
+      const file =
+        local === "an edited tracked file"
+          ? "tracked.txt"
+          : local === "an untracked file the pull would add"
+            ? "added.txt"
+            : "mine.txt";
+      if (local === "another branch") yield* git("checkout", "-b", "topic");
+      yield* write(file, "local work\n");
+      if (local === "a staged file") yield* git("add", file);
+      if (local === "a local-only commit" || local === "another branch") {
+        yield* git("add", file);
+        yield* git("commit", "-m", "local work");
+      }
+      const observe = Effect.all({
+        head: git("rev-parse", "HEAD"),
+        main: git("rev-parse", "main"),
+        status: git("status", "--porcelain", "--untracked-files=all"),
+        contents: fileSystem.readFileString(path.join(cwd, file)),
+      });
+      const before = yield* observe;
+
+      assert.equal(yield* workflow.autoPullDefaultBranch(cwd, "main"), auto);
+      assert.deepEqual(yield* observe, before);
+
+      const pull = yield* Effect.exit(workflow.pullCurrentBranch(cwd));
+      const after = yield* observe;
+      assert.equal(pull._tag, manual === "pulled" ? "Success" : "Failure");
+      assert.deepEqual(after, {
+        ...before,
+        ...(manual === "pulled" ? { head: remoteHead, main: remoteHead } : {}),
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerGitWorkflow(Layer.empty))),
+  );
+
   // Status polls on a WSL drive mount relax the stat check while the index refresh runs.
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "shows a WSL drive checkout's hidden edit once a slow refresh finishes, and never pulls over it",
