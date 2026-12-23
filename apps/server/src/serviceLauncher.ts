@@ -1196,7 +1196,8 @@ export async function discardSupersededBackups(
     const complete = !entry.endsWith(`.staging${SUPERSEDED_BACKUP}`);
     try {
       if (complete && !(await databaseContinues(dbPath, databaseBackupFile(copy, "")))) continue;
-      await NodeFSP.rm(copy, { recursive: true, force: true });
+      // Windows can hold a just-closed or scanned file for a moment.
+      await NodeFSP.rm(copy, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       discarded.push(copy);
     } catch {}
   }
@@ -1206,7 +1207,8 @@ export async function discardSupersededBackups(
 async function databaseContinues(dbPath: string, backupPath: string): Promise<boolean> {
   const { DatabaseSync } = await import("node:sqlite");
   const query = (filename: string, sql: string, ...values: Array<string | number>) => {
-    const db = new DatabaseSync(filename, { readOnly: true, timeout: 5_000 });
+    // Synchronous, in a server that accepts work, so wait briefly: a busy database keeps the copy.
+    const db = new DatabaseSync(filename, { readOnly: true, timeout: 500 });
     try {
       return db.prepare(sql).get(...values);
     } finally {
