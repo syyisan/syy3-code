@@ -694,6 +694,7 @@ const make = Effect.gen(function* () {
         peer.environmentId,
         replaced.urlsJson,
         new TextDecoder().decode(replaced.token),
+        origins,
       );
     }
     return { link: linked, alreadyLinked: false };
@@ -767,8 +768,19 @@ const make = Effect.gen(function* () {
 
   /** Best effort: a peer that is gone or too old to revoke lets its session expire instead. */
   const revokeAtPeer = Effect.fn("PeerLinks.revokeAtPeer")(
-    function* (environmentId: EnvironmentId, urlsJson: string, token: string) {
-      const urls = yield* decodeUrls(urlsJson);
+    function* (
+      environmentId: EnvironmentId,
+      urlsJson: string,
+      token: string,
+      /** Where the peer is linked now, which finds it after it moved. */
+      movedTo: ReadonlyArray<string> = [],
+    ) {
+      const stored = yield* decodeUrls(urlsJson);
+      // A token paired over https never goes to plain http.
+      const secure = stored[0]?.startsWith("https:") === true;
+      const urls = [
+        ...new Set([...stored, ...movedTo.filter((url) => !secure || url.startsWith("https:"))]),
+      ];
       // A race over no addresses never settles.
       if (urls.length === 0) return false;
       yield* Effect.raceAll(

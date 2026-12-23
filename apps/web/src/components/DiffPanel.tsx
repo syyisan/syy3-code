@@ -141,6 +141,7 @@ import {
   type TurnDiffSection,
 } from "@t3tools/client-runtime/state/thread-repositories";
 import { useOpenLink } from "../browser/useOpenLink";
+import { openExternalOrToast } from "../lib/openExternalOrToast";
 
 type DiffThemeType = "light" | "dark";
 const AUTOMATIC_BASE_REF = "__automatic_base_ref__";
@@ -634,7 +635,7 @@ export default function DiffPanel({
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1)
       return;
     event.preventDefault();
-    void openLink(url, { event });
+    void openExternalOrToast(url, { open: () => openLink(url, { event }) });
   };
   const refreshPreviewQuery = branchDiffPreview.refresh;
   const refreshDiffFromUserAction = refreshPreviewQuery;
