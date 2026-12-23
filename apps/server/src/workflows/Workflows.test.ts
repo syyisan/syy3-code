@@ -7,6 +7,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -1142,6 +1143,78 @@ it.effect("a wait survives a restart, checks what it is signalled with, and step
       }),
     );
     assert.deepStrictEqual(yield* Ref.get(counts), { "check/a": 1, "check/b": 1, after: 1 });
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an infinite wait opens and completes on a signal", () =>
+  Effect.gen(function* () {
+    const initialWait = yield* Deferred.make<void>();
+    const { boot } = yield* harness();
+    const definition = workflow(
+      "wait-infinity",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("reply", { returns: Schema.String, timeout: Duration.infinity }).pipe(
+          Effect.onExit(() => Deferred.succeed(initialWait, undefined)),
+          Effect.map(Option.getOrElse(() => "expired")),
+        ),
+    );
+    const runId = yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("wait-infinity", {}, { idempotencyKey: "one" });
+        yield* Deferred.await(initialWait);
+        const { run, steps } = yield* workflows.get(runId);
+        assert.deepStrictEqual(
+          [run.status, steps.map((step) => step.name)],
+          ["waiting", ["reply"]],
+        );
+        return runId;
+      }),
+      [definition],
+    );
+    // A server that starts long after still finds it waiting.
+    yield* TestClock.adjust("400 days");
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+        assert.equal(
+          yield* workflows.signal({ runId, wait: "reply" }, "hello", { id: "reply-one" }),
+          "delivered",
+        );
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(done.result, "hello");
+      }),
+      [definition],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a wait with a negative infinite timeout has already passed", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    const definition = workflow(
+      "wait-negative-infinity",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("reply", { returns: Schema.String, timeout: Duration.negativeInfinity }).pipe(
+          Effect.map(Option.getOrElse(() => "expired")),
+        ),
+    );
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "wait-negative-infinity",
+          {},
+          { idempotencyKey: "one" },
+        );
+        const done = yield* workflows.waitFor(runId, status("completed", "paused"));
+        assert.deepStrictEqual([done.status, done.result], ["completed", "expired"]);
+      }),
+      [definition],
+    );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
@@ -3353,7 +3426,7 @@ it("an issue trigger keeps its labels when the caller's array changes", () => {
   });
 });
 
-it.effect("a step or sleep with an option it cannot read says which and what it takes", () =>
+it.effect("a step or sleep with an option it cannot use says which and what it takes", () =>
   Effect.gen(function* () {
     assert.throws(
       () =>
@@ -3368,6 +3441,11 @@ it.effect("a step or sleep with an option it cannot read says which and what it 
     assert.include(
       String(Exit.isFailure(slept) ? Cause.squash(slept.cause) : ""),
       'sleep("z") cannot read "soon" as a duration. Write one such as "5 minutes".',
+    );
+    const forever = yield* Effect.exit(sleep("z", "Infinity") as unknown as Effect.Effect<void>);
+    assert.include(
+      String(Exit.isFailure(forever) ? Cause.squash(forever.cause) : ""),
+      'sleep("z") cannot read "Infinity" as a duration. Write one such as "5 minutes".',
     );
   }),
 );
