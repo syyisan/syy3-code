@@ -14946,6 +14946,66 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  // Background work can ask after its run ended, so no run's settlement closes its request.
+  const cancelRunlessRequests = Effect.fn("Orchestrator.cancelRunlessRequests")(function* (input: {
+    readonly command: Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "run.interrupt" | "thread.background-work.settle" }
+    >;
+    readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
+    readonly requests: ReadonlyArray<{
+      readonly request: OrchestrationV2ThreadProjection["runtimeRequests"][number];
+      readonly node: OrchestrationV2ThreadProjection["nodes"][number];
+    }>;
+    readonly now: DateTime.Utc;
+  }) {
+    if (input.requests.length === 0) return;
+    const { command, now } = input;
+    const emitEvent = emit(input.events, command);
+    const { turnItems } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["turnItems"], {
+        turnItemTypes: ["approval_request", "user_input_request"],
+        turnItemRequestIds: input.requests.map(({ request }) => request.id),
+        turnItemStatuses: ["waiting"],
+      })
+      .pipe(mapDispatchError(command));
+    for (const { request, node } of input.requests) {
+      const base = { threadId: command.threadId, nodeId: node.id, occurredAt: now };
+      yield* emitEvent({
+        ...base,
+        type: "runtime-request.updated",
+        payload: {
+          ...request,
+          status: "cancelled",
+          resolvedAt: now,
+          responseCapability: { type: "not_resumable", reason: "The background work was stopped." },
+        },
+      });
+      yield* emitEvent({
+        ...base,
+        type: "node.updated",
+        payload: { ...node, status: "cancelled", completedAt: now },
+      });
+      for (const item of turnItems) {
+        if (item.nodeId !== node.id) continue;
+        yield* emitEvent({
+          ...base,
+          type: "turn-item.updated",
+          payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+        });
+      }
+    }
+  });
+
+  const pendingRunlessRequests = (
+    projection: Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "nodes">,
+  ) =>
+    projection.runtimeRequests.flatMap((request) => {
+      if (request.status !== "pending") return [];
+      const node = projection.nodes.find((candidate) => candidate.id === request.nodeId);
+      return node?.runId === null ? [{ request, node }] : [];
+    });
+
   const settleBackgroundWork = Effect.fn("Orchestrator.settleBackgroundWork")(function* (input: {
     readonly command: Extract<
       OrchestrationV2ServerCommand,
@@ -14954,7 +15014,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
     readonly projection: Pick<
       OrchestrationV2ThreadProjection,
-      "runs" | "nodes" | "subagents" | "turnItems" | "providerThreads"
+      "runs" | "nodes" | "subagents" | "runtimeRequests" | "turnItems" | "providerThreads"
     >;
     readonly stoppedProviderThreadId: OrchestrationV2ProviderThread["id"] | null;
     readonly throughRunOrdinal: number;
@@ -15037,6 +15097,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         now: input.now,
       });
     }
+    yield* cancelRunlessRequests({
+      command: input.command,
+      events: input.events,
+      requests: yield* Effect.filter(pendingRunlessRequests(input.projection), ({ node }) =>
+        node.providerThreadId === null || node.providerThreadId === input.stoppedProviderThreadId
+          ? Effect.succeed(true)
+          : Effect.map(hasLiveSession(node.providerThreadId), (live) => !live),
+      ),
+      now: input.now,
+    });
     for (const providerThread of input.projection.providerThreads) {
       if ((providerThread.pendingBackgroundTasks?.length ?? 0) === 0) continue;
       if (providerThread.id === input.stoppedProviderThreadId) {
@@ -15605,13 +15675,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const subagent = projection.subagents.find((task) => task.id === command.subagent?.id);
         if (
           subagent?.origin !== "provider_native" ||
-          !["pending", "running", "waiting"].includes(subagent.status) ||
           (subagent.startedAt !== null &&
             DateTime.toEpochMillis(subagent.startedAt) >
               DateTime.toEpochMillis(command.subagent.stoppedAt))
         )
           return;
         const now = yield* DateTime.now;
+        // The provider may have ended the subagent already and left its request open.
+        yield* cancelRunlessRequests({
+          command,
+          events,
+          requests: pendingRunlessRequests(projection).filter(
+            ({ request, node }) =>
+              node.parentNodeId === subagent.id &&
+              DateTime.isLessThanOrEqualTo(request.createdAt, outcome.completedAt),
+          ),
+          now,
+        });
+        if (!["pending", "running", "waiting"].includes(subagent.status)) return;
         const allocateEventId = () =>
           idAllocator.allocate.event({
             threadId: command.threadId,
