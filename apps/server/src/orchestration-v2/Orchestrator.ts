@@ -5730,9 +5730,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const toolOverridesChanged =
       command.type === "thread.tool-overrides.set" &&
       !threadToolOverridesEqual(command.toolOverrides, thread.toolOverrides);
+    const runtimeModeChanged =
+      command.type === "thread.runtime-mode.set" && command.runtimeMode !== thread.runtimeMode;
     const needsProviderState =
       toolOverridesChanged ||
-      command.type === "thread.runtime-mode.set" ||
+      runtimeModeChanged ||
       command.type === "thread.model-selection.set" ||
       command.type === "provider.switch" ||
       command.type === "thread.archive" ||
@@ -5790,7 +5792,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? (providerContext?.providerSessions ?? []).map((session) => session.id)
         : workspaceSessionsDetach
           ? (providerContext?.providerSessions ?? []).map((session) => session.id)
-          : command.type === "thread.runtime-mode.set"
+          : runtimeModeChanged
             ? (providerContext?.providerSessions ?? [])
                 .filter(
                   (session) => !session.capabilities.sessions.supportsRuntimeModeSwitchInSession,
@@ -5806,6 +5808,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         session.status !== "stopped" &&
         session.status !== "error",
     );
+    if (runtimeModeChanged) {
+      const { runs } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["runs"], { runStatuses: ["starting", "running"] })
+        .pipe(mapDispatchError(command));
+      for (const run of runs) {
+        // A starting turn reads the mode before its session exists, so ask its adapter then.
+        const session = (providerContext?.providerSessions ?? []).find(
+          (candidate) =>
+            candidate.providerInstanceId === run.providerInstanceId &&
+            candidate.status !== "stopped" &&
+            candidate.status !== "error",
+        );
+        const switchesInSession =
+          session?.capabilities.sessions.supportsRuntimeModeSwitchInSession ??
+          (yield* providerAdapters.get(run.providerInstanceId).pipe(
+            Effect.flatMap((adapter) => adapter.getCapabilities()),
+            Effect.map((capabilities) => capabilities.sessions.supportsRuntimeModeSwitchInSession),
+            Effect.orElseSucceed(() => false),
+          ));
+        if (!switchesInSession) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Thread ${command.threadId} has an active turn. Stop the current turn to change the runtime mode.`,
+          });
+        }
+      }
+    }
     if (
       command.type !== "thread.archive" &&
       command.type !== "thread.settle" &&
@@ -5813,30 +5843,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       // Detaching ends a started turn, which may never report completion. Only a workspace
       // handoff (compare-and-set or continuation) ends its own caller's turn on purpose.
-      const activeTurnBlocks =
-        command.type === "thread.runtime-mode.set"
-          ? "change the runtime mode"
-          : command.type === "thread.metadata.update" &&
-              command.expectedWorktreePath === undefined &&
-              command.continuation === undefined
-            ? "switch worktrees"
-            : undefined;
-      // A thread can keep another provider's idle session bound; only the active run's own matters.
       if (
-        activeTurnBlocks !== undefined &&
+        command.type === "thread.metadata.update" &&
+        command.expectedWorktreePath === undefined &&
+        command.continuation === undefined &&
         (yield* loadProjectionForCommand(command, ["runs"], { turnItemTypes: [] })).runs.some(
-          (run) =>
-            (run.status === "starting" || run.status === "running") &&
-            (command.type !== "thread.runtime-mode.set" ||
-              liveSessions.some(
-                (session) => session.providerInstanceId === run.providerInstanceId,
-              )),
+          (run) => run.status === "starting" || run.status === "running",
         )
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Thread ${command.threadId} has an active turn. Stop the current turn to ${activeTurnBlocks}.`,
+          cause: `Thread ${command.threadId} has an active turn. Stop the current turn to switch worktrees.`,
         });
       }
       // The provider context holds only the active and target provider threads; a session kept
