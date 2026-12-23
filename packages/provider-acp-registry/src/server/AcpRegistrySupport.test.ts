@@ -1041,7 +1041,7 @@ describe("AcpRegistrySupport", () => {
       yield* AcpRegistrySupport.acpRegistryManagedBinaryDirectories({
         cacheDir,
         toolsDir: `${cacheDir}/tools`,
-        platform: "linux",
+        platform: HOST_PLATFORM,
         architecture: "x64",
       });
       yield* resolveVersion(running, "4.0.0").pipe(Effect.scoped);
