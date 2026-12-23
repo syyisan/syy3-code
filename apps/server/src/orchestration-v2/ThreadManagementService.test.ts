@@ -2287,7 +2287,7 @@ it.effect.each([
   // A delegated-completion wake cancelled unstarted because the turn already took the result.
   { status: "completed" as const, followUp: "cancelled-delegated", settles: true },
   { status: "completed" as const, followUp: "stopped-delegated", settles: false },
-])("settleAfterRun handles $status with $followUp follow-up", ({ status, followUp, settles }) =>
+])("closeAfterRun handles $status with $followUp follow-up", ({ status, followUp, settles }) =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:thread-management:settle-after-run");
     const threadId = ThreadId.make("thread:thread-management:settle-after-run");
@@ -2364,7 +2364,7 @@ it.effect.each([
                   ),
                 }) as unknown as OrchestrationV2ThreadProjection,
             ),
-          settleThreadIfUnchanged: ({ commandId }) =>
+          closeThreadIfUnchanged: ({ commandId }) =>
             Effect.gen(function* () {
               if (followUp !== "none" && !raced) {
                 raced = true;
@@ -2384,7 +2384,7 @@ it.effect.each([
                 });
               }
               dispatched.push("thread.settle");
-              return "settled" as const;
+              return "applied" as const;
             }),
         }),
       ),
@@ -2395,7 +2395,7 @@ it.effect.each([
       Effect.provide(layerTest),
     );
     const fiber = yield* service
-      .settleAfterRun({ projectId, threadId, runId })
+      .closeAfterRun({ action: "settle", projectId, threadId, runId })
       .pipe(Effect.forkChild);
     if (followUp !== "none") {
       yield* Deferred.await(subscribed);
@@ -2429,7 +2429,7 @@ it.effect.each([
 
 // The agent reads a message steered in after it asked to settle and ends on a question.
 it.effect.each(["steer", "promoted_queued_to_steer"] as const)(
-  "settleAfterRun keeps the thread open after a %s read once the settle was requested",
+  "closeAfterRun keeps the thread open after a %s read once the settle was requested",
   (inputIntent) =>
     Effect.gen(function* () {
       const projectId = ProjectId.make("project:thread-management:settle-after-steer");
@@ -2463,10 +2463,10 @@ it.effect.each(["steer", "promoted_queued_to_steer"] as const)(
                   },
                 ],
               } as unknown as OrchestrationV2ThreadProjection),
-            settleThreadIfUnchanged: () =>
+            closeThreadIfUnchanged: () =>
               Effect.sync(() => {
                 dispatched.push("thread.settle");
-                return "settled" as const;
+                return "applied" as const;
               }),
           }),
         ),
@@ -2476,7 +2476,7 @@ it.effect.each(["steer", "promoted_queued_to_steer"] as const)(
       const service = yield* ThreadManagementService.ThreadManagementService.pipe(
         Effect.provide(layerTest),
       );
-      yield* service.settleAfterRun({ projectId, threadId, runId });
+      yield* service.closeAfterRun({ action: "settle", projectId, threadId, runId });
       expect(dispatched).toEqual([]);
     }),
 );
