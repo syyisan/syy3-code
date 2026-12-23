@@ -9861,6 +9861,31 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("reads status without writing in the object store when no filter does", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* writeTextFile(cwd, "README.md", "changed\n");
+        const objects = NodePath.join(cwd, ".git", "objects");
+        const before = NodeFS.readdirSync(objects).toSorted();
+        const duringRead: string[][] = [];
+        const driver = yield* makeDriverWithGitInterleaving((command) =>
+          Effect.sync(() => {
+            if (!command.args.includes("--porcelain=2")) return;
+            duringRead.push(NodeFS.readdirSync(objects).toSorted());
+          }),
+        );
+
+        const status = yield* driver.statusDetailsLocal(cwd);
+
+        assert.deepEqual(
+          status.workingTree.files.map((file) => file.path),
+          ["README.md"],
+        );
+        assert.deepEqual(duringRead, [before, before]);
+      }),
+    );
+
     it.effect("reuses the no-upstream fallback ahead count for default-branch delta", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

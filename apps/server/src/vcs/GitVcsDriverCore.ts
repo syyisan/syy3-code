@@ -4769,14 +4769,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     // git-lfs's clean filter copies each file into <lfs.storage>/tmp while hashing it and strands
     // that copy when killed. Give the scan storage that is removed with it; tmp_objdir- lets gc
-    // collect it if the server dies first.
+    // collect it if the server dies first. git-lfs creates the directory itself, so a read that
+    // runs no such filter writes nothing.
     const privateLfs = repositoryPaths
-      ? fileSystem
-          .makeTempDirectory({
-            directory: path.join(repositoryPaths.gitCommonDir, "objects"),
-            prefix: "tmp_objdir-t3-status-",
-          })
-          .pipe(Effect.orElseSucceed(() => undefined))
+      ? Effect.gen(function* () {
+          const objects = path.join(repositoryPaths.gitCommonDir, "objects");
+          yield* fileSystem.access(objects, { writable: true });
+          return path.join(objects, `tmp_objdir-t3-status-${yield* random.uuidV4()}`);
+        }).pipe(Effect.orElseSucceed(() => undefined))
       : Effect.undefined;
     const withPrivateLfs = <A, E, R>(
       use: (env: NodeJS.ProcessEnv | undefined) => Effect.Effect<A, E, R>,
