@@ -1316,6 +1316,8 @@ it.effect("a dispatch that never returns does not stop other due tasks", () =>
       // Both are due within one tick; the first one's launch never returns.
       for (let minute = 0; minute < 5; minute++) yield* TestClock.adjust("61 seconds");
       expect(yield* Ref.get(launched)).toContain("Healthy");
+      // Its later slots do not start it again while the first launch is still out.
+      expect((yield* Ref.get(launched)).filter((title) => title === "Hangs")).toHaveLength(1);
     }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
