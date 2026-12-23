@@ -53,6 +53,7 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -538,6 +539,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     turn: ProviderAdapter.ProviderAdapterV2SteerInput,
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = () => Effect.void,
   extraAdapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]> = [],
+  switchesRuntimeModeInSession = true,
 ) {
   const driver = ProviderDriverKind.make(nativeGoals === undefined ? "codex" : "opencode");
   const cwd = yield* checkpointWorkspace(name);
@@ -548,6 +550,10 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   const interrupted: ProviderTurnId[] = [];
   const capabilities = {
     ...CodexProviderCapabilitiesV2,
+    sessions: {
+      ...CodexProviderCapabilitiesV2.sessions,
+      supportsRuntimeModeSwitchInSession: switchesRuntimeModeInSession,
+    },
     turns: {
       ...CodexProviderCapabilitiesV2.turns,
       supportsActiveSteering: canSteer,
@@ -2964,6 +2970,165 @@ it.effect("queues a steer until the turn ends when the provider cannot steer it"
       assert.equal(started[1]?.message.text, "follow up");
     }).pipe(Effect.provide(layer));
   }),
+);
+
+it.effect("refuses a runtime mode change that would end the running turn", () =>
+  Effect.gen(function* () {
+    const { layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "runtime-mode-active-turn",
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      () => Effect.void,
+      [],
+      false,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* startFirstTurn;
+      const refused = yield* orchestrator
+        .dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("lower-active"),
+          threadId,
+          runtimeMode: "approval-required",
+        })
+        .pipe(Effect.flip);
+      assert.ok(refused._tag === "OrchestratorDispatchError");
+      assert.include(String(refused.cause), "Stop the current turn to change the runtime mode.");
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.thread.runtimeMode, "full-access");
+      assert.equal(after.runs[0]?.status, "running");
+      assert.notEqual(after.providerSessions[0]?.status, "stopped");
+
+      yield* orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make("same-mode-active"),
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+      const kept = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(kept.runs[0]?.status, "running");
+      assert.deepEqual(kept.providerSessions, after.providerSessions);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect.each(["never-opened", "idle-released"] as const)(
+  "keeps a starting turn's runtime mode while its session is %s",
+  (sessionState) =>
+    Effect.gen(function* () {
+      const name = `runtime-mode-starting-${sessionState}`;
+      const { cwd, events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        name,
+        false,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        () => Effect.void,
+        [],
+        false,
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const send = (threadId: ThreadId, text: string) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(text),
+            threadId,
+            messageId: MessageId.make(`message:${text}`),
+            text,
+            attachments: [],
+            modelSelection: runSelection,
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        const threadId = ThreadId.make(`thread:${name}`);
+        if (sessionState === "idle-released") {
+          yield* startFirstTurn;
+          const settled = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) => event.type === "run.updated" && event.payload.status === "completed",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const turn = projection.providerTurns[0]!;
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver: projection.providerSessions[0]!.driver,
+            providerThreadId: turn.providerThreadId,
+            providerTurnId: turn.id,
+            runOrdinal: 1,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(settled);
+          yield* worker.drain();
+          yield* (yield* ProviderSessionManager.ProviderSessionManagerV2).release({
+            providerSessionId: projection.providerSessions[0]!.id,
+            reason: "idle_timeout",
+          });
+        } else {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create"),
+            threadId,
+            projectId: ProjectId.make(`project:${name}`),
+            title: "Lower the mode",
+            modelSelection: runSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        const before = started.length;
+        yield* send(threadId, "starting");
+        const starting = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        assert.equal(starting.status, "starting");
+        const lower = (commandId: string) =>
+          orchestrator.dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make(commandId),
+            threadId,
+            runtimeMode: "approval-required",
+          });
+        const refused = yield* lower("lower-starting").pipe(Effect.flip);
+        assert.ok(refused._tag === "OrchestratorDispatchError");
+        assert.include(String(refused.cause), "Stop the current turn to change the runtime mode.");
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(threadId)).thread.runtimeMode,
+          "full-access",
+        );
+
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("stop"),
+          threadId,
+          runId: starting.id,
+        });
+        yield* lower("lower-stopped");
+        yield* worker.drain();
+        assert.lengthOf(started, before);
+        yield* send(threadId, "supervised");
+        yield* worker.drain();
+        assert.lengthOf(started, before + 1);
+        assert.include(started.at(-1)?.message.text, "supervised");
+        assert.equal(started.at(-1)?.runtimePolicy.runtimeMode, "approval-required");
+      }).pipe(Effect.provide(layer));
+    }),
 );
 
 it.effect(

@@ -2767,6 +2767,83 @@ describe("pullCurrentBranch", () => {
       ).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each(["released", "held"] as const)(
+    "stores conflicting changes again when Git cannot, stash lock %s",
+    (lock) =>
+      Effect.gen(function* () {
+        const { cwd, updater } = yield* cloneBehindRemote;
+        yield* writeTextFile(updater, "README.md", "remote edit\n");
+        yield* git(updater, ["commit", "-am", "edit readme"]);
+        yield* git(updater, ["push"]);
+        yield* git(cwd, ["config", "merge.autoStash", "true"]);
+        yield* writeTextFile(cwd, "README.md", "local edit\n");
+        const lockPath = `${cwd}/.git/refs/stash.lock`;
+        yield* writeTextFile(cwd, ".git/refs/stash.lock", "");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawner = ChildProcessSpawner.make((command) => {
+          // Git's own attempt runs inside `git pull`, so only the retry comes through here.
+          if (
+            lock === "released" &&
+            ChildProcess.isStandardCommand(command) &&
+            command.args.includes("store")
+          ) {
+            NodeFS.rmSync(lockPath);
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+
+        const error = yield* Effect.flip(driver.pullCurrentBranch(cwd));
+
+        if (lock === "released") {
+          assert.include(error.detail, "also in the Git stash");
+          assert.equal(yield* git(cwd, ["show", "stash@{0}:README.md"]), "local edit");
+        } else {
+          assert.notInclude(error.detail, "in the Git stash");
+          const commit = /git stash store ([0-9a-f]+)/.exec(error.detail)?.[1];
+          assert.isDefined(commit);
+          assert.equal(yield* git(cwd, ["show", `${commit}:README.md`]), "local edit");
+          assert.equal(yield* git(cwd, ["stash", "list"]), "");
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["not put back", "put back while another stash appears"] as const)(
+    "reports the autostash only when it stays in the stash: %s",
+    (outcome) =>
+      Effect.gen(function* () {
+        const { cwd } = yield* cloneBehindRemote;
+        yield* git(cwd, ["config", "merge.autoStash", "true"]);
+        yield* writeTextFile(cwd, "README.md", "other edit\n");
+        const other = yield* git(cwd, ["stash", "create"]);
+        yield* writeTextFile(cwd, "README.md", "local edit\n");
+        // The hook runs after the merge and before Git puts the changes back.
+        const hook =
+          outcome === "not put back"
+            ? "echo hook > README.md"
+            : `git stash store -m other ${other}`;
+        yield* writeTextFile(cwd, ".git/hooks/post-merge", `#!/bin/sh\n${hook}\n`);
+        NodeFS.chmodSync(`${cwd}/.git/hooks/post-merge`, 0o755);
+        const driver = yield* makeGitVcsDriverCore();
+
+        const pull = yield* Effect.result(driver.pullCurrentBranch(cwd));
+
+        assert.equal(
+          yield* git(cwd, ["stash", "list", "--format=%gs"]),
+          outcome === "not put back" ? "autostash" : "other",
+        );
+        if (outcome === "not put back") {
+          assert.isTrue(Result.isFailure(pull));
+          if (Result.isFailure(pull)) assert.include(pull.failure.detail, "in the Git stash");
+          assert.equal(yield* git(cwd, ["show", "stash@{0}:README.md"]), "local edit");
+        } else {
+          assert.isTrue(Result.isSuccess(pull));
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("keeps every worktree's uncommitted changes when they pull at the same time", () =>
     Effect.gen(function* () {
       const { cwd, updater, initialBranch } = yield* cloneBehindRemote;
@@ -2795,16 +2872,24 @@ describe("pullCurrentBranch", () => {
         { concurrency: "unbounded" },
       );
 
-      const stashes = (yield* git(cwd, ["stash", "list", "--format=%H"])).split("\n");
+      const stashes = (yield* git(cwd, ["stash", "list", "--format=%H"]))
+        .split("\n")
+        .filter(Boolean);
       const saved: string[] = [];
       for (const stash of stashes) saved.push(yield* git(cwd, ["show", `${stash}:README.md`]));
-      assert.deepEqual(
-        saved.toSorted(),
-        checkouts.map((_, index) => `local edit ${index}`),
-      );
-      for (const checkout of checkouts) {
-        assert.equal(yield* git(checkout, ["rev-parse", "HEAD"]), remoteHead);
+      // Fetches race for the shared tracking ref, so a pull can fail twice. It must then leave
+      // its edit in place; a pull that moved must have stashed its edit.
+      const moved: string[] = [];
+      for (const [index, checkout] of checkouts.entries()) {
+        const edit = `local edit ${index}`;
+        if ((yield* git(checkout, ["rev-parse", "HEAD"])) === remoteHead) {
+          moved.push(edit);
+        } else {
+          assert.equal(NodeFS.readFileSync(`${checkout}/README.md`, "utf8").trim(), edit);
+        }
       }
+      assert.isNotEmpty(moved);
+      assert.deepEqual(saved.toSorted(), moved);
     }).pipe(Effect.provide(layerTest)),
   );
 

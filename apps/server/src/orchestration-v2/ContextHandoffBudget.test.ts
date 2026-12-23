@@ -239,6 +239,26 @@ describe("handoff budget", () => {
       candidates
         .filter((m) => m.kind === "user_message" || m.kind === "assistant_message")
         .map((m) => m.itemId);
+    it("keeps the last file change when a later command and conversation fill the budget", () => {
+      const paths = Array.from({ length: 24 }, (_, i) => `src/file${i}.ts`);
+      const edit: OrchestrationV2HistoricalMessage = {
+        ...assistant(2, `File change: ${paths.join(", ")}`),
+        kind: "file_change",
+      };
+      const check = command(204, 1, "Tests passed");
+      const candidates = [
+        user(1, "Fix the export"),
+        edit,
+        ...Array.from({ length: 200 }, (_, i) => assistant(i + 3, "x".repeat(200))),
+        check,
+        assistant(204, "Done"),
+      ];
+      const selected = selectHistory({ messages: candidates, coverage: "runs 1-204", budget });
+      assert.isAbove(selected.omittedItems, 0);
+      assert.include(selected.messages, edit);
+      assert.include(selected.messages, check);
+      assert.isAtMost(historyCost(selected.messages, selected.context), budget);
+    });
 
     it("keeps the latest assistant reply when the thread ends on command output", () => {
       const candidates = [
@@ -589,6 +609,34 @@ describe("handoff budget", () => {
 });
 
 describe("handoff delivery", () => {
+  it.effect("stores each omitted item ID once per handoff record", () =>
+    Effect.gen(function* () {
+      const omitted = TurnItemId.make("item:omitted-during-preparation");
+      const stored: Array<string> = [];
+      const result = yield* deliverContextHandoffs({
+        handoffs: [
+          {
+            ...handoff,
+            history: { ...handoff.history!, omittedItems: 1, omittedItemIds: [omitted] },
+          },
+        ],
+        providerThread,
+        budget: 16_000,
+        alreadyDeliveredItemIds: new Set(),
+        persist: (value) =>
+          encodeJson(value).pipe(
+            Effect.orDie,
+            Effect.map((json) => {
+              stored.push(json);
+            }),
+          ),
+      });
+      yield* result.delivered;
+      assert.isNotEmpty(stored);
+      for (const json of stored) assert.isAtMost(json.split(omitted).length - 1, 1);
+    }),
+  );
+
   it.effect.each([
     { native: true, label: "injected" },
     { native: false, label: "inline" },
@@ -630,7 +678,8 @@ describe("handoff delivery", () => {
         durable.delivery?.itemIds,
         messages.map((item) => item.itemId),
       );
-      assert.deepEqual(durable.delivery?.omittedItemIds, [omittedBeforeDelivery, oversized.itemId]);
+      assert.deepEqual(durable.history?.omittedItemIds, [omittedBeforeDelivery]);
+      assert.deepEqual(durable.delivery?.omittedItemIds, [oversized.itemId]);
       assert.deepEqual(decodeHandoff(durable).delivery, durable.delivery);
     }),
   );

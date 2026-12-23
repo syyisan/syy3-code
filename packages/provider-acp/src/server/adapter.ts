@@ -12008,26 +12008,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           continuationRequests !== undefined &&
           (flavor.followAgentWorkState === true || Boolean(flavor.enablePostSettleContinuation));
         const sessionHasPendingBackgroundWork = Effect.gen(function* () {
-          if (!postSettleContinuationEnabled && !followsAgentWorkState) return false;
-          const rootSessionId = yield* Ref.get(activeSessionId);
-          if (
-            followsAgentWorkState &&
-            rootSessionId !== null &&
-            hasWorkingDescendant(rootSessionId)
-          )
-            return true;
-          if (
-            followsAgentWorkState &&
-            (agentWork?.state === "running" ||
-              agentWork?.state === "requires_action" ||
-              agentRequests.size > 0)
-          )
-            return true;
-          if ((yield* Ref.get(wakeBuffer)).length > 0) return true;
-          if ((yield* Ref.get(midTurnUnreportedCompletedTaskIds)).size > 0) return true;
-          if (yield* Ref.get(continuationRequested)) return true;
-          if ((yield* Ref.get(runningBackgroundTaskIds)).size > 0) return true;
           const active = yield* Ref.get(activeTurn);
+          const activeForegroundTurn = active !== null && !active.finalized;
+          // Releasing the session cancels unanswered approvals and questions.
+          if (activeForegroundTurn && (yield* Ref.get(pendingRuntimeRequests)).size > 0)
+            return true;
           if (
             active !== null &&
             [...active.subagents.values()].some(acpSubagentHasPendingBackgroundWork)
@@ -12038,6 +12023,25 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (carryover !== null && carryover.subagents.some(acpSubagentHasPendingBackgroundWork)) {
             return true;
           }
+          if (!postSettleContinuationEnabled && !followsAgentWorkState) return false;
+          const rootSessionId = yield* Ref.get(activeSessionId);
+          if (
+            followsAgentWorkState &&
+            rootSessionId !== null &&
+            hasWorkingDescendant(rootSessionId)
+          )
+            return true;
+          if (
+            followsAgentWorkState &&
+            ((agentWork?.state === "running" && !activeForegroundTurn) ||
+              agentWork?.state === "requires_action" ||
+              agentRequests.size > 0)
+          )
+            return true;
+          if ((yield* Ref.get(wakeBuffer)).length > 0) return true;
+          if ((yield* Ref.get(midTurnUnreportedCompletedTaskIds)).size > 0) return true;
+          if (yield* Ref.get(continuationRequested)) return true;
+          if ((yield* Ref.get(runningBackgroundTaskIds)).size > 0) return true;
           return false;
         });
         const sessionRuntime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {

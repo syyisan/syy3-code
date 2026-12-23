@@ -13,7 +13,7 @@
 ## git
 
 - 最初に、コミットの名前とメールアドレスをリポジトリのローカル設定で noreply にする: `syyisan` / `206574806+syyisan@users.noreply.github.com`。`git -c` は cherry-pick の committer に効かない。
-- push の前に `git log origin/main..HEAD --format='%ae|%ce'` を実行し、全部 noreply か確かめる。
+- push の前に `git log origin/main..HEAD --format='%ae|%ce'` を実行し、確かめる。committer は全部 noreply、author も自分のコミットは noreply にする。cherry-pick したコミットの author は、上流の作者のまま残す。
 - 作業の区切りごとにコミットして push する。利用枠が切れて途中で止まっても、続きから再開できる。
 - 上流の取得は `git fetch --no-tags` を使う。上流のタグを持ち込まない。
 - `git fetch --depth` は使わない。作業ツリーは同じリポジトリを共有しているので、浅い履歴がほかの作業ツリーにも及ぶ。

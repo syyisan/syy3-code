@@ -432,6 +432,27 @@ export function projectComposerContextForProvider(input: {
   return `${body}\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n${entries.join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;
 }
 
+/** `text` as stored, followed by the entries a provider reads for its references of `kinds`. */
+export function appendComposerContextEntries(input: {
+  text: string;
+  records: ReadonlyArray<ComposerContextRecord>;
+  kinds: ReadonlyArray<ComposerContextKind>;
+}): string {
+  const referenced = new Set(
+    collectComposerContextReferences(input.text)
+      .filter((reference) => input.kinds.includes(reference.kind))
+      .map((reference) => reference.contextId),
+  );
+  const entries = new Map<ComposerContextId, string>();
+  for (const record of input.records) {
+    if (!referenced.has(record.contextId) || !input.kinds.includes(record.kind)) continue;
+    if (entries.has(record.contextId)) continue;
+    entries.set(record.contextId, formatEnvelopeEntry(record.kind, record.contextId, record));
+  }
+  if (entries.size === 0) return input.text;
+  return `${input.text}\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n${[...entries.values()].join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;
+}
+
 const ENVELOPE_CLOSE = `</${CONTEXT_ENVELOPE_TAG}>`;
 const PROVIDER_MARKER = /\[([A-Z][^[\]:;\n]*): ([^[\];\n]*); ref=([^[\]\s]+)\]/g;
 const MARKER_ENVELOPE_PREFIX = `\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n<${CONTEXT_ENTRY_TAG} kind="`;

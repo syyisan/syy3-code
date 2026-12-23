@@ -288,6 +288,13 @@ export function subscribeMovedThreadDrafts(input: {
 export const threadCanStartHandoff = (handoff: ThreadHandoff | null | undefined): boolean =>
   handoff == null || handoff.state === "failed";
 
+export const threadCanChangeProject = (
+  thread: Pick<EnvironmentThreadShell, "lineage" | "handoff">,
+): boolean =>
+  thread.lineage.sideChat !== true &&
+  thread.lineage.relationshipToParent !== "subagent" &&
+  threadCanStartHandoff(thread.handoff);
+
 /**
  * The machine a move starts on before the user picks: `preferred` while it can take the thread,
  * else the only one that can. Several with no preference leave the choice blank.

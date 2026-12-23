@@ -509,6 +509,10 @@ On web and desktop, send a first message, then choose **Promote to thread** to
 continue the conversation in the main view. The promoted thread appears in the sidebar and stays there if you
 archive or delete the parent.
 
+Side chats stay in their original project. To continue in another project, choose
+**Fork from this response** under a reply, then move the new thread. On web and
+desktop, **Context from** links back to the thread that supplied the side chat's context.
+
 On mobile, a thread lists its side chats above the composer. Tap one to open it and
 answer its questions.
 

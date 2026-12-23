@@ -17,6 +17,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   type RunId,
+  type RuntimeMode,
   ThreadId,
   type OrchestrationV2TurnItem,
   type ProviderThreadId,
@@ -345,6 +346,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 
 interface LiveSessionEntry {
   readonly openedCwd: string | null;
+  readonly openedRuntimeMode: RuntimeMode;
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly lastDetachedThreadId?: ThreadId;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
@@ -1927,32 +1929,44 @@ export const layerWithOptions = (
         options?: { readonly providerActivity?: boolean },
       ) {
         const key = sessionKey(providerSessionId);
-        const current = yield* Ref.get(sessions);
-        const entry = current.get(key);
+        const entry = (yield* Ref.get(sessions)).get(key);
         if (entry === undefined || entry.busyTurns.size > 0) {
           return;
         }
 
-        yield* cancelIdleFiber(entry.idleFiber);
-        const generation = entry.idleGeneration + 1;
-        const idleFiber = yield* Effect.sleep(Duration.millis(idleTimeoutFor(entry.runtime))).pipe(
-          Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
-          Effect.forkIn(layerScope),
-        );
-        yield* Ref.update(sessions, (latest) => {
-          const latestEntry = latest.get(key);
-          if (latestEntry === undefined || latestEntry.busyTurns.size > 0) {
-            return latest;
-          }
-          const updated = new Map(latest);
-          updated.set(key, {
-            ...latestEntry,
-            idleGeneration: generation,
-            idleFiber,
-            ...(options?.providerActivity === true ? { pinnedSinceMs: null } : {}),
+        const replaced = yield* Effect.gen(function* () {
+          let generation: number | undefined;
+          const idleFiber = yield* Effect.sleep(
+            Duration.millis(idleTimeoutFor(entry.runtime)),
+          ).pipe(
+            Effect.andThen(
+              Effect.suspend(() =>
+                generation === undefined
+                  ? Effect.void
+                  : releaseIfStillIdle({ providerSessionId, generation }),
+              ),
+            ),
+            Effect.forkIn(layerScope),
+          );
+          // Advance the generation before cancelling the previous timer: a release already waiting
+          // to remove the session defers the interrupt, and would then stop before closing it.
+          return yield* Ref.modify(sessions, (latest) => {
+            const latestEntry = latest.get(key);
+            if (latestEntry?.runtime !== entry.runtime || latestEntry.busyTurns.size > 0) {
+              return [idleFiber, latest] as const;
+            }
+            generation = latestEntry.idleGeneration + 1;
+            const updated = new Map(latest);
+            updated.set(key, {
+              ...latestEntry,
+              idleGeneration: generation,
+              idleFiber,
+              ...(options?.providerActivity === true ? { pinnedSinceMs: null } : {}),
+            });
+            return [latestEntry.idleFiber, updated] as const;
           });
-          return updated;
-        });
+        }).pipe(Effect.uninterruptible);
+        yield* cancelIdleFiber(replaced);
       });
 
       const scheduleIdleRelease = (providerSessionId: ProviderSessionId) =>
@@ -3495,6 +3509,35 @@ export const layerWithOptions = (
                   });
                 }
               }
+              // A mode change detaches such a session, unless it opened too late to be recorded.
+              if (
+                existing !== undefined &&
+                !existing.supportsMultipleProviderThreads &&
+                existing.attachedThreadIds.has(input.threadId) &&
+                !existing.runtime.providerSession.capabilities.sessions
+                  .supportsRuntimeModeSwitchInSession &&
+                existing.openedRuntimeMode !== input.runtimePolicy.runtimeMode
+              ) {
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  reason: "manual_shutdown",
+                  detail: "The thread's runtime mode changed.",
+                  keepIfBusyOtherThan: { providerThreadIds: [], throughRunOrdinal: 0 },
+                  // A failed probe cannot confirm that the work ended.
+                  keepIf: (existing.runtime.hasPendingBackgroundWork ?? Effect.succeed(false)).pipe(
+                    Effect.catchCause(() => Effect.succeed(true)),
+                  ),
+                });
+                existing = (yield* Ref.get(sessions)).get(key);
+                if (existing !== undefined) {
+                  return yield* new ProviderSessionOpenError({
+                    instanceId: input.modelSelection.instanceId,
+                    providerSessionId: input.providerSessionId,
+                    cause:
+                      "The session is still running work in the previous runtime mode. Wait for it to finish, or press Stop, then try again.",
+                  });
+                }
+              }
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {
@@ -3605,6 +3648,7 @@ export const layerWithOptions = (
               const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
               const entry: LiveSessionEntry = {
                 openedCwd: cwd,
+                openedRuntimeMode: input.runtimePolicy.runtimeMode,
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 openedWithLinkedEnvironments,
