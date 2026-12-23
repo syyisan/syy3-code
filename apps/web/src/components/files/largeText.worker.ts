@@ -1,4 +1,4 @@
-import { csvPreviewDelimiter, parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
+import { createCsvPreviewDetector, parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import {
   createLegacyTextEncodingDetector,
   type LegacyTextEncoding,
@@ -25,8 +25,19 @@ let columns = 1;
 let encoding: "utf-8" | LegacyTextEncoding = "utf-8";
 // Sent or asked for so far; they are sent again when more bytes change the encoding.
 const wantedPages = new Set<number>();
+const MAX_RECORD_BYTES = 1024 * 1024;
 function reply(value: TextPreviewResult) {
   self.postMessage(value, { transfer: [] });
+}
+function meta() {
+  reply({
+    type: "meta",
+    count: entries - 1,
+    columns: Math.min(LARGE_TEXT_MAX_COLUMNS, columns),
+    columnsTruncated: columns > LARGE_TEXT_MAX_COLUMNS,
+    complete,
+    sizeBytes: size,
+  });
 }
 function at(index: number) {
   return offsets[index >>> 16]![index & 65535]!;
@@ -68,8 +79,9 @@ async function page(index: number) {
     ? parseDelimitedPreview(text, delimiter, {
         maxRows: PREVIEW_PAGE_ROWS,
         maxColumns: LARGE_TEXT_MAX_COLUMNS,
-        maxCellLength: 1024 * 1024,
+        maxCellLength: MAX_RECORD_BYTES,
         detectCsv: false,
+        stripBom: false,
       }).rows
     : text
         .replace(/\r?\n$|\r$/, "")
@@ -130,23 +142,22 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
     let prefix: Uint8Array<ArrayBuffer> | undefined;
     if (delimiter === ",") {
       const parts: Uint8Array<ArrayBuffer>[] = [];
+      const detector = createCsvPreviewDetector({ stripBom: false });
+      const decoder = new TextDecoder();
       let length = 0;
-      let quoted = false;
-      let breaks = 0;
-      let previous = 0;
-      while (length <= 1024 * 1024 && breaks < 2) {
+      let detected: "," | ";" | undefined;
+      while (length <= 1024 * 1024 && detected === undefined) {
         const next = await reader.read();
-        if (next.done) break;
+        if (next.done) {
+          detected = detector.push(decoder.decode()) ?? detector.finish(!input.truncated);
+          break;
+        }
         parts.push(next.value);
         length += next.value.length;
-        for (const byte of next.value) {
-          if (byte === 34) quoted = !quoted;
-          else if (!quoted && (byte === 13 || (byte === 10 && previous !== 13))) breaks++;
-          previous = byte;
-        }
+        detected = detector.push(decoder.decode(next.value, { stream: true }));
       }
       prefix = new Uint8Array(await new Blob(parts).arrayBuffer());
-      delimiter = csvPreviewDelimiter(new TextDecoder().decode(prefix));
+      delimiter = detected ?? detector.finish(false);
     }
     while (true) {
       const next = prefix ? { value: prefix, done: false as const } : await reader.read();
@@ -170,7 +181,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
           fieldStart = false;
         }
         if (byte === 0) throw new PreviewError({ code: "text-binary" });
-        if (pos - at(entries - 1) > 1024 * 1024)
+        if (pos - at(entries - 1) > MAX_RECORD_BYTES)
           throw new PreviewError({ code: "text-line-too-long" });
         if (cr) {
           cr = false;
@@ -203,9 +214,15 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
           }
         }
         if (byte === 10 || byte === 13) {
-          if (entries > LARGE_TEXT_MAX_ROWS) throw new PreviewError({ code: "text-too-many-rows" });
-          set(entries++, pos + 1);
-          columns = Math.min(LARGE_TEXT_MAX_COLUMNS, Math.max(columns, rowColumns));
+          if (delimiter && entries === 1 && fieldStart && rowColumns === 1) {
+            // Move the table's start offset while retaining the original bytes for Copy.
+            set(0, pos + 1);
+          } else {
+            if (entries > LARGE_TEXT_MAX_ROWS)
+              throw new PreviewError({ code: "text-too-many-rows" });
+            set(entries++, pos + 1);
+            columns = Math.max(columns, rowColumns);
+          }
           rowColumns = 1;
           fieldStart = true;
           cr = byte === 13;
@@ -213,7 +230,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
       }
       size += value.length;
       if (!first && entries > 1) {
-        reply({ type: "meta", count: entries - 1, columns, complete: false, sizeBytes: size });
+        meta();
         await page(0);
         first = true;
       }
@@ -221,12 +238,14 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
     await checkEncoding();
     if (total > 0 && size !== total) throw new PreviewError({ code: "text-download-incomplete" });
     if (size > at(entries - 1)) {
+      if (size - at(entries - 1) > MAX_RECORD_BYTES)
+        throw new PreviewError({ code: "text-line-too-long" });
       if (entries > LARGE_TEXT_MAX_ROWS) throw new PreviewError({ code: "text-too-many-rows" });
       set(entries++, size);
-      columns = Math.min(LARGE_TEXT_MAX_COLUMNS, Math.max(columns, rowColumns));
+      columns = Math.max(columns, rowColumns);
     }
     complete = true;
-    reply({ type: "meta", count: entries - 1, columns, complete, sizeBytes: size });
+    meta();
     await page(0);
   } finally {
     void reader.cancel().catch(() => undefined);
