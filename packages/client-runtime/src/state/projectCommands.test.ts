@@ -223,10 +223,12 @@ describe("writeFile", () => {
       h.readResponse.missing = true;
       expect(yield* save("mine", opened)).toMatchObject(refused);
       h.readResponse.missing = false;
-      h.readResponse.wait = Effect.fail(
-        new ProjectReadFileError({ cwd: "/repo", relativePath: "foo", failure: "binary_file" }),
-      );
-      expect(JSON.stringify(yield* save("mine", opened))).toContain("changed_on_disk");
+      for (const failure of ["binary_file", "path_not_file"] as const) {
+        h.readResponse.wait = Effect.fail(
+          new ProjectReadFileError({ cwd: "/repo", relativePath: "foo", failure }),
+        );
+        expect(JSON.stringify(yield* save("mine", opened))).toContain("changed_on_disk");
+      }
       h.readResponse.wait = Effect.void;
       expect(h.writes).toEqual([]);
 

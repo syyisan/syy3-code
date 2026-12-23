@@ -36,6 +36,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     open: vi.fn(actual.open),
     writeFile: vi.fn(actual.writeFile),
     rename: vi.fn(actual.rename),
+    chmod: vi.fn(actual.chmod),
   };
 });
 
@@ -1095,6 +1096,132 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           yield* Effect.promise(() => native.readFile(path.join(cwd, "notes.md"), "utf8")),
         ).toBe("one\n");
         expect(yield* Effect.promise(() => native.readdir(cwd))).toEqual(["notes.md"]);
+      }),
+    );
+
+    const saveOverOne = Effect.fn("saveOverOne")(function* (cwd: string) {
+      const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+      return yield* workspaceFileSystem.writeFile({
+        cwd,
+        relativePath: "notes.md",
+        contents: "mine\n",
+        ifRevisions: [fileContentRevision("one\n")],
+      });
+    });
+    const failWith = (code: string) => Object.assign(new Error(code), { code });
+
+    it.effect.each([
+      { step: "chmod", code: "ENOTSUP" },
+      { step: "chmod", code: "ENOSYS" },
+      { step: "writeFile", code: "EINVAL" },
+      { step: "rename", code: "EOPNOTSUPP" },
+    ] as const)("saves where the file system refuses $step with $code", ({ step, code }) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "notes.md", "one\n");
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        if (step === "writeFile") {
+          // The text arrives, and the flush after it is what fails.
+          vi.mocked(NodeFSP.writeFile).mockImplementationOnce(async (target, contents, options) => {
+            await native.writeFile(target, contents, options);
+            throw failWith(code);
+          });
+        } else {
+          vi.mocked(NodeFSP[step]).mockRejectedValueOnce(failWith(code));
+        }
+
+        yield* saveOverOne(cwd);
+
+        expect(
+          yield* Effect.promise(() => native.readFile(path.join(cwd, "notes.md"), "utf8")),
+        ).toBe("mine\n");
+        expect(yield* Effect.promise(() => native.readdir(cwd))).toEqual(["notes.md"]);
+      }),
+    );
+
+    it.effect.each(["changed", "deleted"] as const)(
+      "leaves a file alone that is %s while the rename is refused",
+      (change) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const file = path.join(cwd, "notes.md");
+          yield* writeTextFile(cwd, "notes.md", "one\n");
+          vi.mocked(NodeFSP.rename).mockImplementationOnce(async () => {
+            if (change === "changed") await NodeFSP.writeFile(file, "from an agent\n");
+            else await NodeFSP.rm(file);
+            throw failWith("EBUSY");
+          });
+
+          const error = yield* Effect.flip(saveOverOne(cwd));
+
+          expect(error._tag).toBe("WorkspaceFileChangedError");
+          expect(
+            yield* Effect.promise(() => NodeFSP.readFile(file, "utf8").catch(() => null)),
+          ).toBe(change === "changed" ? "from an agent\n" : null);
+        }),
+    );
+
+    it.effect("does not bring back a file that is deleted just before a direct write", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const file = path.join(cwd, "notes.md");
+        yield* writeTextFile(cwd, "notes.md", "one\n");
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        vi.mocked(NodeFSP.rename).mockRejectedValueOnce(failWith("EBUSY"));
+        vi.mocked(NodeFSP.writeFile)
+          .mockImplementationOnce(native.writeFile)
+          .mockImplementationOnce(async (target, contents, options) => {
+            await native.rm(file);
+            await native.writeFile(target, contents, options);
+          });
+
+        const error = yield* Effect.flip(saveOverOne(cwd));
+
+        expect(error._tag).toBe("WorkspaceFileChangedError");
+        expect(yield* Effect.promise(() => native.readdir(cwd))).toEqual([]);
+      }),
+    );
+
+    it.effect("notices a change made while it looks for a byte order mark", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const file = path.join(cwd, "notes.md");
+        yield* writeTextFile(cwd, "notes.md", "\uFEFFone\n");
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        vi.mocked(NodeFSP.open).mockImplementationOnce(async (target, flags, mode) => {
+          const handle = await native.open(target, flags, mode);
+          const close = handle.close.bind(handle);
+          handle.close = async () => {
+            await close();
+            await native.writeFile(file, "one\n");
+          };
+          return handle;
+        });
+
+        const error = yield* Effect.flip(saveOverOne(cwd));
+
+        expect(error._tag).toBe("WorkspaceFileChangedError");
+        expect(yield* Effect.promise(() => native.readFile(file, "utf8"))).toBe("one\n");
+      }),
+    );
+
+    it.effect("reports a file that became a folder as changed", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* fileSystem.makeDirectory(path.join(cwd, "notes.md"));
+        expect((yield* Effect.flip(saveOverOne(cwd)))._tag).toBe("WorkspaceFileChangedError");
       }),
     );
 

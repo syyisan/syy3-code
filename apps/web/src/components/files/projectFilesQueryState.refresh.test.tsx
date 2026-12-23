@@ -343,7 +343,9 @@ describe("project query refresh", () => {
     const registry = AtomRegistry.make();
     const unmount = registry.mount(readAtom);
     projectMocks.readFile.mockReturnValue(readAtom);
-    projectMocks.optimisticFile.mockReturnValue(Atom.make(null));
+    const optimisticFile = Atom.make<OptimisticProjectFile | null>(null);
+    const unmountOptimistic = registry.mount(optimisticFile);
+    projectMocks.optimisticFile.mockReturnValue(optimisticFile);
     atomHooks.registry = registry;
 
     try {
@@ -356,7 +358,28 @@ describe("project query refresh", () => {
         expect(query.data, label).toBe(data);
         expect(query.isPending, label).toBe(result.waiting);
       }
+
+      // Unsaved text stays readable whatever took the file's place.
+      const draft = file("my draft");
+      registry.set(optimisticFile, {
+        saved: false,
+        replaces: [],
+        changedOnDisk: true,
+        data: draft,
+      });
+      for (const kind of ["binary_file", "path_not_file"] as const) {
+        registry.set(readAtom, failure(kind, true));
+        reactHooks.beginRender();
+        expect(useProjectFileQuery(environmentId, "/repo", "src/preview.ts"), kind).toMatchObject({
+          data: draft,
+          readError: null,
+          isNotFile: false,
+          isFile: true,
+          changedOnDisk: true,
+        });
+      }
     } finally {
+      unmountOptimistic();
       unmount();
       registry.dispose();
       atomHooks.registry = null;

@@ -307,13 +307,15 @@ export function useProjectFileQuery(
   const refreshAtom = useAtomRefresh(atom);
   const refresh = () => refreshAtom();
   const cause = failureCause(result);
-  const readError = isProjectReadFileError(cause) ? cause : null;
-  // The host rejected this path (gone, renamed, now a folder); kept contents would autosave it back.
-  const readData = readError ? null : AsyncResult.getOrElse(result, () => null);
-  const isMissing = readData?.exists === false;
   const optimisticResult = useAtomValue(
     optimisticFileAtom(environmentId, cwd, relativePath ?? EMPTY_PROJECT_FILE_PATH),
   );
+  // Unsaved text stays on screen even when a folder or a binary file took the file's place.
+  const hasDraft = enabled && relativePath !== null && optimisticResult?.saved === false;
+  const readError = !hasDraft && isProjectReadFileError(cause) ? cause : null;
+  // The host rejected this path (gone, renamed, now a folder); kept contents would autosave it back.
+  const readData = readError ? null : AsyncResult.getOrElse(result, () => null);
+  const isMissing = readData?.exists === false;
   const optimisticFile =
     !enabled || relativePath === null || (readError !== null && optimisticResult?.saved)
       ? null

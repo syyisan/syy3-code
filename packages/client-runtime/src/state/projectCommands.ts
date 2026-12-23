@@ -112,7 +112,7 @@ const checkRevisionsForOlderServer = Effect.fn("projects.checkRevisionsForOlderS
     ),
     Effect.catchTags({
       ProjectReadFileError: (cause) =>
-        cause.failure === "binary_file"
+        cause.failure === "binary_file" || cause.failure === "path_not_file"
           ? Effect.succeed(false)
           : Effect.fail(
               new ProjectWriteFileError({

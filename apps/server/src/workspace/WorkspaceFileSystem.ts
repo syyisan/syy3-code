@@ -189,6 +189,19 @@ async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
 
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code ?? "";
 
+// Some FUSE and network drives lack chmod, fsync, or rename over a file; Windows reports UNKNOWN there.
+// Not a full disk or an I/O error: a direct write empties the file first, and would then lose it.
+const REPLACE_REFUSED = new Set([
+  "EACCES",
+  "EPERM",
+  "EINVAL",
+  "ENAMETOOLONG",
+  "ENOSYS",
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "UNKNOWN",
+]);
+
 /** Changes with every write to the file and with every file put in its place. */
 async function fileVersion(filePath: string): Promise<string | null> {
   const stat = await NodeFSP.lstat(filePath, { bigint: true }).catch(() => null);
@@ -197,7 +210,7 @@ async function fileVersion(filePath: string): Promise<string | null> {
 
 /**
  * Writes the new text beside the file, to be renamed over it. Null when there is no file yet, or
- * when a rename would cut a hard link, change the owner, or need write access to the folder.
+ * when a rename would cut a hard link or change the owner, or the drive or folder does not allow it.
  */
 async function stageReplacement(filePath: string, contents: string): Promise<string | null> {
   let stat: NodeFS.Stats;
@@ -230,8 +243,7 @@ async function stageReplacement(filePath: string, contents: string): Promise<str
     return null;
   } catch (error) {
     await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
-    // Any other failure, such as a full disk, would hit the file itself too.
-    if (["EACCES", "EPERM"].includes(errorCode(error))) return null;
+    if (REPLACE_REFUSED.has(errorCode(error))) return null;
     throw error;
   }
 }
@@ -242,26 +254,35 @@ async function saveFile(
   contents: string,
   expectedVersion: string | null,
 ): Promise<boolean> {
+  const isExpected = async () =>
+    expectedVersion === null || (await fileVersion(filePath)) === expectedVersion;
   const staged = await stageReplacement(filePath, contents);
   try {
-    if (expectedVersion !== null && (await fileVersion(filePath)) !== expectedVersion) return false;
+    if (!(await isExpected())) return false;
     if (staged !== null) {
       try {
         await NodeFSP.rename(staged, filePath);
         return true;
       } catch (error) {
         // Windows refuses while another program has the file open, Linux when it is a mount point.
-        if (!["EACCES", "EPERM", "EBUSY", "EXDEV"].includes(errorCode(error))) throw error;
+        const code = errorCode(error);
+        if (!REPLACE_REFUSED.has(code) && code !== "EBUSY" && code !== "EXDEV") throw error;
       }
+      if (!(await isExpected())) return false;
     }
     // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
-    await NodeFSP.writeFile(filePath, contents, {
-      flag:
-        NodeFS.constants.O_WRONLY |
-        NodeFS.constants.O_CREAT |
-        NodeFS.constants.O_TRUNC |
-        (NodeFS.constants.O_NOFOLLOW ?? 0),
-    });
+    try {
+      await NodeFSP.writeFile(filePath, contents, {
+        flag:
+          NodeFS.constants.O_WRONLY |
+          (expectedVersion === null ? NodeFS.constants.O_CREAT : 0) |
+          NodeFS.constants.O_TRUNC |
+          (NodeFS.constants.O_NOFOLLOW ?? 0),
+      });
+    } catch (error) {
+      if (expectedVersion !== null && errorCode(error) === "ENOENT") return false;
+      throw error;
+    }
     return true;
   } finally {
     if (staged !== null) await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
@@ -797,6 +818,11 @@ export const make = Effect.gen(function* () {
     const replacesFile = yield* fileSystem
       .exists(realTargetPath)
       .pipe(Effect.orElseSucceed(() => false));
+    // Taken before anything is read, so a later change shows up as another version.
+    const expectedVersion =
+      input.ifRevisions === undefined
+        ? null
+        : yield* Effect.promise(() => fileVersion(realTargetPath));
     // readFile decodes the BOM away, so an editor save would otherwise drop it from the file.
     const keepsBom =
       replacesFile &&
@@ -809,10 +835,7 @@ export const make = Effect.gen(function* () {
       relativePath: input.relativePath,
       resolvedPath: realTargetPath,
     });
-    let expectedVersion: string | null = null;
     if (input.ifRevisions !== undefined) {
-      // Taken before the read, so a change during or after the read shows up as another version.
-      expectedVersion = yield* Effect.promise(() => fileVersion(realTargetPath));
       // The text to write is fine too: another client, or a save whose answer got lost, wrote it.
       const accepted = [...input.ifRevisions, fileContentRevision(input.contents)];
       const expected = yield* readTarget(
@@ -826,7 +849,10 @@ export const make = Effect.gen(function* () {
             !disk.truncated &&
             accepted.includes(fileContentRevision(disk.contents)),
         ),
-        Effect.catchTags({ WorkspaceBinaryFileError: () => Effect.succeed(false) }),
+        Effect.catchTags({
+          WorkspaceBinaryFileError: () => Effect.succeed(false),
+          WorkspacePathNotFileError: () => Effect.succeed(false),
+        }),
       );
       if (!expected || expectedVersion === null) return yield* changedError;
     }
