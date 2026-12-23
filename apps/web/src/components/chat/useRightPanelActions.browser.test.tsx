@@ -41,7 +41,7 @@ it("opens Diff from the shortcut only when there is a diff to show", async () =>
     );
   }
   const press = async () => {
-    let handled: boolean | void;
+    let handled: boolean | void = undefined;
     await act(async () => {
       handled = current.actions!.shortcuts["diff.toggle"]();
     });

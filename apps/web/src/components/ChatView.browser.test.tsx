@@ -2108,7 +2108,9 @@ it("a new thread on a branch with changes opens them from thread details", async
     // AppRoot brings its own router.
     router: false,
   });
-  const changesRow = page.getByRole("button", { name: /^Changes\s*vs main\s*\+150/ });
+  const changesRow = page.getByRole("button", {
+    name: /^Changes\s*vs main\s*150 additions, 97 deletions/,
+  });
   // The row already shows the branch's totals, so it has to open them.
   await expect.element(changesRow).toBeEnabled();
 
