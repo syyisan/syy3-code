@@ -1,0 +1,25 @@
+import { expect, it } from "vite-plus/test";
+import { removeSpeechFillerWords } from "./fillerWords.ts";
+
+it.each([
+  ["I like it, um.", "I like it."],
+  ["Is it done, um?", "Is it done?"],
+  ["Um, is it done?", "is it done?"],
+  ["Um. We should ship.", "We should ship."],
+  ["We should, uh, ship it.", "We should, ship it."],
+  ["Ship it. Um. Then rest.", "Ship it. Then rest."],
+  ["It works, uh, um!", "It works!"],
+  ["Open hmm.ai now", "Open hmm.ai now"],
+  ["Add um !important here", "Add !important here"],
+  ["First um\n\nuh second.", "First\n\nsecond."],
+  ["The album is a drum.", "The album is a drum."],
+  ["Um.", ""],
+])("removes English fillers but keeps sentence punctuation: %s", (text, expected) => {
+  expect(removeSpeechFillerWords(text, "en")).toBe(expected);
+});
+
+it("keeps the correction cue beside removed fillers", () => {
+  expect(removeSpeechFillerWords("Make it red, uh, um, blue.", "en", "um")).toBe(
+    "Make it red, um, blue.",
+  );
+});
