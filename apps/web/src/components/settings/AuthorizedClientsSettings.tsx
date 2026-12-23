@@ -346,7 +346,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               shareablePairingUrl ? null : (
                 <Button size="xs" variant="outline" onClick={handleCopyCode}>
                   {isCodeCopied ? <CheckIcon aria-hidden /> : null}
-                  {isCodeCopied ? gt`Copied` : gt`Copy code`}
+                  {isCodeCopied ? gt("Copied") : gt("Copy code")}
                 </Button>
               )
             ) : (
@@ -404,7 +404,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                 {canCopyToClipboard ? (
                   <Button variant="outline" onClick={handleCopyCode}>
                     {isCodeCopied ? <CheckIcon aria-hidden /> : null}
-                    {isCodeCopied ? gt`Copied` : gt`Copy code`}
+                    {isCodeCopied ? gt("Copied") : gt("Copy code")}
                   </Button>
                 ) : null}
               </DialogFooter>
@@ -485,12 +485,12 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                 onClick={() => copyPairingValue(qrPairingUrl, copyKindForUrl(qrPairingUrl))}
               >
                 {isLinkCopied ? <CheckIcon aria-hidden /> : null}
-                {isLinkCopied ? gt`Copied` : gt`Copy link`}
+                {isLinkCopied ? gt("Copied") : gt("Copy link")}
               </Button>
             </div>
             <Button size="xs" variant="ghost" onClick={handleCopyCode}>
               {isCodeCopied ? <CheckIcon aria-hidden /> : null}
-              {isCodeCopied ? gt`Copied` : gt`Copy code only`}
+              {isCodeCopied ? gt("Copied") : gt("Copy code only")}
             </Button>
           </div>
           {canRenderQrForSelection ? (
