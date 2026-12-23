@@ -12,7 +12,7 @@ import * as Exit from "effect/Exit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const fsSpies = vi.hoisted(() => ({
-  /** A file whose link count the file system does not report, as some drives do. */
+  /** A database whose link counts, its sidecars' included, the drive does not report. */
   noLinkCount: undefined as string | undefined,
   renameSyncOverride: undefined as ((from: string) => void) | undefined,
   unlinkSyncOverride: undefined as
@@ -34,7 +34,8 @@ vi.mock("node:fs", async (importOriginal) => {
     path: unknown,
     stats: T,
   ): T => {
-    if (stats === undefined || String(path) !== fsSpies.noLinkCount) return stats;
+    if (stats === undefined || fsSpies.noLinkCount === undefined) return stats;
+    if (!String(path).startsWith(fsSpies.noLinkCount)) return stats;
     return Object.assign(stats, { nlink: typeof stats.nlink === "bigint" ? 0n : 0 });
   };
   return {
@@ -642,6 +643,35 @@ describe("DesktopHomeImport", () => {
     expect(detail).not.toContain("another name outside its folder");
     expect(NodeFS.existsSync(file)).toBe(true);
     expect(backupFiles()).toEqual([]);
+  });
+
+  // regression: on a drive without link counts, a leftover log looked shared with another name.
+  it.each([
+    { left: "a log and an index", sidecars: ["-wal", "-shm"] },
+    { left: "a log", sidecars: ["-wal"] },
+  ])("starts with a usable V2 database that has $left and no link counts", ({ sidecars }) => {
+    const file = imported("statev2.sqlite");
+    writeHistory(file, upstreamHistory);
+    leaveWalAfterServerExit(file, "DELETE FROM effect_sql_migrations WHERE migration_id = 1000;");
+    if (!sidecars.includes("-shm")) NodeFS.rmSync(`${file}-shm`);
+    for (const suffix of sidecars) expect(NodeFS.existsSync(file + suffix)).toBe(true);
+    fsSpies.noLinkCount = file;
+
+    expect(launch().server).toHaveBeenCalledExactlyOnceWith({ _tag: "NotNeeded" });
+  });
+
+  it("starts no server while a V2 database without link counts has a symlinked log", () => {
+    const file = imported("statev2.sqlite");
+    writeHistory(file, release120rc4);
+    const log = NodePath.join(root, "elsewhere-wal");
+    NodeFS.writeFileSync(log, "");
+    NodeFS.symlinkSync(log, `${file}-wal`);
+    fsSpies.noLinkCount = file;
+
+    const { server, detail } = launch();
+
+    expect(server).not.toHaveBeenCalled();
+    expect(detail).toContain(file);
   });
 
   it("starts no server while a hard linked database shares its index with its other name", () => {

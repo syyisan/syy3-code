@@ -83,7 +83,11 @@ export class DatabaseHasTwoNamesError extends Schema.TaggedError<DatabaseHasTwoN
 
 const isDatabaseHasTwoNamesError = Schema.is(DatabaseHasTwoNamesError);
 
-/** The file system does not report how many names the V1 database has. */
+/**
+ * The file system does not report how many names the database has, and this app cannot open it as
+ * it is: the server would copy a V1 database, and a V2 one is incompatible, unreadable or has a
+ * linked log.
+ */
 export class DatabaseNameCountUnknownError extends Schema.TaggedError<DatabaseNameCountUnknownError>()(
   "DatabaseNameCountUnknownError",
   { database: Schema.String },
@@ -288,10 +292,12 @@ const sameFile = (left: NodeFS.BigIntStats, right: NodeFS.BigIntStats | undefine
   right?.isFile() === true && left.dev === right.dev && left.ino === right.ino;
 const databaseSidecars = (file: string) =>
   ["-wal", "-shm", "-journal"].map((suffix) => file + suffix);
-const hasLinkedSidecar = (file: string) =>
+const hasLinkedSidecar = (file: string, { allowUnknownCount = false } = {}) =>
   databaseSidecars(file).some((path) => {
     const info = fileInfo(path);
-    return info !== undefined && (!info.isFile() || info.nlink !== 1n);
+    if (info === undefined) return false;
+    if (!info.isFile()) return true;
+    return info.nlink !== 1n && !(allowUnknownCount && info.nlink === 0n);
   });
 
 /** Readers leave an empty -wal behind, so only content marks writes SQLite has yet to apply. */
@@ -417,8 +423,9 @@ function requireSingleDatabaseName(stateDir: string) {
       info.nlink === 0n
         ? new DatabaseNameCountUnknownError({ database })
         : new DatabaseHasTwoNamesError({ database, backupHasPendingWrites: false });
-    // A log or index shared with another name shows that name's view, not this one's.
-    if (hasLinkedSidecar(database)) throw refuse();
+    // A log or index shared with another name shows that name's view, not this one's. A drive that
+    // reports no counts says nothing about that, and SQLite leaves both files after a crash.
+    if (hasLinkedSidecar(database, { allowUnknownCount: info.nlink === 0n })) throw refuse();
     let rejected = true;
     try {
       // Committed rows in this name's log are part of the database the server would open. A
