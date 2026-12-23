@@ -3752,7 +3752,6 @@
   "98392ae1bfb83082": "Always allow this session",
   "6a03aa0ca9085274": "Approve",
   "b031a0756856e051": "More approval options",
-  "cfa5d26f22e0c364": "More",
   "d69b98c233cff637": "Show the question and its options",
   "a99a39a39e74c3a4": "Hide the question and its options",
   "4ba809b241e0decb": "Dismiss question without answering",
@@ -4853,7 +4852,6 @@
   "d6b95eb6b123f050": "File to read",
   "e4e5cb6ab610e37d": "Permission request",
   "847e5019e2ff249d": "App access request",
-  "9c65d76ca030950f": "Waiting for approval",
   "b7419ed1c775db7e": "Provider process is gone. Interrupt or restart the run to respond.",
   "87f63288c0f1ca07": "Pasted text",
   "c336d59042368fd6": "File",
@@ -13854,5 +13852,6 @@
   "cbb1dea26e476497": "model context protocol tools add remove stdio http command url headers secrets agent",
   "48a4b48971d65728": "The pasted image has not finished copying. Paste again in a moment.",
   "359def75ca302c76": "Some settings on {environment} are not supported",
-  "c8d2cfcd9423e495": "{appName} does not have these settings and removes them from settings.json when it saves: {settings}. They were copied to {path}, which can contain passwords or keys."
+  "c8d2cfcd9423e495": "{appName} does not have these settings and removes them from settings.json when it saves: {settings}. They were copied to {path}, which can contain passwords or keys.",
+  "a468eb9a81d60a63": "None selected"
 }

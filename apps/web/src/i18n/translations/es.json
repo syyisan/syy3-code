@@ -3752,7 +3752,6 @@
   "98392ae1bfb83082": "Permitir siempre en esta sesión",
   "6a03aa0ca9085274": "Aprobar",
   "b031a0756856e051": "Más opciones de aprobación",
-  "cfa5d26f22e0c364": "Más",
   "d69b98c233cff637": "Mostrar la pregunta y sus opciones",
   "a99a39a39e74c3a4": "Ocultar la pregunta y sus opciones",
   "4ba809b241e0decb": "Descartar la pregunta sin responder",
@@ -4851,7 +4850,6 @@
   "d6b95eb6b123f050": "Archivo a leer",
   "e4e5cb6ab610e37d": "Solicitud de permiso",
   "847e5019e2ff249d": "Solicitud de acceso de app",
-  "9c65d76ca030950f": "Esperando aprobación",
   "b7419ed1c775db7e": "El proceso del proveedor ya no existe. Interrumpe o reinicia la ejecución para responder.",
   "87f63288c0f1ca07": "Texto pegado",
   "c336d59042368fd6": "Archivo",
@@ -13839,5 +13837,6 @@
   "cbb1dea26e476497": "model context protocol herramientas añadir quitar stdio http comando url encabezados secretos agente",
   "48a4b48971d65728": "La imagen pegada aún no ha terminado de copiarse. Vuelve a pegarla en un momento.",
   "359def75ca302c76": "Algunos ajustes de {environment} no son compatibles",
-  "c8d2cfcd9423e495": "{appName} no tiene estos ajustes y los elimina de settings.json al guardar: {settings}. Se copiaron en {path}, que puede contener contraseñas o claves."
+  "c8d2cfcd9423e495": "{appName} no tiene estos ajustes y los elimina de settings.json al guardar: {settings}. Se copiaron en {path}, que puede contener contraseñas o claves.",
+  "a468eb9a81d60a63": "Ninguna opción seleccionada"
 }

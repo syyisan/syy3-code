@@ -171,6 +171,10 @@ pass `--worktree <base-branch>`. Its title is the message's first line, or
 started in the app are. `send` never interrupts: a busy thread gets the message
 as its next turn. Pass `-` as the message to read it from stdin.
 
+`list` shows a thread that asked a question as `needs input`. `send` answers
+that question instead of queuing a new turn. If the thread waits on more than
+one question, answer them in the app.
+
 To choose the model, pass `--provider <instance-id> --model <slug>`. Add
 `--option id=value` for each model option. For reasoning effort, Codex uses
 `--option reasoningEffort=high`, while Claude uses `--option effort=high`.

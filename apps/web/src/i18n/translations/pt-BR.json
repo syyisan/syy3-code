@@ -3752,7 +3752,6 @@
   "98392ae1bfb83082": "Sempre permitir nesta sessão",
   "6a03aa0ca9085274": "Aprovar",
   "b031a0756856e051": "Mais opções de aprovação",
-  "cfa5d26f22e0c364": "Mais",
   "d69b98c233cff637": "Mostrar a pergunta e as opções",
   "a99a39a39e74c3a4": "Ocultar a pergunta e as opções",
   "4ba809b241e0decb": "Dispensar a pergunta sem responder",
@@ -4851,7 +4850,6 @@
   "d6b95eb6b123f050": "Arquivo a ler",
   "e4e5cb6ab610e37d": "Pedido de permissão",
   "847e5019e2ff249d": "Pedido de acesso do app",
-  "9c65d76ca030950f": "Aguardando aprovação",
   "b7419ed1c775db7e": "O processo do provedor não existe mais. Interrompa ou reinicie a execução para responder.",
   "87f63288c0f1ca07": "Texto colado",
   "c336d59042368fd6": "Arquivo",
@@ -13843,5 +13841,6 @@
   "cbb1dea26e476497": "model context protocol ferramentas adicionar remover stdio http comando url cabeçalhos segredos agente",
   "48a4b48971d65728": "A imagem colada ainda não terminou de ser copiada. Cole novamente em instantes.",
   "359def75ca302c76": "Algumas configurações em {environment} não são compatíveis",
-  "c8d2cfcd9423e495": "O {appName} não tem estas configurações e as remove do settings.json ao salvar: {settings}. Elas foram copiadas para {path}, que pode conter senhas ou chaves."
+  "c8d2cfcd9423e495": "O {appName} não tem estas configurações e as remove do settings.json ao salvar: {settings}. Elas foram copiadas para {path}, que pode conter senhas ou chaves.",
+  "a468eb9a81d60a63": "Nenhuma opção selecionada"
 }

@@ -3753,7 +3753,6 @@
   "98392ae1bfb83082": "In dieser Sitzung immer erlauben",
   "6a03aa0ca9085274": "Genehmigen",
   "b031a0756856e051": "Weitere Genehmigungsoptionen",
-  "cfa5d26f22e0c364": "Mehr",
   "d69b98c233cff637": "Frage und Optionen anzeigen",
   "a99a39a39e74c3a4": "Frage und Optionen ausblenden",
   "4ba809b241e0decb": "Frage ohne Antwort schließen",
@@ -4854,7 +4853,6 @@
   "d6b95eb6b123f050": "Zu lesende Datei",
   "e4e5cb6ab610e37d": "Berechtigungsanfrage",
   "847e5019e2ff249d": "Anfrage für App-Zugriff",
-  "9c65d76ca030950f": "Wartet auf Genehmigung",
   "b7419ed1c775db7e": "Der Anbieterprozess ist beendet. Unterbrich den Lauf oder starte ihn neu, um zu antworten.",
   "87f63288c0f1ca07": "Eingefügter Text",
   "c336d59042368fd6": "Datei",
@@ -13842,5 +13840,6 @@
   "cbb1dea26e476497": "model context protocol tools werkzeuge hinzufügen entfernen stdio http befehl url header geheimnisse agent",
   "48a4b48971d65728": "Das eingefügte Bild ist noch nicht vollständig kopiert. Füge es gleich noch einmal ein.",
   "359def75ca302c76": "Einige Einstellungen auf {environment} werden nicht unterstützt",
-  "c8d2cfcd9423e495": "{appName} kennt diese Einstellungen nicht und entfernt sie beim Speichern aus settings.json: {settings}. Sie wurden nach {path} kopiert. Diese Datei kann Passwörter oder Schlüssel enthalten."
+  "c8d2cfcd9423e495": "{appName} kennt diese Einstellungen nicht und entfernt sie beim Speichern aus settings.json: {settings}. Sie wurden nach {path} kopiert. Diese Datei kann Passwörter oder Schlüssel enthalten.",
+  "a468eb9a81d60a63": "Nichts ausgewählt"
 }
