@@ -5438,6 +5438,8 @@ it.live(
           const notice = settled.turnItems.find((item) => item.type === "system_notice");
           assert(notice?.type === "system_notice");
           assert.equal(notice.runId, settled.runs[0]?.id);
+          // task_status looks for the notice only on a run that prepared a worktree.
+          assert.equal(settled.runs[0]?.workspacePreparation?.type, "worktree");
           assert.include(notice.message, "Continued without it.");
           assert.deepEqual(
             notice.skippedRepositories?.map(({ name, path }) => ({ name, path })),

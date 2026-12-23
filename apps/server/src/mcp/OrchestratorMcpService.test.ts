@@ -121,11 +121,12 @@ describe("OrchestratorMcpService", () => {
         { name: "copy", path: "/work/copy", detail: "Could not create the copy worktree" },
       ];
       const childProjection = {
-        thread: { id: childThreadId, title: "Child", worktreePath: "/worktrees/child" },
+        thread: { id: childThreadId, title: "Child" },
         runs: [
           {
             id: childRunId,
             ordinal: 1,
+            workspacePreparation: { type: "worktree" },
             status: "completed",
             startedAt: DateTime.makeUnsafe("2026-10-03T10:00:00Z"),
             completedAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
@@ -999,7 +1000,6 @@ describe("OrchestratorMcpService", () => {
         providerThreads: [],
         providerTurns: [],
         runtimeRequests: [],
-        turnItems: [],
       } as unknown as OrchestrationV2ThreadProjection;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -1102,7 +1102,6 @@ describe("OrchestratorMcpService", () => {
         providerThreads: [],
         providerTurns: [],
         runtimeRequests: [],
-        turnItems: [],
       } as unknown as OrchestrationV2ThreadProjection;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -1289,7 +1288,6 @@ describe("OrchestratorMcpService", () => {
         providerThreads: [],
         providerTurns: [],
         runtimeRequests: [],
-        turnItems: [],
       } as unknown as OrchestrationV2ThreadProjection;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -1419,7 +1417,6 @@ describe("OrchestratorMcpService", () => {
             providerThreads: [],
             providerTurns: [],
             runtimeRequests: [],
-            turnItems: [],
           },
         ],
         [
@@ -1432,7 +1429,6 @@ describe("OrchestratorMcpService", () => {
             subagents: [],
             providerThreads: [],
             runtimeRequests: [],
-            turnItems: [],
           },
         ],
         [
@@ -1446,7 +1442,6 @@ describe("OrchestratorMcpService", () => {
             providerThreads: [],
             providerTurns: [],
             runtimeRequests: [],
-            turnItems: [],
           },
         ],
       ]) as unknown as ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection>;

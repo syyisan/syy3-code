@@ -2055,7 +2055,7 @@ const make = Effect.gen(function* () {
       undefined,
     );
     const skippedRepositories =
-      firstRun === undefined || childControls.thread.worktreePath === null
+      firstRun?.workspacePreparation?.type !== "worktree"
         ? []
         : (yield* threadManagement
             .getThreadRecords(task.childThreadId, ["turnItems"], {
