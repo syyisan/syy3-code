@@ -24,6 +24,7 @@ import type { ReactNode } from "react";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import {
   formatLastInferenceRequest,
@@ -149,7 +150,8 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
-  const usedTokens = formatContextWindowTokens(usage.usedTokens);
+  const formattingLocale = useFormattingLocale();
+  const usedTokens = formatContextWindowTokens(usage.usedTokens, formattingLocale);
   return (
     <ThreadDetailsSection
       headingId="thread-details-context-heading"
@@ -165,7 +167,7 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
           muted
           value={
             maxTokens !== null
-              ? `${usedTokens} / ${formatContextWindowTokens(maxTokens)}`
+              ? `${usedTokens} / ${formatContextWindowTokens(maxTokens, formattingLocale)}`
               : usedTokens
           }
           ariaValue={

@@ -497,6 +497,7 @@ export const CodexDriver: ProviderDriver<
       consumeResetCredit,
       orchestrationAdapter,
       textGeneration,
+      investigatesCheckout: true,
     } satisfies ProviderInstance;
   }),
 };
