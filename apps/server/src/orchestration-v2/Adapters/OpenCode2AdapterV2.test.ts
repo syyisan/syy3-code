@@ -5066,6 +5066,200 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("keeps a background child and its question running past its parent's failed turn", () =>
+    Effect.gen(function* () {
+      const form = { ...colorForm, sessionID: CHILD };
+      const { runtime, thread } = yield* resumed([
+        ...launchedAndRunning,
+        event("form.created", { form }),
+        event("session.execution.failed", {
+          sessionID: SESSION,
+          error: { type: "provider", message: "failed" },
+        }),
+        out("session.form.cancel", { sessionID: CHILD, formID: form.id, message: "<string>" }),
+        reply("session.form.cancel", null),
+      ]);
+      const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const terminal = yield* runtime.events.pipe(
+        Stream.tap((event) => Effect.sync(() => seen.push(event))),
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(withLineage(thread));
+      const ended = yield* Fiber.join(terminal);
+      assert.equal(ended.status, "failed");
+      if (ended.status === "failed") assert.isTrue(ended.childTurnsContinue);
+      const requests = seen.flatMap((event) =>
+        event.type === "runtime_request.updated" ? [event.runtimeRequest] : [],
+      );
+      assert.deepEqual(
+        requests.map((request) => [request.nativeRequestRef?.nativeId, request.status]),
+        [[form.id, "pending"]],
+      );
+      assert.deepEqual(ended.retainedRuntimeRequestIds, [requests[0]!.id]);
+      assert.equal(
+        seen.flatMap((event) => (event.type === "subagent.updated" ? [event.subagent] : [])).at(-1)
+          ?.status,
+        "running",
+      );
+      assert.isTrue(yield* runtime.hasPendingBackgroundWorkForThread!(thread));
+      yield* runtime.respondToRuntimeRequest({ requestId: requests[0]!.id, decision: "cancel" });
+    }),
+  );
+
+  it.effect("ends a background child from an earlier turn when its parent's session is gone", () =>
+    Effect.gen(function* () {
+      const form = { ...colorForm, sessionID: CHILD };
+      const { runtime, thread } = yield* resumed([
+        ...launchedAndRunning,
+        event("form.created", { form }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+        out("session.update", { sessionID: CHILD, permissions: "<any>" }),
+        reply("session.update", null),
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        reply("session.prompt", {
+          status: 404,
+          body: {
+            _tag: "SessionNotFoundError",
+            sessionID: SESSION,
+            message: `Session not found: ${SESSION}`,
+          },
+        }),
+      ]);
+      const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const firstEnded = yield* Deferred.make<void>();
+      const ended = yield* runtime.events.pipe(
+        Stream.tap((event) =>
+          Effect.sync(() => seen.push(event)).pipe(
+            Effect.andThen(
+              event.type === "turn.terminal"
+                ? Deferred.succeed(firstEnded, undefined)
+                : Effect.void,
+            ),
+          ),
+        ),
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(withLineage(thread));
+      yield* Deferred.await(firstEnded);
+      yield* runtime
+        .startTurn({
+          ...withLineage(thread),
+          runId: RunId.make("run:opencode2-adapter:second"),
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+          attemptId: RunAttemptId.make("attempt:opencode2-adapter:second"),
+        })
+        .pipe(Effect.ignore);
+      const [first, second] = yield* Fiber.join(ended);
+      assert.equal(first?.status, "completed");
+      assert.deepInclude(second, { status: "failed", threadDisposition: "broken" });
+      if (second?.status === "failed") assert.isUndefined(second.childTurnsContinue);
+      assert.equal(
+        seen.flatMap((event) => (event.type === "subagent.updated" ? [event.subagent] : [])).at(-1)
+          ?.status,
+        "failed",
+      );
+      assert.deepEqual(
+        seen.flatMap((event) =>
+          event.type === "runtime_request.updated" ? [event.runtimeRequest.status] : [],
+        ),
+        ["pending", "cancelled"],
+      );
+    }),
+  );
+
+  it.effect.each(["background", "foreground"] as const)(
+    "shows a nested background child's question after its %s launcher failed",
+    (launcher) =>
+      Effect.gen(function* () {
+        const form = { ...colorForm, sessionID: DEEP };
+        const middle = toolOf(SESSION, "call-middle");
+        const deep = toolOf(MIDDLE, "call-deep");
+        const failure = { type: "provider", message: "failed" };
+        const { runtime, thread } = yield* resumed([
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.execution.started", { sessionID: SESSION }),
+          event("session.tool.input.started", { ...middle, name: "subagent" }),
+          event("session.tool.called", {
+            ...middle,
+            name: "subagent",
+            input: {
+              description: "Middle",
+              prompt: "delegate",
+              ...(launcher === "background" ? { background: true } : {}),
+            },
+            executed: false,
+          }),
+          event("session.created", { ...childCreated(MIDDLE), title: "Middle" }),
+          event("session.tool.progress", {
+            ...middle,
+            metadata: { sessionID: MIDDLE, status: "running" },
+          }),
+          ...(launcher === "background"
+            ? [
+                event("session.tool.success", {
+                  ...middle,
+                  content: [{ type: "text", text: "The subagent is working in the background." }],
+                  metadata: { sessionID: MIDDLE, status: "running", truncated: false },
+                  executed: false,
+                }),
+              ]
+            : []),
+          event("session.execution.started", { sessionID: MIDDLE }),
+          event("session.tool.input.started", { ...deep, name: "subagent" }),
+          event("session.tool.called", {
+            ...deep,
+            name: "subagent",
+            input: { description: "Deep", prompt: "sleep", background: true },
+            executed: false,
+          }),
+          event("session.created", { ...childCreated(DEEP), parentID: MIDDLE, title: "Deep" }),
+          event("session.tool.progress", {
+            ...deep,
+            metadata: { sessionID: DEEP, status: "running" },
+          }),
+          event("session.tool.success", {
+            ...deep,
+            content: [{ type: "text", text: "The subagent is working in the background." }],
+            metadata: { sessionID: DEEP, status: "running", truncated: false },
+            executed: false,
+          }),
+          event("session.execution.started", { sessionID: DEEP }),
+          event("session.execution.failed", { sessionID: MIDDLE, error: failure }),
+          ...(launcher === "background"
+            ? []
+            : [event("session.tool.failed", { ...middle, error: failure, executed: false })]),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          event("form.created", { form }),
+        ]);
+        const calls = new Map<string, string>();
+        const requested = yield* runtime.events.pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "subagent.updated" && event.subagent.title !== null)
+                calls.set(event.subagent.title, event.subagent.status);
+            }),
+          ),
+          Stream.filter((event) => event.type === "runtime_request.updated"),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(withLineage(thread));
+        const asked = yield* Fiber.join(requested);
+        assert.equal(asked.runtimeRequest.nativeRequestRef?.nativeId, form.id);
+        assert.equal(asked.threadId, threadId);
+        assert.deepEqual(Object.fromEntries(calls), { Middle: "failed", Deep: "running" });
+      }),
+  );
+
   // A cancel without a message aborts the asking session's step, so the child would never report.
   it.effect.each(["cancel", "decline"] as const)(
     "lets a background child carry on when its question is dismissed with %s",
