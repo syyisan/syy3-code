@@ -243,6 +243,85 @@ it.effect("keeps a clone a later session reused while the prune was checking it"
   }).pipe(Effect.provide(TestLayer)),
 );
 
+it.effect("keeps the clone an earlier session of this server was handed", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ServerConfig.ServerConfig;
+    const source = `${config.baseDir}/source`;
+    const [first, second] = ["1111111", "2222222"];
+    yield* fs.makeDirectory(`${source}/${first}/.git`, { recursive: true });
+    yield* fs.makeDirectory(`${source}/${second}/.git`, { recursive: true });
+    yield* fs.makeDirectory(`${source}/24a5119/.git`, { recursive: true });
+    const mains = [first, second];
+    const { triage } = yield* makeTriage((command, input) =>
+      Effect.succeed(
+        command === "ls-remote"
+          ? `${mains.shift()}\trefs/heads/main\n`
+          : command === "rev-parse"
+            ? `${input.cwd.split("/").at(-1)}\n`
+            : "",
+      ),
+    );
+
+    // The second clone appears between the sessions, so the first prune cannot remove it.
+    yield* fs.rename(`${source}/${second}`, `${config.baseDir}/later`);
+    yield* triage.prepare({ client: {} });
+    yield* triage.drain;
+    yield* fs.rename(`${config.baseDir}/later`, `${source}/${second}`);
+    yield* triage.prepare({ client: {} });
+    yield* triage.drain;
+
+    assert.deepEqual((yield* fs.readDirectory(source)).toSorted(), [first, second]);
+  }).pipe(Effect.provide(TestLayer)),
+);
+
+it.effect("removes the other old clones when one cannot be moved", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ServerConfig.ServerConfig;
+    const source = `${config.baseDir}/source`;
+    const stale = ["1111111", "2222222", "3333333"];
+    for (const commit of [RELEASE_COMMIT, ...stale]) {
+      yield* fs.makeDirectory(`${source}/${commit}/.git`, { recursive: true });
+    }
+    let blocked: string | undefined;
+    const trashFolders: string[] = [];
+    const { triage } = yield* makeTriage().pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        makeTempDirectory: (options) =>
+          fs
+            .makeTempDirectory(options)
+            .pipe(Effect.tap((created) => Effect.sync(() => trashFolders.push(created)))),
+        rename: (from, to) => {
+          blocked ??= from;
+          return from === blocked
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Busy",
+                  module: "FileSystem",
+                  method: "rename",
+                  pathOrDescriptor: from,
+                }),
+              )
+            : fs.rename(from, to);
+        },
+      }),
+    );
+
+    yield* triage.prepare({ client: {} });
+    yield* triage.drain;
+
+    const kept = (blocked ?? "").split(/[\\/]/).at(-1);
+    assert.deepEqual(
+      (yield* fs.readDirectory(source)).toSorted(),
+      [kept, RELEASE_COMMIT].toSorted(),
+    );
+    assert.lengthOf(trashFolders, stale.length);
+    for (const folder of trashFolders) assert.isFalse(yield* fs.exists(folder));
+  }).pipe(Effect.provide(TestLayer)),
+);
+
 it.effect("keeps clones of earlier builds that hold local work", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

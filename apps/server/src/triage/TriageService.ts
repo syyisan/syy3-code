@@ -181,25 +181,33 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
 
-  // The commit the newest session was handed. A prune still running when main
-  // moves must not remove the clone a later session uses, so choosing a commit
-  // and taking a clone out of the cache hold `selecting`.
-  let keep: string | undefined;
+  // Every commit handed to a session of this process: an earlier session may still
+  // work in its clone when main moves. Choosing a commit and taking a clone out of
+  // the cache hold `selecting`, so a running prune sees a later session's commit.
+  const handedOut = new Set<string>();
   let prune: Fiber.Fiber<void> | undefined;
   const selecting = yield* Semaphore.make(1);
   const pruneSourceCache = Effect.fn("TriageService.pruneSourceCache")(function* () {
     for (const entry of yield* fs.readDirectory(sourceDir)) {
-      if (entry === keep || !/^[0-9a-f]{7,40}$/.test(entry)) continue;
+      if (handedOut.has(entry) || !/^[0-9a-f]{7,40}$/.test(entry)) continue;
       const directory = path.join(sourceDir, entry);
       if (!(yield* fs.exists(path.join(directory, ".git")))) continue;
       if (!(yield* isCleanClone(directory, entry))) continue;
       // A rename, so the slow delete runs after the lock is released.
       const removed = yield* Effect.gen(function* () {
-        if (entry === keep) return undefined;
+        if (handedOut.has(entry)) return undefined;
         yield* fs.makeDirectory(stagingDir, { recursive: true });
         const trash = yield* fs.makeTempDirectory({ directory: stagingDir, prefix: "prune-" });
-        yield* fs.rename(directory, path.join(trash, entry));
-        return trash;
+        return yield* fs.rename(directory, path.join(trash, entry)).pipe(
+          Effect.as(trash),
+          // A clone that cannot move, such as one open on Windows, must not stop the rest.
+          Effect.catch((error) =>
+            Effect.logWarning("Could not remove an old source clone.", error).pipe(
+              Effect.andThen(fs.remove(trash, { recursive: true })),
+              Effect.as(undefined),
+            ),
+          ),
+        );
       }).pipe(selecting.withPermits(1));
       if (removed !== undefined) yield* fs.remove(removed, { recursive: true });
     }
@@ -225,7 +233,7 @@ const make = Effect.gen(function* () {
     readonly ref: string;
     readonly commit: string;
   }) {
-    keep = source.commit;
+    handedOut.add(source.commit);
     // Checking and deleting each old clone takes seconds; the session need not wait.
     if (prune === undefined || prune.pollUnsafe() !== undefined) {
       prune = yield* pruneSourceCache().pipe(
