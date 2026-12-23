@@ -3608,12 +3608,14 @@ it.effect("queued-message commands read a long thread's history without walking 
     });
 
     const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+    const messageReads: typeof statements = [];
     const observe: Statement.Transformer = (statement) => {
       const compiled = statement.compile();
       // Row reads and the message-ordering pass; a MAX(ordinal) probe reads one index entry.
       if (/_(nodes|turn_items)\b/.test(compiled[0]) && /payload_json|GROUP BY/.test(compiled[0])) {
         statements.push(compiled);
       }
+      if (/SELECT[^;]*payload_json[^;]*_messages\b/.test(compiled[0])) messageReads.push(compiled);
       return Effect.succeed(statement);
     };
     const historyWalks = Effect.fnUntraced(function* (commandType: string) {
@@ -3661,6 +3663,7 @@ it.effect("queued-message commands read a long thread's history without walking 
       }),
     );
     walks.push(...(yield* historyWalks("queued-run.edit")));
+    messageReads.length = 0;
     yield* observed(
       orchestrator.dispatch({
         type: "queued-message.promote-to-steer",
@@ -3671,6 +3674,10 @@ it.effect("queued-message commands read a long thread's history without walking 
       }),
     );
     walks.push(...(yield* historyWalks("queued-message.promote-to-steer")));
+    assert.isTrue(
+      messageReads.some(([query]) => /\brole IN\b/.test(query) && /\brun_id IN\b/.test(query)),
+      "steering read every user message",
+    );
     yield* dispatch("cancelled");
     const cancelledRun = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
     assert.equal(cancelledRun.status, "queued");
