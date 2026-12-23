@@ -63,6 +63,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#502 待っている Webhook の配信をタスクごとに探す索引](upstream-ledger/syy3-502.md)
 - [#504 送信に失敗したメッセージのコピーと、再接続中の送信](upstream-ledger/504.md)
 - [#506 「今すぐ送信」で動いた追加の依頼の待機](upstream-ledger/506.md)
+- [#510 開いたファイルの保存で、エージェントの変更を上書きしない](upstream-ledger/syy3-510.md)
 
 ## 台帳の書き方
 

@@ -455,6 +455,18 @@ File links refer to the environment's machine, including when you connect remote
 Previews use the original file, even outside the workspace. Moving or deleting it
 can break the preview, so save a copy if you need to keep it.
 
+## Edit a file while an agent works
+
+Edits to a workspace file save on their own. If the file changes on disk while you edit it, for
+example because an agent wrote to it or you switched branches, syy3code stops saving and keeps both
+texts. Choose **Save** to replace the file with yours, or **Load the file and drop my changes** to
+take the one on disk. Your text waits if you close the file, but only while the app stays open:
+choose before you quit the desktop app.
+
+When the environment runs an older version, syy3code compares the file just before each save, so a
+change in that instant can still be replaced. Apps that do not support this check replace the file
+without asking.
+
 ## Files outside the workspace
 
 Follow an agent's file link to read a report or other file outside the workspace.
