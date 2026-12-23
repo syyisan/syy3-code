@@ -306,7 +306,7 @@ parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params
     }
   });
 
-  it("reports a loopback link it cannot reach instead of resolving, and opens other links", async () => {
+  it("reports a link it cannot reach or open, and opens other links without an opener or referrer", async () => {
     setup(
       injectMcpAppDocumentBootstrap(
         `<script>
@@ -365,13 +365,25 @@ parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params
       expect(open).not.toHaveBeenCalled();
       expect(loopbackReply.error?.message).toContain("localhost:4978");
 
+      const blockedReply = await tap("blocked", "https://example.com/docs");
+      expect(blockedReply.error?.message).toBe("Unable to open link.");
+
+      const tab = {
+        opener: window as Window | null,
+        document: document.implementation.createHTMLDocument(),
+      };
+      const followed: Array<{ href: string; rel: string; opener: Window | null }> = [];
+      tab.document.addEventListener("click", (event) => {
+        event.preventDefault();
+        const { href, rel } = event.target as HTMLAnchorElement;
+        followed.push({ href, rel, opener: tab.opener });
+      });
+      open.mockReturnValue(tab as unknown as Window);
       const webReply = await tap("web", "https://example.com/docs");
-      expect(open).toHaveBeenCalledWith(
-        "https://example.com/docs",
-        "_blank",
-        "noopener,noreferrer",
-      );
       expect(webReply.error).toBeUndefined();
+      expect(followed).toEqual([
+        { href: "https://example.com/docs", rel: "noreferrer", opener: null },
+      ]);
     } finally {
       Reflect.deleteProperty(navigator, "userActivation");
       open.mockRestore();
