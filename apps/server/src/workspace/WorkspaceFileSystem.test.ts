@@ -1174,13 +1174,15 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         const native = yield* Effect.promise(() =>
           vi.importActual<typeof NodeFSP>("node:fs/promises"),
         );
-        vi.mocked(NodeFSP.rename).mockRejectedValueOnce(failWith("EBUSY"));
-        vi.mocked(NodeFSP.writeFile)
-          .mockImplementationOnce(native.writeFile)
-          .mockImplementationOnce(async (target, contents, options) => {
+        const open = vi.mocked(NodeFSP.open);
+        yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+        vi.mocked(NodeFSP.rename).mockImplementationOnce(async () => {
+          open.mockImplementationOnce(async (target, flags, mode) => {
             await native.rm(file);
-            await native.writeFile(target, contents, options);
+            return native.open(target, flags, mode);
           });
+          throw failWith("EBUSY");
+        });
 
         const error = yield* Effect.flip(saveOverOne(cwd));
 
