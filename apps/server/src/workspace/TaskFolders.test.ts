@@ -1277,8 +1277,9 @@ it.live.each([{ baseBranch: "main" }, { baseBranch: "HEAD" }])(
           path.join(shop, "t3.json"),
           JSON.stringify({
             worktreeLayout: {
-              create:
+              create: inSh(
                 'git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api" "${T3_WORKTREE_BASE:-main}"',
+              ),
             },
           }),
         );
@@ -1402,14 +1403,12 @@ it.live("flattens a branch name whose parent path is a branch in one repository"
 
       const { taskFolder, branch } = yield* create("dev/abcd1234");
       assert.equal(branch, "dev-abcd1234");
-      assert.deepEqual(
-        yield* (yield* TaskFolders.TaskFolders).renameBranch({
-          root: taskFolder.root,
-          oldBranch: branch,
-          newBranch: "Feat/add-search",
-        }),
-        { branch: "Feat-add-search" },
-      );
+      const renamed = yield* (yield* TaskFolders.TaskFolders).renameBranch({
+        root: taskFolder.root,
+        oldBranch: branch,
+        newBranch: "Feat/add-search",
+      });
+      assert.equal(renamed.branch, "Feat-add-search");
       assert.equal(
         yield* run(path.join(taskFolder.root, "web"), "symbolic-ref", "--short", "HEAD"),
         "Feat-add-search",
