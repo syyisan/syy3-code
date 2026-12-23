@@ -30,6 +30,7 @@ import {
   OrchestratorDispatchError,
   OrchestratorProjectionError,
 } from "../orchestration-v2/Orchestrator.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -107,6 +108,7 @@ interface HarnessOptions {
   readonly setupScript?: "started" | "no-script" | "fails" | "dies";
   readonly dispatchFails?: boolean;
   readonly dispatchDies?: boolean;
+  readonly dispatchCause?: unknown;
   readonly dispatchInterrupts?: boolean;
   readonly dispatchGate?: Effect.Effect<void>;
   readonly threadAttachedOnRecheck?: boolean;
@@ -136,7 +138,15 @@ const makeHarness = (options: HarnessOptions = {}) => {
             ? Effect.die(new Error("dispatch defect"))
             : options.dispatchFails
               ? (Effect.fail("simulated dispatch failure") as never)
-              : Effect.succeed({ sequence: 1, storedEvents: [] }),
+              : options.dispatchCause !== undefined
+                ? (Effect.fail(
+                    new Orchestrator.OrchestratorDispatchError({
+                      commandId: CommandId.make("command:handoff"),
+                      commandType: "thread.metadata.update",
+                      cause: options.dispatchCause,
+                    }),
+                  ) as never)
+                : Effect.succeed({ sequence: 1, storedEvents: [] }),
       ),
     ),
   );
@@ -550,7 +560,12 @@ describe("t3_worktree_handoff", () => {
     const harness = makeHarness({ dispatchDies: true });
     return Effect.gen(function* () {
       const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/dispatch-defect" }));
-      expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "operation_failed" });
+      expectTypedFailure(exit, {
+        _tag: "WorktreeMcpFailure",
+        code: "operation_failed",
+        message:
+          "Unable to re-point the thread at the worktree: The operation could not be completed.",
+      });
       expect(harness.removeWorktree).toHaveBeenCalledWith({
         cwd: workspaceRoot,
         path: "/worktrees/project/feature/dispatch-defect",
@@ -657,6 +672,27 @@ describe("t3_worktree_handoff", () => {
         cwd: workspaceRoot,
         path: "/worktrees/project/feature/archived-race",
         force: true,
+      });
+    });
+  });
+
+  it.effect.each([
+    {
+      cause: "The current session is still running background agents or commands.",
+      reason: "The current session is still running background agents or commands.",
+    },
+    {
+      cause: new Error("internal diagnostics /secret/path"),
+      reason: "The operation could not be completed.",
+    },
+  ])("reports only the orchestrator's own rejection text (%#)", ({ cause, reason }) => {
+    const harness = makeHarness({ dispatchCause: cause });
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/dispatch-rejected" }));
+      expectTypedFailure(exit, {
+        _tag: "WorktreeMcpFailure",
+        code: "operation_failed",
+        message: `Unable to re-point the thread at the worktree: ${reason}`,
       });
     });
   });

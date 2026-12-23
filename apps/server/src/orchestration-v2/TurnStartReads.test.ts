@@ -508,6 +508,27 @@ it.effect.each(["sqlite"] as const)(
           ],
         },
       });
+      const largeInputId = TurnItemId.make("large-command-input");
+      yield* store.apply({
+        id: EventId.make("large-command-input-event"),
+        type: "turn-item.updated",
+        threadId,
+        runId: oldRunId,
+        occurredAt: now,
+        payload: {
+          ...item,
+          id: largeInputId,
+          title: "x".repeat(100_000),
+          input: "x".repeat(100_000),
+          output: "ok",
+        },
+      });
+      const largeInput = (yield* store.getTurnStartHistory(threadId, [oldRunId])).find(
+        (entry) => entry.id === largeInputId,
+      );
+      assert.ok(largeInput?.type === "command_execution");
+      assert.isBelow(largeInput.input.length, 10_000);
+      assert.isBelow(largeInput.title?.length ?? 0, 10_000);
       assert.deepEqual((yield* store.getThreadAttachmentIds(threadId)).toSorted(), [
         "answer-document",
         "answer-image",

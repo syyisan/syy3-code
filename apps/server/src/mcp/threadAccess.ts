@@ -125,7 +125,8 @@ export const dispatchFailure = (
   error._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
   error._tag === "OrchestratorProviderSelectionBusyError"
     ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
-    : error._tag === "OrchestratorSteerBlockedByQuestionError"
+    : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+        error._tag === "OrchestratorThreadMovedError"
       ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
       : (error._tag === "OrchestratorDispatchError" ||
             error._tag === "OrchestratorCommandRejectedError") &&

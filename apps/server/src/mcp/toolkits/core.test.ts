@@ -42,6 +42,7 @@ import {
   OrchestratorDispatchError,
   OrchestratorProjectionError,
   OrchestratorProviderSelectionBusyError,
+  OrchestratorThreadMovedError,
 } from "../../orchestration-v2/Orchestrator.ts";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -321,6 +322,18 @@ it("bounds public command rejections and redacts internal dispatch causes", () =
     threadId,
   });
   expect(dispatchFailure(busy)).toMatchObject({ code: "invalid_request", message: busy.message });
+  for (const state of ["departed", "departing"] as const) {
+    const moved = new OrchestratorThreadMovedError({
+      commandId: command.commandId,
+      threadId,
+      label: "MacBook Pro",
+      state,
+    });
+    expect(dispatchFailure(moved)).toMatchObject({
+      code: "thread_not_sendable",
+      message: moved.message,
+    });
+  }
   for (const cause of [
     undefined,
     "",

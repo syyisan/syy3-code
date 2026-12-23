@@ -99,11 +99,14 @@ export class ThreadHandoff extends Context.Service<
     /**
      * Declines the request `turnItemId`, cancels a move still waiting for its turn to end, or
      * gives up on one the other environment never confirmed. In that case the thread there may
-     * exist already; it is left for its user to remove.
+     * exist already; it is left for its user to remove. A failed move is cleared, so its notice
+     * closes on every client.
      */
     readonly cancel: (input: {
       readonly threadId: ThreadId;
       readonly turnItemId?: TurnItemId | undefined;
+      /** Only this move, so a stale dismiss can't end a newer one. */
+      readonly handoffId?: string | undefined;
     }) => Effect.Effect<void, ThreadHandoffError>;
     /**
      * Makes a thread that was moved here an ordinary thread of this environment, for a user
@@ -687,6 +690,9 @@ const make = Effect.gen(function* () {
         ...(thread.movedSubagentBranches ?? []).map((branch) => ({ branch })),
         ...[...checkouts].map(([cwd, branch]) => ({ cwd, branch })),
       ];
+      // A retry still confirms the import it sent when the checkout is gone since.
+      const orSentBundle = <E>(error: E) =>
+        handoff.sentBundle === undefined ? Effect.fail(error) : Effect.undefined;
       const packed =
         cwd === undefined
           ? undefined
@@ -703,26 +709,48 @@ const make = Effect.gen(function* () {
                 Effect.mapError(
                   (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
                 ),
+                Effect.catch(orSentBundle),
               );
-      const continuation =
-        handoff.continuationPrompt ??
-        (packed === undefined
-          ? "This thread was moved here with its conversation. Continue where it left off."
-          : DEFAULT_CONTINUATION);
-      const attachmentId =
-        packed === undefined ? undefined : yield* upload(scope, handoff.environmentId, packed);
-      const repositoryKey =
+      const uploaded: NonNullable<typeof handoff.sentBundle> | undefined =
         cwd === undefined || packed === undefined
           ? undefined
-          : (yield* repositoryIdentities.resolve(cwd).pipe(Effect.orElseSucceed(() => null)))
-              ?.canonicalKey;
+          : yield* upload(scope, handoff.environmentId, packed).pipe(
+              Effect.flatMap((attachmentId) =>
+                repositoryIdentities.resolve(cwd).pipe(
+                  Effect.orElseSucceed(() => null),
+                  Effect.map((identity) => ({
+                    attachmentId,
+                    branch: packed.branch,
+                    tip: packed.tip,
+                    snapshot: packed.snapshot,
+                    repository: {
+                      rootCommit: packed.rootCommit,
+                      ...(identity === null ? {} : { canonicalKey: identity.canonicalKey }),
+                    },
+                    ...(packed.lfs ? { lfs: true as const } : {}),
+                    subagentBranches: packed.extras.flatMap(({ branch, commit, lfs }) =>
+                      commit === null
+                        ? []
+                        : [{ branch, commit, ...(lfs ? { lfs: true as const } : {}) }],
+                    ),
+                  })),
+                ),
+              ),
+              Effect.catch(orSentBundle),
+            );
+      const sent = uploaded ?? handoff.sentBundle;
+      const continuation =
+        handoff.continuationPrompt ??
+        (sent === undefined
+          ? "This thread was moved here with its conversation. Continue where it left off."
+          : DEFAULT_CONTINUATION);
       const withReports = yield* conversation(threadId);
       const runtimeMode = yield* modeWithinLink(handoff.environmentId, thread.runtimeMode);
       const argsFor = (extras: ReadonlyArray<HandoffGit.HandoffExtra>) => {
         const subagentBranches = extras.flatMap(({ branch, commit }) =>
           commit === null ? [] : [{ branch, commit }],
         );
-        const lfsNotice = packed?.lfs
+        const lfsNotice = sent?.lfs
           ? ` Git LFS files in this checkout arrived as pointers. ${LFS_DOWNLOAD_GUIDANCE}`
           : extras.some((extra) => extra.commit !== null && extra.lfs)
             ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
@@ -741,23 +769,28 @@ const make = Effect.gen(function* () {
           messages: withReports(subagentReports(subagents, extras)),
           continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
           ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
-          ...(packed === undefined || attachmentId === undefined
+          ...(sent === undefined
             ? {}
             : {
                 bundle: {
-                  attachmentId,
-                  branch: packed.branch,
-                  tip: packed.tip,
-                  snapshot: packed.snapshot,
-                  repository: {
-                    rootCommit: packed.rootCommit,
-                    ...(repositoryKey === undefined ? {} : { canonicalKey: repositoryKey }),
-                  },
+                  attachmentId: sent.attachmentId,
+                  branch: sent.branch,
+                  tip: sent.tip,
+                  snapshot: sent.snapshot,
+                  ...(sent.repository === undefined ? {} : { repository: sent.repository }),
                 },
               }),
         };
       };
-      const extras = packed?.extras ?? [];
+      const extras: ReadonlyArray<HandoffGit.HandoffExtra> =
+        packed !== undefined && uploaded !== undefined
+          ? packed.extras
+          : requested.map((extra) => ({
+              ...extra,
+              uncommitted: false,
+              commit: null,
+              ...sent?.subagentBranches?.find(({ branch }) => branch === extra.branch),
+            }));
       const importArgs = argsFor(extras);
       const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
@@ -783,10 +816,23 @@ const make = Effect.gen(function* () {
       );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
-        yield* move({ ...handoff, confirmingImport: true }, "confirming-import").pipe(
+        yield* move(
+          {
+            ...handoff,
+            confirmingImport: true,
+            ...(sent === undefined ? {} : { sentBundle: sent }),
+          },
+          "confirming-import",
+        ).pipe(
           Effect.tap(() => Effect.sync(() => recovering.set(threadId, handoff.handoffId))),
           Effect.uninterruptible,
         );
+      } else if (uploaded !== undefined) {
+        // A later retry may find the checkout gone, and must not name an upload dropped since.
+        yield* move(
+          { ...handoff, sentBundle: uploaded },
+          `replace-bundle:${uploaded.attachmentId}`,
+        ).pipe(Effect.uninterruptible);
       }
       yield* requireActive;
       let reply = yield* Effect.result(importThere);
@@ -882,6 +928,14 @@ const make = Effect.gen(function* () {
           (cause) => new ThreadHandoffError({ reason: "failed", message: cause.message, cause }),
         ),
       );
+      const cwd =
+        records.thread.worktreePath ??
+        (yield* projects.getById(records.thread.projectId).pipe(
+          Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot),
+          Effect.orElseSucceed(() => undefined),
+        ));
+      // The move would refuse it once accepted, so no destination is offered.
+      const notGit = cwd !== undefined && !(yield* git.canPack(cwd));
       return yield* Effect.forEach(
         listed,
         (link) =>
@@ -897,6 +951,14 @@ const make = Effect.gen(function* () {
                     : link.status !== "reachable"
                       ? "Not answering right now."
                       : "This link is read-only, so nothing can be moved over it.",
+              };
+            }
+            if (notGit) {
+              return {
+                ...destination,
+                projectId: null,
+                reason:
+                  "This thread's folder is not a Git repository with a commit, so it cannot move.",
               };
             }
             return yield* inspectRemoteProject(
@@ -1190,7 +1252,11 @@ const make = Effect.gen(function* () {
       // A move whose import reply was lost can stay unconfirmed for good, as when the link was
       // paired again meanwhile. Giving up releases this copy; the one there may exist.
       const unconfirmed = handoff?.state === "departing" && handoff.confirmingImport === true;
-      if (handoff === undefined || (handoff.state !== "pending" && !unconfirmed)) {
+      if (
+        handoff === undefined ||
+        (handoff.state !== "pending" && handoff.state !== "failed" && !unconfirmed) ||
+        (input.handoffId !== undefined && handoff.handoffId !== input.handoffId)
+      ) {
         return yield* new ThreadHandoffError({
           reason: "refused",
           message: "This thread has no move to cancel.",
@@ -1200,7 +1266,7 @@ const make = Effect.gen(function* () {
         input.threadId,
         handoff.state,
         null,
-        unconfirmed ? "cancel-unconfirmed" : "cancel",
+        unconfirmed ? "cancel-unconfirmed" : handoff.state === "failed" ? "dismiss" : "cancel",
         handoff.handoffId,
       );
       recovering.delete(input.threadId);
@@ -1292,19 +1358,26 @@ const make = Effect.gen(function* () {
   const start_: ThreadHandoff["Service"]["start_"] = () =>
     forkParked(
       Effect.gen(function* () {
+        const snapshot = yield* projections.getShellSnapshot().pipe(Effect.option);
         // Moves a restart cut short, or that were waiting for a turn that ended meanwhile.
-        const shells = yield* projections.getShellSnapshot().pipe(
-          Effect.map((snapshot) => snapshot.threads),
-          Effect.orElseSucceed(() => []),
-        );
         yield* Effect.forEach(
-          shells.filter(
-            (shell) => shell.handoff?.state === "pending" || shell.handoff?.state === "departing",
-          ),
-          (shell) => settle(shell.id),
+          Option.match(snapshot, {
+            onNone: () => [],
+            onSome: (shells) =>
+              shells.threads.filter(
+                (shell) =>
+                  shell.handoff?.state === "pending" || shell.handoff?.state === "departing",
+              ),
+          }),
+          (shell) => settle(shell.id).pipe(Effect.forkIn(handoffs)),
           { discard: true },
         );
-        yield* threads.streamDomainEvents.pipe(
+        // Turns that ended from the snapshot on, during that sweep included, still settle.
+        const ended = Option.match(snapshot, {
+          onNone: () => threads.streamDomainEvents,
+          onSome: ({ snapshotSequence }) => threads.streamDomainEventsFrom(snapshotSequence),
+        });
+        yield* ended.pipe(
           Stream.filter(
             (event) =>
               (event.type === "run.updated" &&
@@ -1320,7 +1393,8 @@ const make = Effect.gen(function* () {
               Stream.flatMap(() => Stream.fromIterable([...recovering.keys()])),
             ),
           ),
-          Stream.runForEach(settle),
+          // Each thread settles on its own fiber: one stalled move must not hold up the others.
+          Stream.runForEach((threadId) => settle(threadId).pipe(Effect.forkIn(handoffs))),
         );
       }).pipe(Effect.ignoreCause({ log: true })),
     );

@@ -7187,6 +7187,75 @@ it.effect.each([
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect.each([
+  { provider: "fixed-mode", switchesInSession: false, reopen: true },
+  { provider: "switchable", switchesInSession: true, reopen: false },
+])(
+  "reopens a $provider session on another runtime mode: $reopen",
+  ({ switchesInSession, reopen }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const pendingWork = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadId = ThreadId.make("thread-runtime-mode");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+          ],
+        });
+        const input = { threadId, providerSessionId, modelSelection, runtimePolicy };
+        const lowered = {
+          ...input,
+          runtimePolicy: { ...runtimePolicy, runtimeMode: "approval-required" as const },
+        };
+        assert.notEqual(runtimePolicy.runtimeMode, lowered.runtimePolicy.runtimeMode);
+        const original = yield* manager.open(input);
+        if (reopen) {
+          const providerThread = makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now: yield* DateTime.now,
+          });
+          const busy = yield* manager.holdForTurnStart(
+            { providerSessionId, providerThreadId: providerThread.id, runOrdinal: 1 },
+            manager.open(lowered).pipe(Effect.flip),
+          );
+          assert.instanceOf(busy, ProviderSessionManager.ProviderSessionOpenError);
+          yield* Ref.set(pendingWork, true);
+          const working = yield* manager.open(lowered).pipe(Effect.flip);
+          assert.instanceOf(working, ProviderSessionManager.ProviderSessionOpenError);
+          yield* Ref.set(pendingWork, false);
+          assert.strictEqual(yield* manager.open(input), original);
+        }
+        const next = yield* manager.open(lowered);
+        assert.equal(next !== original, reopen);
+        assert.strictEqual(yield* manager.open(lowered), next);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            hasPendingBackgroundWork: Ref.get(pendingWork),
+            capabilities: {
+              ...ExclusiveCapabilities,
+              sessions: {
+                ...ExclusiveCapabilities.sessions,
+                supportsRuntimeModeSwitchInSession: switchesInSession,
+              },
+            },
+          }),
+        ),
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect.each(["missing", "file"] as const)(
   "rejects a %s workspace before opening a provider session",
   (workspaceState) =>
