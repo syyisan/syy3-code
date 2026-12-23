@@ -6,7 +6,11 @@ import { parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { useClientSettings } from "~/hooks/useSettings";
 import { FileSurfaceFailure, FileSurfaceLoading, FileSurfaceNotice } from "./fileSurfaceChrome";
-import { PREVIEW_PAGE_ROWS, type TextPreviewResult } from "./largeTextProtocol";
+import {
+  LARGE_TEXT_MAX_COLUMNS,
+  PREVIEW_PAGE_ROWS,
+  type TextPreviewResult,
+} from "./largeTextProtocol";
 import { previewFailureText } from "./previewFailureMessages";
 import VirtualTablePreview from "./VirtualTablePreview";
 
@@ -17,8 +21,9 @@ function firstScreen(text: string, delimiter: "," | "\t" | null, complete: boole
   const rows = delimiter
     ? parseDelimitedPreview(text, delimiter, {
         maxRows: PREVIEW_PAGE_ROWS * 2 + 1,
-        maxColumns: 1024,
+        maxColumns: LARGE_TEXT_MAX_COLUMNS + 1,
         maxCellLength: FIRST_SCREEN_BYTES,
+        inputComplete: complete,
       }).rows
     : text
         .replace(/\r?\n$|\r$/, "")
@@ -35,6 +40,7 @@ type Meta = Extract<TextPreviewResult, { type: "meta" }>;
 function firstScreenState(text: string, delimiter: "," | "\t" | null, complete: boolean) {
   const rows = firstScreen(text, delimiter, complete);
   if (!rows.length) return null;
+  const widest = rows.reduce((max, row) => Math.max(max, row.length), 1);
   return {
     pages: new Map(
       [0, PREVIEW_PAGE_ROWS]
@@ -44,7 +50,8 @@ function firstScreenState(text: string, delimiter: "," | "\t" | null, complete: 
     meta: {
       type: "meta",
       count: rows.length,
-      columns: rows.reduce((max, row) => Math.max(max, row.length), 1),
+      columns: Math.min(LARGE_TEXT_MAX_COLUMNS, widest),
+      columnsTruncated: widest > LARGE_TEXT_MAX_COLUMNS,
       complete: false,
     } satisfies Meta as Meta,
   };
@@ -64,6 +71,7 @@ export default function LargeTextViewer(props: {
   readonly name: string;
   readonly src?: string;
   readonly text?: string;
+  readonly truncated?: boolean;
   readonly sizeBytes?: number;
   readonly onRetry?: () => void;
   readonly copyContents?: RefObject<(() => Promise<string>) | null>;
@@ -166,6 +174,7 @@ export default function LargeTextViewer(props: {
           type: "open",
           src: props.src,
           text: props.text,
+          truncated: props.truncated,
           sizeBytes: props.sizeBytes,
           delimiter: props.delimiter,
         },
@@ -187,7 +196,7 @@ export default function LargeTextViewer(props: {
     } else if (props.text !== undefined) {
       paintFirstScreen(
         props.text.slice(0, FIRST_SCREEN_BYTES),
-        props.text.length <= FIRST_SCREEN_BYTES,
+        !props.truncated && props.text.length <= FIRST_SCREEN_BYTES,
       );
       scheduleWorker();
     } else if (props.src) {
@@ -224,7 +233,7 @@ export default function LargeTextViewer(props: {
       worker.current = null;
       pending.current.clear();
     };
-  }, [props.src, props.text, props.delimiter, props.sizeBytes]);
+  }, [props.src, props.text, props.truncated, props.delimiter, props.sizeBytes]);
   useImperativeHandle(
     props.copyContents,
     () => () =>
@@ -280,7 +289,7 @@ export default function LargeTextViewer(props: {
           <Spinner size="md" tone="muted" />
         </div>
       ) : null}
-      {meta.columns === 1024 ? (
+      {meta.columnsTruncated ? (
         <FileSurfaceNotice>
           <T>Showing the first 1,024 columns. Source and Save retain every column.</T>
         </FileSurfaceNotice>
