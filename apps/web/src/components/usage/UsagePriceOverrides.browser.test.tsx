@@ -84,7 +84,7 @@ describe("UsagePriceOverrides", () => {
     await userEvent.type(page.getByLabelText("Input price for glm-5.3"), "2");
     expect(page.getByRole("alert").elements()).toEqual([]);
     // The missing price is flagged once focus leaves the row.
-    await page.getByRole("heading", { name: "Custom model prices" }).click();
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     await expect.element(page.getByRole("alert")).toHaveTextContent("Output is required.");
     await expect.element(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
   });
