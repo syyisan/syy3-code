@@ -23,7 +23,11 @@ function memoryStorage(): Storage {
 
 const storage = memoryStorage();
 // Loading the modules asks the shell a few questions; none of the answers matter here.
-const desktopBridgeStub = new Proxy({}, { get: () => () => null });
+const flushLocalStorage = vi.fn(async () => {});
+const desktopBridgeStub = new Proxy(
+  {},
+  { get: (_, name) => (name === "flushLocalStorage" ? flushLocalStorage : () => null) },
+);
 
 /** A page as the app loads it: every module starts fresh, and only the storage is shared. */
 async function openPage(desktop = true) {
@@ -39,7 +43,7 @@ async function openPage(desktop = true) {
   return {
     ...state,
     fileDraftStorage,
-    leave: () => page.dispatchEvent(new Event("pagehide", { cancelable: true })),
+    leave: () => page.dispatchEvent(new Event("beforeunload", { cancelable: true })),
   };
 }
 
@@ -73,7 +77,9 @@ describe("file drafts across pages", () => {
     page.setProjectFileQueryData(...file, "mi", "m");
     await vi.advanceTimersByTimeAsync(600);
     page.setProjectFileQueryData(...file, "mine", "mi");
+    flushLocalStorage.mockClear();
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(flushLocalStorage).toHaveBeenCalledOnce();
 
     expect((await openPage()).getUnsavedProjectFile(...file)?.data.contents).toBe("mine");
   });

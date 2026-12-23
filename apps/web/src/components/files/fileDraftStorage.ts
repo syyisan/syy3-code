@@ -29,7 +29,7 @@ const draftKey = ({ environmentId, cwd, relativePath }: FileDraftTarget) =>
   `${KEY_PREFIX}${JSON.stringify([environmentId, cwd, relativePath])}`;
 
 /** Keeps file edits that are not saved yet, so they outlive the page. One page at a time may use it. */
-function createFileDraftStorage(storage: Storage) {
+function createFileDraftStorage(storage: Storage, writeToDisk: () => void) {
   const waiting = new Map<string, { timer: ReturnType<typeof setTimeout>; store: () => void }>();
 
   const storedKeys = () =>
@@ -41,7 +41,9 @@ function createFileDraftStorage(storage: Storage) {
     clearTimeout(waiting.get(key)?.timer);
     waiting.delete(key);
     try {
+      if (storage.getItem(key) === null) return;
       storage.removeItem(key);
+      writeToDisk();
     } catch (error) {
       console.error("[FILE-DRAFTS] Could not remove a stored draft.", error);
     }
@@ -54,6 +56,7 @@ function createFileDraftStorage(storage: Storage) {
       const used = others.reduce((sum, other) => sum + (storage.getItem(other)?.length ?? 0), 0);
       if (used + value.length > MAX_STORED_CHARS) throw new Error("Stored drafts are full.");
       storage.setItem(key, value);
+      writeToDisk();
     } catch (error) {
       console.error("[FILE-DRAFTS] Could not store an unsaved file.", error);
     }
@@ -110,11 +113,14 @@ function createFileDraftStorage(storage: Storage) {
  */
 export const fileDraftStorage =
   typeof window !== "undefined" && window.desktopBridge !== undefined
-    ? createFileDraftStorage(window.localStorage)
+    ? createFileDraftStorage(window.localStorage, () => {
+        window.desktopBridge?.flushLocalStorage?.().catch(() => {});
+      })
     : null;
 
 if (fileDraftStorage) {
   // Drops old drafts at each start, also when nobody opens a file.
   fileDraftStorage.load();
-  window.addEventListener("pagehide", () => fileDraftStorage.flush());
+  // Not pagehide: when the app quits, the process can be gone before that write arrives.
+  window.addEventListener("beforeunload", () => fileDraftStorage.flush());
 }
