@@ -550,6 +550,89 @@ it.effect("selects unfinished recovery work without reading settled thread histo
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("recovers the card of a pending approval that belongs to no run", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = yield* createThread("background-approval");
+    yield* createRun(threadId, "completed");
+    const requestId = RuntimeRequestId.make("request:background-approval");
+    const nodeId = NodeId.make("node:background-approval");
+    const itemId = TurnItemId.make("item:background-approval");
+    const shared = {
+      threadId,
+      runId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      status: "waiting" as const,
+      startedAt: now,
+      completedAt: null,
+    };
+    yield* projections.apply({
+      id: EventId.make("event:background-approval:node"),
+      type: "node.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        ...shared,
+        id: nodeId,
+        parentNodeId: null,
+        rootNodeId: nodeId,
+        kind: "approval_request",
+        countsForRun: false,
+        runtimeRequestId: requestId,
+        checkpointScopeId: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:background-approval:request"),
+      type: "runtime-request.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "command",
+        status: "pending",
+        responseCapability: { type: "not_resumable", reason: "Process stopped" },
+        createdAt: now,
+        resolvedAt: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:background-approval:item"),
+      type: "turn-item.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        ...shared,
+        id: itemId,
+        nodeId,
+        parentItemId: null,
+        ordinal: 1,
+        title: null,
+        updatedAt: now,
+        type: "approval_request",
+        requestId,
+        requestKind: "command",
+        prompt: "rm -rf build",
+      },
+    });
+    const recovery = yield* projections.getRuntimeRecoveryProjection(threadId);
+    assert.deepEqual(
+      recovery.turnItems.map((item) => item.id),
+      [itemId],
+    );
+    assert.deepEqual(
+      recovery.nodes.map((node) => node.id),
+      [nodeId],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("maintains delegated candidate indexes across legacy rows and payload transitions", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

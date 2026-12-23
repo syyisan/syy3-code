@@ -1020,7 +1020,7 @@ export function composerFileMatchesReattachMarker(
   );
 }
 
-function terminalContextDedupKey(context: TerminalContextDraft): string {
+export function terminalContextDedupKey(context: TerminalContextDraft): string {
   return `${context.terminalId}\u0000${context.lineStart}\u0000${context.lineEnd}`;
 }
 
@@ -4374,9 +4374,19 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 reviewCommentContextId(previous.id),
               ).prompt;
             }
-            prompt = ensureInlineContextReferences(
-              prompt,
-              reviewComments.map(reviewCommentContextReference),
+            const references = new Map(
+              reviewComments.map((comment) => {
+                const reference = reviewCommentContextReference(comment);
+                return [reference.contextId, reference] as const;
+              }),
+            );
+            // A comment can move to other lines, so its chip label follows the record.
+            prompt = replaceComposerContextReferences(
+              ensureInlineContextReferences(prompt, [...references.values()]),
+              (occurrence) => {
+                const reference = references.get(occurrence.contextId);
+                return reference ? formatInlineContextReference(reference) : occurrence.source;
+              },
             );
             const nextDraft = { ...existing, prompt, reviewComments };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
