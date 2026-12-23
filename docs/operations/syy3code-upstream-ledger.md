@@ -76,6 +76,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#514 Windows の起動の警告・ウィンドウの復帰と、Linux のメモリ判定・スコープ・タブの描画](upstream-ledger/syy3-514.md)
 - [#515 チェックポイントのスナップショット待ち、submodule の索引、差分の上限](upstream-ledger/515.md)
 - [#516 期限切れのシステム CA・SSH の Include の循環・CLI の設定書き込みの競合](upstream-ledger/syy3-516.md)
+- [#528 再起動で切れたターンの続きを、後の依頼より先に処理する](upstream-ledger/syy3-528.md)
 - [#532 差分パネルの、一覧から漏れていた修正](upstream-ledger/532.md)
 - [#538 ファイルとプレビューの、一覧から漏れていた上流の変更](upstream-ledger/538.md)
 
