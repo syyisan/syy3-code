@@ -263,10 +263,13 @@ interface CreateManagerOptions {
     readonly childCommand: string | null;
     readonly processIds: ReadonlyArray<number>;
   }>;
-  processTable?: Effect.Effect<
-    ReadonlyArray<{ readonly pid: number; readonly ppid: number; readonly name: string }>,
-    never
-  >;
+  /** Empty by default. "host" reads the table the way the server does. */
+  processTable?:
+    | "host"
+    | Effect.Effect<
+        ReadonlyArray<{ readonly pid: number; readonly ppid: number; readonly name: string }>,
+        never
+      >;
   foregroundProcessGroup?: (terminalPid: number) => Effect.Effect<number | null>;
   canonicalInput?: (process: PtyAdapter.PtyProcess) => Effect.Effect<boolean | undefined>;
   subprocessPollIntervalMs?: number;
@@ -319,8 +322,10 @@ const createManager = (
         ...(options.subprocessInspector !== undefined
           ? { subprocessInspector: options.subprocessInspector }
           : {}),
-        ...(options.processTable !== undefined ? { processTable: options.processTable } : {}),
         // Fixture pids are not real processes; default to a shell idle at its prompt.
+        ...(options.processTable === "host"
+          ? {}
+          : { processTable: options.processTable ?? Effect.succeed([]) }),
         foregroundProcessGroup: options.foregroundProcessGroup ?? ((pid) => Effect.succeed(pid)),
         ...(options.canonicalInput !== undefined ? { canonicalInput: options.canonicalInput } : {}),
         ...(options.subprocessPollIntervalMs !== undefined
@@ -1952,7 +1957,11 @@ it.layer(
     platform: "linux" | "win32",
     runner: ProcessRunner.ProcessRunner["Service"],
   ) =>
-    createManager(5, { subprocessPollIntervalMs: 1_000, processKillGraceMs: 0 }).pipe(
+    createManager(5, {
+      processTable: "host",
+      subprocessPollIntervalMs: 1_000,
+      processKillGraceMs: 0,
+    }).pipe(
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
       Effect.provideService(WindowsProcessTable.NativeBinding, null),
       Effect.provide(layerWithHostPlatform(platform)),
@@ -2047,6 +2056,7 @@ it.layer(
         let runnerCalls = 0;
         const { manager } = yield* createManager(5, {
           ptyAdapter: new FakePtyAdapter("sync", process.ppid),
+          processTable: "host",
           subprocessPollIntervalMs: 60_000,
         }).pipe(
           Effect.provideService(ProcessRunner.ProcessRunner, {
@@ -2092,6 +2102,7 @@ it.layer(
       } as unknown as typeof FfiRs;
       let runnerCalls = 0;
       const { manager } = yield* createManager(5, {
+        processTable: "host",
         subprocessPollIntervalMs: 60_000,
       }).pipe(
         Effect.provideService(ProcessRunner.ProcessRunner, {

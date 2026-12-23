@@ -1269,6 +1269,7 @@ describe("DesktopShellEnvironment", () => {
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "C:\\Windows" };
       const commands: Array<string> = [];
+      const warnings: Array<unknown> = [];
       yield* runShellEnvironment({
         env,
         platform: "win32",
@@ -1294,7 +1295,15 @@ describe("DesktopShellEnvironment", () => {
             assert.isTrue(yield* service.discoveryFinished);
             return true;
           }),
-      }).pipe(Effect.provide(Logger.layer([])));
+      }).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make(({ logLevel, message }) => {
+              if (logLevel === "Warn") warnings.push(message);
+            }),
+          ]),
+        ),
+      );
 
       assert.deepEqual(commands.toSorted(), [
         "powershell.exe",
@@ -1302,6 +1311,7 @@ describe("DesktopShellEnvironment", () => {
         "pwsh.exe",
         "pwsh.exe",
       ]);
+      assert.deepEqual(warnings, []);
       assert.include(env.PATH, "C:\\Tools");
     }),
   );

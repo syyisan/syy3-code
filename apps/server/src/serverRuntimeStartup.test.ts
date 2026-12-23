@@ -22,8 +22,13 @@ import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Duration from "effect/Duration";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as GitWorkflowService from "./git/GitWorkflowService.ts";
+import * as GitManager from "./git/GitManager.ts";
+import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
@@ -206,6 +211,7 @@ it.effect.each([
         prepareTrial: () => Effect.undefined,
       }),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+      Layer.mock(GitWorkflowService.GitWorkflowService)({}),
       // No provider logins or Connect link, so startup records no owners.
       FileSystem.layerNoop({
         // An update restart of this home was just marked.
@@ -307,18 +313,149 @@ it.effect("enqueueCommand fails queued work when readiness fails", () =>
   }),
 );
 
+it.effect("automatic pull backs off failing checkouts and paces slow ones", () =>
+  Effect.gen(function* () {
+    const attempts: string[] = [];
+    let slowFails = true;
+    let bigScan = Duration.seconds(20);
+    const git = Layer.mock(GitVcsDriver.GitVcsDriver)({
+      statusDetailsRemote: (cwd: string) =>
+        Effect.suspend(() => {
+          attempts.push(cwd);
+          if (cwd === "/big") {
+            return TestClock.adjust(bigScan).pipe(
+              Effect.as({ isRepo: true, isDefaultBranch: false, branch: "feature" } as never),
+            );
+          }
+          return cwd === "/slow" && slowFails
+            ? Effect.fail(new Error("Git command timed out.") as never)
+            : Effect.succeed({
+                isRepo: true,
+                branch: "main",
+                isDefaultBranch: true,
+                hasUpstream: true,
+                aheadCount: 0,
+                behindCount: 0,
+              } as never);
+        }),
+    });
+    const workflow = Layer.mock(GitWorkflowService.GitWorkflowService)({});
+    const projects = ["/slow", "/fast"].map(
+      (workspaceRoot) => ({ id: ProjectId.make(workspaceRoot), workspaceRoot }) as never,
+    );
+    const pacing: ServerRuntimeStartup.AutoPullPacing = {
+      interval: Duration.seconds(30),
+      roots: new Map(),
+    };
+    const pass = ServerRuntimeStartup.autoPullProjects(
+      projects,
+      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+      pacing,
+    ).pipe(Effect.provide([git, workflow]));
+    const passAfter = (seconds: number) =>
+      Effect.gen(function* () {
+        attempts.length = 0;
+        yield* TestClock.adjust(Duration.seconds(seconds));
+        yield* pass;
+        return [...attempts].sort();
+      });
+
+    yield* pass;
+    // Failures wait 30 s, 60 s, 120 s, ... before the next try; healthy roots keep every pass.
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast"]);
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+    assert.deepStrictEqual(yield* passAfter(60), ["/fast"]);
+    slowFails = false;
+    assert.deepStrictEqual(yield* passAfter(60), ["/fast", "/slow"]);
+    assert.strictEqual(pacing.roots.get("/slow")?.consecutiveFailures, 0);
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+
+    // A scan that succeeds but takes 20 s waits 4x its duration (80 s) before the next one.
+    const projectsBig = [{ id: ProjectId.make("/big"), workspaceRoot: "/big" }] as never;
+    const bigPass = ServerRuntimeStartup.autoPullProjects(
+      projectsBig,
+      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+      pacing,
+    ).pipe(Effect.provide([git, workflow]));
+    const bigPassAfter = (seconds: number) =>
+      Effect.gen(function* () {
+        attempts.length = 0;
+        yield* TestClock.adjust(Duration.seconds(seconds));
+        yield* bigPass;
+        return attempts.length;
+      });
+    yield* bigPass;
+    bigScan = Duration.zero;
+    assert.strictEqual(yield* bigPassAfter(30), 0);
+    assert.strictEqual(yield* bigPassAfter(30), 0);
+    assert.strictEqual(yield* bigPassAfter(30), 1);
+    // Once the scan is fast again, it runs on every pass.
+    assert.strictEqual(yield* bigPassAfter(30), 1);
+  }),
+);
+
+it.effect("automatic pull backs off a project folder that is gone or not a repository", () =>
+  Effect.gen(function* () {
+    const attempts: string[] = [];
+    // What the Git driver returns when the project folder was deleted: a success, not a failure.
+    const git = Layer.mock(GitVcsDriver.GitVcsDriver)({
+      statusDetailsRemote: (cwd: string) =>
+        Effect.sync(() => {
+          attempts.push(cwd);
+          return {
+            isRepo: false,
+            hasPrimaryRemote: false,
+            defaultBranch: null,
+            isDefaultBranch: false,
+            branch: null,
+            upstreamRef: null,
+            hasUpstream: false,
+          } as never;
+        }),
+    });
+    const workflow = GitWorkflowService.layer.pipe(
+      Layer.provide([
+        git,
+        Layer.mock(GitManager.GitManager)({}),
+        Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({}),
+        FileSystem.layerNoop({ realPath: Effect.succeed }),
+        Path.layer,
+      ]),
+    );
+    const pacing: ServerRuntimeStartup.AutoPullPacing = {
+      interval: Duration.seconds(30),
+      roots: new Map(),
+    };
+    const pass = ServerRuntimeStartup.autoPullProjects(
+      [{ id: ProjectId.make("/gone"), workspaceRoot: "/gone" } as never],
+      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+      pacing,
+    ).pipe(Effect.provide([git, workflow]));
+
+    yield* pass;
+    for (let i = 0; i < 5; i++) {
+      yield* TestClock.adjust(Duration.seconds(30));
+      yield* pass;
+    }
+    // Six passes over three minutes: a missing folder must not spawn Git on every one of them.
+    assert.isBelow(attempts.length, 6);
+  }),
+);
+
 it.effect("automatic pull only updates enabled, behind, clean default-branch checkouts", () =>
   Effect.gen(function* () {
     const pulled: string[] = [];
     const workingTreeReads: string[] = [];
     const facts = (cwd: string) => ({
       isRepo: true,
+      branch: cwd === "/feature" ? "feature" : "main",
       isDefaultBranch: cwd !== "/feature",
       hasUpstream: true,
       aheadCount: cwd === "/ahead" ? 1 : 0,
       behindCount: cwd === "/current" ? 0 : 1,
     });
-    const git = {
+    const git = Layer.mock(GitVcsDriver.GitVcsDriver)({
       statusDetailsRemote: (cwd: string) =>
         Effect.gen(function* () {
           // Ahead/behind must come from the fetch this pass waits for, not old references.
@@ -329,18 +466,30 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
       statusDetailsLocal: (cwd: string) =>
         Effect.sync(() => {
           workingTreeReads.push(cwd);
-          return { ...facts(cwd), hasWorkingTreeChanges: cwd === "/dirty" } as never;
+          return {
+            ...facts(cwd),
+            ...(cwd === "/switched" ? { branch: "feature", isDefaultBranch: false } : {}),
+            hasWorkingTreeChanges: cwd === "/dirty",
+          } as never;
         }),
-      pullCurrentBranch: (cwd: string) =>
+      pullCurrentBranch: (cwd) =>
         Effect.sync(() => {
           pulled.push(cwd);
-          return {
-            status: "pulled" as const,
-            refName: "main",
-            upstreamRef: "origin/main",
-          };
+          return { status: "pulled" as const, refName: "main", upstreamRef: "origin/main" };
         }),
-    } as unknown as GitVcsDriver.GitVcsDriver["Service"];
+    });
+    const workflow = GitWorkflowService.layer.pipe(
+      Layer.provide([
+        git,
+        Layer.mock(GitManager.GitManager)({}),
+        Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
+          resolve: ({ cwd }) =>
+            Effect.succeed({ repository: { rootPath: cwd } } as VcsDriverRegistry.VcsDriverHandle),
+        }),
+        FileSystem.layerNoop({ realPath: Effect.succeed }),
+        Path.layer,
+      ]),
+    );
     const project = (workspaceRoot: string) =>
       ({ id: ProjectId.make(workspaceRoot), workspaceRoot }) as never;
     const overrides = (entries: Record<string, boolean>) => ({
@@ -360,6 +509,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         project("/dirty"),
         project("/ahead"),
         project("/feature"),
+        project("/switched"),
         project("/disabled"),
       ],
       overrides({
@@ -368,18 +518,19 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         "/dirty": true,
         "/ahead": true,
         "/feature": true,
+        "/switched": true,
         "/disabled": false,
       }),
-    ).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, git));
+    ).pipe(Effect.provide([git, workflow]));
 
     assert.deepStrictEqual(pulled, ["/clean"]);
-    assert.deepStrictEqual(workingTreeReads, ["/clean", "/dirty"]);
+    assert.deepStrictEqual(workingTreeReads, ["/clean", "/dirty", "/switched"]);
 
     pulled.length = 0;
     yield* ServerRuntimeStartup.autoPullProjects(
       [project("/inherited"), project("/opted-out"), project("/dirty")],
       { ...overrides({ "/opted-out": false }), defaultAutoPull: true },
-    ).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, git));
+    ).pipe(Effect.provide([git, workflow]));
     assert.deepStrictEqual(pulled, ["/inherited"]);
   }),
 );
