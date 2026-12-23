@@ -2662,7 +2662,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 );
         const hookReady = Effect.gen(function* () {
           if (!(yield* gitAtLeast(fetchCwd, 28))) return false;
-          yield* writeHook;
+          // Some mounts refuse chmod.
+          if (Exit.isFailure(yield* Effect.exit(writeHook))) return false;
           return yield* hookStarts;
         });
         if (yield* hookReady) {

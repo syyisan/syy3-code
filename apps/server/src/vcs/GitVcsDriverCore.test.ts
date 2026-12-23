@@ -2474,6 +2474,39 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("a background fetch still moves refs where the hook cannot be made executable", () =>
+    Effect.gen(function* () {
+      const { cwd, initialBranch, remoteHead } = yield* cloneBehindRemote;
+      const fileSystem = yield* FileSystem.FileSystem;
+      let refused = 0;
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          chmod: (path) =>
+            Effect.suspend(() => {
+              refused++;
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "chmod",
+                  pathOrDescriptor: path,
+                }),
+              );
+            }),
+        }),
+      );
+
+      yield* driver.statusDetailsRemote(cwd);
+
+      assert.equal(refused, 1);
+      assert.equal(
+        yield* git(cwd, ["rev-parse", `refs/remotes/origin/${initialBranch}`]),
+        remoteHead,
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("still fetches other branches on the first pull", () =>
     Effect.gen(function* () {
       const driver = yield* GitVcsDriver.GitVcsDriver;
