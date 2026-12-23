@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vite-plus/test";
-import { makeSpeechTextCorrector } from "./customWords.ts";
+import { applySpeechAliases, makeSpeechTextCorrector } from "./customWords.ts";
 
 it("corrects each streaming partial the same as a fresh corrector would", () => {
   const words = ["GitHub", "Kubernetes"];
@@ -40,4 +40,35 @@ it("finds a capitalized match on a server with a Turkish locale", () => {
   });
   const correct = makeSpeechTextCorrector([], [{ term: "GitHub", aliases: ["git hub"] }]);
   expect(correct("open GIT HUB and GITHUB")).toBe("open GitHub and GitHub");
+});
+
+it.each([
+  ["spaces the entry repeats", [{ term: "GitHub", aliases: ["git   hub"] }], "open git hub now"],
+  [
+    "spaces the transcript repeats",
+    [{ term: "GitHub", aliases: ["git hub"] }],
+    "open git  hub now",
+  ],
+  [
+    "a no-break space in the transcript",
+    [{ term: "GitHub", aliases: ["git hub"] }],
+    "open git\u00a0hub now",
+  ],
+  [
+    "a later entry named like an earlier alias",
+    [
+      { term: "GitHub", aliases: ["git hub"] },
+      { term: "git hub", aliases: ["jit hub"] },
+    ],
+    "open jit hub now",
+  ],
+])("matches %s", (_case, words, spoken) => {
+  const once = applySpeechAliases(spoken, words);
+  expect(once).toBe("open GitHub now");
+  expect(applySpeechAliases(once, words)).toBe(once);
+});
+
+it("does not join words across a line break", () => {
+  const words = [{ term: "GitHub", aliases: ["git hub"] }];
+  expect(applySpeechAliases("open git\nhub", words)).toBe("open git\nhub");
 });
