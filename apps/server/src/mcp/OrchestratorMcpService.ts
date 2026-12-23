@@ -58,6 +58,7 @@ import {
   type RuntimeMode,
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
+  reportedScheduledRunStatus,
   scheduledTaskThreadMode,
   type ServerProvider,
   type ServerProviderModel,
@@ -303,7 +304,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
-    lastRunStatus: task.lastRunStatus,
+    lastRunStatus: reportedScheduledRunStatus(task),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),

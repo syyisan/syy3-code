@@ -298,6 +298,8 @@ export const ScheduledTask = Schema.Struct({
   lastRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
   lastRunError: Schema.NullOr(Schema.String),
+  /** The last run was sent and its turn has not ended, so its status is not final yet. */
+  lastRunInProgress: Schema.optional(Schema.Boolean),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   webhook: Schema.optional(ScheduledTaskWebhookEndpoint),
   /**
@@ -309,6 +311,14 @@ export const ScheduledTask = Schema.Struct({
   usageLimitDeferral: Schema.optionalKey(ScheduledTaskUsageLimitDeferral),
 });
 export type ScheduledTask = typeof ScheduledTask.Type;
+
+/** The last run's status, or `running` while the turn its accepted message started goes on. */
+export const reportedScheduledRunStatus = (
+  task: Pick<ScheduledTask, "lastRunStatus" | "lastRunInProgress">,
+): ScheduledTaskRunStatus =>
+  task.lastRunStatus === "succeeded" && task.lastRunInProgress === true
+    ? "running"
+    : task.lastRunStatus;
 
 export const ScheduledTaskListInput = Schema.Struct({});
 export type ScheduledTaskListInput = typeof ScheduledTaskListInput.Type;

@@ -64,10 +64,10 @@ vi.mock("node:fs", async (importOriginal) => {
 
 vi.mock("electron", () => ({ app: {} }));
 
+import { sqliteFileUri } from "@t3tools/shared/databaseCopy";
 import {
   importHome,
   importHomeAtStartup,
-  sqliteFileUri,
   startupImportHomes,
   type HomeImportOutcome,
 } from "./DesktopHomeImport.ts";

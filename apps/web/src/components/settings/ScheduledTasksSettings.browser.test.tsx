@@ -360,6 +360,17 @@ describe("ScheduledTasksSettings", () => {
     await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
   });
 
+  it("shows an accepted run as running until its turn ends", async () => {
+    setup();
+    state.tasks = [{ ...task, lastRunStatus: "succeeded", lastRunInProgress: true }];
+    await using screen = await render(<ScheduledTasksSettings />);
+    await expect.element(screen.getByText("Running", { exact: true })).toBeVisible();
+
+    state.tasks = [{ ...task, lastRunStatus: "succeeded" }];
+    await screen.rerender(<ScheduledTasksSettings />);
+    await expect.element(screen.getByText("Succeeded", { exact: true })).toBeVisible();
+  });
+
   it("waits for every machine before saying there are no tasks", async () => {
     setup();
     state.secondary = true;

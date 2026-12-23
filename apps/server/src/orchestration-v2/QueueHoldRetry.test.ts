@@ -10,6 +10,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -73,15 +74,19 @@ const transientFailure: OrchestrationV2ProviderFailure = {
   retryable: null,
 };
 
+const scheduledTaskId = ScheduledTaskId.make("task:queue-hold-retry");
+
 /**
  * A thread whose first message runs and whose other messages wait behind it. Messages named
- * `other-…` go to the second provider.
+ * `other-…` go to the second provider; ones named `scheduled-…` come from one task's schedule,
+ * and all but `scheduled-launch` start a fresh session.
  */
 const queuedThread = (
   name: string,
   queued: ReadonlyArray<string>,
   /** The named message is the wake that told the thread its delegated task asked a question. */
   question?: { readonly key: string; readonly taskId: NodeId },
+  first = "first",
 ) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -103,7 +108,7 @@ const queuedThread = (
       createdBy: "user",
       creationSource: "web",
     });
-    for (const [index, key] of ["first", ...queued].entries()) {
+    for (const [index, key] of [first, ...queued].entries()) {
       // Delivery order goes by request time, so each message needs its own.
       yield* TestClock.adjust("1 millis");
       yield* orchestrator.dispatch({
@@ -115,6 +120,10 @@ const queuedThread = (
         attachments: [],
         modelSelection: key.startsWith("other-") ? otherModelSelection : modelSelection,
         dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
+        ...(key.startsWith("scheduled-") ? { scheduledTaskId } : {}),
+        ...(key.startsWith("scheduled-") && key !== "scheduled-launch"
+          ? { freshContext: true }
+          : {}),
         ...(question?.key === key
           ? {
               notification: {
@@ -620,5 +629,35 @@ it.effect.each([
     });
     assert.isNull(yield* thread.retry);
     assert.deepEqual(yield* thread.retryEffects, []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "a scheduled fresh run that fails for good does not hold its task's next occurrence",
+  () =>
+    Effect.gen(function* () {
+      const thread = yield* queuedThread(
+        "scheduled-fresh",
+        ["user-follow-up", "scheduled-next"],
+        undefined,
+        "scheduled-launch",
+      );
+      yield* thread.end("scheduled-launch", "failed", {
+        heldKey: "user-follow-up",
+        failure: { ...transientFailure, retryable: false },
+      });
+      yield* thread.awaitStarting("scheduled-next");
+      assert.equal(yield* thread.stateOf("user-follow-up"), "queued:held");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("another task's failure still holds a scheduled fresh run", () =>
+  Effect.gen(function* () {
+    const thread = yield* queuedThread("scheduled-after-user", ["scheduled-next"]);
+    yield* thread.end("first", "failed", {
+      heldKey: "scheduled-next",
+      failure: { ...transientFailure, retryable: false },
+    });
+    assert.equal(yield* thread.stateOf("scheduled-next"), "queued:held");
   }).pipe(Effect.provide(layerTest)),
 );

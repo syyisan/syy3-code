@@ -1,10 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import { discoverSshHosts, parseKnownHosts } from "./config.ts";
+
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
 
 function makeTempHomeDir() {
   return Effect.gen(function* () {
@@ -405,6 +408,62 @@ describe("ssh config", () => {
       assert.deepEqual(
         hosts.map((host) => `${host.alias} ${host.port}`),
         ["192.0.2.10 2222", "192.0.2.10 2223", "box null", "fixture null", "prod null"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("skips unreadable directories when expanding Include globs", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const homeDir = yield* makeTempHomeDir();
+      const sshDir = path.join(homeDir, ".ssh");
+      const restrictedDir = path.join(sshDir, "restricted.d");
+      const lockedDir = path.join(sshDir, "locked");
+      yield* fs.makeDirectory(restrictedDir, { recursive: true });
+      yield* fs.makeDirectory(path.join(lockedDir, "sub"), { recursive: true });
+      yield* fs.chmod(restrictedDir, 0o000);
+      yield* fs.chmod(lockedDir, 0o000);
+      yield* Effect.addFinalizer(() => fs.chmod(restrictedDir, 0o700).pipe(Effect.ignore));
+      yield* Effect.addFinalizer(() => fs.chmod(lockedDir, 0o700).pipe(Effect.ignore));
+      yield* fs.writeFileString(
+        path.join(sshDir, "config"),
+        "Include restricted.d/*.conf\nInclude locked/sub/*.conf\nHost ok\n  HostName ok.example.com\n",
+      );
+      assert.deepEqual(yield* discoverSshHosts({ homeDir }), [
+        {
+          alias: "ok",
+          hostname: "ok.example.com",
+          username: null,
+          port: null,
+          source: "ssh-config",
+        },
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  // Creating file symlinks needs extra rights on Windows.
+  it.effect.skipIf(windowsHost)("skips symlink loops when expanding Includes", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const homeDir = yield* makeTempHomeDir();
+      const sshDir = path.join(homeDir, ".ssh");
+      const includeDir = path.join(sshDir, "config.d");
+      yield* fs.makeDirectory(includeDir, { recursive: true });
+      yield* fs.symlink("loop", path.join(sshDir, "loop"));
+      yield* fs.symlink("self.conf", path.join(includeDir, "self.conf"));
+      yield* fs.writeFileString(
+        path.join(includeDir, "real.conf"),
+        "Host real\n  HostName real.example.com\n",
+      );
+      yield* fs.writeFileString(
+        path.join(sshDir, "config"),
+        "Include loop\nInclude loop/*.conf\nInclude loop/sub/*.conf\nInclude config.d/*.conf\n",
+      );
+      assert.deepEqual(
+        (yield* discoverSshHosts({ homeDir })).map((host) => [host.alias, host.hostname]),
+        [["real", "real.example.com"]],
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );

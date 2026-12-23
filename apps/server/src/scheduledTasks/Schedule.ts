@@ -38,14 +38,15 @@ export function nextScheduledRunAt(
   if (time === null) return null;
   const weekdays =
     schedule.weekdays && schedule.weekdays.length > 0 ? new Set(schedule.weekdays) : null;
+  const fromWeekday = DateTime.toParts(from).weekDay;
   for (let offset = -1; offset <= 7; offset += 1) {
-    const targetDay = DateTime.add(from, { days: offset });
-    if (weekdays !== null && !weekdays.has(DateTime.toParts(targetDay).weekDay)) continue;
-    const candidate = DateTime.setParts(targetDay, {
-      hour: time.hour,
-      minute: time.minute,
-      second: 0,
-      millisecond: 0,
+    if (weekdays !== null && !weekdays.has((fromWeekday + offset + 7) % 7)) continue;
+    // Set day and time together so the zone resolves once, for the final wall time: an
+    // intermediate time in a DST gap could shift the weekday, and keeping the offset of
+    // `from` would pick the repeated fall-back hour twice.
+    const candidate = DateTime.mutate(from, (date) => {
+      date.setUTCDate(date.getUTCDate() + offset);
+      date.setUTCHours(time.hour, time.minute, 0, 0);
     });
     if (DateTime.toEpochMillis(candidate) <= DateTime.toEpochMillis(from)) continue;
     return candidate;

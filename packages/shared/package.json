@@ -7,6 +7,10 @@
       "types": "./src/databaseBackupNames.ts",
       "import": "./src/databaseBackupNames.ts"
     },
+    "./databaseCopy": {
+      "types": "./src/databaseCopy.ts",
+      "import": "./src/databaseCopy.ts"
+    },
     "./databaseMigrationHistory": {
       "types": "./src/databaseMigrationHistory.ts",
       "import": "./src/databaseMigrationHistory.ts"

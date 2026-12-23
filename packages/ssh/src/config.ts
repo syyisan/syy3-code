@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Predicate from "effect/Predicate";
 
 import { SshHostDiscoveryError } from "./errors.ts";
 
@@ -109,6 +110,19 @@ function hasGlobWildcard(value: string): boolean {
   return value.includes("*") || value.includes("?");
 }
 
+// A symlink loop (ELOOP, mapped to BadResource) resolves nowhere, like a dangling link.
+function isMissingOrUnreadable(error: PlatformError.PlatformError): boolean {
+  const { reason } = error;
+  return (
+    reason._tag === "NotFound" ||
+    reason._tag === "PermissionDenied" ||
+    (Predicate.hasProperty(reason.cause, "code") && reason.cause.code === "ELOOP")
+  );
+}
+
+const existsIfReadable = (fs: FileSystem.FileSystem, path: string) =>
+  fs.exists(path).pipe(Effect.catchIf(isMissingOrUnreadable, () => Effect.succeed(false)));
+
 const expandGlob = Effect.fnUntraced(function* (
   pattern: string,
 ): Effect.fn.Return<
@@ -119,7 +133,7 @@ const expandGlob = Effect.fnUntraced(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   if (!hasGlobWildcard(pattern)) {
-    return (yield* fs.exists(pattern)) ? [pattern] : NO_HOSTS;
+    return (yield* existsIfReadable(fs, pattern)) ? [pattern] : NO_HOSTS;
   }
 
   const directoryPattern = path.dirname(pattern);
@@ -130,19 +144,23 @@ const expandGlob = Effect.fnUntraced(function* (
   const matches = globMatcher(basePattern);
   const matchedPaths: string[] = [];
   for (const directory of directories) {
-    if (!(yield* fs.exists(directory))) continue;
-    if ((yield* fs.stat(directory)).type !== "Directory") continue;
-    // Like OpenSSH's glob, a wildcard-matched directory we cannot read matches nothing.
+    const info = yield* fs
+      .stat(directory)
+      .pipe(Effect.catchIf(isMissingOrUnreadable, () => Effect.undefined));
+    if (info?.type !== "Directory") continue;
+    // Like OpenSSH's glob, a directory we cannot read matches nothing.
     const entries = directoryIsGlob
       ? yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => NO_HOSTS))
-      : yield* fs.readDirectory(directory);
+      : yield* fs
+          .readDirectory(directory)
+          .pipe(Effect.catchIf(isMissingOrUnreadable, () => Effect.succeed(NO_HOSTS)));
     for (const entry of entries) {
       if (entry.startsWith(".") && !basePattern.startsWith(".")) continue;
       if (!matches(entry)) {
         continue;
       }
       const entryPath = path.join(directory, entry);
-      if (yield* fs.exists(entryPath)) {
+      if (yield* existsIfReadable(fs, entryPath)) {
         matchedPaths.push(entryPath);
       }
     }
