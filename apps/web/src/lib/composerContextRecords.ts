@@ -31,6 +31,7 @@ import type {
 import { decodeMsg, msg } from "gt-react";
 import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
+import { DIFF_EXCERPT_TRUNCATION_MARKER } from "@t3tools/shared/diffExcerpt";
 import {
   collectComposerContextReferences,
   sanitizeComposerContextLabel,
@@ -57,15 +58,13 @@ const PREVIEW_LABEL_MAX_CHARS = 48;
 const RESPONSE_LABEL_MAX_CHARS = 64;
 
 // Truncate selections to wire bounds before persistence to avoid send-time encoding failures.
-const TRUNCATION_MARKER = "\n… truncated …";
-
 function clampContextText(value: string, max: number): string {
   if (value.length <= max) return value;
-  let end = Math.max(0, max - TRUNCATION_MARKER.length);
+  let end = Math.max(0, max - DIFF_EXCERPT_TRUNCATION_MARKER.length);
   // Never end on a lone high surrogate.
   const last = value.charCodeAt(end - 1);
   if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return `${value.slice(0, end)}${TRUNCATION_MARKER}`;
+  return `${value.slice(0, end)}${DIFF_EXCERPT_TRUNCATION_MARKER}`;
 }
 
 type ReviewCommentPresentation = ReviewCommentContext | ReviewCommentContextRecord;
@@ -107,7 +106,7 @@ export function reviewCommentContextLabel(
   if (isPullRequestSummaryContext(comment) && pullRequestNumber !== null) {
     return `#${pullRequestNumber}`;
   }
-  const diffRange = /^([+-])(\d+)(?: to \1(\d+))?$/u.exec(comment.rangeLabel);
+  const diffRange = /^([+-]?)(\d+)(?: to \1(\d+))?$/u.exec(comment.rangeLabel);
   const rangeLabel = diffRange
     ? diffRangeLabel(diffRange[2]!, diffRange[3], diffRange[1] === "-", resolve)
     : comment.rangeLabel;

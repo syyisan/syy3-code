@@ -35,11 +35,17 @@ vi.mock("./StyledDiffCodeView", () => ({
           >
             Comment on {item.fileDiff.name}
           </button>
+          <button onClick={() => props.onSelectedLinesChange?.({ id: item.id, range })}>
+            Select in {item.fileDiff.name}
+          </button>
           {props.selectedLines?.id === item.id ? (
             <mark>Line {props.selectedLines.range.start}</mark>
           ) : null}
           {item.annotations?.map((annotation) => (
-            <div key={`${annotation.side}:${annotation.lineNumber}`}>
+            <div
+              key={`${annotation.side}:${annotation.lineNumber}`}
+              data-annotation={`${annotation.side}:${annotation.lineNumber}`}
+            >
               {props.renderAnnotation?.(annotation, item.fileDiff, item)}
             </div>
           ))}
@@ -51,7 +57,8 @@ import { AnnotatableCodeView } from "./AnnotatableCodeView";
 import type { StyledDiffCodeView } from "./StyledDiffCodeView";
 
 const target = DraftId.make("diff-draft-test");
-const range: SelectedLineRange = { start: 1, end: 1, side: "additions" };
+const defaultRange: SelectedLineRange = { start: 1, end: 1, side: "additions" };
+let range: SelectedLineRange = defaultRange;
 let container: HTMLDivElement;
 
 function file(
@@ -59,9 +66,10 @@ function file(
   fileVersion = 1,
   type: FileDiffMetadata["type"] = "change",
   prevName?: string,
+  patchBody = "@@ -1 +1 @@\n-old\n+new\n",
 ) {
   const fileDiff = parsePatchFiles(
-    `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-old\n+new\n`,
+    `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n${patchBody}`,
     { cacheKeyPrefix: name },
   )[0]!.files[0]!;
   fileDiff.type = type;
@@ -79,6 +87,7 @@ function view(
   files: ReturnType<typeof file>[],
   codeViewKey = "initial",
   pendingFiles: FileDiffMetadata[] = [],
+  diffStyle: "split" | "unified" = "split",
 ) {
   return (
     <StrictMode>
@@ -89,7 +98,7 @@ function view(
         sectionId="unstaged"
         sectionTitle="Uncommitted"
         composerDraftTarget={target}
-        options={{}}
+        options={{ diffStyle }}
         renderHeaderFilenameSuffix={() => null}
         renderHeaderPrefix={() => null}
         onFileCollapsedChange={() => {}}
@@ -122,24 +131,34 @@ function typeComment(text: string) {
   });
 }
 
-function setup(): Disposable {
-  const reset = () => useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
+function setup(nextRange: SelectedLineRange = defaultRange): Disposable {
+  const reset = () => {
+    range = defaultRange;
+    useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
+  };
   reset();
+  range = nextRange;
   container = document.createElement("div");
   return { [Symbol.dispose]: reset };
 }
 
 describe("diff comment drafts", () => {
-  it("keeps the text and selected line through refresh and a provisional lazy patch", async () => {
+  it("keeps the text and quoted line through refresh and a provisional lazy patch", async () => {
     using _drafts = setup();
     const original = file("shared.ts", 1, "rename-pure", "old.ts");
     await using screen = await render(view([original]), { container });
     await click("Comment on shared.ts");
     await typeComment("Keep this draft");
-    const refreshed = file("shared.ts", 2, "rename-pure", "old.ts");
+    const refreshed = file(
+      "shared.ts",
+      2,
+      "rename-pure",
+      "old.ts",
+      "@@ -1 +1,2 @@\n-old\n+inserted\n+new\n",
+    );
     await screen.rerender(view([refreshed], "refreshed"));
     expect(editor().value).toBe("Keep this draft");
-    expect(container.querySelector("mark")?.textContent).toBe("Line 1");
+    expect(container.querySelector("mark")?.textContent).toBe("Line 2");
 
     await screen.rerender(
       view([], "loading", [
@@ -149,15 +168,94 @@ describe("diff comment drafts", () => {
     expect(container.querySelector("textarea")).toBeNull();
     await screen.rerender(view([refreshed], "loaded"));
     expect(editor().value).toBe("Keep this draft");
-    expect(container.querySelector("mark")?.textContent).toBe("Line 1");
+    expect(container.querySelector("mark")?.textContent).toBe("Line 2");
     await click("Comment");
     expect(useComposerDraftStore.getState().getComposerDraft(target)?.reviewComments).toEqual([
       expect.objectContaining({
         filePath: "shared.ts",
         text: "Keep this draft",
-        selection: { ...range, endSide: "additions" },
+        diff: expect.stringContaining("+new"),
+        selection: { start: 2, end: 2, side: "additions", endSide: "additions" },
       }),
     ]);
     expect(container.querySelector("p")?.textContent).toBe("Keep this draft");
+  });
+
+  it("anchors upward-dragged drafts and submitted comments below the bottom line", async () => {
+    using _drafts = setup({ start: 3, end: 1, side: "additions" });
+    const entry = file(
+      "upward.ts",
+      1,
+      "change",
+      undefined,
+      "@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n",
+    );
+    await using _screen = await render(view([entry]), { container });
+    await click("Comment on upward.ts");
+    expect(container.querySelector("[data-annotation]")?.getAttribute("data-annotation")).toBe(
+      "additions:3",
+    );
+    await typeComment("Check lines 1-3");
+    await click("Comment");
+    expect(container.querySelector("[data-annotation]")?.getAttribute("data-annotation")).toBe(
+      "additions:3",
+    );
+    expect(useComposerDraftStore.getState().getComposerDraft(target)?.reviewComments).toEqual([
+      expect.objectContaining({
+        filePath: "upward.ts",
+        text: "Check lines 1-3",
+        selection: { start: 1, side: "additions", end: 3, endSide: "additions" },
+      }),
+    ]);
+  });
+
+  it("moves a queued comment and its composer chip with the line it quotes", async () => {
+    using _drafts = setup();
+    await using screen = await render(view([file("queued.ts")]), { container });
+    await click("Comment on queued.ts");
+    await typeComment("Check this");
+    await click("Comment");
+    const draft = () => useComposerDraftStore.getState().getComposerDraft(target);
+    expect(draft()?.prompt).toContain("queued.ts L1");
+
+    await screen.rerender(
+      view([file("queued.ts", 2, "change", undefined, "@@ -1 +1,2 @@\n-old\n+inserted\n+new\n")]),
+    );
+
+    expect(container.querySelector("[data-annotation]")?.getAttribute("data-annotation")).toBe(
+      "additions:2",
+    );
+    expect(draft()?.reviewComments).toEqual([
+      expect.objectContaining({
+        text: "Check this",
+        rangeLabel: "+2",
+        diff: "@@ -1,0 +2,1 @@\n+new",
+        selection: { start: 2, end: 2, side: "additions", endSide: "additions" },
+      }),
+    ]);
+    expect(draft()?.prompt).toContain("queued.ts L2");
+    expect(draft()?.prompt).not.toContain("queued.ts L1");
+  });
+
+  it.each([
+    { line: "an unchanged", start: 1, kept: false },
+    { line: "a deleted", start: 2, kept: true },
+  ])("switching to stacked view with $line old line selected", async ({ start, kept }) => {
+    using _drafts = setup({ start, end: start, side: "deletions" });
+    const entry = file(
+      "stacked.ts",
+      1,
+      "change",
+      undefined,
+      "@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n",
+    );
+    await using screen = await render(view([entry]), { container });
+    await click("Select in stacked.ts");
+    expect(container.querySelector("mark")).not.toBeNull();
+
+    await screen.rerender(view([entry], "initial", [], "unified"));
+
+    // Stacked unchanged rows have no old-side gutter, so a selection kept there hides the + button.
+    expect(container.querySelector("mark") !== null).toBe(kept);
   });
 });
