@@ -36,6 +36,42 @@ Before continuing a long or important thread, read the recent transcript and inc
 requirements the agent still needs in your next message. Starting a new thread and pasting a short
 handoff is also a good choice when the old conversation contains conflicting instructions.
 
+## Import conversations from T3 Code
+
+You can add conversations from T3 Code to syy3code at any time, including ones you started after
+syy3code first copied your T3 Code data. Quit syy3code, or stop its server, then run:
+
+```sh
+syy3code import-history
+```
+
+It looks for T3 Code on this computer (`~/.t3`), and for databases syy3code set aside because it
+could not open them. You can also name a T3 Code folder or a database file:
+
+```sh
+syy3code import-history /path/to/copy/statev2.sqlite
+```
+
+The command shows how many threads, messages, and attachments it would add, and asks before it adds
+them. Add `--dry-run` to only look, which also works while syy3code is running. Add
+`--project <folder>` to bring over one project.
+
+- **T3 Code keeps its data.** The import reads a temporary copy, which needs about twice the
+  database's size in free disk space.
+- **Threads arrive settled**, in the project that uses the same folder. A project you do not have yet
+  is added. If its folder is no longer on this computer, its threads are skipped.
+- **Only conversations and attachments come over.** Tool activity, checkpoints, queued messages,
+  scheduled tasks, subagent threads, side chats, branches, and worktrees do not. Nothing starts
+  running, and your next message in a thread begins a fresh provider session.
+- **Running it again is safe.** Threads that are already here stay as they are, so new messages added
+  to them in T3 Code do not come over. Threads you deleted here do not come back. If an import stops
+  partway, run it again to continue.
+- **A database from a newer T3 Code** than this syy3code knows is refused. Update syy3code, then retry.
+
+If syy3code runs as a [background service](./background-service.md) on Linux, stop it with
+`systemctl --user stop syy3code.service` first, and start it again afterwards with
+`syy3code service restart`.
+
 ## Keeping a recovery copy
 
 syy3code does not currently have a whole-thread export command. Before a major server update, stop

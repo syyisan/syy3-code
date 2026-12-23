@@ -16,6 +16,13 @@ import {
   incompatibleBackupPrefix,
 } from "@t3tools/shared/databaseBackupNames";
 import {
+  copyLiveDatabase,
+  isOwnedByLiveServer,
+  OWNER_LOCK_FILE,
+  removeDatabaseArtifacts,
+  verifyQuickCheck,
+} from "@t3tools/shared/databaseCopy";
+import {
   LAST_SHARED_MIGRATION_ID,
   migrationManifest,
   startupMigrationHistoryProblem,
@@ -123,7 +130,6 @@ const SAFE_STORAGE_FILES = ["connection-catalog.json", "saved-environments.json"
 const CONNECT_SECRET_PREFIX = "cloud-";
 const STAGING_PREFIX = ".home-import-";
 const LOCK_FILE = "home-import.lock.sqlite";
-const OWNER_LOCK_FILE = "server-owner.sqlite";
 // V1 homes only have state.sqlite, which the server imports on its first start.
 const DATABASES = ["statev2.sqlite", "state.sqlite"];
 
@@ -165,12 +171,6 @@ function copyEntry(source: string, destination: string, options: CopyOptions = {
   }
 }
 
-const isSqliteBusy = (error: unknown): boolean =>
-  error instanceof Error &&
-  "errcode" in error &&
-  typeof error.errcode === "number" &&
-  (error.errcode & 0xff) === 5;
-
 const RENAME_PAUSE = new Int32Array(new SharedArrayBuffer(4));
 
 function renameWithRetry(from: string, to: string, attempts = 8) {
@@ -182,39 +182,6 @@ function renameWithRetry(from: string, to: string, attempts = 8) {
       if (attempt >= attempts || !isLocked(error)) throw error;
       Atomics.wait(RENAME_PAUSE, 0, 0, attempt * 25);
     }
-  }
-}
-
-/** A running server holds an exclusive transaction on `server-owner.sqlite`. */
-function isOwnedByLiveServer(stateDir: string): boolean {
-  const ownerPath = NodePath.join(stateDir, OWNER_LOCK_FILE);
-  if (!NodeFS.existsSync(ownerPath)) return false;
-  try {
-    const database = new NodeSqlite.DatabaseSync(ownerPath, { readOnly: true });
-    try {
-      database.exec("PRAGMA busy_timeout = 0");
-      database.prepare("SELECT count(*) FROM sqlite_master").get();
-      return false;
-    } finally {
-      database.close();
-    }
-  } catch (error) {
-    return isSqliteBusy(error);
-  }
-}
-
-function removeDatabaseArtifacts(databasePath: string) {
-  for (const candidate of [databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
-    NodeFS.rmSync(candidate, { force: true });
-  }
-}
-
-function verifyQuickCheck(database: NodeSqlite.DatabaseSync, databasePath: string) {
-  const rows = database.prepare("PRAGMA quick_check").all() as ReadonlyArray<{
-    readonly quick_check?: unknown;
-  }>;
-  if (rows.length !== 1 || rows[0]?.quick_check !== "ok") {
-    throw new Error(`Staged SQLite database failed PRAGMA quick_check at ${databasePath}.`);
   }
 }
 
@@ -286,28 +253,13 @@ function emptyDatabaseError(database: string) {
   });
 }
 
-function copyLiveDatabase(source: string, destination: string) {
-  removeDatabaseArtifacts(destination);
-  const database = new NodeSqlite.DatabaseSync(source, { readOnly: true });
-  try {
-    database.exec("PRAGMA busy_timeout = 30000");
-    // VACUUM INTO turns an empty source into a database of one page.
-    if (database.prepare("PRAGMA page_count").get()?.page_count === 0) {
-      throw emptyDatabaseError(source);
-    }
-    database.prepare("VACUUM INTO ?").run(destination);
-  } finally {
-    database.close();
-  }
-}
-
 const LIVE_NO_SHM_ERROR =
   "Source server is actively writing without a WAL shared-memory index; retry after startup or shutdown.";
 
 function copyLiveOrThrow(source: string, destination: string, cause?: unknown): true {
   if (NodeFS.existsSync(`${source}-shm`)) {
     // A live server already holds -shm and writes concurrently; VACUUM INTO avoids torn pages.
-    copyLiveDatabase(source, destination);
+    copyLiveDatabase(source, destination, emptyDatabaseError);
     return true;
   }
   removeDatabaseArtifacts(destination);
