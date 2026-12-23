@@ -21,12 +21,15 @@ const answerWithReviewComment = [
 describe("question answer display", () => {
   it("keeps the provider context envelope out of answer history and preview", () => {
     const history = getQuestionAnswerText(answerWithReviewComment);
-    const preview = getQuestionAnswerPreview({
-      requestId: "request-1",
-      answers: { q1: answerWithReviewComment },
-      attachmentsByQuestionId: {},
-      questionTextById: { q1: "What should change?" },
-    });
+    const { preview } = getQuestionAnswerHistory(
+      {
+        requestId: "request-1",
+        answers: { q1: answerWithReviewComment },
+        attachmentsByQuestionId: {},
+        questionTextById: { q1: "What should change?" },
+      },
+      undefined,
+    );
 
     expect(history).toBe("See my note: [Review comment: notes.md L2]");
     expect(preview).toContain("See my note:");
