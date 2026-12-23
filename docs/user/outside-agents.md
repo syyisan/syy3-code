@@ -186,6 +186,11 @@ reported by `orchestrator_capabilities`. `true` and `false` set on/off options.
 2 when the agent waits for an answer you give in the app. Add `--json` for a
 result that always includes the thread id.
 
+`syy3code thread show --json` also tells who sent each message: `createdBy` is
+`user`, `agent` or `system`, `creationSource` is how the message reached the
+thread, and `senderThreadId` names the thread that sent it. A `null` means that
+detail is unknown.
+
 ## Remove an agent
 
 Approved agents appear under **Settings → Sharing & access** like other clients.
