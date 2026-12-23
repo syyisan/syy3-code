@@ -148,6 +148,13 @@ export const migrationManifest = [
   [168, "ProviderTurnUsageIndex"],
   [169, "WebhookTaskDueIndex"],
   [170, "TaskFolderBaseBranch"],
+  [171, "WorkflowStepThreadIndexes"],
+  [172, "WorkflowRunResultPreviews"],
+  [173, "WorkflowStepThreadIndex"],
+  [174, "WorkflowRunsByWorkflowIndex"],
+  [175, "WorkflowExpiryIndexes"],
+  [176, "WorkflowRunningStepIndex"],
+  [177, "WorkflowRunsParentWaitIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -169,13 +176,11 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // Rebuilt the message search index without archived, deleted, delegated and workflow-step threads,
   // and added two thread triggers that keep it so. Migration 159 drops them and rebuilds the index.
   [130, "CleanMessageSearchIndex"],
-  // Only a workflow_run_result_previews table, whose rows go with their run.
-  [131, "WorkflowRunResultPreviews"],
   // Only drops idx_orch_command_receipts_sequence, which no query here uses.
   [132, "DropCommandReceiptSequenceIndex"],
   // Stored search_text with more of a link label's escapes undone; search here reads what is stored.
   [134, "RefreshLinkLabelSearchText"],
-  // 136, 137 and 158 drop or redefine indexes that no query here names with INDEXED BY.
+  // 136 and 137 drop or redefine indexes that no query here names with INDEXED BY.
   [136, "DropUnusedNodeAndTurnItemIndexes"],
   [137, "EffectClaimIndex"],
   [139, "TurnItemFoldPlanningIndexes"],
@@ -187,17 +192,12 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [144, "ScheduledTaskSendMode"],
   [145, "SubagentResultTransferIndex"],
   [146, "EffectOutboxPruneIndex"],
-  [147, "WorkflowStepThreadIndex"],
   // A home_widgets table nothing here reads, and a flag on the turn items that filled it.
   [148, "HomeWidgets"],
   [149, "HomeWidgetInlineWorkOutput"],
   [152, "GuestShareLookupIndex"],
   [153, "RunUpdatedEventIndex"],
-  [154, "WorkflowRunsByWorkflowIndex"],
-  [155, "WorkflowExpiryIndexes"],
-  [156, "WorkflowRunningStepIndex"],
   [157, "FreshContextRunIndex"],
-  [158, "WorkflowRunsParentWaitIndex"],
   [160, "ProjectSettledThreadsIndex"],
   // A bucket-count table that three turn-item triggers keep, which nothing here reads.
   [161, "TimelineHistoryReadIndexes"],
@@ -208,8 +208,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [172, "PullRequestWatchCandidateIndex"],
   [174, "DeletedThreadIndex"],
   [175, "RunProviderInstanceIndex"],
-  // Adds a column to the active shell index that this fork names; the ones it reads are still there.
-  [176, "WorkflowStepThreadIndexes"],
   // A provider_auto_update_releases table nothing here reads.
   [177, "ProviderAutoUpdateReleases"],
   // scheduled_tasks.created_from_json, null for every task saved here.

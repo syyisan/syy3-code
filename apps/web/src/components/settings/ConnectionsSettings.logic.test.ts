@@ -9,6 +9,7 @@ import {
   resolveLocalVersionStatusLabel,
   resolveTailscaleServeBaseUrl,
   selectQrEndpointOption,
+  summarizeAuthorizedClients,
   togglePairingScopeSelection,
 } from "./ConnectionsSettings.logic";
 
@@ -280,5 +281,13 @@ describe("resolveLocalVersionStatusLabel", () => {
         canRetry: row.availableVersion !== null,
       }),
     ).toBe(row.expected);
+  });
+});
+
+describe("summarizeAuthorizedClients", () => {
+  it("shows loading, not zero clients, until the access snapshot arrives", () => {
+    expect(summarizeAuthorizedClients(null, true)).toBe("Loading…");
+    expect(summarizeAuthorizedClients(null, false)).toBeNull();
+    expect(summarizeAuthorizedClients({ sessions: [], links: [] }, false)).toBe("0 clients");
   });
 });

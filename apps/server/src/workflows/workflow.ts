@@ -30,7 +30,7 @@ import {
   type WebhookTrigger,
 } from "./triggers.ts";
 import type { WorkflowAgents } from "./WorkflowAgents.ts";
-import { unavailable, WorkflowForge } from "./WorkflowForge.ts";
+import { plainForge, unavailable, WorkflowForge } from "./WorkflowForge.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
 /** A step that could not be completed. Its run is paused until someone resumes it. */
@@ -300,9 +300,16 @@ const stepAs = <A, I, X, E>(
     const resultCodec = Schema.toCodecJson(options.returns);
     const encodeResult = Schema.encodeEffect(resultCodec);
     // Made per try, so a retry numbers its signals from the start again and counts as an attempt.
+    // A step that dies is a failed try like any other, so `retry` runs it again.
     const execute = Effect.andThen(
       run.store.stepStarted(run.runId, name, "step"),
       Effect.suspend(() => Effect.provideContext(code, run.forStep(name))),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasDies(cause) && !Cause.hasInterrupts(cause)
+          ? Effect.fail(Cause.squash(cause) as E)
+          : Effect.failCause(cause as Cause.Cause<E>),
+      ),
     );
     return journaled(
       run,
@@ -487,7 +494,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
         continue;
       }
       const woke = { expired: false, value };
-      const outcome = yield* run.store.mailDeliver(early.signalId, run.runId, name, woke);
+      const outcome = yield* run.store.mailDeliver(early.signalId, run.runId, name, token, woke);
       // Another wait on the same key took that one; there may be a next.
       if (outcome === "gone") continue;
       // Another signal claimed this wait first: its wake, or the sweep, carries what it claimed.
@@ -806,6 +813,15 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     "asks",
     "onEnd",
   ]);
+  // Checked here, as a codec that is missing fails the whole engine, not just this file.
+  if (!Schema.isSchema(options.payload)) {
+    throw new Error(
+      `workflow("${name}") needs a \`payload\` schema, as in { payload: Schema.Struct({}) }.`,
+    );
+  }
+  if (options.returns !== undefined && !Schema.isSchema(options.returns)) {
+    throw new Error(`workflow("${name}")'s \`returns\` must be a schema.`);
+  }
   // Read once now, so a duration that does not parse fails the file and not a paused run later.
   for (const rest of options.resumeAfter ?? [])
     durationOf(`workflow("${name}")'s resumeAfter`, rest);
@@ -865,7 +881,10 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       const store = yield* WorkflowStore.WorkflowStore;
       const keyValues = yield* KeyValues;
       const link = yield* EngineLink;
-      const forge = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
+      // The body runs on the engine's fiber, which reads BigInts; its forge calls must not.
+      const forge = plainForge(
+        Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable),
+      );
       yield* Activity.make({
         name: "run/begin",
         execute: store.runStarted({
@@ -924,6 +943,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
                 }),
               ),
         ),
+        Effect.provideService(WorkflowForge, forge),
         Effect.provideService(
           RunContext,
           RunContext.of({

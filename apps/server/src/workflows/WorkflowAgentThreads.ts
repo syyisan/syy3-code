@@ -39,6 +39,7 @@ import { type IssueAddress, linkedPullRequestReferences, WorkflowForge } from ".
 
 // A turn can run for hours. Each look is bounded so a wait that lost its event is asked again.
 const WAIT_SLICE = Duration.minutes(10);
+const ISSUE_LINK_TIMEOUT = Duration.seconds(30);
 
 const failed = (reason: string) => (cause: unknown) =>
   new WorkflowAgentError({
@@ -55,7 +56,9 @@ const make = Effect.gen(function* () {
   const linked = yield* WorkflowAgentLinks.make;
   const forge = yield* WorkflowForge;
   const threadIssues = yield* ThreadIssueService.ThreadIssueService;
-  // A tracker that is down must not cost the step its agent.
+  const scope = yield* Effect.scope;
+  // The step records its turn only once `start` returns, so a slow or down tracker must not
+  // hold that up or cost the step its agent.
   const showIssue = (issue: IssueAddress | undefined, threadId: string) =>
     issue === undefined
       ? Effect.void
@@ -76,12 +79,20 @@ const make = Effect.gen(function* () {
               source: "agent",
             }),
           ),
+          Effect.timeout(ISSUE_LINK_TIMEOUT),
           Effect.catch((error) =>
             Effect.logWarning("Could not link a workflow agent's thread to its issue", {
               threadId,
               reason: error.message,
             }),
           ),
+          Effect.onInterrupt(() =>
+            Effect.logWarning("Stopped linking a workflow agent's thread to its issue", {
+              threadId,
+            }),
+          ),
+          Effect.forkIn(scope),
+          Effect.asVoid,
         );
   // What the agent opened or linked while it worked is part of what its step touched.
   const noteLinked = (threadId: ThreadId, sinceMillis: number | undefined) =>
@@ -293,7 +304,16 @@ const make = Effect.gen(function* () {
         if (run.status !== "completed") {
           // Interrupted or cancelled is someone stopping it; the rest is the turn dying.
           const ending = run.status === "failed" ? ("failed" as const) : ("stopped" as const);
-          return { ending, detail: run.status, reply: "" };
+          const records = yield* threads
+            .getThreadRecords(threadId, ["turnItems"], {
+              turnItemRunId: run.id,
+              turnItemTypes: ["error"],
+            })
+            .pipe(Effect.option);
+          const error = Option.getOrUndefined(records)?.turnItems.findLast(
+            (item) => item.type === "error",
+          )?.failure.message;
+          return { ending, detail: error ? `${run.status}: ${error}` : run.status, reply: "" };
         }
         const records = yield* threads
           .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"])
@@ -306,10 +326,10 @@ const make = Effect.gen(function* () {
         };
       }
     }),
-    interrupt: Effect.fn("WorkflowAgentThreads.interrupt")(function* (target) {
+    interrupt: Effect.fn("WorkflowAgentThreads.interrupt")(function* (target, options) {
       const environment = elsewhere(target.environment);
       if (environment !== undefined)
-        return yield* linked.interrupt(target.threadId, environment, target.turnId);
+        return yield* linked.interrupt(target.threadId, environment, target.turnId, options);
       const thread = target.threadId;
       const threadId = ThreadId.make(thread);
       const shell = yield* threads
@@ -326,7 +346,14 @@ const make = Effect.gen(function* () {
           reason: "Its workflow run was cancelled",
           ...(target.turnId === undefined ? {} : { runId: target.turnId as RunId }),
         })
-        .pipe(Effect.mapError(failed("Could not stop the thread")));
+        .pipe(
+          // Gone, as in a linked environment: there is no turn left to stop.
+          Effect.catchTags({
+            ThreadManagementThreadNotFoundError: () => Effect.succeed({ type: "gone" as const }),
+            ThreadManagementRunNotFoundError: () => Effect.succeed({ type: "gone" as const }),
+          }),
+          Effect.mapError(failed("Could not stop the thread")),
+        );
       return stopped.type === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
     }),
   });

@@ -798,21 +798,24 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("WSL stat check
           return { refreshes, relaxed, files: status.workingTree.files };
         });
 
-        // A failed refresh is not retried until the index changes: it re-reads the whole drive.
+        // A failed refresh is not retried on every poll: it re-reads the whole drive.
         assert.deepStrictEqual(yield* poll, { refreshes: 1, relaxed: true, files: [] });
         assert.deepStrictEqual(yield* poll, { refreshes: 1, relaxed: true, files: [] });
+        yield* TestClock.adjust("15 minutes");
+        assert.deepStrictEqual(yield* poll, { refreshes: 2, relaxed: true, files: [] });
+        assert.deepStrictEqual(yield* poll, { refreshes: 2, relaxed: true, files: [] });
 
         refreshFails = false;
         yield* git(cwd, ["commit", "--allow-empty", "-m", "same index"]);
         NodeFS.utimesSync(path.join(cwd, "README.md"), 1, 1);
         yield* git(cwd, ["update-index", "--refresh"]);
-        assert.deepStrictEqual(yield* poll, { refreshes: 2, relaxed: false, files: [] });
+        assert.deepStrictEqual(yield* poll, { refreshes: 3, relaxed: false, files: [] });
 
         // The refresh cannot see a later touch, so only `git status` proves the file unchanged.
         NodeFS.utimesSync(blob, 100, 100);
-        assert.deepStrictEqual(yield* poll, { refreshes: 2, relaxed: false, files: [] });
         assert.deepStrictEqual(yield* poll, { refreshes: 3, relaxed: false, files: [] });
-        assert.deepStrictEqual(yield* poll, { refreshes: 3, relaxed: false, files: [] });
+        assert.deepStrictEqual(yield* poll, { refreshes: 4, relaxed: false, files: [] });
+        assert.deepStrictEqual(yield* poll, { refreshes: 4, relaxed: false, files: [] });
 
         stalledStatus = true;
         const stalled = yield* driver.statusDetailsLocal(cwd).pipe(Effect.exit, Effect.forkScoped);
@@ -820,7 +823,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("WSL stat check
         yield* TestClock.adjust("1 minute");
         assert.isTrue(Exit.isFailure(yield* Fiber.join(stalled)));
         stalledStatus = false;
-        assert.deepStrictEqual(yield* poll, { refreshes: 4, relaxed: false, files: [] });
+        assert.deepStrictEqual(yield* poll, { refreshes: 5, relaxed: false, files: [] });
       }).pipe(Effect.provide(layerMountInfoTest(wslMountInfo(wslDriveDir)))),
   );
 });
@@ -2615,6 +2618,133 @@ describe("pullCurrentBranch", () => {
         "skipped_up_to_date",
       ]);
       assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([false, true])(
+    "pulls in one worktree while a pull in another is still running (claimed status fetch: %s)",
+    (claimedStatusFetch) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { cwd, initialBranch, remoteHead } = yield* cloneBehindRemote;
+          const sibling = `${yield* makeTmpDir("git-pull-sibling-")}/wt`;
+          yield* git(cwd, ["worktree", "add", "-b", "sibling", sibling, "HEAD"]);
+          yield* git(sibling, ["branch", `--set-upstream-to=origin/${initialBranch}`]);
+          const blockers: string[] = [];
+          for (let index = 0; claimedStatusFetch && index < 4; index++) {
+            blockers.push((yield* cloneBehindRemote).cwd);
+          }
+          const canonical = (directory: string) => NodeFS.realpathSync.native(directory);
+          const stalledPath = canonical(cwd);
+          const blockerPaths = blockers.map(canonical);
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const blockersStarted = yield* Deferred.make<void>();
+          const statusEntered = yield* Deferred.make<void>();
+          const pullStarted = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          let blocked = 0;
+          const spawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              if (ChildProcess.isStandardCommand(command)) {
+                const commandCwd = canonical(String(command.options.cwd));
+                if (
+                  blockerPaths.includes(commandCwd) &&
+                  command.args.includes("--no-write-fetch-head")
+                ) {
+                  if (++blocked === blockers.length) {
+                    yield* Deferred.succeed(blockersStarted, undefined);
+                  }
+                  yield* Deferred.await(release);
+                }
+                if (commandCwd === stalledPath && command.args.includes("pull")) {
+                  yield* Deferred.succeed(pullStarted, undefined);
+                  yield* Deferred.await(release);
+                }
+              }
+              return yield* delegate.spawn(command);
+            }),
+          );
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
+          const tracer = Tracer.make({
+            span(options) {
+              const span = new Tracer.NativeSpan(options);
+              const attribute = span.attribute.bind(span);
+              span.attribute = (key, value) => {
+                attribute(key, value);
+                if (key === "statusFetch.joining") {
+                  Deferred.doneUnsafe(statusEntered, Effect.void);
+                }
+              };
+              return span;
+            },
+          });
+          yield* Effect.gen(function* () {
+            if (claimedStatusFetch) {
+              // Four stalled fetches keep this repository's own one queued for the pull to claim.
+              for (const blocker of blockers) {
+                yield* driver.statusDetailsRemote(blocker).pipe(Effect.forkChild);
+              }
+              yield* Deferred.await(blockersStarted);
+              yield* driver
+                .statusDetailsRemote(cwd)
+                .pipe(Effect.withTracer(tracer), Effect.forkChild);
+              yield* Deferred.await(statusEntered);
+            }
+            const stalled = yield* driver.pullCurrentBranch(cwd).pipe(Effect.forkChild);
+            yield* Deferred.await(pullStarted);
+
+            assert.equal((yield* driver.pullCurrentBranch(sibling)).status, "pulled");
+            assert.equal(yield* git(sibling, ["rev-parse", "HEAD"]), remoteHead);
+            assert.isUndefined(stalled.pollUnsafe());
+
+            yield* Deferred.succeed(release, undefined);
+            assert.equal((yield* Fiber.join(stalled)).status, "pulled");
+            assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
+          }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
+        }),
+      ).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps every worktree's uncommitted changes when they pull at the same time", () =>
+    Effect.gen(function* () {
+      const { cwd, updater, initialBranch } = yield* cloneBehindRemote;
+      yield* writeTextFile(updater, "README.md", "remote edit\n");
+      yield* git(updater, ["commit", "-am", "edit readme"]);
+      yield* git(updater, ["push"]);
+      const remoteHead = yield* git(updater, ["rev-parse", "HEAD"]);
+      yield* git(cwd, ["config", "merge.autoStash", "true"]);
+      const parent = yield* makeTmpDir("git-pull-worktrees-");
+      const checkouts = [cwd];
+      for (const name of ["a", "b", "c"]) {
+        const worktree = `${parent}/${name}`;
+        yield* git(cwd, ["worktree", "add", "-b", name, worktree, "HEAD"]);
+        yield* git(worktree, ["branch", `--set-upstream-to=origin/${initialBranch}`]);
+        checkouts.push(worktree);
+      }
+      // Each edit conflicts with the pull, so Git moves it to the stash all worktrees share.
+      for (const [index, checkout] of checkouts.entries()) {
+        yield* writeTextFile(checkout, "README.md", `local edit ${index}\n`);
+      }
+      const driver = yield* makeGitVcsDriverCore();
+
+      yield* Effect.forEach(
+        checkouts,
+        (checkout) => Effect.exit(driver.pullCurrentBranch(checkout)),
+        { concurrency: "unbounded" },
+      );
+
+      const stashes = (yield* git(cwd, ["stash", "list", "--format=%H"])).split("\n");
+      const saved: string[] = [];
+      for (const stash of stashes) saved.push(yield* git(cwd, ["show", `${stash}:README.md`]));
+      assert.deepEqual(
+        saved.toSorted(),
+        checkouts.map((_, index) => `local edit ${index}`),
+      );
+      for (const checkout of checkouts) {
+        assert.equal(yield* git(checkout, ["rev-parse", "HEAD"]), remoteHead);
+      }
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -9732,6 +9862,31 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             }),
           );
         }),
+    );
+
+    it.effect("reads status without writing in the object store when no filter does", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* writeTextFile(cwd, "README.md", "changed\n");
+        const objects = NodePath.join(cwd, ".git", "objects");
+        const before = NodeFS.readdirSync(objects).toSorted();
+        const duringRead: string[][] = [];
+        const driver = yield* makeDriverWithGitInterleaving((command) =>
+          Effect.sync(() => {
+            if (!command.args.includes("--porcelain=2")) return;
+            duringRead.push(NodeFS.readdirSync(objects).toSorted());
+          }),
+        );
+
+        const status = yield* driver.statusDetailsLocal(cwd);
+
+        assert.deepEqual(
+          status.workingTree.files.map((file) => file.path),
+          ["README.md"],
+        );
+        assert.deepEqual(duringRead, [before, before]);
+      }),
     );
 
     it.effect("reuses the no-upstream fallback ahead count for default-branch delta", () =>
