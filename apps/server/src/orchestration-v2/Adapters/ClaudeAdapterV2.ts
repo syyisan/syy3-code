@@ -17496,6 +17496,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return false;
           }),
           hasPendingBackgroundWorkForThread,
+          owesBackgroundWake: Effect.fnUntraced(function* (providerThread) {
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            if (nativeThreadId == null) return false;
+            const owed = yield* owedWakeTasksForNativeThread(
+              resolveAdoptedNativeThreadId(nativeThreadId),
+            );
+            return owed.length > 0;
+          }),
           ensureThread: Effect.fn("ClaudeAdapterV2.ensureThread")(
             function* (threadInput: ProviderAdapter.ProviderAdapterV2EnsureThreadInput) {
               const createdAt = yield* DateTime.now;

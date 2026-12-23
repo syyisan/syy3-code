@@ -20,6 +20,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -34,6 +35,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as EventSink from "./EventSink.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as IdleCompactionService from "./IdleCompactionService.ts";
@@ -285,6 +287,7 @@ function completedRunRuntime(
   input: {
     readonly hasUnsettledCheckpointCapture: () => Effect.Effect<boolean>;
     readonly onDispatch: () => void;
+    readonly owesBackgroundWake?: boolean;
   },
 ) {
   return Layer.mergeAll(
@@ -332,6 +335,12 @@ function completedRunRuntime(
     }),
     noScheduledTasks,
     BackgroundCompactionService.layer,
+    Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+      get: () =>
+        Effect.succeedSome({
+          owesBackgroundWake: () => Effect.succeed(input.owesBackgroundWake === true),
+        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+    }),
   );
 }
 
@@ -460,6 +469,7 @@ describe("IdleCompactionService", () => {
           }),
           noScheduledTasks,
           BackgroundCompactionService.layer,
+          Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
         );
         yield* Effect.gen(function* () {
           const service = yield* IdleCompactionService.make;
@@ -558,6 +568,7 @@ describe("IdleCompactionService", () => {
         }),
         noScheduledTasks,
         BackgroundCompactionService.layer,
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
       );
       yield* Effect.gen(function* () {
         const service = yield* IdleCompactionService.make;
@@ -625,6 +636,39 @@ describe("IdleCompactionService", () => {
         yield* TestClock.adjust(0);
         expect(dispatches).toBe(1);
       }).pipe(Effect.provide(dependencies));
+    }),
+  );
+
+  it.effect.each([
+    { label: "sends it while a command runs", kind: "command", owes: false, dispatches: 1 },
+    { label: "holds it for an owed wake", kind: "command", owes: true, dispatches: 0 },
+    { label: "holds it for a subagent", kind: "background_task", owes: false, dispatches: 0 },
+  ] as const)("$label", (test) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      let dispatches = 0;
+      const base = records({ cacheExpiresInMs: MINUTE_MS });
+      const dependencies = completedRunRuntime(
+        {
+          ...base,
+          providerThreads: base.providerThreads.map((providerThread) => ({
+            ...providerThread,
+            providerSessionId: ProviderSessionId.make("provider-session"),
+            pendingBackgroundTasks: [{ taskId: "task-1", kind: test.kind }],
+          })),
+        },
+        {
+          hasUnsettledCheckpointCapture: () => Effect.succeed(false),
+          onDispatch: () => dispatches++,
+          owesBackgroundWake: test.owes,
+        },
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* IdleCompactionService.make;
+        yield* service.start();
+        yield* TestClock.adjust(0);
+      }).pipe(Effect.provide(dependencies));
+      expect(dispatches).toBe(test.dispatches);
     }),
   );
 
@@ -770,6 +814,7 @@ describe("IdleCompactionService", () => {
           getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, idleCompaction: "onReturn" }),
         }),
         BackgroundCompactionService.layer,
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({
           findSettled: () =>
             Effect.succeed({
