@@ -48,6 +48,7 @@ export function splitMarkdownBlocks(text: string): string[] | null {
     needsWholeHeading(ATX_HEADING_PATTERN.exec(line)?.[1]);
   // Only a line right after paragraph text can underline it; elsewhere "---" is a thematic break.
   let afterContentLine = false;
+  let previousLine = "";
   for (const line of text.split("\n")) {
     const opener = FENCE_PATTERN.exec(line)?.[1];
     const mayUnderline = afterContentLine;
@@ -75,7 +76,14 @@ export function splitMarkdownBlocks(text: string): string[] | null {
     } else if (line.trim() === "") {
       afterBlankLine = true;
     } else {
-      if (headingNeedsWholeDocument(line, mayUnderline)) return null;
+      // A trailing dash below a dash item starts its sibling. Keep the whole document for
+      // possible raw HTML, whose ids can change the slugs of earlier headings.
+      const opensEmptyItem =
+        lineStart + line.length === text.length &&
+        !text.includes("<") &&
+        /^-[ \t]*$/.test(line) &&
+        /^-(?:[ \t]|$)/.test(previousLine);
+      if (headingNeedsWholeDocument(line, mayUnderline && !opensEmptyItem)) return null;
       afterContentLine = opener === undefined;
       if (
         afterBlankLine &&
@@ -92,6 +100,7 @@ export function splitMarkdownBlocks(text: string): string[] | null {
       if (opener) fenceIndent = line.indexOf(opener);
     }
     lineStart += line.length + 1;
+    previousLine = line;
   }
   blocks.push(text.slice(blockStart));
   return blocks;

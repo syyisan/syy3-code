@@ -140,18 +140,23 @@ function providerStartingPhase(phase: string | undefined, provider: string) {
 }
 
 /** The instances a client knows, so a run names its provider before the provider session exists. */
-export type ProviderDrivers = ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver">>;
+export type ProviderDrivers = ReadonlyArray<
+  Pick<ServerProvider, "instanceId" | "driver" | "displayName">
+>;
 
 /** A provider that has not produced output yet: its logo, and the step it reports. */
 export function presentProviderStarting(input: {
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind | undefined;
+  readonly displayName?: string | undefined;
   readonly phase?: string | undefined;
 }): Pick<
   ThreadRunSummary,
   "providerStartingLabel" | "providerStartingLabelMsg" | "providerStarting"
 > {
-  const name = input.driver === undefined ? undefined : PROVIDER_DISPLAY_NAMES[input.driver];
+  const name =
+    input.displayName?.trim() ||
+    (input.driver === undefined ? undefined : PROVIDER_DISPLAY_NAMES[input.driver]);
   const label =
     name === undefined
       ? msg("Starting", { $context: "a provider is launching" })
@@ -182,11 +187,11 @@ function providerStarting(
   phase: string | undefined,
   providers: ProviderDrivers | undefined,
 ) {
+  const provider = providers?.find((candidate) => candidate.instanceId === run.providerInstanceId);
   return presentProviderStarting({
     instanceId: run.providerInstanceId,
-    driver:
-      session?.driver ??
-      providers?.find((provider) => provider.instanceId === run.providerInstanceId)?.driver,
+    driver: session?.driver ?? provider?.driver,
+    displayName: provider?.displayName,
     phase,
   });
 }
@@ -907,7 +912,29 @@ export interface ProviderGoalPresentation {
   readonly title: string;
   readonly objective: string;
   readonly usage: string | null;
-  readonly canResume: boolean;
+}
+
+/**
+ * The goal controls to offer. The server rejects every Antigravity goal control and Claude
+ * resume. Resume would stop unrelated work, so it waits for the thread to go idle.
+ */
+export function providerGoalControls(input: {
+  readonly goal: OrchestrationV2ProviderGoal;
+  /** The thread's provider driver; unset until its provider is known. */
+  readonly driver: ProviderDriverKind | null | undefined;
+  readonly busy: boolean;
+}) {
+  const { driver, goal } = input;
+  const canClear = driver !== "antigravity";
+  return {
+    canClear,
+    canResume:
+      canClear &&
+      driver !== "claudeAgent" &&
+      !input.busy &&
+      goal.status !== "active" &&
+      goal.status !== "complete",
+  };
 }
 
 const PROVIDER_GOAL_TITLES: Record<OrchestrationV2ProviderGoal["status"], string> = {
@@ -961,7 +988,6 @@ export function presentProviderGoal(
         : resolve(PROVIDER_GOAL_TITLES[goal.status]),
     objective: goal.objective,
     usage: usage.length === 0 ? null : usage.join(" · "),
-    canResume: goal.status !== "active" && goal.status !== "complete",
   };
 }
 

@@ -13853,5 +13853,21 @@
   "48a4b48971d65728": "The pasted image has not finished copying. Paste again in a moment.",
   "359def75ca302c76": "Some settings on {environment} are not supported",
   "c8d2cfcd9423e495": "{appName} does not have these settings and removes them from settings.json when it saves: {settings}. They were copied to {path}, which can contain passwords or keys.",
-  "a468eb9a81d60a63": "None selected"
+  "a468eb9a81d60a63": "None selected",
+  "990008fccfd01da6": "Declined · {label}",
+  "2a752fa761816415": "Stopped · {label}",
+  "acdacaf2f15240b8": "Failed · {label}",
+  "48bff7e5d85ee322": "Declined · {path}",
+  "70f13c677bd67d9d": "Stopped · {path}",
+  "58bd6f314963d810": "Failed to create {label}",
+  "64eea67d15aa8fe3": "Failed to edit {label}",
+  "cf0bb0642cb074ff": "Creating {label}",
+  "3339b4d38e7e190f": "Created {label}",
+  "5dd8b4ec09a2a182": "Edited {label}",
+  "f3de0e2fedbaace6": "Could not load this thread",
+  "a3f488b311b42bbf": "Selection actions",
+  "1ff41c0f37644b86": "Ask in side chat",
+  "015a485547489ae6": "No messages yet",
+  "e521f1f15ac6c263": "Cancelled",
+  "3327191bffdb36d5": "Stopped before the agent confirmed reading this. It may not have been delivered."
 }

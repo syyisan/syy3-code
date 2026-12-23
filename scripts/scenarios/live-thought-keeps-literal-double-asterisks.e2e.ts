@@ -22,7 +22,7 @@ const recording = [
           sessionUpdate: "agent_thought_chunk",
           content: {
             type: "text",
-            text: "Compare **/*.ts, **/foo/**, and dist/**, then verify **bold**/path and (a+b)**2 = 4.",
+            text: "Compare **/*.ts, **/foo/**, and dist/**, then verify **bold**/path, `<Button>`, `Promise<void>` and (a+b)**2 = 4.",
           },
         },
       },
@@ -57,7 +57,7 @@ const recording = [
   .join("\n");
 
 test(
-  "A live thought keeps the double asterisks of globs and exponents",
+  "A live thought keeps the double asterisks of globs and exponents, and code in angle brackets",
   WEB,
   async ({ t3, app, browser, screen }) => {
     await browser.addInitScript(() => {
@@ -126,7 +126,7 @@ test(
     await expect(
       screen
         .getByText(
-          "Compare **/*.ts, **/foo/**, and dist/**, then verify bold/path and (a+b)**2 = 4.",
+          "Compare **/*.ts, **/foo/**, and dist/**, then verify bold/path, <Button>, Promise<void> and (a+b)**2 = 4.",
           { exact: true },
         )
         .first(),

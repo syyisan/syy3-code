@@ -13842,5 +13842,21 @@
   "48a4b48971d65728": "A imagem colada ainda não terminou de ser copiada. Cole novamente em instantes.",
   "359def75ca302c76": "Algumas configurações em {environment} não são compatíveis",
   "c8d2cfcd9423e495": "O {appName} não tem estas configurações e as remove do settings.json ao salvar: {settings}. Elas foram copiadas para {path}, que pode conter senhas ou chaves.",
-  "a468eb9a81d60a63": "Nenhuma opção selecionada"
+  "a468eb9a81d60a63": "Nenhuma opção selecionada",
+  "990008fccfd01da6": "Recusado · {label}",
+  "2a752fa761816415": "Interrompido · {label}",
+  "acdacaf2f15240b8": "Falha · {label}",
+  "48bff7e5d85ee322": "Recusado · {path}",
+  "70f13c677bd67d9d": "Interrompido · {path}",
+  "58bd6f314963d810": "Falha ao criar {label}",
+  "64eea67d15aa8fe3": "Falha ao editar {label}",
+  "cf0bb0642cb074ff": "Criando {label}",
+  "3339b4d38e7e190f": "Criou {label}",
+  "5dd8b4ec09a2a182": "Editou {label}",
+  "f3de0e2fedbaace6": "Não foi possível carregar este thread",
+  "a3f488b311b42bbf": "Ações da seleção",
+  "1ff41c0f37644b86": "Perguntar no chat paralelo",
+  "015a485547489ae6": "Nenhuma mensagem ainda",
+  "e521f1f15ac6c263": "Cancelada",
+  "3327191bffdb36d5": "Interrompido antes de o agente confirmar a leitura. A mensagem pode não ter sido entregue."
 }

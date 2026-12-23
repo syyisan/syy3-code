@@ -51,6 +51,7 @@ describe("splitMarkdownBlocks", () => {
     "```a``` is inline.\n\nprose\n\n```\none\n\ntwo\n```\n\nafter",
     "intro\n\n★ Insight ─────\nfirst\n\n```\n─────\n```\n\n- point\n─────\n\nafter\n\n`★ Insight ─────`\nsecond\n`─────`\n\nend",
     "\\[\nx\n\ny\n\\]",
+    "## Review\n\nIntro\n\n- one\n- two\n-  \n\n- three\n-\n---",
   ])("renders each block as the whole text renders it, at every streamed prefix: %j", (text) => {
     for (let end = 0; end <= text.length; end++) {
       const source = text.slice(0, end);
@@ -89,5 +90,19 @@ describe("splitMarkdownBlocks", () => {
     "a\r\n\r\nb",
   ])("keeps text with document-wide syntax whole: %j", (text) => {
     expect(splitMarkdownBlocks(text)).toBeNull();
+  });
+
+  it("keeps earlier blocks split while an empty dash item streams in", () => {
+    const intro = "## Review notes\n\n";
+    const paragraph = "Preserve this sentence.\n\n";
+    const list = "Steps.\n\n- Review settings.\n";
+    for (const marker of ["-", "- ", "-\t"]) {
+      expect(splitMarkdownBlocks(intro + paragraph + list + marker)).toEqual([
+        intro,
+        paragraph,
+        list + marker,
+      ]);
+    }
+    expect(splitMarkdownBlocks('## Name\n\n- <a id="name">Name</a>\n-')).toBeNull();
   });
 });

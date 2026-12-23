@@ -21,7 +21,7 @@ import { resolveMediaSource } from "@t3tools/client-runtime/media-source";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { formatTokens } from "@t3tools/shared/usageFormat";
-import { classifyToolActivity } from "@t3tools/shared/toolActivity";
+import { classifyToolActivity, fileChangeOperation } from "@t3tools/shared/toolActivity";
 import { toolOutputIndicatesFailure } from "@t3tools/shared/toolOutput";
 
 import {
@@ -255,6 +255,23 @@ export function liveActivityToolStatus(status: string | undefined, presentTense:
   return "completed";
 }
 
+export function workEntryCommandDescription(
+  entry: WorkLogPresentationEntry,
+  resolve: MFunctionType,
+) {
+  const item = entry.structuredPayload;
+  if (item?.type !== "command_execution") return undefined;
+  const label = item.description?.trim();
+  if (!label) return undefined;
+  const status = entry.toolLifecycleStatus;
+  if (status === "declined") return resolve(msg("Declined · {label}", { label }));
+  if (status === "stopped") return resolve(msg("Stopped · {label}", { label }));
+  if (status === "inProgress") return resolve(msg("Running · {label}", { label }));
+  if (workEntryDisplayIndicatesToolFailure(entry))
+    return resolve(msg("Failed · {label}", { label }));
+  return label;
+}
+
 export function genericCommandStatusLabel(
   status: ReturnType<typeof liveActivityToolStatus>,
   resolve: MFunctionType = mFallback,
@@ -389,6 +406,12 @@ export function workEntryDisplayIndicatesToolFailure(entry: WorkLogPresentationE
   ));
 }
 
+export function isCommandCompletion(item: OrchestrationV2TurnItem | undefined): boolean {
+  return (
+    item?.type === "notification" && item.source.kind === "command" && item.outcome === "completed"
+  );
+}
+
 export function workEntryIsFoldableTrailingActivity(entry: WorkLogPresentationEntry): boolean {
   return entry.toolLifecycleStatus !== "inProgress" && !workEntryDisplayIndicatesToolFailure(entry);
 }
@@ -416,6 +439,38 @@ function workLogEntryIsLocalCodeSearch(entry: WorkLogPresentationEntry): boolean
     (entry.itemType === "web_search" &&
       /\bgrep\b/i.test(normalizeCompactToolLabel(entry.toolTitle ?? entry.label)))
   );
+}
+
+export function workEntryFileAction(entry: WorkLogPresentationEntry) {
+  const item = entry.structuredPayload;
+  if (item?.type !== "file_change") return undefined;
+  const action = fileChangeOperation(item);
+  return action === "create" || action === "edit" ? action : undefined;
+}
+
+export function workEntryFileLabel(
+  entry: WorkLogPresentationEntry,
+  resolve: MFunctionType,
+  label = entry.changedFiles?.[0],
+): string | undefined {
+  const action = workEntryFileAction(entry);
+  if (!action || !label) return undefined;
+  const status = entry.toolLifecycleStatus;
+  if (status === "declined") return resolve(msg("Declined · {path}", { path: label }));
+  if (status === "stopped") return resolve(msg("Stopped · {path}", { path: label }));
+  if (status === "failed")
+    return action === "create"
+      ? resolve(msg("Failed to create {label}", { label }))
+      : resolve(msg("Failed to edit {label}", { label }));
+  if (status === "inProgress")
+    return action === "create"
+      ? resolve(msg("Creating {label}", { label }))
+      : resolve(msg("Editing {label}", { label }));
+  if (status === "completed")
+    return action === "create"
+      ? resolve(msg("Created {label}", { label }))
+      : resolve(msg("Edited {label}", { label }));
+  return undefined;
 }
 
 export function toolGroupAction(entry: WorkLogPresentationEntry): ToolGroupAction {
@@ -713,9 +768,18 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
   }
 }
 
+// Completion notices report on other steps, so counting them inflates the total.
+function summarizedSteps(
+  entries: ReadonlyArray<WorkLogPresentationEntry>,
+): ReadonlyArray<WorkLogPresentationEntry> {
+  const steps = entries.filter((entry) => entry.itemType !== "notification");
+  return steps.length > 0 ? steps : entries;
+}
+
 export function summarizeToolGroup(
   entries: ReadonlyArray<WorkLogPresentationEntry>,
   resolve: MFunctionType = mFallback,
+  locale?: string,
 ): {
   summary: string;
   hasFailure: boolean;
@@ -730,7 +794,7 @@ export function summarizeToolGroup(
       hasFailure: false,
     };
   }
-  entries = toolEntries;
+  entries = summarizedSteps(toolEntries);
   const groups = new Map<
     ToolGroupAction | T3McpToolSummaryAction,
     {
@@ -808,8 +872,15 @@ export function summarizeToolGroup(
       ),
     );
   }
+  // German capitalizes nouns mid-sentence, so only the non-noun starts in the German
+  // catalog's summary labels are lowercased; keep this list in step with that catalog.
+  const isGerman = /^de(?:-|$)/i.test(locale ?? "");
+  const lowercaseGermanLead =
+    /^(?:An|Auf|Nach|Beobachtet|Eingereihte|Geplante|Offene|Verknüpft(?:e)?|Versucht|Set up)\b/u;
   const sentenceLabels = labels.map((label, index) =>
-    index === 0 ? label : label.charAt(0).toLowerCase() + label.slice(1),
+    index === 0 || (isGerman && !lowercaseGermanLead.test(label))
+      ? label
+      : label.charAt(0).toLowerCase() + label.slice(1),
   );
   const summary = joinClauses(sentenceLabels, resolve);
   return { summary, hasFailure: summaries.some((group) => group.failedCount > 0) };
@@ -820,7 +891,7 @@ export function toolGroupSummaryKind(
 ): ToolGroupSummaryKind {
   const toolEntries = entries.filter((entry) => entry.itemType !== "reasoning");
   if (entries.length > 0 && toolEntries.length === 0) return "reasoning";
-  entries = toolEntries;
+  entries = summarizedSteps(toolEntries);
   if (
     entries.length > 0 &&
     entries.every((entry) => resolveWorkEntryToolPresentation(entry)?.icon === "pull-request")

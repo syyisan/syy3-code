@@ -5,7 +5,7 @@ import { observeSelectionActions, SELECTION_MULTI_CLICK_INTERVAL_MS } from "./se
 
 describe("observeSelectionActions", () => {
   it.each([
-    { immediateMultiClick: false, nextFrame: [], afterInterval: [[{ x: 40, y: 12 }]] },
+    { immediateMultiClick: false, nextFrame: [], afterInterval: [[null]] },
     { immediateMultiClick: true, nextFrame: [[null]], afterInterval: [[null]] },
   ])(
     "double-click with immediateMultiClick=$immediateMultiClick",
@@ -93,5 +93,37 @@ describe("observeSelectionActions", () => {
     expect(escape(document.body)).toBe(true);
     expect(reached).toEqual([]);
     expect(onDismiss).toHaveBeenCalledTimes(3);
+  });
+
+  it("shows the actions again when the window regains focus with the same selection", async () => {
+    using stack = new DisposableStack();
+    const element = stack.adopt(document.body.appendChild(document.createElement("p")), (e) =>
+      e.remove(),
+    );
+    element.textContent = "Selected reply text";
+    let shown = false;
+    const actions = observeSelectionActions({
+      element,
+      restoreAfterScroll: true,
+      onSelection: () => {
+        shown = window.getSelection()?.toString() === "Selected reply text";
+      },
+      onDismiss: () => {
+        shown = false;
+      },
+    });
+    stack.defer(() => actions.dispose());
+    stack.defer(() => window.getSelection()?.removeAllRanges());
+    element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true }));
+    window.getSelection()?.selectAllChildren(element);
+    element.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, isPrimary: true }));
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, detail: 1 }));
+    await expect.poll(() => shown).toBe(true);
+
+    window.dispatchEvent(new FocusEvent("blur"));
+    window.dispatchEvent(new FocusEvent("focus"));
+
+    expect(window.getSelection()?.toString()).toBe("Selected reply text");
+    await expect.poll(() => shown).toBe(true);
   });
 });

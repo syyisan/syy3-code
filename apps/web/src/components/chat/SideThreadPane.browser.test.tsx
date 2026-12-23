@@ -62,7 +62,7 @@ vi.mock(import("../../state/shell"), async (original) => ({
 }));
 vi.mock(import("../../state/threads"), async (original) => ({
   ...(await original()),
-  useEnvironmentThread: (() => null) as never,
+  useEnvironmentThread: (() => ({ data: null, error: null })) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
@@ -74,6 +74,7 @@ vi.mock(import("../../threadRoutes"), async (original) => ({
 }));
 vi.mock(import("../ThreadRouteView"), () => ({
   useOpenThreadFamily: (() => {}) as never,
+  useThreadLoadFailure: (() => null) as never,
 }));
 vi.mock(import("../ChatView"), () => ({ default: (() => null) as never }));
 

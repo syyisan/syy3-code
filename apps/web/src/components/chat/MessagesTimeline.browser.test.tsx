@@ -1867,6 +1867,31 @@ describe("MessagesTimeline citations", () => {
       .toBeVisible();
   });
 
+  it("keeps the selection until a side chat takes it", async () => {
+    let started = false;
+    const asked: string[] = [];
+    await using screen = await renderTimeline(
+      [message("the cited answer", { role: "assistant" }, "cited")],
+      {
+        onAskAssistantTextInSideChat: (citation) => {
+          asked.push(citation.text);
+          return started;
+        },
+      },
+    );
+    await userEvent.tripleClick(screen.getByText("the cited answer"));
+    const ask = page.getByRole("button", { name: "Ask in side chat" });
+    await userEvent.click(ask);
+    expect(window.getSelection()?.toString()).toContain("the cited answer");
+    await expect.element(ask).toBeVisible();
+
+    started = true;
+    await userEvent.click(ask);
+    await expect.element(ask).not.toBeInTheDocument();
+    expect(window.getSelection()?.toString()).toBe("");
+    expect(asked).toEqual(["the cited answer", "the cited answer"]);
+  });
+
   it("lands a citation present at mount under StrictMode", async () => {
     await using _screen = await renderElement(
       <StrictMode>

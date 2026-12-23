@@ -13841,5 +13841,21 @@
   "48a4b48971d65728": "Das eingefügte Bild ist noch nicht vollständig kopiert. Füge es gleich noch einmal ein.",
   "359def75ca302c76": "Einige Einstellungen auf {environment} werden nicht unterstützt",
   "c8d2cfcd9423e495": "{appName} kennt diese Einstellungen nicht und entfernt sie beim Speichern aus settings.json: {settings}. Sie wurden nach {path} kopiert. Diese Datei kann Passwörter oder Schlüssel enthalten.",
-  "a468eb9a81d60a63": "Nichts ausgewählt"
+  "a468eb9a81d60a63": "Nichts ausgewählt",
+  "990008fccfd01da6": "Abgelehnt · {label}",
+  "2a752fa761816415": "Gestoppt · {label}",
+  "acdacaf2f15240b8": "Fehlgeschlagen · {label}",
+  "48bff7e5d85ee322": "Abgelehnt · {path}",
+  "70f13c677bd67d9d": "Gestoppt · {path}",
+  "58bd6f314963d810": "{label} konnte nicht erstellt werden",
+  "64eea67d15aa8fe3": "{label} konnte nicht bearbeitet werden",
+  "cf0bb0642cb074ff": "{label} wird erstellt",
+  "3339b4d38e7e190f": "{label} erstellt",
+  "5dd8b4ec09a2a182": "{label} bearbeitet",
+  "f3de0e2fedbaace6": "Dieser Thread konnte nicht geladen werden",
+  "a3f488b311b42bbf": "Auswahlaktionen",
+  "1ff41c0f37644b86": "Im Nebenchat fragen",
+  "015a485547489ae6": "Noch keine Nachrichten",
+  "e521f1f15ac6c263": "Abgebrochen",
+  "3327191bffdb36d5": "Gestoppt, bevor der Agent das Lesen bestätigt hat. Die Nachricht wurde möglicherweise nicht zugestellt."
 }
