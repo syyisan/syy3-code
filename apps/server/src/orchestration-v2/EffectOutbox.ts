@@ -264,10 +264,16 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
     messageIds: ReadonlyArray<MessageId>,
   ) => Effect.Effect<ReadonlyMap<MessageId, OrchestrationEffectV2>, EffectOutboxError>;
+  /** Steers retired without an answer, kept for SETTLED_EFFECT_RETENTION. */
+  readonly listCancelledSteers: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
     readonly threadId: ThreadId;
     readonly threadIds?: ReadonlyArray<ThreadId>;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
+    /** Cancels only these effects. */
+    readonly effectIds?: ReadonlyArray<string>;
     readonly reason: string;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
@@ -598,8 +604,29 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "first-steer", cause }),
           ),
         ),
+      listCancelledSteers: Effect.fn("EffectOutbox.listCancelledSteers")(
+        (threadId) =>
+          sql<EffectRow>`
+            SELECT *
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status = 'cancelled'
+              AND effect_type = 'provider-turn.steer'
+            ORDER BY created_at ASC, effect_id ASC
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.flatMap((rows) => decodeRows("list-cancelled-steers", rows)),
+            Effect.mapError((cause) =>
+              isEffectOutboxError(cause)
+                ? cause
+                : new EffectOutboxError({ operation: "list-cancelled-steers", cause }),
+            ),
+          ),
+      ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, threadIds, effectTypes, reason }) {
+        function* ({ threadId, threadIds, effectTypes, effectIds, reason }) {
           const targetThreadIds = Array.from(new Set(threadIds ?? [threadId]));
           if (effectTypes.length === 0 || targetThreadIds.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
@@ -614,6 +641,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE thread_id IN ${sql.in(targetThreadIds)}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
+              ${effectIds === undefined ? sql`` : sql`AND effect_id IN ${sql.in(effectIds)}`}
             RETURNING effect_id
           `;
           return rows.map(({ effect_id }) => effect_id);
