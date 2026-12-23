@@ -886,26 +886,37 @@ it.effect("picks up only the folder this worktree's stopped rewind set aside", (
     const sibling = (name: string) => path.join(path.dirname(worktreePath), name);
     const marker = "rewind-in-progress";
     yield* writeTree(sibling(".t3-replaced-stopped"), {
-      [marker]: worktreePath,
+      [marker]: `\n${worktreePath}`,
       "folder/.env": "SECRET=1\n",
     });
     // Stopped before the folder moved, so there is nothing in it to lose.
-    yield* writeTree(sibling(".t3-replaced-empty"), { [marker]: worktreePath });
+    yield* writeTree(sibling(".t3-replaced-empty"), { [marker]: `\n${worktreePath}` });
     yield* writeTree(sibling(".t3-replaced-other"), {
-      [marker]: sibling("other"),
+      [marker]: `\n${sibling("other")}`,
       "folder/.env": "OTHER=1\n",
     });
+    // An earlier rewind that failed for good and told the user where its files are.
+    yield* writeTree(sibling(".t3-replaced-earlier"), {
+      [marker]: `earlier-request\n${worktreePath}`,
+      "folder/edited.txt": "my edit\n",
+    });
     yield* writeTree(sibling(".t3-replaced-unknown"), { "folder/.env": "UNKNOWN=1\n" });
-    yield* writeTree(sibling(".t3-replaced-users"), { [marker]: worktreePath, "notes.txt": "x" });
+    yield* writeTree(sibling(".t3-replaced-users"), {
+      [marker]: `\n${worktreePath}`,
+      "notes.txt": "x",
+    });
     yield* rewind;
     assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "SECRET=1\n");
     assert.deepEqual((yield* fs.readDirectory(path.dirname(worktreePath))).toSorted(), [
+      ".t3-replaced-earlier",
       ".t3-replaced-other",
       ".t3-replaced-unknown",
       ".t3-replaced-users",
       "feature",
     ]);
-    assert.deepEqual(setAsideNotices(written), []);
+    const earlier = sibling(".t3-replaced-earlier");
+    assert.isTrue(yield* fs.exists(path.join(earlier, "folder", "edited.txt")));
+    assert.deepEqual(setAsideNotices(written), [worktreeSetAsideMessage(earlier)]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

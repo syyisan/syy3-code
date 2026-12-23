@@ -54,8 +54,8 @@ const SET_ASIDE_PREFIX = ".t3-replaced-";
 // Inside a set-aside folder: the old worktree folder, and the new checkout a failed rewind drops.
 const SET_ASIDE_FOLDER = "folder";
 const DROPPED_CHECKOUT = "checkout";
-// Holds the worktree's path until the rewind commits, so a restart can tell a stopped rewind's
-// folder from one that was reported to the user and is now theirs.
+// Holds the rewind's request and the worktree's path until the rewind commits. A rerun of that
+// request finishes it; any other rewind only reports the folder, which the user may rely on by then.
 const REWIND_MARK = "rewind-in-progress";
 
 export class CheckpointRollbackExecutionError extends Schema.TaggedError<CheckpointRollbackExecutionError>()(
@@ -178,21 +178,23 @@ export const layer: Layer.Layer<
 
     // What a rewind of this worktree left behind when the server stopped partway.
     const stoppedRewinds = Effect.fn("orchestrationV2.checkpointRollback.stoppedRewinds")(
-      function* (worktreePath: string) {
+      function* (worktreePath: string, request: string) {
         const parent = path.dirname(worktreePath);
         const names = yield* fileSystem
           .readDirectory(parent)
           .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-        const found: string[] = [];
+        const found: Array<{ readonly aside: string; readonly rerun: boolean }> = [];
         for (const name of names) {
           if (!name.startsWith(SET_ASIDE_PREFIX)) continue;
           const aside = path.join(parent, name);
-          const owner = yield* fileSystem
+          const mark = yield* fileSystem
             .readFileString(path.join(aside, REWIND_MARK))
-            .pipe(Effect.orElseSucceed(() => null));
-          if (owner !== worktreePath) continue;
-          if (yield* fileSystem.exists(path.join(aside, SET_ASIDE_FOLDER))) found.push(aside);
-          else yield* removeEmptied(aside).pipe(Effect.ignore({ log: true }));
+            .pipe(Effect.orElseSucceed(() => ""));
+          const end = mark.indexOf("\n");
+          if (end === -1 || mark.slice(end + 1) !== worktreePath) continue;
+          if (yield* fileSystem.exists(path.join(aside, SET_ASIDE_FOLDER))) {
+            found.push({ aside, rerun: mark.slice(0, end) === request });
+          } else yield* removeEmptied(aside).pipe(Effect.ignore({ log: true }));
         }
         return found;
       },
@@ -296,6 +298,9 @@ export const layer: Layer.Layer<
       /** Set-aside folders that hold files of the worktree, kept current for a failure to name. */
       setAside: Set<string>,
     ) {
+      const request = input.requestId ?? "";
+      // Set-aside folders whose files this rewind puts into the checkout.
+      const unfinished: string[] = [];
       // A leftover folder replaced by a new checkout, until the provider has rewound: any failure
       // before then puts the folder back.
       let replaced:
@@ -476,7 +481,10 @@ export const layer: Layer.Layer<
         });
       } else if (worktreePath != null && branch != null) {
         if (restoreFiles) {
-          for (const aside of yield* stoppedRewinds(worktreePath)) setAside.add(aside);
+          for (const { aside, rerun } of yield* stoppedRewinds(worktreePath, request)) {
+            setAside.add(aside);
+            if (rerun) unfinished.push(aside);
+          }
         }
         // Recreated only where the server would have made it, as turn start does.
         // A failed removal can leave the folder without its checkout; only a file restore replaces it.
@@ -508,7 +516,7 @@ export const layer: Layer.Layer<
                     prefix: SET_ASIDE_PREFIX,
                   });
                   yield* fileSystem
-                    .writeFileString(path.join(aside, REWIND_MARK), worktreePath)
+                    .writeFileString(path.join(aside, REWIND_MARK), `${request}\n${worktreePath}`)
                     .pipe(
                       Effect.andThen(
                         fileSystem
@@ -520,6 +528,7 @@ export const layer: Layer.Layer<
                       ),
                     );
                   setAside.add(aside);
+                  unfinished.push(aside);
                   replaced = { worktreePath, aside };
                 }),
               );
@@ -634,7 +643,7 @@ export const layer: Layer.Layer<
       replaced = undefined;
       const emptied: string[] = [];
       if (worktreePath !== null) {
-        for (const aside of setAside) {
+        for (const aside of unfinished) {
           // The restore below resets tracked and untracked files, so ignored ones such as
           // .env.local survive as in any file rewind.
           const merged = yield* moveMissingEntries(
