@@ -5008,7 +5008,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   );
 
   // Claude Code starts the next call of a batch as soon as one moves to the background.
-  it.effect.each([
+  it.effect.each<{
+    readonly name: string;
+    readonly laterTool: "Bash" | "Agent" | null;
+    readonly settled: boolean;
+    readonly moved: ReadonlyArray<string>;
+    readonly steerMidStream?: boolean;
+  }>([
     { name: "a later command waits on it", laterTool: "Bash", settled: false, moved: [] },
     {
       name: "the later command has finished",
@@ -5023,13 +5029,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       moved: ["batch-agent"],
     },
     // regression: the steer can come before the frames of the batch's later calls.
-    {
-      name: "its message is still streaming",
-      laterTool: "Bash",
+    ...(["Bash", "Agent", null] as const).map((laterTool) => ({
+      name: `its message is still streaming, then ${laterTool ?? "nothing"} follows`,
+      laterTool,
       settled: false,
       moved: [],
       steerMidStream: true,
-    },
+    })),
   ])(
     "steering and a running subagent in a batch: $name",
     ({ laterTool, settled, moved, steerMidStream = false }) =>
@@ -5066,7 +5072,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           },
           {
             id: "batch-later",
-            name: laterTool,
+            name: laterTool ?? "Bash",
             input:
               laterTool === "Agent"
                 ? { description: "Docs", prompt: "Docs.", subagent_type: "general-purpose" }
@@ -5142,7 +5148,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.deepEqual(moves, moved);
         if (steerMidStream) {
           // The steer's one chance to move has passed; the rest of the batch moves nothing.
-          yield* harness.offerAndWait(batchFrame(calls[1]!));
+          if (laterTool !== null) yield* harness.offerAndWait(batchFrame(calls[1]!));
           yield* harness.offerAndWait(streamFrame("message_stop", "batch-message-stop"));
           assert.lengthOf(harness.offeredMessages, 2);
           assert.deepEqual(moves, []);
