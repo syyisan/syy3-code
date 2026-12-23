@@ -1019,6 +1019,7 @@
   "a86dd79861a8d4b1": "El borrador cambió mientras la entrada de voz estaba activa. No se añadió la transcripción.",
   "b6e6c93abb35a98e": "No se detectó voz.",
   "00b2c3aa27c55993": "La transcripción en directo dejó de responder.",
+  "c4903fa46c4d7267": "Ningún archivo de esa ruta coincide con una variante de modelo compatible que aún no esté instalada.",
   "5d79508ce4a8ff68": "Se canceló la transcripción de voz.",
   "eddbdaa060c8825f": "Se revocó el consentimiento de voz.",
   "2a0963aa16f8f743": "Respuesta inesperada del flujo de voz.",

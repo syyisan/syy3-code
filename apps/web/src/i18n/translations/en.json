@@ -1019,6 +1019,7 @@
   "a86dd79861a8d4b1": "The draft changed while voice input was running. The transcript was not added.",
   "b6e6c93abb35a98e": "No speech was detected.",
   "00b2c3aa27c55993": "Live transcription stopped responding.",
+  "c4903fa46c4d7267": "No file at that path matches a supported model variant that is not installed yet.",
   "5d79508ce4a8ff68": "Voice transcription was cancelled.",
   "eddbdaa060c8825f": "Voice consent was revoked.",
   "2a0963aa16f8f743": "Unexpected speech stream response.",

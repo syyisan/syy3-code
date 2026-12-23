@@ -1019,6 +1019,7 @@
   "a86dd79861a8d4b1": "O rascunho mudou durante a entrada de voz. A transcrição não foi adicionada.",
   "b6e6c93abb35a98e": "Nenhuma fala detectada.",
   "00b2c3aa27c55993": "A transcrição ao vivo parou de responder.",
+  "c4903fa46c4d7267": "Nenhum arquivo nesse caminho corresponde a uma variante de modelo compatível que ainda não esteja instalada.",
   "5d79508ce4a8ff68": "A transcrição de voz foi cancelada.",
   "eddbdaa060c8825f": "O consentimento de voz foi revogado.",
   "2a0963aa16f8f743": "Resposta inesperada do stream de fala.",
