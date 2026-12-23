@@ -583,6 +583,32 @@ it.effect(
     ),
 );
 
+it.effect.each([
+  { args: ["list", "--project", ""] },
+  { args: ["list", "--project", "  "] },
+  { args: ["start", "", "Inspect this project"] },
+])("rejects a blank project before contacting the server: $args", ({ args }) =>
+  Effect.gen(function* () {
+    using session = vi
+      .spyOn(McpBridge, "mcpToolSession")
+      .mockReturnValue(Effect.die("no session should open"));
+    const error = yield* Command.runWith(threadCommand, { version: "0.0.0" })(args).pipe(
+      Effect.flip,
+    );
+    assert.strictEqual(error._tag, "ShowHelp");
+    assert.strictEqual(session.mock.calls.length, 0);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+      ),
+    ),
+  ),
+);
+
 it.effect("does not sign in to whatever took over a dead server's port", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
