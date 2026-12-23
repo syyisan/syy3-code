@@ -349,16 +349,14 @@ it.effect.each([
       }),
     );
 
-    let failure: unknown;
-    try {
-      removeWorktreeContents(worktreePath);
-    } catch (cause) {
-      failure = cause;
-    }
+    const failure = yield* Effect.try({
+      try: () => removeWorktreeContents(worktreePath),
+      catch: (cause) => String(cause),
+    }).pipe(Effect.flip);
 
     const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"));
     assert.isDefined(aside);
-    assert.include(String(failure), aside);
+    assert.include(failure, aside);
     if (name === "file") assert.equal(NodeFS.readFileSync(output, "utf8"), "new work");
     else assert.isTrue(NodeFS.statSync(output).isDirectory());
     assert.equal(

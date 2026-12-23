@@ -60,6 +60,7 @@ export function removeWorktreeContents(worktreePath: string) {
       if (blocked.length > 0)
         throw new Error(
           `something else is now where these were: ${blocked.slice(0, 5).join(", ")}`,
+          { cause },
         );
     } catch (restoreCause) {
       throw new Error(`could not put back the files moved to '${aside}'`, {
