@@ -1967,6 +1967,7 @@ it("copies the Markdown selected in a thread pop-out", async () => {
 async function withSideChatComposer(
   options: {
     readonly providers?: ReadonlyArray<unknown>;
+    readonly settings?: Record<string, unknown>;
     readonly defaultModel: { readonly instanceId: string; readonly model: string };
   },
   run: (side: {
@@ -1980,6 +1981,7 @@ async function withSideChatComposer(
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
     ...(options.providers ? { providers: options.providers } : {}),
+    ...(options.settings ? { settings: options.settings } : {}),
   });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -2075,6 +2077,11 @@ it("/side falls back to the parent's model when the default model's instance is 
   await withSideChatComposer(
     {
       providers: [CODEX_PROVIDER, { ...CLAUDE_PROVIDER, enabled: false }],
+      settings: {
+        providerInstances: {
+          [CLAUDE_PROVIDER.instanceId]: { driver: "claudeAgent", enabled: false },
+        },
+      },
       defaultModel: { instanceId: CLAUDE_PROVIDER.instanceId, model: "claude-opus-4-6" },
     },
     async (side) => {
