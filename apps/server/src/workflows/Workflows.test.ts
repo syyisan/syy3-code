@@ -2006,13 +2006,21 @@ it.effect("a cleanup try cut off long after its cancel rests no more than 5 hour
         assert.equal(tries, 2);
         yield* TestClock.setTime(startedAt + 5 * 60 * 60_000);
         yield* workflows.sweep;
+        // The sweep starts a cleanup without waiting for it, and `watch` needs time to run.
+        yield* clock.open;
+        const done = Option.getOrThrow(
+          yield* workflows.watch.pipe(
+            Stream.mapEffect(() => cleanupOf(workflows, runId)),
+            Stream.filter((step) => step?.status === "completed"),
+            Stream.runHead,
+          ),
+        );
         assert.equal(tries, 3);
-        const done = yield* cleanupOf(workflows, runId);
-        assert.deepStrictEqual([done?.status, done?.attempts], ["completed", 2]);
+        assert.equal(done?.attempts, 2);
+        assert.isAtLeast(Date.parse(done!.startedAt), startedAt + 5 * 60 * 60_000);
       }),
       [capped],
     );
-    yield* clock.open;
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
