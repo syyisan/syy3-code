@@ -326,6 +326,11 @@ const RESTORE_MARKER = ".restore-pending";
 const databaseBackupDir = (baseDir: string, updateId: string) =>
   NodePath.join(baseDir, "runtime", "db-backup", updateId);
 
+// A hand-edited state file can carry any id. Only a plain folder name stays inside db-backup, so
+// nothing is copied, renamed or deleted under another one. Decoding still accepts it: refusing
+// the state would keep the launcher from ever starting.
+const isBackupName = (updateId: string) => /^[A-Za-z0-9_-]+$/.test(updateId);
+
 const databaseBackupFile = (backupDir: string, suffix: (typeof DB_FILE_SUFFIXES)[number]) =>
   NodePath.join(backupDir, suffix === "" ? "database" : `database${suffix}`);
 
@@ -721,6 +726,7 @@ async function startOnlineDatabaseBackup(
   signal: AbortSignal,
   probe: Partial<BackupSpaceProbe> = {},
 ): Promise<(() => Promise<void>) | undefined> {
+  if (!isBackupName(pending.id)) return undefined;
   const backupDir = databaseBackupDir(baseDir, pending.id);
   if (await pathExists(backupDir)) return undefined;
   const { canClone, cloneBlocksReads } = { ...filesystemBackupSpaceProbe, ...probe };
@@ -883,6 +889,7 @@ async function backupDatabaseOnce(
   pending: PendingServiceUpdate,
   signal: AbortSignal,
 ): Promise<void> {
+  if (!isBackupName(pending.id)) throw new Error("The update id is not a folder name.");
   const backupDir = databaseBackupDir(baseDir, pending.id);
   if (await pathExists(backupDir)) return;
 
@@ -922,8 +929,8 @@ async function backupDatabaseOnce(
 export const restoreMarkerPath = (baseDir: string, updateId: string) =>
   NodePath.join(databaseBackupDir(baseDir, updateId), RESTORE_MARKER);
 
-const databaseRestorePending = (baseDir: string, pending: PendingServiceUpdate) =>
-  pathExists(restoreMarkerPath(baseDir, pending.id));
+const databaseRestorePending = async (baseDir: string, pending: PendingServiceUpdate) =>
+  isBackupName(pending.id) && pathExists(restoreMarkerPath(baseDir, pending.id));
 
 // Mark before live writes so recovery cannot boot a partial restore.
 async function markDatabaseRestorePending(backupDir: string): Promise<void> {
@@ -1003,8 +1010,10 @@ async function removeStagedRestore(staged: string): Promise<void> {
 }
 
 // The update's id keeps the cleanup from removing a file this restore did not create.
-const stagedRestorePath = async (pending: PendingServiceUpdate) =>
-  `${await restoreTarget(pending.dbPath)}.restore-${pending.id}`;
+const stagedRestorePath = async (pending: PendingServiceUpdate) => {
+  if (!isBackupName(pending.id)) throw new Error("The update id is not a folder name.");
+  return `${await restoreTarget(pending.dbPath)}.restore-${pending.id}`;
+};
 
 // Fold the backup's WAL into the staged copy, so the restored database is one file. A process
 // that still has the old files open can delete `<db>-wal` by path when it closes.
@@ -1034,6 +1043,7 @@ async function restoreDatabaseBackup(
   baseDir: string,
   pending: PendingServiceUpdate,
 ): Promise<void> {
+  if (!isBackupName(pending.id)) return;
   const backupDir = databaseBackupDir(baseDir, pending.id);
   if (!(await pathExists(backupDir))) return;
 
@@ -1141,6 +1151,7 @@ function explainBlockedRestore(cause: unknown, dbPath: string): never {
 }
 
 async function discardDatabaseBackup(baseDir: string, updateId: string): Promise<void> {
+  if (!isBackupName(updateId)) return;
   const backupDir = databaseBackupDir(baseDir, updateId);
   const stagingDir = `${backupDir}.staging`;
   // Recovery trusts the published directory as a complete snapshot while the update is pending.
@@ -1149,6 +1160,84 @@ async function discardDatabaseBackup(baseDir: string, updateId: string): Promise
     await syncDirectory(NodePath.dirname(backupDir));
   }
   await NodeFSP.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+}
+
+const SUPERSEDED_BACKUP = ".superseded";
+
+/**
+ * An install that clears a pending update leaves copies no launcher will look up again. Its caller
+ * must know that no launcher runs. The new version has not started yet, so only rename them.
+ */
+export async function supersedeDatabaseBackup(baseDir: string, updateId: string): Promise<void> {
+  if (!isBackupName(updateId)) return;
+  const backupDir = databaseBackupDir(baseDir, updateId);
+  for (const copy of [backupDir, `${backupDir}.staging`]) {
+    await NodeFSP.rename(copy, `${copy}${SUPERSEDED_BACKUP}`).catch((cause: unknown) => {
+      if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+    });
+  }
+}
+
+/**
+ * Deletes superseded copies. Call only from a service that accepts work on `dbPath`. A complete
+ * copy also has to be the live database's own past: its latest event is in the live database.
+ * Anything that cannot be confirmed stays. Returns the copies it deleted.
+ */
+export async function discardSupersededBackups(
+  baseDir: string,
+  dbPath: string,
+): Promise<ReadonlyArray<string>> {
+  const backupRoot = NodePath.join(baseDir, "runtime", "db-backup");
+  const discarded: Array<string> = [];
+  for (const entry of await NodeFSP.readdir(backupRoot).catch(() => [])) {
+    if (!entry.endsWith(SUPERSEDED_BACKUP)) continue;
+    const copy = NodePath.join(backupRoot, entry);
+    // An interrupted copy was never a usable backup.
+    const complete = !entry.endsWith(`.staging${SUPERSEDED_BACKUP}`);
+    try {
+      if (complete && !(await databaseContinues(dbPath, databaseBackupFile(copy, "")))) continue;
+      // Windows can hold a just-closed or scanned file for a moment.
+      await NodeFSP.rm(copy, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      discarded.push(copy);
+    } catch {}
+  }
+  return discarded;
+}
+
+async function databaseContinues(dbPath: string, backupPath: string): Promise<boolean> {
+  const { DatabaseSync } = await import("node:sqlite");
+  const query = (filename: string, sql: string, ...values: Array<string | number>) => {
+    // Synchronous, in a server that accepts work, so wait briefly: a busy database keeps the copy.
+    const db = new DatabaseSync(filename, { readOnly: true, timeout: 500 });
+    try {
+      return db.prepare(sql).get(...values);
+    } finally {
+      db.close();
+    }
+  };
+  // Reading a WAL database creates its sidecars and a read-only connection leaves them behind.
+  const added: Array<string> = [];
+  for (const sidecar of [`${backupPath}-wal`, `${backupPath}-shm`]) {
+    if (!(await pathExists(sidecar))) added.push(sidecar);
+  }
+  let last: ReturnType<typeof query>;
+  try {
+    last = query(
+      backupPath,
+      "SELECT sequence, event_id FROM orchestration_events ORDER BY sequence DESC LIMIT 1",
+    );
+  } finally {
+    for (const sidecar of added) await NodeFSP.rm(sidecar, { force: true }).catch(() => undefined);
+  }
+  if (typeof last?.sequence !== "number" || typeof last.event_id !== "string") return false;
+  return (
+    query(
+      dbPath,
+      "SELECT 1 FROM orchestration_events WHERE sequence = ? AND event_id = ?",
+      last.sequence,
+      last.event_id,
+    ) !== undefined
+  );
 }
 
 export async function readServiceState(filePath: string): Promise<ServiceState> {
@@ -1800,7 +1889,7 @@ export class Launcher {
     )
       return;
     if (!(await runtimeExists(this.#baseDir, version))) {
-      throw new Error(`Selected t3@${version} runtime is missing or incomplete.`);
+      throw new Error(`Selected ${APP_NAME}@${version} runtime is missing or incomplete.`);
     }
     if (this.#stopping) return;
     const paths = runtimePaths(this.#baseDir, version);
@@ -2057,7 +2146,7 @@ export class Launcher {
       }
     } catch (error) {
       process.stderr.write(
-        `[service-launcher] Could not point ${unit.path} at t3@${version}: ${error instanceof Error ? error.message : String(error)}\n`,
+        `[service-launcher] Could not point ${unit.path} at ${APP_NAME}@${version}: ${error instanceof Error ? error.message : String(error)}\n`,
       );
     }
   }
@@ -2166,6 +2255,7 @@ export class Launcher {
 
   // Only a durable rollback can retire the snapshot from crash recovery.
   async #retainDatabaseBackup(updateId: string, reason: string): Promise<void> {
+    if (!isBackupName(updateId)) return;
     const backupDir = databaseBackupDir(this.#baseDir, updateId);
     const retained = `${backupDir}.retained`;
     try {
@@ -2254,7 +2344,9 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       state = adoptLegacyServiceState(contents);
       if (state === undefined) throw new Error("Service state is invalid or unsupported.");
       if (!(await runtimeExists(baseDir, state.activeVersion))) {
-        throw new Error(`Selected t3@${state.activeVersion} runtime is missing or incomplete.`);
+        throw new Error(
+          `Selected ${APP_NAME}@${state.activeVersion} runtime is missing or incomplete.`,
+        );
       }
     }
     const logPath = await serviceLogPath(options, serviceUnit);
