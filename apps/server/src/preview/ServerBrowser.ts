@@ -3425,15 +3425,21 @@ const make = Effect.gen(function* () {
       capacity: VIEWER_OUTPUT_LIMIT,
       strategy: "dropping",
     });
+    // A desktop that is quitting stops answering its tabs before it stops this server, so
+    // waiting on one here would hold up shutdown until the desktop kills the server.
+    const release = (cleanUp: () => Promise<void>) =>
+      tab.desktop ? Effect.sync(() => void cleanUp().catch(constVoid)) : Effect.promise(cleanUp);
+    let inputReleased = Promise.resolve();
     const session = yield* Effect.acquireRelease(
       Effect.tryPromise({
         try: () => tab.page.context().newCDPSession(tab.page),
         catch: (cause) => new ServerBrowserLaunchError({ cause }),
       }),
       (session) =>
-        Effect.promise(() =>
-          session
-            .send("Page.stopScreencast")
+        release(() =>
+          inputReleased
+            .catch(constVoid)
+            .then(() => session.send("Page.stopScreencast"))
             .catch(constVoid)
             .then(() => session.detach())
             .catch(constVoid),
@@ -3516,13 +3522,16 @@ const make = Effect.gen(function* () {
         reportLiveTabs();
       }),
       () =>
-        Effect.promise(async () => {
-          await tab.control.disconnect(viewer.id, () => releaseViewerInput(viewer, session));
-          tab.viewers.delete(viewer);
-          syncPainting(tab);
-          broadcastControl(tab);
-          reportLiveTabs();
-        }),
+        release(
+          () =>
+            (inputReleased = (async () => {
+              await tab.control.disconnect(viewer.id, () => releaseViewerInput(viewer, session));
+              tab.viewers.delete(viewer);
+              syncPainting(tab);
+              broadcastControl(tab);
+              reportLiveTabs();
+            })()),
+        ),
     );
     if (input.canOperate && tab.control.agentId === null && tab.control.controller === null) {
       yield* Effect.promise(() => tab.control.take(viewer.id));

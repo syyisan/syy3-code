@@ -637,6 +637,37 @@ beforeEach(() => {
   desktopConnections.length = 0;
 });
 
+it.effect("a viewer closes without waiting for a desktop that stopped answering", () =>
+  Effect.gen(function* () {
+    const viewing = yield* Scope.make();
+    const { viewer, context } = yield* openDesktopViewer.pipe(Scope.provide(viewing));
+    yield* viewer.input({ type: "key", action: "down", key: "a", code: "KeyA", text: "a" });
+    const session = context.sessions.at(-1)!;
+    session.send.mockClear();
+    const keyUp = Promise.withResolvers<Record<string, unknown>>();
+    session.send.mockImplementation(async (method) =>
+      method === "Input.dispatchKeyEvent" ? keyUp.promise : {},
+    );
+
+    const closing = yield* Effect.forkScoped(Scope.close(viewing, Exit.void), {
+      startImmediately: true,
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => keyUp.resolve({})));
+    expect(closing.pollUnsafe()).toEqual(Exit.void);
+
+    // An answer that does arrive still finishes the cleanup in order.
+    expect(session.detach).not.toHaveBeenCalled();
+    const detached = Promise.withResolvers<void>();
+    session.detach.mockImplementation(async () => detached.resolve());
+    keyUp.resolve({});
+    yield* Effect.promise(() => detached.promise);
+    expect(session.send.mock.calls.map(([method]) => method).slice(-2)).toEqual([
+      "Input.dispatchKeyEvent",
+      "Page.stopScreencast",
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.effect("tells the desktop once per thread when its agent turns start and end", () =>
   Effect.gen(function* () {
     yield* ServerBrowser.ServerBrowser;
