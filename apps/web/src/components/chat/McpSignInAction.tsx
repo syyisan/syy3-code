@@ -5,7 +5,6 @@ import { CheckIcon, CopyIcon, ExternalLinkIcon } from "lucide-react";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { ensureLocalApi } from "../../localApi";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -21,6 +20,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
+import { openExternalOrToast } from "../../lib/openExternalOrToast";
 
 type SignIn =
   | { readonly phase: "starting" }
@@ -156,7 +156,7 @@ export function McpSignInAction({
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => void ensureLocalApi().shell.openExternal(url)}
+                    onClick={() => void openExternalOrToast(url, { signIn: true })}
                   >
                     <ExternalLinkIcon aria-hidden />
                     <T>Open sign-in page</T>

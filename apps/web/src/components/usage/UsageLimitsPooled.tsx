@@ -27,7 +27,6 @@ import {
   useState,
 } from "react";
 
-import { ensureLocalApi } from "../../localApi";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { formatDateTimeTimestamp, formatUpcomingTimestamp } from "../../timestampFormat";
@@ -39,6 +38,7 @@ import { OpenAI } from "../Icons";
 import { Alert, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
+import { openExternalOrToast } from "../../lib/openExternalOrToast";
 import {
   collectExternalUsageLinks,
   collectLimitNotices,
@@ -782,7 +782,7 @@ export function UsageLimitsPooled({
           <Button
             variant="ghost-muted"
             size="xs"
-            onClick={() => void ensureLocalApi().shell.openExternal(link.url)}
+            onClick={() => void openExternalOrToast(link.url)}
           >
             {gt("Manage usage")}
             <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
