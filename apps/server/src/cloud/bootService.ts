@@ -281,13 +281,19 @@ export function renderBootServiceTask(
   ].join("\n");
 }
 
+type DescribeStepFailure = (result: ProcessRunner.ProcessRunOutput) => string;
+
 export type BootServiceStep = {
   readonly step: string;
   /** Non-zero exit is logged and ignored. */
   readonly optional?: boolean;
   readonly timeout?: Duration.Input;
 } & (
-  | { readonly command: string; readonly args: ReadonlyArray<string> }
+  | {
+      readonly command: string;
+      readonly args: ReadonlyArray<string>;
+      readonly describeFailure?: DescribeStepFailure;
+    }
   /** A step no command can do, such as waiting for the Windows launcher to exit. */
   | { readonly run: Effect.Effect<void, BootServiceCommandError> }
 );
@@ -492,6 +498,15 @@ interface WindowsTaskSteps {
   readonly remove: Effect.Effect<void, BootServiceCommandError>;
 }
 
+/** schtasks answers in the console code page, which is unreadable here outside ASCII. */
+const describeRefusedTask =
+  (userId: string): DescribeStepFailure =>
+  ({ stderr, stderrInvalidUtf8 }) =>
+    [
+      `The task is for the Windows account ${userId}.`,
+      ...(stderrInvalidUtf8 || stderr.trim() === "" ? [] : [stderr.trim()]),
+    ].join(" ");
+
 const schtasksPath = (systemRoot: string) => `${systemRoot}\\System32\\schtasks.exe`;
 
 function schtasksManager(input: {
@@ -507,6 +522,7 @@ function schtasksManager(input: {
     step: "registering the scheduled task",
     command: schtasks,
     args: ["/Create", "/XML", unitPath, ...task, "/F"],
+    describeFailure: describeRefusedTask(input.session.userId),
   };
   const run = { step: "starting the service", command: schtasks, args: ["/Run", ...task] };
   const stop: ReadonlyArray<BootServiceStep> = [
@@ -689,13 +705,17 @@ export class BootServiceCommandError extends Schema.TaggedError<BootServiceComma
     exitCode: Schema.optional(Schema.Number),
     stdoutLength: Schema.optional(Schema.Number),
     stderrLength: Schema.optional(Schema.Number),
+    /** What the command said, for a command whose exit code alone explains nothing. */
+    detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    return this.exitCode === undefined
-      ? `Background setup failed while ${this.step}.`
-      : `Background setup failed while ${this.step} (exit code ${this.exitCode}).`;
+    const failure =
+      this.exitCode === undefined
+        ? `Background setup failed while ${this.step}.`
+        : `Background setup failed while ${this.step} (exit code ${this.exitCode}).`;
+    return this.detail === undefined ? failure : `${failure} ${this.detail}`;
   }
 }
 
@@ -967,15 +987,28 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
 
   const windowsVariable = (name: string) =>
     platform === "win32" ? Config.String(name).pipe(Config.withDefault("")) : Config.succeed("");
+  const systemRoot =
+    (yield* windowsVariable("SystemRoot")) || (yield* windowsVariable("windir")) || "C:\\Windows";
+  const userDomain = yield* windowsVariable("USERDOMAIN");
+  const computerName = yield* windowsVariable("COMPUTERNAME");
+  // An SSH session can name the workgroup in USERDOMAIN. Task Scheduler knows no such account, and
+  // the task would not be the one a desktop session finds.
+  const isLocalAccount =
+    computerName !== "" &&
+    computerName.toLowerCase() !== userDomain.toLowerCase() &&
+    (yield* runner.run({ command: `${systemRoot}\\System32\\whoami.exe`, args: [] }).pipe(
+      Effect.map((result) =>
+        result.stdout.toLowerCase().startsWith(`${computerName.toLowerCase()}\\`),
+      ),
+      Effect.orElseSucceed(() => false),
+    ));
+  const accountDomain = isLocalAccount ? computerName : userDomain;
+  const userName = yield* windowsVariable("USERNAME");
   const windowsSession: WindowsSession = {
     localAppData: yield* windowsVariable("LOCALAPPDATA"),
-    userId: `${yield* windowsVariable("USERDOMAIN")}\\${yield* windowsVariable("USERNAME")}`,
-    taskName: serviceTaskName(
-      yield* windowsVariable("USERDOMAIN"),
-      yield* windowsVariable("USERNAME"),
-    ),
-    systemRoot:
-      (yield* windowsVariable("SystemRoot")) || (yield* windowsVariable("windir")) || "C:\\Windows",
+    userId: `${accountDomain}\\${userName}`,
+    taskName: serviceTaskName(accountDomain, userName),
+    systemRoot,
   };
   // The unit is per user, so the launcher to stop is the one serving the installed unit's home.
   const installedBaseDirOf = (unit: Option.Option<string>) =>
@@ -987,13 +1020,12 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const taskkill = `${windowsSession.systemRoot}\\System32\\taskkill.exe`;
   const powershell = `${windowsSession.systemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
   const registerWindowsTask = (xmlPath: string) =>
-    runStep("registering the scheduled task", schtasks, [
-      "/Create",
-      "/XML",
-      xmlPath,
-      ...windowsTask,
-      "/F",
-    ]);
+    runStep(
+      "registering the scheduled task",
+      schtasks,
+      ["/Create", "/XML", xmlPath, ...windowsTask, "/F"],
+      { describeFailure: describeRefusedTask(windowsSession.userId) },
+    );
   /** Runs a command that changes the task; false when the task is not registered. */
   const changeWindowsTask = Effect.fn("cloud.boot_service.change_windows_task")(function* (
     step: string,
@@ -1226,7 +1258,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     step: string,
     command: string,
     args: ReadonlyArray<string>,
-    options?: { readonly timeout?: Duration.Input },
+    options?: {
+      readonly timeout?: Duration.Input;
+      readonly describeFailure?: DescribeStepFailure | undefined;
+    },
   ) {
     return yield* runner.run({ command, args, timeout: options?.timeout }).pipe(
       Effect.mapError((cause) => new BootServiceCommandError({ step, cause })),
@@ -1238,6 +1273,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             exitCode: Number(result.code),
             stdoutLength: result.stdout.length,
             stderrLength: result.stderr.length,
+            detail: options?.describeFailure?.(result),
           }),
       ),
       Effect.tapError(logFailure),
@@ -1257,12 +1293,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
                 }),
                 Effect.tapError(logFailure),
               )
-            : runStep(
-                entry.step,
-                entry.command,
-                entry.args,
-                entry.timeout === undefined ? undefined : { timeout: entry.timeout },
-              );
+            : runStep(entry.step, entry.command, entry.args, {
+                ...(entry.timeout === undefined ? {} : { timeout: entry.timeout }),
+                describeFailure: entry.describeFailure,
+              });
         return entry.optional === true ? run.pipe(Effect.ignore) : run.pipe(Effect.asVoid);
       },
       { discard: true },
