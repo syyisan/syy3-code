@@ -289,6 +289,8 @@ export interface GitRefreshCheckedOutBranchResult {
   headCommit: string;
   moved: boolean;
   onTarget: boolean;
+  /** The refresh took HEAD off its branch and could not put it back. */
+  detachedHead?: true;
 }
 
 export interface GitEnsureRemoteInput {
