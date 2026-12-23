@@ -57,6 +57,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
 - [#335 大きな差分を開き直してもスレッドが落ちないようにする](upstream-ledger/335.md)
 - [#339 入力欄の編集・候補・貼り付けの不具合を直す（区切り 3）](upstream-ledger/syy3-339-3.md)
+- [#339 入力欄の編集・候補・貼り付けの不具合を直す（区切り 8）](upstream-ledger/syy3-339-8.md)
 - [#340 会話の表示・スクロール・質問カードの不具合を直す](upstream-ledger/syy3-340.md)
 - [#344 ワークフローの一覧のプレビューと質問待ちを軽く読む](upstream-ledger/syy3-344.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
