@@ -2433,6 +2433,47 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "a background fetch that cannot copy its objects leaves no temporary file behind",
+    () =>
+      Effect.gen(function* () {
+        const { cwd } = yield* cloneBehindRemote;
+        const bin = yield* makeTmpDir("git-hook-bin-");
+        const copies = NodePath.join(bin, "copies");
+        NodeFS.writeFileSync(NodePath.join(bin, "ln"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+        NodeFS.writeFileSync(
+          NodePath.join(bin, "mv"),
+          `#!/bin/sh\ntest -f "$1" && echo "$1" >> '${copies}'\nexit 1\n`,
+          { mode: 0o755 },
+        );
+        const { PATH = "" } = yield* HostProcess.Environment;
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawner = ChildProcessSpawner.make((command) =>
+          delegate.spawn(
+            ChildProcess.isStandardCommand(command) &&
+              command.args.includes("--no-write-fetch-head")
+              ? ChildProcess.make(command.command, command.args, {
+                  ...command.options,
+                  env: { ...command.options.env, PATH: `${bin}${NodePath.delimiter}${PATH}` },
+                })
+              : command,
+          ),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+
+        yield* Effect.exit(driver.statusDetailsRemote(cwd));
+
+        const copied = NodeFS.readFileSync(copies, "utf8").trim().split("\n");
+        for (const file of copied) {
+          assert.match(NodePath.basename(file), /^tmp_obj_t3code_/);
+          assert.isFalse(NodeFS.existsSync(file));
+        }
+        yield* git(cwd, ["fsck", "--strict"]);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("still fetches other branches on the first pull", () =>
     Effect.gen(function* () {
       const driver = yield* GitVcsDriver.GitVcsDriver;
