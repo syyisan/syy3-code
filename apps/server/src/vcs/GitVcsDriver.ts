@@ -2,6 +2,7 @@ import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as NodeBuffer from "node:buffer";
 
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -58,6 +59,10 @@ import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import { IN_PROCESS_INDEX_DIFF_MAX_BYTES, indexHasAdditionalEntries } from "./gitIndexStat.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+
+const INDEX_COPY_PREFIX = "t3code-rewind-index-";
+const STOPPED_INDEX_COPY = new RegExp(`^${INDEX_COPY_PREFIX}[A-Za-z0-9]{6}$`);
+const STOPPED_INDEX_COPY_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 export interface ExecuteGitInput {
   readonly operation: string;
@@ -2925,7 +2930,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       return true;
     }, Effect.scoped),
 
-    snapshotIndex: Effect.fn("GitVcsDriver.checkpoints.snapshotIndex")(function* (cwd) {
+    snapshotIndex: Effect.fn("GitVcsDriver.checkpoints.snapshotIndex")(function* (input) {
+      const { cwd } = input;
+      const scope = [".", ...excludedPathspecs(input.excludePaths)];
+      const excluded = new Set(
+        (input.excludePaths ?? []).map((relativePath) => path.join(cwd, relativePath)),
+      );
       const operation = "GitVcsDriver.checkpoints.snapshotIndex";
       const failed = (detail: string) => (cause: PlatformError.PlatformError) =>
         new VcsProcessExitError({
@@ -2935,6 +2945,99 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           exitCode: 0,
           detail: `${detail}: ${cause.message}`,
         });
+      // Copies a server that stopped mid-rewind left behind. Only a folder with our name, a day old
+      // and holding nothing but an index can be told from one still in use or from someone's files.
+      const removeStoppedCopies = Effect.fnUntraced(
+        function* (gitDirectory: string) {
+          const now = yield* Clock.currentTimeMillis;
+          for (const name of yield* fileSystem.readDirectory(gitDirectory)) {
+            if (!STOPPED_INDEX_COPY.test(name)) continue;
+            const directory = path.join(gitDirectory, name);
+            const { type, mtime } = yield* fileSystem.lstat(directory);
+            const age =
+              now - Option.match(mtime, { onNone: () => now, onSome: (at) => at.getTime() });
+            if (type !== "Directory" || age < STOPPED_INDEX_COPY_MIN_AGE_MS) continue;
+            const files = yield* fileSystem.readDirectoryEntries(directory);
+            const ours = files.every(
+              (file) =>
+                file.type === "File" && (file.name === "index" || file.name === "index.lock"),
+            );
+            if (ours) yield* fileSystem.remove(directory, { recursive: true });
+          }
+        },
+        Effect.ignore({ log: true }),
+      );
+      // A scope can be one of several folders of its repository, whose index they share. Carries
+      // what is staged outside it now over to the copy, so publishing that undoes nobody's work.
+      const keepOtherFolders = Effect.fnUntraced(function* (folder: string, backup: string) {
+        const outside = Effect.fnUntraced(function* (env: NodeJS.ProcessEnv) {
+          const list = (pathspecs: ReadonlyArray<string>) =>
+            execute({
+              operation,
+              cwd: folder,
+              args: [
+                "-c",
+                "core.quotePath=true",
+                "ls-files",
+                "--full-name",
+                "--stage",
+                "-v",
+                "--",
+                ...pathspecs,
+              ],
+              env: { ...env, GIT_OPTIONAL_LOCKS: "0" },
+              maxOutputBytes: Number.POSITIVE_INFINITY,
+            }).pipe(
+              Effect.map((listed) => listed.stdout.split("\n").filter((line) => line !== "")),
+            );
+          const inside = new Set(yield* list(scope));
+          const entries = new Map<string, string[]>();
+          for (const line of yield* list([":/"])) {
+            if (inside.has(line)) continue;
+            const quoted = line.slice(line.indexOf("\t") + 1);
+            entries.set(quoted, [...(entries.get(quoted) ?? []), line]);
+          }
+          return entries;
+        });
+        const saved = yield* outside({ GIT_INDEX_FILE: backup });
+        const current = yield* outside({});
+        const removed: string[] = [];
+        const added: string[] = [];
+        const flagged = { "--assume-unchanged": [] as string[], "--skip-worktree": [] as string[] };
+        for (const quoted of new Set([...saved.keys(), ...current.keys()])) {
+          const before = saved.get(quoted) ?? [];
+          const after = current.get(quoted) ?? [];
+          if (before.join("\n") === after.join("\n")) continue;
+          // Quoted paths round-trip, including non-UTF-8 names; mode 0 removes every stage.
+          if (before[0] !== undefined) removed.push(`0 ${before[0].split(" ")[2]}\t${quoted}\n`);
+          for (const line of after) {
+            const tag = line.slice(0, 1);
+            added.push(`${line.slice(2)}\n`);
+            if (tag !== tag.toUpperCase()) flagged["--assume-unchanged"].push(`${quoted}\n`);
+            if (tag.toUpperCase() === "S") flagged["--skip-worktree"].push(`${quoted}\n`);
+          }
+        }
+        const updateCopy = (args: ReadonlyArray<string>, stdin: string) =>
+          execute({
+            operation,
+            cwd: folder,
+            args: ["-c", "core.splitIndex=false", ...args],
+            env: { GIT_INDEX_FILE: backup },
+            stdin,
+          });
+        if (removed.length + added.length > 0) {
+          yield* updateCopy(["update-index", "--index-info"], [...removed, ...added].join(""));
+        }
+        for (const [flag, paths] of Object.entries(flagged)) {
+          if (paths.length === 0) continue;
+          // Unlike --index-info, these take paths relative to where Git runs.
+          const up = yield* execute({ operation, cwd: folder, args: ["rev-parse", "--show-cdup"] });
+          yield* updateCopy(
+            ["-C", up.stdout.replace(/\r?\n$/, "") || ".", "update-index", flag, "--stdin"],
+            paths.join(""),
+          );
+        }
+      });
       const snapshot = Effect.fnUntraced(function* (folder: string) {
         const located = yield* execute({
           operation,
@@ -2948,10 +3051,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           );
           if (!(yield* fileSystem.exists(indexLink))) return null;
           const indexPath = yield* fileSystem.realPath(indexLink);
+          yield* removeStoppedCopies(path.dirname(indexPath));
           // Beside the index, so putting it back is one rename.
           const directory = yield* fileSystem.makeTempDirectoryScoped({
             directory: path.dirname(indexPath),
-            prefix: "t3code-rewind-index-",
+            prefix: INDEX_COPY_PREFIX,
           });
           const backup = path.join(directory, "index");
           const { mtime } = yield* fileSystem.stat(indexPath);
@@ -3002,12 +3106,28 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* fileSystem
           .utimes(backup, seconds, seconds)
           .pipe(Effect.mapError(failed("Could not save the Git index")));
+        // Submodules are whole repositories; only the folder itself can be part of one.
+        const partial =
+          folder === cwd &&
+          (scope.length > 1 ||
+            (yield* execute({
+              operation,
+              cwd: folder,
+              args: ["rev-parse", "--show-prefix"],
+            })).stdout.trim() !== "");
+        const notPutBack = failed("Could not put the Git index back");
         return Effect.acquireUseRelease(
-          acquireGitIndexLock(fileSystem, `${indexPath}.lock`),
+          acquireGitIndexLock(fileSystem, `${indexPath}.lock`).pipe(Effect.mapError(notPutBack)),
           () =>
-            fileSystem.rename(backup, indexPath).pipe(retryIndexPublish, Effect.uninterruptible),
+            (partial ? keepOtherFolders(folder, backup) : Effect.void).pipe(
+              Effect.andThen(
+                fileSystem
+                  .rename(backup, indexPath)
+                  .pipe(retryIndexPublish, Effect.uninterruptible, Effect.mapError(notPutBack)),
+              ),
+            ),
           () => fileSystem.remove(`${indexPath}.lock`, { force: true }).pipe(Effect.ignore),
-        ).pipe(Effect.mapError(failed("Could not put the Git index back")));
+        );
       });
       // git submodule foreach fails for good on a gitlink .gitmodules does not name. The restore
       // then leaves submodules alone; copying every checkout below covers it either way.
@@ -3039,7 +3159,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const restore = yield* snapshot(folder);
         if (restore === null) continue;
         restores.push(restore);
-        pending.push(...(yield* nestedCheckouts(folder)));
+        // A folder left to another scope's restore has its own copy there.
+        pending.push(
+          ...(yield* nestedCheckouts(folder)).filter((checkout) => !excluded.has(checkout)),
+        );
       }
       return Effect.gen(function* () {
         const failures = (yield* Effect.forEach(restores, Effect.result)).filter(Result.isFailure);

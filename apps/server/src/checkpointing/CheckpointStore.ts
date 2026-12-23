@@ -177,9 +177,9 @@ export const make = Effect.gen(function* () {
 
   const snapshotIndex: CheckpointStore["Service"]["snapshotIndex"] = Effect.fn(
     "CheckpointStore.snapshotIndex",
-  )(function* (cwd) {
-    const checkpoints = yield* resolveCheckpoints(cwd);
-    return yield* checkpoints.snapshotIndex(cwd);
+  )(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    return yield* checkpoints.snapshotIndex(input);
   });
 
   const diffCheckpoints: CheckpointStore["Service"]["diffCheckpoints"] = Effect.fn(

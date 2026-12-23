@@ -3175,7 +3175,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       yield* fs.symlink("actual-index", index);
       yield* fs.utimes(actual, 1_000_000_000, 1_000_000_000);
 
-      const restoreIndex = yield* driver.checkpoints.snapshotIndex(cwd);
+      const restoreIndex = yield* driver.checkpoints.snapshotIndex({ cwd });
       yield* git(["reset", "--quiet"]);
       yield* restoreIndex;
 
@@ -3184,6 +3184,133 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       assert.equal(Option.getOrThrow(mtime).getTime(), 1_000_000_000_000);
       assert.equal((yield* git(["show", ":staged.txt"])).stdout, "staged\n");
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("puts back only what its own folder had staged", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    const write = (file: string, contents: string) =>
+      fs
+        .makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true })
+        .pipe(Effect.andThen(fs.writeFileString(path.join(cwd, file), contents)));
+    const other = ["other/日本 語.txt", "other/gone.txt", "mine/nested/a.txt"];
+    for (const file of ["mine/a.txt", "mine/skipped.txt", ...other]) yield* write(file, "old\n");
+    yield* git(["add", "."]);
+    yield* git(["commit", "-m", "folders"]);
+    yield* write("mine/a.txt", "staged\n");
+    yield* write("mine/added.txt", "added\n");
+    yield* git(["add", "mine"]);
+    yield* git(["update-index", "--skip-worktree", "mine/skipped.txt"]);
+
+    const restoreIndex = yield* driver.checkpoints.snapshotIndex({
+      cwd: path.join(cwd, "mine"),
+      excludePaths: ["nested"],
+    });
+    yield* git(["reset", "--quiet", "--", "mine"]);
+    // Meanwhile, work in the repository's other folders stages changes of its own.
+    yield* write("other/日本 語.txt", "theirs\n");
+    yield* write("other/new.txt", "theirs\n");
+    yield* write("mine/nested/a.txt", "theirs\n");
+    yield* git(["add", "other", "mine/nested"]);
+    yield* git(["rm", "--cached", "--quiet", "other/gone.txt"]);
+    yield* git(["update-index", "--assume-unchanged", "file.txt"]);
+    yield* restoreIndex;
+
+    assert.deepEqual(
+      (yield* git(["-c", "core.quotePath=false", "diff", "--cached", "--name-status"])).stdout
+        .trim()
+        .split("\n"),
+      [
+        "M\tmine/a.txt",
+        "A\tmine/added.txt",
+        "M\tmine/nested/a.txt",
+        "D\tother/gone.txt",
+        "A\tother/new.txt",
+        "M\tother/日本 語.txt",
+      ],
+    );
+    assert.equal((yield* git(["show", ":mine/a.txt"])).stdout, "staged\n");
+    assert.equal((yield* git(["show", ":mine/nested/a.txt"])).stdout, "theirs\n");
+    // The folder's own flags come back, and the others keep theirs.
+    const flagged = (yield* git(["ls-files", "-v"])).stdout
+      .split("\n")
+      .filter((line) => line !== "" && !line.startsWith("H "));
+    assert.deepEqual(flagged, ["h file.txt", "S mine/skipped.txt"]);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("keeps another folder's merge conflict when putting its own staging back", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    yield* fs.makeDirectory(path.join(cwd, "mine"));
+    yield* fs.writeFileString(path.join(cwd, "mine", "a.txt"), "staged\n");
+    yield* git(["add", "mine"]);
+    const restoreIndex = yield* driver.checkpoints.snapshotIndex({ cwd: path.join(cwd, "mine") });
+    yield* git(["reset", "--quiet", "--", "mine"]);
+    const oid = (yield* git(["rev-parse", ":file.txt"])).stdout.trim();
+    yield* driver.execute({
+      operation: "test",
+      cwd,
+      args: ["update-index", "--index-info"],
+      stdin: `0 ${oid}\tfile.txt\n${[1, 2, 3].map((stage) => `100644 ${oid} ${stage}\tfile.txt\n`).join("")}`,
+    });
+    yield* restoreIndex;
+    assert.deepEqual((yield* git(["status", "--porcelain"])).stdout.trim().split("\n"), [
+      "UU file.txt",
+      "A  mine/a.txt",
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+// it.live: the age of the leftovers is compared with the real clock.
+it.live("clears the index copies a stopped rewind left, and nothing else", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    yield* makeCheckpointFixture(driver, cwd);
+    const leftover = Effect.fnUntraced(function* (name: string, files: ReadonlyArray<string>) {
+      const folder = path.join(cwd, ".git", name);
+      yield* fs.makeDirectory(folder);
+      for (const file of files) yield* fs.writeFileString(path.join(folder, file), "x");
+      return folder;
+    });
+    const old = 1_000_000_000;
+    for (const [name, files] of [
+      ["t3code-rewind-index-aaaaaa", ["index"]],
+      ["t3code-rewind-index-bbbbbb", ["index", "index.lock"]],
+      ["t3code-rewind-index-cccccc", ["index", "notes.txt"]],
+      ["t3code-rewind-index-mine-too", ["index"]],
+      ["t3code-commit-index-dddddd", ["index"]],
+    ] as const) {
+      yield* fs.utimes(yield* leftover(name, files), old, old);
+    }
+    // Another rewind's, which may still be running.
+    yield* leftover("t3code-rewind-index-eeeeee", ["index"]);
+
+    yield* driver.checkpoints.snapshotIndex({ cwd }).pipe(Effect.asVoid, Effect.scoped);
+
+    assert.deepEqual(
+      (yield* fs.readDirectory(path.join(cwd, ".git")))
+        .filter((name) => name.startsWith("t3code-"))
+        .toSorted(),
+      [
+        "t3code-commit-index-dddddd",
+        "t3code-rewind-index-cccccc",
+        "t3code-rewind-index-eeeeee",
+        "t3code-rewind-index-mine-too",
+      ],
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
 it.live("retries a briefly locked index when putting it back", () =>
@@ -3213,7 +3340,7 @@ it.live("retries a briefly locked index when putting it back", () =>
     const { git } = yield* makeCheckpointFixture(driver, cwd);
     yield* fs.writeFileString(path.join(cwd, "staged.txt"), "staged\n");
     yield* git(["add", "staged.txt"]);
-    const restoreIndex = yield* driver.checkpoints.snapshotIndex(cwd);
+    const restoreIndex = yield* driver.checkpoints.snapshotIndex({ cwd });
     yield* git(["reset", "--quiet"]);
     yield* restoreIndex;
     assert.equal(refusals, 2);
@@ -3262,7 +3389,7 @@ it.effect.each(["copy", "update-index", "submodule", "unreadable index"])(
       if (failing === "unreadable index") {
         yield* fs.writeFileString(path.join(cwd, ".git", "index"), "not an index");
       }
-      const result = yield* Effect.result(driver.checkpoints.snapshotIndex(cwd));
+      const result = yield* Effect.result(driver.checkpoints.snapshotIndex({ cwd }));
       assert.equal(result._tag, "Failure");
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
@@ -3291,7 +3418,7 @@ it.live("copies an index that was briefly busy", () =>
       }),
     );
     yield* makeCheckpointFixture(driver, cwd);
-    yield* yield* driver.checkpoints.snapshotIndex(cwd);
+    yield* yield* driver.checkpoints.snapshotIndex({ cwd });
     assert.equal(copies, 2);
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
@@ -3325,7 +3452,7 @@ it.effect("copies nested checkouts .gitmodules does not name, skipping an unread
     const broken = path.join(cwd, "broken", ".git", "index");
     yield* fs.writeFileString(broken, "not an index");
 
-    const restoreIndex = yield* driver.checkpoints.snapshotIndex(cwd);
+    const restoreIndex = yield* driver.checkpoints.snapshotIndex({ cwd });
     yield* git(["-C", "embedded", "reset", "--quiet"]);
     yield* restoreIndex;
 
@@ -3372,7 +3499,7 @@ it.live("puts nested submodules' staged files back even when another folder fail
     yield* fs.writeFileString(path.join(inner, "staged.txt"), "staged\n");
     yield* git(inner, ["add", "staged.txt"]);
 
-    const restoreIndex = yield* driver.checkpoints.snapshotIndex(root);
+    const restoreIndex = yield* driver.checkpoints.snapshotIndex({ cwd: root });
     yield* git(inner, ["reset", "--quiet"]);
     yield* fs.writeFileString(path.join(root, ".git", "index.lock"), "");
     const result = yield* Effect.result(restoreIndex);

@@ -1002,7 +1002,7 @@ export const layer: Layer.Layer<
                 // A kept snapshot predates whatever is staged now, so that is not its index.
                 const restoreIndex = kept
                   ? Effect.void
-                  : yield* checkpointStore.snapshotIndex(target.scope.cwd);
+                  : yield* checkpointStore.snapshotIndex(folder);
                 if (!kept) {
                   yield* checkpointStore.captureCheckpoint({
                     ...folder,
