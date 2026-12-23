@@ -488,6 +488,8 @@ it.effect.each(
         Effect.sync(() =>
           NodeNet.createServer((socket) => {
             sockets.add(socket);
+            // Stopping the filter resets its connection on Windows.
+            socket.on("error", () => undefined);
             connected.resolve();
           }),
         ),
