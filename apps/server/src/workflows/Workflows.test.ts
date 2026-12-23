@@ -1189,6 +1189,38 @@ it.effect("a signal sent before its wait opens is delivered when it does", () =>
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect.each([
+  ["Infinity", "2 checks, merge: true"],
+  ["-Infinity", "2 checks, merge: false"],
+] as const)(
+  "a signal kept with a ttl of %s is buffered, and kept only while it lives",
+  ([ttl, result]) =>
+    Effect.gen(function* () {
+      const { boot } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const address = { workflow: "review", channel: "c1" };
+          assert.equal(
+            yield* workflows.signal(address, { merge: true }, { id: "s1", ttl }),
+            "buffered",
+          );
+          // Kept after s1, so the wait takes it only when s1 has already expired.
+          if (ttl === "-Infinity") {
+            yield* workflows.signal(address, { merge: false }, { id: "s2" });
+          }
+          const { runId } = yield* workflows.start(
+            "review",
+            { change: "c1" },
+            { idempotencyKey: "c1" },
+          );
+          const done = yield* workflows.waitFor(runId, status("completed"));
+          assert.equal(done.result, result);
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect.each(["stays live", "expires", "is delivered concurrently"] as const)(
   "a signal buffered as its wait opens %s",
   (how) =>
@@ -3549,6 +3581,175 @@ it.effect("a step finds runs by their key, wakes everyone at a key, and cancels 
         const left = yield* keeper("leave");
         assert.equal(left.status, "paused");
         assert.include(left.detail ?? "", "cannot cancel itself");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a run that pauses while an answer is being delivered gets the answer on its resume",
+  () =>
+    Effect.gen(function* () {
+      // Between the wake's look at the run and its delivery, `bad` fails and pauses the run.
+      let armed: string | undefined;
+      let failBad: Effect.Effect<void> = Effect.void;
+      const paused = yield* Deferred.make<void>();
+      const store = Layer.effect(
+        WorkflowStore.WorkflowStore,
+        Effect.map(WorkflowStore.make, (real) =>
+          WorkflowStore.WorkflowStore.of({
+            ...real,
+            waitSignalled: (runId, ...rest) =>
+              Effect.tap(real.waitSignalled(runId, ...rest), (taken) =>
+                Effect.sync(() => void (taken ? (armed = runId) : undefined)),
+              ),
+            runPaused: (runId, ...rest) =>
+              Effect.andThen(real.runPaused(runId, ...rest), Deferred.succeed(paused, undefined)),
+            run: (runId) =>
+              Effect.flatMap(real.run(runId), (row) => {
+                if (armed !== runId) return Effect.succeed(row);
+                armed = undefined;
+                return Effect.as(Effect.andThen(failBad, Deferred.await(paused)), row);
+              }),
+          }),
+        ),
+      );
+      const { failures, latch, boot } = yield* harness(store);
+      failBad = Deferred.succeed(latch.bad, undefined).pipe(Effect.asVoid);
+      yield* Ref.set(failures, 1);
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start("doubting", {}, { idempotencyKey: "d1" });
+          yield* workflows.waitFor(
+            runId,
+            (run) => run.status === "waiting" && run.detail === "sure",
+          );
+          yield* workflows.answer(runId, "sure", { choice: "Yes" });
+          assert.equal((yield* workflows.waitFor(runId, status("paused"))).pauses, 1);
+          // The engine replays it for the wake, but its failed step waits for the resume.
+          // The resume runs `bad` again and delivers the answer the claim kept.
+          yield* workflows.resume(runId);
+          const done = yield* workflows.waitFor(runId, status("completed"));
+          assert.deepStrictEqual(done.result, "1 Yes");
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an answer delivered as its run pauses does not run the failed step again", () =>
+  Effect.gen(function* () {
+    let real: WorkflowStore.WorkflowStore["Service"] | undefined;
+    let delivering = false;
+    let bads = 0;
+    let looks = 0;
+    let failBad: Effect.Effect<void> = Effect.void;
+    const paused = yield* Deferred.make<void>();
+    const replayed = yield* Deferred.make<"looked" | "ran">();
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (made) => {
+        real = made;
+        return WorkflowStore.WorkflowStore.of({
+          ...made,
+          waitSignalled: (...args) =>
+            Effect.tap(made.waitSignalled(...args), (taken) =>
+              Effect.sync(() => void (delivering = taken)),
+            ),
+          runPaused: (...args) =>
+            Effect.tap(made.runPaused(...args), () => Deferred.succeed(paused, undefined)),
+          stepStarted: (runId, name, ...rest) =>
+            // Counted as it runs: a replay builds the step's effect even when it does not run it.
+            Effect.suspend(() =>
+              Effect.andThen(
+                name === "bad" && ++bads > 1 ? Deferred.succeed(replayed, "ran") : Effect.void,
+                made.stepStarted(runId, name, ...rest),
+              ),
+            ),
+          run: (runId) =>
+            Effect.flatMap(made.run(runId), (row) => {
+              // The wake saw the run going on, and is sent just after the run paused.
+              if (delivering) {
+                delivering = false;
+                return Effect.as(Effect.andThen(failBad, Deferred.await(paused)), row);
+              }
+              // The replay looks once as its body begins, and once before the failed step.
+              return row?.status === "paused" && ++looks === 2
+                ? Effect.as(Deferred.succeed(replayed, "looked"), row)
+                : Effect.succeed(row);
+            }),
+        });
+      }),
+    );
+    const { failures, latch, boot } = yield* harness(store);
+    failBad = Deferred.succeed(latch.bad, undefined).pipe(Effect.asVoid);
+    yield* Ref.set(failures, 1);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("doubting", {}, { idempotencyKey: "d1" });
+        yield* workflows.waitFor(runId, (run) => run.status === "waiting" && run.detail === "sure");
+        yield* workflows.answer(runId, "sure", { choice: "Yes" });
+        assert.equal(yield* Deferred.await(replayed), "looked");
+        assert.deepInclude(yield* real!.run(runId), { status: "paused", pauses: 1 });
+        // A second answer to the question is dropped: the first one is still kept for the resume.
+        yield* workflows.answer(runId, "sure", { choice: "No" });
+        assert.equal(bads, 1);
+        yield* workflows.resume(runId);
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(done.result, "1 Yes");
+        assert.equal(bads, 2);
+        assert.lengthOf(yield* real!.waitsClaimed(runId), 0);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a step of a paused run waits for the resume, even when the engine replays it", () =>
+  Effect.gen(function* () {
+    // The row is paused while the engine still runs, as when a wake preempts a failing step.
+    let real: WorkflowStore.WorkflowStore["Service"] | undefined;
+    let workEnded = false;
+    const next = yield* Deferred.make<"looked" | "took">();
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (made) => {
+        real = made;
+        return WorkflowStore.WorkflowStore.of({
+          ...made,
+          stepEnded: (runId, name, ...rest) =>
+            Effect.tap(made.stepEnded(runId, name, ...rest), () =>
+              Effect.sync(() => void (name === "work" ? (workEnded = true) : undefined)),
+            ),
+          run: (runId) =>
+            Effect.tap(made.run(runId), () =>
+              workEnded ? Deferred.succeed(next, "looked") : Effect.void,
+            ),
+          stepStarted: (runId, name, ...rest) =>
+            Effect.andThen(
+              name === "take" ? Deferred.succeed(next, "took") : Effect.void,
+              made.stepStarted(runId, name, ...rest),
+            ),
+        });
+      }),
+    );
+    const { counts, latch, boot } = yield* harness(store);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "owned",
+          { mode: "busy" },
+          { idempotencyKey: "p" },
+        );
+        yield* Deferred.await(latch.entered);
+        yield* real!.runPaused(runId, "work: a sibling failed");
+        yield* Deferred.succeed(latch.release, undefined);
+        // The next step looks at the run before it starts, and finds it paused.
+        assert.equal(yield* Deferred.await(next), "looked");
+        yield* workflows.resume(runId);
+        assert.equal((yield* workflows.waitFor(runId, status("completed"))).status, "completed");
+        assert.equal((yield* Ref.get(counts)).take, 1);
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

@@ -2554,25 +2554,32 @@ describe("pullCurrentBranch", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("pulls into an unborn branch that tracks an unfetched upstream", () =>
-    Effect.gen(function* () {
-      const { remote, initialBranch, remoteHead } = yield* cloneBehindRemote;
-      const cwd = yield* makeTmpDir();
-      yield* git(cwd, ["init", "--initial-branch", initialBranch]);
-      yield* git(cwd, ["remote", "add", "origin", remote]);
-      yield* git(cwd, ["config", `branch.${initialBranch}.remote`, "origin"]);
-      yield* git(cwd, ["config", `branch.${initialBranch}.merge`, `refs/heads/${initialBranch}`]);
-      const driver = yield* makeGitVcsDriverCore();
+  it.effect.each([false, true])(
+    "pulls into an unborn branch that tracks an unfetched upstream (reference lock: %s)",
+    (referenceLock) =>
+      Effect.gen(function* () {
+        const { remote, updater, initialBranch, remoteHead } = yield* cloneBehindRemote;
+        const cwd = yield* makeTmpDir();
+        yield* git(cwd, ["init", "--initial-branch", initialBranch]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["config", `branch.${initialBranch}.remote`, "origin"]);
+        yield* git(cwd, ["config", `branch.${initialBranch}.merge`, `refs/heads/${initialBranch}`]);
+        if (referenceLock) {
+          // An unrelated branch's lock fails the full fetch, so only the retry can succeed.
+          yield* git(updater, ["push", "origin", "HEAD:refs/heads/other"]);
+          yield* writeTextFile(cwd, ".git/refs/remotes/origin/other.lock", "");
+        }
+        const driver = yield* makeGitVcsDriverCore();
 
-      const result = yield* driver.pullCurrentBranch(cwd);
+        const result = yield* driver.pullCurrentBranch(cwd);
 
-      assert.deepEqual(result, {
-        status: "pulled",
-        refName: initialBranch,
-        upstreamRef: `origin/${initialBranch}`,
-      });
-      assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
-    }).pipe(Effect.provide(layerTest)),
+        assert.deepEqual(result, {
+          status: "pulled",
+          refName: initialBranch,
+          upstreamRef: `origin/${initialBranch}`,
+        });
+        assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("pulls a branch whose configured upstream's tracking ref is missing", () =>
@@ -2643,9 +2650,15 @@ describe("pullCurrentBranch", () => {
     Effect.gen(function* () {
       const { cwd, remoteHead } = yield* cloneBehindRemote;
       const driver = yield* makeGitVcsDriverCore();
-      const subfolders = ["a", "b", "c", "d"].map((name) => {
+      // The same checkout spelled another way must share the lock too.
+      let alias = cwd.toUpperCase();
+      if ((yield* HostProcess.Platform) !== "win32") {
+        alias = `${yield* makeTmpDir("git-pull-alias-")}/checkout`;
+        NodeFS.symlinkSync(cwd, alias);
+      }
+      const subfolders = ["a", "b"].flatMap((name) => {
         NodeFS.mkdirSync(`${cwd}/${name}`);
-        return `${cwd}/${name}`;
+        return [`${cwd}/${name}`, `${alias}/${name}`];
       });
 
       // Concurrent `git pull`s in one checkout share FETCH_HEAD and fail with
@@ -2754,6 +2767,49 @@ describe("pullCurrentBranch", () => {
       ).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each(["released", "held"] as const)(
+    "stores conflicting changes again when Git cannot, stash lock %s",
+    (lock) =>
+      Effect.gen(function* () {
+        const { cwd, updater } = yield* cloneBehindRemote;
+        yield* writeTextFile(updater, "README.md", "remote edit\n");
+        yield* git(updater, ["commit", "-am", "edit readme"]);
+        yield* git(updater, ["push"]);
+        yield* git(cwd, ["config", "merge.autoStash", "true"]);
+        yield* writeTextFile(cwd, "README.md", "local edit\n");
+        const lockPath = `${cwd}/.git/refs/stash.lock`;
+        yield* writeTextFile(cwd, ".git/refs/stash.lock", "");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawner = ChildProcessSpawner.make((command) => {
+          // Git's own attempt runs inside `git pull`, so only the retry comes through here.
+          if (
+            lock === "released" &&
+            ChildProcess.isStandardCommand(command) &&
+            command.args.includes("store")
+          ) {
+            NodeFS.rmSync(lockPath);
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+
+        const error = yield* Effect.flip(driver.pullCurrentBranch(cwd));
+
+        if (lock === "released") {
+          assert.include(error.detail, "also in the Git stash");
+          assert.equal(yield* git(cwd, ["show", "stash@{0}:README.md"]), "local edit");
+        } else {
+          assert.notInclude(error.detail, "in the Git stash");
+          const commit = /git stash store ([0-9a-f]+)/.exec(error.detail)?.[1];
+          assert.isDefined(commit);
+          assert.equal(yield* git(cwd, ["show", `${commit}:README.md`]), "local edit");
+          assert.equal(yield* git(cwd, ["stash", "list"]), "");
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("keeps every worktree's uncommitted changes when they pull at the same time", () =>
     Effect.gen(function* () {
       const { cwd, updater, initialBranch } = yield* cloneBehindRemote;
@@ -2782,16 +2838,24 @@ describe("pullCurrentBranch", () => {
         { concurrency: "unbounded" },
       );
 
-      const stashes = (yield* git(cwd, ["stash", "list", "--format=%H"])).split("\n");
+      const stashes = (yield* git(cwd, ["stash", "list", "--format=%H"]))
+        .split("\n")
+        .filter(Boolean);
       const saved: string[] = [];
       for (const stash of stashes) saved.push(yield* git(cwd, ["show", `${stash}:README.md`]));
-      assert.deepEqual(
-        saved.toSorted(),
-        checkouts.map((_, index) => `local edit ${index}`),
-      );
-      for (const checkout of checkouts) {
-        assert.equal(yield* git(checkout, ["rev-parse", "HEAD"]), remoteHead);
+      // Fetches race for the shared tracking ref, so a pull can fail twice. It must then leave
+      // its edit in place; a pull that moved must have stashed its edit.
+      const moved: string[] = [];
+      for (const [index, checkout] of checkouts.entries()) {
+        const edit = `local edit ${index}`;
+        if ((yield* git(checkout, ["rev-parse", "HEAD"])) === remoteHead) {
+          moved.push(edit);
+        } else {
+          assert.equal(NodeFS.readFileSync(`${checkout}/README.md`, "utf8").trim(), edit);
+        }
       }
+      assert.isNotEmpty(moved);
+      assert.deepEqual(saved.toSorted(), moved);
     }).pipe(Effect.provide(layerTest)),
   );
 

@@ -106,6 +106,7 @@ export function createCsvPreviewDetector({ stripBom = true } = {}) {
   let quotedDelimiter: "," | ";" | undefined;
   let afterCr = false;
   let first = true;
+  let prefix = "";
 
   function endRecord(): "," | ";" | undefined {
     const content = hasContent;
@@ -131,8 +132,18 @@ export function createCsvPreviewDetector({ stripBom = true } = {}) {
   return {
     push(text: string): "," | ";" | undefined {
       if (text.length === 0) return;
-      const start = first && stripBom && text.charCodeAt(0) === 0xfeff ? 1 : 0;
+      let start = first && stripBom && text.charCodeAt(0) === 0xfeff ? 1 : 0;
       first = false;
+      if (stripBom && prefix.length === 0) {
+        while (text[start] === "\r" || text[start] === "\n") start++;
+      }
+      // Calc may quote the entire sep=; line. Wait for its line break across chunks
+      // so an ordinary first field like "sep=;",price doesn't override detection.
+      const remaining = '"sep=;"\n'.length - prefix.length;
+      if (remaining > 0) {
+        prefix += text.slice(start, start + remaining);
+        if (/^(?:sep=;|"sep=;")[\r\n]/i.test(prefix)) return ";";
+      }
       for (let index = start; index < text.length; index++) {
         const char = text[index];
         if (afterCr) {

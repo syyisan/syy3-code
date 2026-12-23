@@ -90,11 +90,16 @@ function ExtendedOfficeViewer(props: {
     OfficeWorkerResult,
     { type: "notebook" }
   > | null>(null);
+  const [sheetCopy, setSheetCopy] = useState<Extract<
+    OfficeWorkerResult,
+    { type: "sheet-copy" }
+  > | null>(null);
   const [workbook, setWorkbook] = useState<Workbook | null>(null);
   const [count, setCount] = useState(0);
   const [fileSize, setFileSize] = useState(props.sizeBytes);
   const [page, setPage] = useState(0);
   const workerRef = useRef<Worker | null>(null);
+  const selectedSheet = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the Office fetch, preparation worker, and timeout for this source and release them on cleanup.
   useEffect(() => {
@@ -137,6 +142,9 @@ function ExtendedOfficeViewer(props: {
         if (timerRef.current) clearTimeout(timerRef.current);
         setWorkbook(result);
         setCount(result.sheets.length);
+        worker.postMessage({ type: "sheet-copy", sheet: selectedSheet.current });
+      } else if (result.type === "sheet-copy") {
+        setSheetCopy(result);
       } else if (result.type === "sheet-page") {
         const key = `${result.sheet}:${result.index}`;
         pendingPages.current.delete(key);
@@ -165,7 +173,13 @@ function ExtendedOfficeViewer(props: {
       if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, [props.src, props.kind, props.sizeBytes]);
-  const selectPage = setPage;
+  const selectPage = (index: number) => {
+    if (workbook && index !== selectedSheet.current) {
+      selectedSheet.current = index;
+      workerRef.current?.postMessage({ type: "sheet-copy", sheet: index });
+    }
+    setPage(index);
+  };
   if (error)
     return (
       <div
@@ -187,6 +201,7 @@ function ExtendedOfficeViewer(props: {
       </Suspense>
     );
   const sheet = workbook?.sheets[page];
+  const copyText = sheetCopy?.sheet === page ? sheetCopy.text : undefined;
   const documentPage = previewDocument?.pages[page];
   const navigation = workbook ? "sheet" : (previewDocument?.navigation ?? "slide");
   const documentCount = previewDocument?.pages.length ?? 0;
@@ -356,6 +371,9 @@ function ExtendedOfficeViewer(props: {
               name={`${props.name}: ${sheetName(page)}`}
               count={sheet.rowCount}
               columns={sheet.columns}
+              {...(copyText === undefined
+                ? {}
+                : { onCopyAll: (clipboard) => clipboard.setData("text/plain", copyText) })}
               getRows={(index) => (index === 0 ? sheet.rows : sheetPages.get(`${page}:${index}`))}
               loadPage={(index) => {
                 const key = `${page}:${index}`;

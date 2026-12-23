@@ -918,6 +918,64 @@ describe("useQueuedRunEdit", () => {
     },
   );
 
+  it.each([
+    { outcome: "sent", thread: ThreadId.make("thread-sent") },
+    { outcome: "failed", thread: ThreadId.make("thread-failed") },
+  ])(
+    "keeps an edit whose run starts mid-send out of the composer until that message has $outcome",
+    async ({ outcome, thread: threadId }) => {
+      const { hook } = setup();
+      const thread = { environmentId: ENV, threadId };
+      setRuns(thread, "queued");
+      const message = { id: MessageId.make("message-1"), text: "original", attachments: [] };
+      await using screen = await render(view(thread, "queued", hook, [message]));
+      const store = useComposerDraftStore.getState();
+      const sent = Promise.withResolvers<void>();
+      store.setPrompt(thread, "Message being sent");
+      store.clearComposerContent(thread, { settled: sent.promise });
+      await beginChangedEdit(hook);
+      const editTarget = requireHook(hook).draftTarget;
+
+      await act(() => setRuns(thread, "running"));
+      await screen.rerender(view(thread, "running", hook, [message]));
+      expect(requireHook(hook).isEditing).toBe(false);
+      expect(promptOf(thread)).toBe("");
+      expect(promptOf(editTarget)).toBe("changed");
+
+      await act(async () => {
+        if (outcome === "failed") store.setPrompt(thread, "Message being sent");
+        sent.resolve();
+        await sent.promise;
+      });
+      if (outcome === "failed") {
+        expect(promptOf(thread)).toBe("Message being sent");
+        expect(promptOf(editTarget)).toBe("changed");
+        await act(() => store.clearComposerContent(thread));
+      }
+      expect(promptOf(thread)).toBe("changed");
+      expect(promptOf(editTarget)).toBe("");
+    },
+  );
+
+  it("after a reload, an edit of a started run waits for the thread draft in its way", async () => {
+    const { hook } = setup();
+    const thread = { environmentId: ENV, threadId: ThreadId.make("thread-e") };
+    setRuns(thread, "running");
+    const editTarget = queuedRunEditDraftId(thread, RUN);
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(editTarget, "changed");
+    store.setPrompt(thread, "Failed message");
+    const message = { id: MessageId.make("message-1"), text: "original", attachments: [] };
+    await using _screen = await render(view(thread, "running", hook, [message]));
+
+    expect(requireHook(hook).editingRunId).toBeNull();
+    expect(promptOf(editTarget)).toBe("changed");
+    expect(promptOf(thread)).toBe("Failed message");
+    await act(() => store.clearComposerContent(thread));
+    expect(promptOf(thread)).toBe("changed");
+    expect(promptOf(editTarget)).toBe("");
+  });
+
   const RUN_2 = RunId.make("run-2");
   type MidSave = {
     readonly hook: { current: HookResult | null };

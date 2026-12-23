@@ -8,6 +8,7 @@ import { commands, page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../test/render";
 import "../index.css";
 
+import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { filesystemEnvironment } from "../state/filesystem";
 import {
   hostRightPanel,
@@ -52,6 +53,10 @@ vi.mock(import("../state/use-atom-query-runner"), async (original) => ({
     family === filesystemEnvironment.getMetadata ? filesystemMetadata : workspaceSearch) as never,
 }));
 
+const serverBrowserHost = await vi.hoisted(async () => {
+  const { Atom } = await import("effect/reactivity");
+  return Atom.keepAlive(Atom.make(new Map<string, unknown>()));
+});
 // Atoms derived from the server config run in the real registry over a missing config.
 vi.mock(import("../state/server"), async (original) => {
   const actual = await original();
@@ -83,6 +88,7 @@ vi.mock(import("../state/server"), async (original) => {
   };
   return {
     ...actual,
+    environmentServerConfigsAtom: serverBrowserHost as never,
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: ((environmentId: string) =>
@@ -1731,4 +1737,35 @@ describe("ChatMarkdown copy of line breaks", () => {
 
     expect(chatMarkdownClipboardPayload(selection)?.text).toBe("first line\nsecond line");
   });
+});
+
+it("offers the integrated browser once the server reports that it runs one", async () => {
+  setup();
+  const environmentId = EnvironmentId.make("server-browser");
+  using _config = {
+    [Symbol.dispose]: () => appAtomRegistry.set(serverBrowserHost, new Map()),
+  };
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text="[Report](/tmp/project/report.html)"
+        threadRef={{ environmentId, threadId: ThreadId.make("thread") }}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  const chip = screen.getByText("Report");
+  const openInBrowser = page.getByText("Open in integrated browser");
+  await userEvent.click(chip, { button: "right" });
+  await expect.element(page.getByText("Copy full path")).toBeVisible();
+  await expect.element(openInBrowser).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await act(() =>
+    appAtomRegistry.set(
+      serverBrowserHost,
+      new Map([[environmentId, { environment: { capabilities: { serverBrowser: true } } }]]),
+    ),
+  );
+  await userEvent.click(chip, { button: "right" });
+  await expect.element(openInBrowser).toBeVisible();
 });
