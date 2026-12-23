@@ -45,6 +45,10 @@ const PINNED_RUNTIME_DOWNLOAD_STALL_TIMEOUT = Duration.minutes(1);
 // resumes by Range, on a fresh path more often than not.
 const PINNED_RUNTIME_DOWNLOAD_RATE_WINDOW_MILLIS = Duration.toMillis(Duration.seconds(60));
 const PINNED_RUNTIME_DOWNLOAD_MINIMUM_BYTES_PER_WINDOW = 3 * 1024 * 1024;
+// Each reconnect follows at least a minute of trickle, so this gives up only after 12 hours of it.
+// A 170 MB archive needs about 360 at 8 KB/s (64 kbit/s) and fits down to about 4 KB/s, so a link
+// that is merely slow still finishes, while an unusable one cannot hold the install lock forever.
+const PINNED_RUNTIME_DOWNLOAD_MAX_TRICKLE_RECONNECTS = 720;
 const TRICKLE_DESCRIPTION = "download stayed below the minimum throughput";
 const PINNED_RUNTIME_ARCHIVE_FILE = "t3-runtime-archive";
 // Separate layers share one install lock across this process.
@@ -180,6 +184,8 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
   // Bytes from earlier attempts outlive the retry so a stalled download resumes with Range.
   let chunks: Array<Uint8Array> = [];
   let received = 0;
+  // Counted across the failure retries too, which would otherwise each start a new allowance.
+  let trickleReconnects = 0;
   // Bound stalls and unusable trickles while holding the install lock; a transfer that keeps
   // receiving bytes at a usable rate finishes regardless of its total duration.
   return yield* Effect.suspend(() => {
@@ -298,12 +304,22 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
         return concatChunks(chunks, received);
       }),
     ),
-    Effect.retry({ while: isTrickle }),
-    Effect.retry({ ...DOWNLOAD_RETRY, while: isTransientDownloadFailure }),
+    Effect.retry({
+      while: (error) =>
+        isTrickle(error) && trickleReconnects++ < PINNED_RUNTIME_DOWNLOAD_MAX_TRICKLE_RECONNECTS,
+    }),
+    Effect.retry({
+      ...DOWNLOAD_RETRY,
+      while: (error) => !isTrickle(error) && isTransientDownloadFailure(error),
+    }),
     Effect.mapError(
       (cause) =>
         new PinnedRuntimeInstallError({
-          step: cause._tag === "TimeoutError" ? `${step} (timed out)` : step,
+          step: isTrickle(cause)
+            ? `${step} (the connection is too slow)`
+            : cause._tag === "TimeoutError"
+              ? `${step} (timed out)`
+              : step,
           httpStatus:
             HttpClientError.isHttpClientError(cause) && cause.reason._tag === "StatusCodeError"
               ? cause.reason.response.status
