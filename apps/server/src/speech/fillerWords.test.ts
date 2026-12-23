@@ -23,3 +23,8 @@ it("keeps the correction cue beside removed fillers", () => {
     "Make it red, um, blue.",
   );
 });
+
+it("removes Polish hesitations only from Polish dictation", () => {
+  expect(removeSpeechFillerWords("To jest, yyy, gotowe, eeee.", "pl-PL")).toBe("To jest, gotowe.");
+  expect(removeSpeechFillerWords("Chodzi o IEEE i yyyy.", "en")).toBe("Chodzi o IEEE i yyyy.");
+});
