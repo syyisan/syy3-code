@@ -116,6 +116,24 @@ const makeBehindMain = Effect.fnUntraced(function* (cwd: string, remote: string)
   return { oldHead, remoteHead };
 });
 
+const layerSilentPull = Layer.effect(
+  ChildProcessSpawner.ChildProcessSpawner,
+  Effect.map(ChildProcessSpawner.ChildProcessSpawner, (delegate) =>
+    ChildProcessSpawner.make((command) =>
+      Effect.gen(function* () {
+        const handle = yield* delegate.spawn(command);
+        if (!ChildProcess.isStandardCommand(command) || !command.args.includes("pull")) {
+          return handle;
+        }
+        return ChildProcessSpawner.makeHandle({
+          ...handle,
+          stderr: Stream.filter(handle.stderr, () => false),
+        });
+      }),
+    ),
+  ),
+).pipe(Layer.provide(NodeServices.layer));
+
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowService", (it) => {
   it.effect("finds a name among the refs of every namespace", () =>
     Effect.gen(function* () {
@@ -495,6 +513,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
     }).pipe(Effect.scoped, Effect.provide(layerGitWorkflow(layerSpawner)));
   });
 
+  // Git words the conflict differently by version, so the result must not depend on its message.
   it.effect("a manual pull that conflicts with the changes Git stashed is not a success", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -520,12 +539,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       assert.include(error.message, "conflict");
       assert.notEqual(yield* git("stash", "list"), "");
 
-      // Without a conflict, the user's own setting still applies.
+      // Without a conflict the user's setting still applies, and the stash above is not mistaken
+      // for a new one.
       yield* git("reset", "--hard", "HEAD~1");
       yield* fileSystem.writeFileString(path.join(cwd, "other.txt"), "local work\n");
       assert.equal((yield* workflow.pullCurrentBranch(cwd)).status, "pulled");
       assert.equal(yield* fileSystem.readFileString(path.join(cwd, "other.txt")), "local work\n");
-    }).pipe(Effect.scoped, Effect.provide(layerGitWorkflow(Layer.empty))),
+    }).pipe(Effect.scoped, Effect.provide(layerGitWorkflow(layerSilentPull))),
   );
 
   // Status polls on a WSL drive mount relax the stat check while the index refresh runs.
