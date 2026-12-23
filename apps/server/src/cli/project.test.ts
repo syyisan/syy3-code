@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -44,6 +45,7 @@ import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
+import * as ServerOwnership from "../serverOwnership.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -257,6 +259,64 @@ it.effect.each(["snapshot", "mutation"] as const)(
       assert.equal(mutations, 1);
       assert.deepEqual((yield* readProjects(baseDir)).projects, []);
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("adds a project through a server that is still starting", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-starting-project-cli-" });
+    const baseDir = NodePath.join(root, "state");
+    const workspaceRoot = NodePath.join(root, "workspace");
+    const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+    yield* fs.makeDirectory(workspaceRoot);
+    yield* readProjects(baseDir);
+    yield* ServerOwnership.holdServerOwnershipLock(statePath);
+
+    const now = "2026-01-01T00:00:00.000Z";
+    let mutations = 0;
+    const fetch: typeof globalThis.fetch = async (_input, init) => {
+      if (init?.method !== "POST") return Response.json({ projects: [], updatedAt: now });
+      mutations++;
+      return Response.json({
+        id: "live-project",
+        title: NodePath.basename(workspaceRoot),
+        workspaceRoot,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      });
+    };
+    const waiting = Promise.withResolvers<void>();
+    const clock = yield* Clock.Clock;
+    const add = yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+      Effect.provideService(Clock.Clock, {
+        ...clock,
+        sleep: (duration) => {
+          waiting.resolve();
+          return clock.sleep(duration);
+        },
+      }),
+      Effect.forkChild,
+    );
+    yield* Effect.raceFirst(
+      Effect.promise(() => waiting.promise),
+      Fiber.join(add),
+    );
+    yield* persistServerRuntimeState({
+      path: statePath,
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(add);
+
+    assert.equal(mutations, 1);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("does not send a token to whatever took over a dead server's port", () =>

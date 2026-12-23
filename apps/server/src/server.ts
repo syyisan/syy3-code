@@ -263,7 +263,7 @@ import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
-import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
+import { makePersistedServerRuntimeState, persistLastPort } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
@@ -1150,6 +1150,11 @@ const layerMakeServer = Layer.unwrap(
               Effect.logWarning("Failed to persist server runtime state", { cause }),
             ),
           );
+        if (config.mode === "web" && address.port !== ServerConfig.DEFAULT_PORT) {
+          yield* persistLastPort(config.serverRuntimeStatePath, address.port).pipe(
+            Effect.ignore({ log: true }),
+          );
+        }
       }),
     );
     const layerTailscaleServe = config.tailscaleServeEnabled
