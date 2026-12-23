@@ -507,7 +507,16 @@ function projectedWorkEntry(
         ...common,
         label: item.windowsSandboxSetup
           ? resolve(msg("Codex could not prepare its Windows sandbox, so it can't run commands"))
-          : item.message,
+          : item.skippedRepositories?.length
+            ? resolve(
+                msg("This worktree was made without {repositories}. {reason}", {
+                  repositories: item.skippedRepositories.map(({ name }) => name).join(", "),
+                  reason: item.skippedRepositories
+                    .map(({ detail }) => detail.replace(/\.+$/, ""))
+                    .join("; "),
+                }),
+              )
+            : item.message,
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
     case "error": {

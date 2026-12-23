@@ -2049,6 +2049,22 @@ const make = Effect.gen(function* () {
               turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
             })
             .pipe(Effect.mapError(threadManagementFailure));
+    // The launch that made the child's worktree recorded this on the run it prepared, the first.
+    const firstRun = childControls.runs.reduce<OrchestrationV2Run | undefined>(
+      (first, run) => (first === undefined || run.ordinal < first.ordinal ? run : first),
+      undefined,
+    );
+    const skippedRepositories =
+      firstRun?.workspacePreparation?.type !== "worktree"
+        ? []
+        : (yield* threadManagement
+            .getThreadRecords(task.childThreadId, ["turnItems"], {
+              turnItemRunIds: [firstRun.id],
+              turnItemTypes: ["system_notice"],
+            })
+            .pipe(Effect.mapError(threadManagementFailure))).turnItems.flatMap((item) =>
+            item.type === "system_notice" ? (item.skippedRepositories ?? []) : [],
+          );
     const resultText = (run: OrchestrationV2Run) =>
       subagentResultForRun(
         {
@@ -2129,6 +2145,7 @@ const make = Effect.gen(function* () {
           ? null
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
+      ...(skippedRepositories.length === 0 ? {} : { skippedRepositories }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"

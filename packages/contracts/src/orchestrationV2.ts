@@ -1999,6 +1999,14 @@ const OrchestrationV2WindowsSandboxSetup = Schema.Struct({
 });
 export type OrchestrationV2WindowsSandboxSetup = typeof OrchestrationV2WindowsSandboxSetup.Type;
 
+/** A repository the project only contains, whose worktree could not be made, so the thread went without it. */
+export const OrchestrationV2SkippedRepository = Schema.Struct({
+  name: Schema.String,
+  path: Schema.String,
+  detail: Schema.String,
+});
+export type OrchestrationV2SkippedRepository = typeof OrchestrationV2SkippedRepository.Type;
+
 /** A same-harness model or effort change that took effect with this message. */
 export const OrchestrationV2ModelSwitch = Schema.Struct({
   from: ModelSelection,
@@ -2288,6 +2296,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
     windowsSandboxSetup: Schema.optional(OrchestrationV2WindowsSandboxSetup),
+    skippedRepositories: Schema.optional(Schema.Array(OrchestrationV2SkippedRepository)),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -3220,6 +3229,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
     windowsSandboxSetup: Schema.optional(OrchestrationV2WindowsSandboxSetup),
+    skippedRepositories: Schema.optional(Schema.Array(OrchestrationV2SkippedRepository)),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
