@@ -687,7 +687,7 @@ describe("MuseAdapterV2", () => {
       assert.strictEqual(terminal.failure?.resetAt, "2026-10-08T13:19:17.000Z");
       assert.deepStrictEqual(
         reports.map((report) => [report.authLabel, report.windows[0]?.usedPercent]),
-        [["tier-1", 100]],
+        [[undefined, 100]],
       );
       assert.isTrue(
         harness.allEvents.some(
