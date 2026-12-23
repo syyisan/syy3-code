@@ -180,7 +180,7 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [132, "DropCommandReceiptSequenceIndex"],
   // Stored search_text with more of a link label's escapes undone; search here reads what is stored.
   [134, "RefreshLinkLabelSearchText"],
-  // 136, 137 and 158 drop or redefine indexes that no query here names with INDEXED BY.
+  // 136 and 137 drop or redefine indexes that no query here names with INDEXED BY.
   [136, "DropUnusedNodeAndTurnItemIndexes"],
   [137, "EffectClaimIndex"],
   [139, "TurnItemFoldPlanningIndexes"],

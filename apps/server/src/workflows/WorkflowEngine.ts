@@ -1260,6 +1260,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       };
     }),
     list: Effect.fn("Workflows.list")(function* (filter) {
+      const limit = filter?.limit;
+      if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1 && limit <= 500)) {
+        return yield* new WorkflowInputError({
+          problem: `\`limit\` is a whole number from 1 to 500, not ${String(limit)}.`,
+        });
+      }
       if (filter?.before !== undefined || filter?.limit !== undefined) {
         if (filter.before !== undefined && !(yield* store.runExists(filter.before))) {
           return yield* new WorkflowInputError({

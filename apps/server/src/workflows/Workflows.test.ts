@@ -3218,6 +3218,11 @@ it.effect("a step finds runs by their key, wakes everyone at a key, and cancels 
           .list({ before: "no-such-run", limit: 2 })
           .pipe(Effect.flip);
         assert.equal(unknown._tag, "WorkflowInputError");
+        for (const limit of [-1, 0, 1.5, 501, Number.NaN]) {
+          const refused = yield* workflows.list({ limit }).pipe(Effect.flip);
+          assert.equal(refused._tag, "WorkflowInputError", String(limit));
+        }
+        assert.lengthOf(yield* workflows.list({ limit: 1 }), 1);
         // Both at the north gate go through on one signal; the one at the south gate stays.
         assert.equal((yield* keeper("open")).result, 2);
         for (const run of [one, two]) {
