@@ -1553,22 +1553,26 @@ const make = Effect.gen(function* () {
         { concurrency: "unbounded" },
       ).pipe(
         Stream.mapError(loadError),
-        Stream.filter(
-          (stored) =>
-            untilDelegatedWorkSettled ||
-            stored.event.type !== "run.updated" ||
-            stored.event.payload.id === targetRunId ||
-            (input.runId !== undefined &&
-              stored.event.payload.userMessageId === selectedRun.userMessageId) ||
-            stored.event.payload.restartContinuationOfRunId !== undefined,
-        ),
+        Stream.map(({ event }) => (event.type === "run.updated" ? event.payload : undefined)),
       ),
       Stream.fromQueue(continuations).pipe(
         Stream.switchMap((run) => Stream.fromEffect(orchestrator.awaitRestartContinuation(run))),
+        Stream.map(() => undefined),
       ),
     ).pipe(
-      Stream.merge(steerDeliverySettled),
-      Stream.mapEffect(() => readRuns.pipe(Effect.flatMap(evaluate))),
+      Stream.merge(steerDeliverySettled.pipe(Stream.map(() => undefined))),
+      // An evaluation in progress can move the target, so each run update is checked after it.
+      Stream.mapEffect((updated) =>
+        untilDelegatedWorkSettled ||
+        updated === undefined ||
+        updated.id === targetRunId ||
+        (input.runId !== undefined && updated.userMessageId === selectedRun.userMessageId) ||
+        updated.restartContinuationOfRunId !== undefined
+          ? readRuns.pipe(Effect.flatMap(evaluate), Effect.asSome)
+          : Effect.succeedNone,
+      ),
+      Stream.filter(Option.isSome),
+      Stream.map((evaluated) => evaluated.value),
       Stream.filter((current) => current.settled),
       Stream.runHead,
       Effect.timeoutOption(Duration.millis(Math.max(1, input.timeoutMs))),

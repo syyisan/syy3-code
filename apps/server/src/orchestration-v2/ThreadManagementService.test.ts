@@ -1455,6 +1455,7 @@ const promotedMessage = Effect.fnUntraced(function* (
     sink,
     now,
     active,
+    original,
     message,
     steer,
     wait,
@@ -1519,6 +1520,64 @@ it.effect(
       const waited = yield* Fiber.join(waiter);
       expect(waited.run?.id).toBe(retry.id);
       expect(waited.resultRun?.id).toBe(retry.id);
+    }).pipe(Effect.provide(layerPromotedWait)),
+);
+
+it.effect(
+  "waitForThread sees the new host end while it follows a message Send now just moved",
+  () =>
+    Effect.gen(function* () {
+      const { sink, active, original, message, wait, endHost, runEvent, messageEvent } =
+        yield* promotedMessage("completed");
+      yield* sink.write({
+        events: [
+          runEvent("original-queued", "run.updated", {
+            ...original,
+            status: "queued",
+            completedAt: null,
+          }),
+          messageEvent("message-queued", { ...message, runId: original.id }),
+        ],
+      });
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const hostEndSeen = yield* Deferred.make<void>();
+      const streamStoredEventsFrom = orchestrator.streamStoredEventsFrom;
+      vi.spyOn(orchestrator, "streamStoredEventsFrom").mockImplementation((input) =>
+        streamStoredEventsFrom(input).pipe(
+          Stream.tap(({ event }) =>
+            event.id === "active-done" ? Deferred.succeed(hostEndSeen, undefined) : Effect.void,
+          ),
+        ),
+      );
+      const getThreadRecords = orchestrator.getThreadRecords;
+      let hostEnded = false;
+      vi.spyOn(orchestrator, "getThreadRecords").mockImplementation((...args) =>
+        getThreadRecords(...args).pipe(
+          Effect.tap(() => {
+            if (hostEnded || args[2]?.runIds?.includes(active.id) !== true) return Effect.void;
+            hostEnded = true;
+            return endHost.pipe(
+              Effect.andThen(Deferred.await(hostEndSeen)),
+              // Lets the wait take the event in before this read returns the run as still active.
+              Effect.andThen(Effect.repeat(Effect.yieldNow, { times: 50 })),
+              Effect.orDie,
+            );
+          }),
+        ),
+      );
+      const waiter = yield* wait();
+      yield* sink.write({
+        events: [
+          runEvent("original-moved", "run.updated", original),
+          messageEvent("message-moved", message),
+        ],
+      });
+      // The clock stands still, so only the host's own event can end this wait.
+      expect(yield* Fiber.join(waiter)).toMatchObject({
+        timedOut: false,
+        run: { id: active.id, status: "completed" },
+      });
+      expect(hostEnded).toBe(true);
     }).pipe(Effect.provide(layerPromotedWait)),
 );
 
