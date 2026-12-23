@@ -44,6 +44,7 @@ import {
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import { makeTempDirectoryScoped } from "@t3tools/shared/testing/tempDirectory";
 import * as ServerConfig from "../config.ts";
 import {
   isNonRepositoryGitStderr,
@@ -497,7 +498,7 @@ const makeTmpDir = (
 ): Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem | Scope.Scope> =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
-    return yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped({ prefix }));
+    return yield* fileSystem.realPath(yield* makeTempDirectoryScoped({ prefix }));
   });
 
 const writeTextFile = (
