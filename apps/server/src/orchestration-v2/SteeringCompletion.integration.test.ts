@@ -1797,7 +1797,7 @@ it.effect.each(["fails", "is force-stopped"] as const)(
           ),
           Stream.take(1),
           Stream.runDrain,
-          Effect.forkScoped,
+          Effect.forkScoped({ startImmediately: true }),
         );
         const turn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
         if (ending === "fails") {
@@ -1813,7 +1813,13 @@ it.effect.each(["fails", "is force-stopped"] as const)(
             providerTurnId: turn.id,
             runOrdinal: first.runOrdinal,
             status: "failed",
-            failure: { class: "provider_error", message: "Provider disconnected." },
+            failure: {
+              class: "provider_error",
+              code: null,
+              retryable: null,
+              message: "Provider disconnected.",
+            },
+            failureItemOrdinal: 100,
             threadDisposition: "reusable",
           });
         } else {

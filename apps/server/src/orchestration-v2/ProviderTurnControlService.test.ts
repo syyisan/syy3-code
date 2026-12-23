@@ -163,6 +163,8 @@ function layerProjectionStore(
       getTurnStartHistory: () => Effect.die("unused"),
       getNodeErrorItems: () => Effect.die("unused"),
       getHandoffItems: () => Effect.die("unused"),
+      getTurnItemTail: () => Effect.die("unused"),
+      isRunShownByLiveFork: () => Effect.die("unused"),
       sumTurnStartHistory: () => Effect.die("unused"),
       getRuntimeRecoveryProjection: () => Effect.die("unused getRuntimeRecoveryProjection"),
       getPlan: () => Effect.die("unused"),

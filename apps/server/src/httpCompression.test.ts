@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Parks libuv workers on FIFOs and reads raw HTTP statuses.
+// @effect-diagnostics nodeBuiltinImport:off - parks libuv workers on FIFOs and reads raw HTTP statuses.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
