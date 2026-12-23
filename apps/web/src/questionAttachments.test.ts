@@ -274,7 +274,7 @@ it.each(["cancelled", "expired"] as const)(
       threadId,
     )([
       { id: unanswered, status },
-      { id: answered, status: "resolved" },
+      { id: answered, status: "resolved", answers: { first: "Sent" } },
     ]);
 
     expect(getPreparingComposerImages(target).map(({ id }) => id)).toEqual([
