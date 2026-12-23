@@ -1811,6 +1811,46 @@ describe("deriveMessagesTimelineRows", () => {
     },
   );
 
+  it.each([
+    { name: "moves a pending request below", status: "pending", visibility: "local", below: true },
+    { name: "keeps an answered request above", status: "saved", visibility: "local" },
+    { name: "keeps an inherited request above", status: "pending", visibility: "inherited" },
+  ])("$name a newer reply", ({ status, visibility, below = false }) => {
+    const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const ids = deriveMessagesTimelineRows({
+      timelineEntries: [
+        {
+          kind: "event",
+          id: "secret",
+          createdAt: time(1),
+          projectedItem: {
+            visibility,
+            item: { type: "secret_request", secretStatus: status, status: "running" },
+          } as never,
+        },
+        {
+          kind: "message",
+          id: "reply",
+          createdAt: time(5),
+          message: {
+            id: MessageId.make("reply"),
+            role: "assistant",
+            text: "I will wait for the token.",
+            runId: null,
+            createdAt: time(5),
+            updatedAt: time(5),
+            streaming: false,
+          },
+        },
+      ],
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    }).map((row) => row.id);
+    expect(ids).toEqual(below ? ["reply", "secret"] : ["secret", "reply"]);
+  });
+
   it("splits a settled turn's work at each steer and keeps the total time on top", () => {
     const runId = RunId.make("steered-run");
     const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
