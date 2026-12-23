@@ -198,6 +198,14 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const keepFileSurfaceStable = useStableCallback(keepFileSurface);
   const closePreviewPanel = () => {
     if (activeThreadRef) {
+      // A desktop page stays mounted and focused after the panel closes, so no focus loss is seen.
+      const focusedTabId = view.document.activeElement?.getAttribute("data-preview-server-tab");
+      if (
+        focusedTabId &&
+        activeRightPanelSurface?.kind === "preview" &&
+        activeRightPanelSurface.resourceId === focusedTabId
+      )
+        requestWorkspaceContentFocus(view.document);
       if (activeRightPanelSurface?.kind === "preview" && activeRightPanelSurface.resourceId) {
         usePreviewMiniPlayerStore
           .getState()
