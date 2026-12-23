@@ -120,6 +120,10 @@ export interface VcsCheckpointOps {
   readonly copyCheckpointRef: (
     input: Omit<VcsListAuthoredPathsInput, "range">,
   ) => Effect.Effect<boolean, VcsError>;
+  /** Every path the checkpoint has below `cwd`, relative to it with `/` separators. */
+  readonly listCheckpointPaths: (
+    input: Omit<VcsRestoreCheckpointInput, "fallbackToHead" | "excludePaths">,
+  ) => Effect.Effect<ReadonlySet<string>, VcsError>;
   readonly restoreCheckpoint: (
     input: VcsRestoreCheckpointInput,
   ) => Effect.Effect<boolean, VcsError>;

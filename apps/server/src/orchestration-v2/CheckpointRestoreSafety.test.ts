@@ -4,6 +4,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
   CheckpointScopeId,
+  CommandId,
   EventId,
   NodeId,
   type OrchestrationV2AppThread,
@@ -623,6 +624,10 @@ const leftoverRewind = Effect.fn(function* (options: {
   readonly checkout?: (
     worktreePath: string,
   ) => Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path>;
+  /** Paths the checkpoint has, which the restore writes itself. */
+  readonly tracked?: ReadonlyArray<string>;
+  /** The folder is on a volume where names that differ only in case are the same. */
+  readonly ignoreCase?: boolean;
   readonly rollbackThread?: Effect.Effect<void, CheckpointRestoreError>;
   readonly restore?: (worktreePath: string) => Effect.Effect<void, CheckpointRestoreError>;
 }) {
@@ -680,10 +685,31 @@ const leftoverRewind = Effect.fn(function* (options: {
     scope: { id: scopeId, cwd: worktreePath },
     runsToRollback: [{ id: "later-run", ordinal: 1, status: "completed", rootNodeId: null }],
   } as unknown as ProjectionStore.ProjectionCheckpointRollbackContext;
+  const onDisk = (target: string): Effect.Effect<string, PlatformError.PlatformError> =>
+    Effect.gen(function* () {
+      const parent = path.dirname(target);
+      if (options.ignoreCase !== true || parent === target) return target;
+      const names = yield* fs.readDirectory(parent).pipe(Effect.orElseSucceed((): string[] => []));
+      const name = path.basename(target);
+      return names.includes(name)
+        ? target
+        : path.join(
+            parent,
+            names.find((entry) => entry.toLowerCase() === name.toLowerCase()) ?? name,
+          );
+    });
+  const layerFiles = Layer.merge(
+    NodeServices.layer,
+    Layer.succeed(FileSystem.FileSystem, {
+      ...fs,
+      lstat: (target) => Effect.flatMap(onDisk(target), fs.lstat),
+      exists: (target) => Effect.flatMap(onDisk(target), fs.exists),
+    }),
+  );
   const layerTest = CheckpointRollbackService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        NodeServices.layer,
+        layerFiles,
         Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as never),
         ServerSettings.layerTest(),
         ThreadCommandExecutor.layer,
@@ -715,6 +741,7 @@ const leftoverRewind = Effect.fn(function* (options: {
         }),
         Layer.mock(CheckpointServiceV2)({
           discardRepositorySnapshots: () => Effect.void,
+          listCheckpointPaths: () => Effect.succeed(new Set(options.tracked)),
           // A real restore leaves ignored files alone.
           restore: () => options.restore?.(worktreePath) ?? Effect.void,
         }),
@@ -747,13 +774,15 @@ const leftoverRewind = Effect.fn(function* (options: {
     worktreePath,
     written,
     detached,
-    rewind: service.execute({
-      threadId,
-      providerThreadId,
-      checkpointId,
-      scopeId,
-      restoreFiles: true,
-    }),
+    rewind: (requestId: string | null) =>
+      service.execute({
+        threadId,
+        providerThreadId,
+        checkpointId,
+        scopeId,
+        restoreFiles: true,
+        ...(requestId === null ? {} : { requestId: CommandId.make(requestId) }),
+      }),
     asides: fs
       .readDirectory(path.dirname(worktreePath))
       .pipe(
@@ -808,6 +837,7 @@ it.effect.each([
             "vendor/tool/.git/modules/sub/HEAD": "ref: refs/heads/main\n",
             "vendor/tool/sub/.git": "gitdir: ../.git/modules/sub\n",
           }),
+        tracked: ["link"],
         checkout: (folder) =>
           obstacle === "out"
             ? fs.writeFileString(path.join(folder, "out"), "tracked\n")
@@ -817,7 +847,7 @@ it.effect.each([
                 ? fs.symlink("missing", path.join(folder, "link"))
                 : Effect.void,
       });
-      yield* rewind;
+      yield* rewind("request");
       assert.isTrue(yield* fs.exists(path.join(worktreePath, ".git")));
       assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env.local")), "SECRET=1\n");
       assert.isTrue(yield* fs.exists(path.join(worktreePath, "vendor", "tool", "sub", ".git")));
@@ -845,7 +875,7 @@ it.effect("puts the old folder back when the provider cannot rewind", () =>
       checkout: (folder) => writeTree(folder, { "src/a.txt": "committed\n" }),
       rollbackThread: Effect.fail(failure),
     });
-    yield* Effect.flip(rewind);
+    yield* Effect.flip(rewind("request"));
     assert.deepEqual((yield* fs.readDirectory(worktreePath)).toSorted(), [".env", "src"]);
     assert.equal(yield* fs.readFileString(path.join(worktreePath, "src", "a.txt")), "my edit\n");
     assert.deepEqual(yield* asides, []);
@@ -863,15 +893,16 @@ it.effect("keeps edits set aside when the file restore fails, and says where the
     const { worktreePath, rewind, asides } = yield* leftoverRewind({
       leftover: (folder) => writeTree(folder, { ".env": "SECRET=1\n", "a.txt": "my edit\n" }),
       checkout: (folder) => writeTree(folder, { "a.txt": "committed\n" }),
+      tracked: ["a.txt"],
       restore: () => Effect.suspend(() => (failing ? Effect.fail(failure) : Effect.void)),
     });
-    const error = yield* Effect.flip(rewind);
+    const error = yield* Effect.flip(rewind("request"));
     const [aside] = yield* asides;
     assert.equal(yield* fs.readFileString(path.join(aside!, "folder", "a.txt")), "my edit\n");
     assert.include(CheckpointRollbackService.rollbackFailureClientMessage(error), aside!);
     // The next attempt finishes the interrupted one.
     failing = false;
-    yield* rewind;
+    yield* rewind("request");
     assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "SECRET=1\n");
     assert.deepEqual(yield* asides, []);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -886,13 +917,13 @@ it.effect("picks up only the folder this worktree's stopped rewind set aside", (
     const sibling = (name: string) => path.join(path.dirname(worktreePath), name);
     const marker = "rewind-in-progress";
     yield* writeTree(sibling(".t3-replaced-stopped"), {
-      [marker]: `\n${worktreePath}`,
+      [marker]: `request\n${worktreePath}`,
       "folder/.env": "SECRET=1\n",
     });
     // Stopped before the folder moved, so there is nothing in it to lose.
-    yield* writeTree(sibling(".t3-replaced-empty"), { [marker]: `\n${worktreePath}` });
+    yield* writeTree(sibling(".t3-replaced-empty"), { [marker]: `request\n${worktreePath}` });
     yield* writeTree(sibling(".t3-replaced-other"), {
-      [marker]: `\n${sibling("other")}`,
+      [marker]: `request\n${sibling("other")}`,
       "folder/.env": "OTHER=1\n",
     });
     // An earlier rewind that failed for good and told the user where its files are.
@@ -902,10 +933,10 @@ it.effect("picks up only the folder this worktree's stopped rewind set aside", (
     });
     yield* writeTree(sibling(".t3-replaced-unknown"), { "folder/.env": "UNKNOWN=1\n" });
     yield* writeTree(sibling(".t3-replaced-users"), {
-      [marker]: `\n${worktreePath}`,
+      [marker]: `request\n${worktreePath}`,
       "notes.txt": "x",
     });
-    yield* rewind;
+    yield* rewind("request");
     assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "SECRET=1\n");
     assert.deepEqual((yield* fs.readDirectory(path.dirname(worktreePath))).toSorted(), [
       ".t3-replaced-earlier",
@@ -948,7 +979,7 @@ it.effect.each([{ populated: false }, { populated: true }])(
               })
             : fs.makeDirectory(path.join(folder, "library")),
       });
-      yield* rewind;
+      yield* rewind("request");
       assert.deepEqual(
         (yield* fs.readDirectory(path.join(worktreePath, "library"))).toSorted(),
         populated ? [".git", "tracked.txt"] : [],
@@ -963,8 +994,100 @@ it.effect.each([{ populated: false }, { populated: true }])(
       }
       // A finished rewind's leftovers are the user's to sort out; the next one leaves them alone.
       written.length = 0;
-      yield* rewind;
+      yield* rewind("later-request");
       assert.deepEqual(yield* asides, aside);
       assert.deepEqual(setAsideNotices(written), []);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  {
+    label: "an ignored file whose name differs only in case",
+    ignoreCase: true,
+    leftover: { "config.local": "SECRET=1\n" },
+    checkout: { "Config.local": "committed\n" },
+    kept: ["config.local"],
+  },
+  {
+    label: "an ignored file a checkout hook wrote its own version of",
+    leftover: { ".env": "SECRET=1\n" },
+    checkout: { ".env": "SECRET=\n" },
+    kept: [".env"],
+  },
+  {
+    label: "a repository of its own where the checkout has files",
+    leftover: { "sub/.git/HEAD": "ref: refs/heads/main\n", "sub/a.txt": "my edit\n" },
+    checkout: { "sub/a.txt": "committed\n" },
+    kept: ["sub/.git/HEAD", "sub/a.txt"],
+  },
+  {
+    label: "a repository of its own where the checkout has a file",
+    leftover: {
+      "other/.git/HEAD": "ref: refs/heads/main\n",
+      "other/a.txt": "my edit\n",
+      ".env": "KEY=1\n",
+    },
+    checkout: { other: "committed\n" },
+    kept: ["other/.git/HEAD", "other/a.txt"],
+    moved: [".env"],
+  },
+  {
+    label: "a repository of its own where the checkpoint has files",
+    leftover: { "sub/.git/HEAD": "ref: refs/heads/main\n", "sub/a.txt": "my edit\n" },
+    checkout: {},
+    kept: ["sub/.git/HEAD", "sub/a.txt"],
+  },
+  {
+    label: "nothing the checkpoint or the branch has",
+    leftover: { "sub/a.txt": "my edit\n", "since.txt": "committed\n" },
+    checkout: { "sub/a.txt": "committed\n", "since.txt": "committed\n" },
+    kept: [],
+  },
+] as const)("keeps set aside $label", ({ leftover, checkout, kept, moved = [], ...options }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { worktreePath, written, rewind, asides } = yield* leftoverRewind({
+      leftover: (folder) => writeTree(folder, leftover),
+      checkout: (folder) => writeTree(folder, checkout),
+      tracked: ["Config.local", "sub/a.txt"],
+      ...options,
+    });
+    yield* rewind("request");
+    const aside = yield* asides;
+    assert.lengthOf(aside, kept.length === 0 ? 0 : 1);
+    assert.deepEqual(setAsideNotices(written), aside.map(worktreeSetAsideMessage));
+    for (const file of moved) assert.isTrue(yield* fs.exists(path.join(worktreePath, file)));
+    for (const file of kept) {
+      assert.equal(
+        yield* fs.readFileString(path.join(aside[0]!, "folder", file)),
+        (leftover as Record<string, string>)[file],
+      );
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("does not put a kept file in the way of the restore when a failed one is rerun", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    let failing = true;
+    const { worktreePath, rewind, asides } = yield* leftoverRewind({
+      leftover: (folder) => writeTree(folder, { "since.txt": "my edit\n" }),
+      checkout: (folder) => writeTree(folder, { "since.txt": "committed\n" }),
+      restore: (folder) =>
+        fs
+          .remove(path.join(folder, "since.txt"), { force: true })
+          .pipe(
+            Effect.orDie,
+            Effect.andThen(Effect.suspend(() => (failing ? Effect.fail(failure) : Effect.void))),
+          ),
+    });
+    yield* Effect.flip(rewind("request"));
+    failing = false;
+    yield* rewind("request");
+    assert.isFalse(yield* fs.exists(path.join(worktreePath, "since.txt")));
+    const [aside] = yield* asides;
+    assert.equal(yield* fs.readFileString(path.join(aside!, "folder", "since.txt")), "my edit\n");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

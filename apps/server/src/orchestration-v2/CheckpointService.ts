@@ -274,6 +274,11 @@ export interface CheckpointServiceV2Shape {
     /** Every folder of the thread with checkpoints of its own; a restore leaves the others' alone. */
     readonly scopes: ReadonlyArray<Pick<OrchestrationV2CheckpointScope, "id" | "cwd">>;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
+  /** The paths a restore of this checkpoint writes, relative to the scope's folder. */
+  readonly listCheckpointPaths: (input: {
+    readonly scope: Pick<OrchestrationV2CheckpointScope, "cwd">;
+    readonly checkpoint: Pick<OrchestrationV2Checkpoint, "ref">;
+  }) => Effect.Effect<ReadonlySet<string>, CheckpointStoreError>;
   readonly deleteStaleRefs: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
     readonly checkpoints: ReadonlyArray<OrchestrationV2Checkpoint>;
@@ -1347,6 +1352,8 @@ export const layer: Layer.Layer<
       capture,
       capturesSoFar: (cwd: string) => Effect.sync(() => capturesSoFar(cwd)),
       captureRepository,
+      listCheckpointPaths: ({ scope, checkpoint }) =>
+        checkpointStore.listCheckpointPaths({ cwd: scope.cwd, checkpointRef: checkpoint.ref }),
       restore,
       deleteStaleRefs,
       discardRepositorySnapshots,

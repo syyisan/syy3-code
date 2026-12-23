@@ -2621,6 +2621,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       );
     }),
 
+    listCheckpointPaths: Effect.fn("GitVcsDriver.checkpoints.listCheckpointPaths")(
+      function* (input) {
+        // Without --full-tree, Git lists the folder it runs in, relative to it.
+        const listed = yield* execute({
+          operation: "GitVcsDriver.checkpoints.listCheckpointPaths",
+          cwd: input.cwd,
+          args: ["ls-tree", "-r", "-z", "--name-only", input.checkpointRef],
+          maxOutputBytes: Number.POSITIVE_INFINITY,
+        });
+        return new Set(listed.stdout.split("\0").filter((entry) => entry !== ""));
+      },
+    ),
+
     restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {
       const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
 

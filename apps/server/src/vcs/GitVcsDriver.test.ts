@@ -3536,6 +3536,25 @@ it.effect("keeps a force-added ignored file in later captures only while it stay
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("lists a checkpoint's paths as the folder names them", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    yield* fs.makeDirectory(path.join(cwd, "a b"));
+    yield* fs.writeFileString(path.join(cwd, "a b", "日本.txt"), "x\n");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    const list = (folder: string) =>
+      driver.checkpoints
+        .listCheckpointPaths({ cwd: folder, checkpointRef })
+        .pipe(Effect.map((paths) => [...paths].toSorted()));
+    assert.deepEqual(yield* list(cwd), ["a b/日本.txt", "file.txt"]);
+    assert.deepEqual(yield* list(path.join(cwd, "a b")), ["日本.txt"]);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("restores empty checkpoints without changing paths outside the workspace", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

@@ -56,6 +56,7 @@ const SET_ASIDE_FOLDER = "folder";
 const DROPPED_CHECKOUT = "checkout";
 // Holds the rewind's request and the worktree's path until the rewind commits. A rerun of that
 // request finishes it; any other rewind only reports the folder, which the user may rely on by then.
+// Without a request, as once its files were sorted out, no rewind finishes it.
 const REWIND_MARK = "rewind-in-progress";
 
 export class CheckpointRollbackExecutionError extends Schema.TaggedError<CheckpointRollbackExecutionError>()(
@@ -201,16 +202,27 @@ export const layer: Layer.Layer<
     );
 
     // Folders below `from` that hold a repository the new checkout cannot take over: its own Git
-    // directory went with the lost checkout, or the checkout has a repository there itself. Their
-    // files, edits included, cannot be told apart without it, so they are never merged.
-    const findLostRepositories = Effect.fnUntraced(function* (from: string, to: string) {
+    // directory went with the lost checkout, or the checkout or checkpoint has files there itself.
+    // Their files, edits included, cannot be told apart, so they are never merged.
+    const findLostRepositories = Effect.fnUntraced(function* (
+      from: string,
+      to: string,
+      tracked: ReadonlySet<string>,
+    ) {
       const lost = new Map<string, { readonly empty: boolean }>();
       const pending = [{ from, to }];
       for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
         const entries = yield* fileSystem.readDirectoryEntries(next.from);
         const git = entries.find((entry) => entry.name === ".git");
         if (git !== undefined && next.from !== from) {
-          let isLost = yield* fileSystem.exists(path.join(next.to, ".git"));
+          const below = `${path.relative(from, next.from).split(path.sep).join("/")}/`;
+          let isLost =
+            [...tracked].some((entry) => entry.toLowerCase().startsWith(below.toLowerCase())) ||
+            (yield* fileSystem.readDirectory(next.to).pipe(
+              Effect.map((names) => names.length > 0),
+              // Anything but a missing folder, such as a file by that name, is in the way too.
+              Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
+            ));
           if (!isLost && git.type === "File") {
             const gitDir = /^gitdir: (.+?)\r?\n?$/.exec(
               yield* fileSystem.readFileString(path.join(next.from, ".git")),
@@ -239,11 +251,20 @@ export const layer: Layer.Layer<
       return lost;
     });
 
+    const isSameFile = Effect.fnUntraced(function* (source: string, target: string) {
+      const [left, right] = [yield* fileSystem.lstat(source), yield* fileSystem.lstat(target)];
+      if (left.type !== "File" || right.type !== "File" || left.size !== right.size) return false;
+      return Buffer.from(yield* fileSystem.readFile(source)).equals(
+        yield* fileSystem.readFile(target),
+      );
+    });
+
     // Merges `from` into `to` by renaming; an entry `to` already has stays as it is there. False
-    // when anything had to stay in `from`: a lost repository, or a folder meeting anything else.
+    // when `from` still holds anything the restore cannot bring back: all but the files the
+    // checkpoint has (`tracked`) by that exact name, and those the checkout has the same.
     const moveMissingEntries = Effect.fn("orchestrationV2.checkpointRollback.moveMissingEntries")(
-      function* (from: string, to: string) {
-        const lost = yield* findLostRepositories(from, to);
+      function* (from: string, to: string, tracked: ReadonlySet<string>) {
+        const lost = yield* findLostRepositories(from, to, tracked);
         // A folder around a lost repository is merged entry by entry instead of renamed.
         const around = new Set<string>();
         for (const folder of lost.keys()) {
@@ -280,7 +301,14 @@ export const layer: Layer.Layer<
             const isFolder = (yield* fileSystem.lstat(source)).type === "Directory";
             if (isFolder && existing === "Directory") {
               pending.push({ from: source, to: target, missing: false });
-            } else if (isFolder || existing === "Directory") blocked.push(target);
+            } else if (
+              isFolder ||
+              existing === "Directory" ||
+              (!tracked.has(path.relative(from, source).split(path.sep).join("/")) &&
+                !(yield* isSameFile(source, target)))
+            ) {
+              blocked.push(target);
+            }
           }
         }
         if (blocked.length > 0) {
@@ -643,12 +671,25 @@ export const layer: Layer.Layer<
       replaced = undefined;
       const emptied: string[] = [];
       if (worktreePath !== null) {
+        // Unlisted, every file that meets another counts as one the restore cannot bring back.
+        const tracked =
+          unfinished.length === 0
+            ? new Set<string>()
+            : yield* checkpoints.listCheckpointPaths({ scope, checkpoint }).pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Edit from here could not list its checkpoint's files", {
+                    worktreePath,
+                    cause,
+                  }).pipe(Effect.as(new Set<string>())),
+                ),
+              );
         for (const aside of unfinished) {
           // The restore below resets tracked and untracked files, so ignored ones such as
           // .env.local survive as in any file rewind.
           const merged = yield* moveMissingEntries(
             path.join(aside, SET_ASIDE_FOLDER),
             worktreePath,
+            tracked,
           ).pipe(
             Effect.uninterruptible,
             Effect.catchCause((cause) =>
@@ -660,6 +701,12 @@ export const layer: Layer.Layer<
             ),
           );
           if (merged) emptied.push(aside);
+          else {
+            // A rerun must not move what stays here into a checkout the restore has since changed.
+            yield* fileSystem
+              .writeFileString(path.join(aside, REWIND_MARK), `\n${worktreePath}`)
+              .pipe(Effect.ignore({ log: true }));
+          }
         }
       }
       if (restoreFiles) {

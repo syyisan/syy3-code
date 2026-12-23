@@ -96,6 +96,8 @@ export class CheckpointStore extends Context.Service<
       input: RestoreCheckpointInput,
     ) => Effect.Effect<boolean, CheckpointStoreError>;
 
+    readonly listCheckpointPaths: VcsCheckpointOps["listCheckpointPaths"];
+
     readonly snapshotIndex: VcsCheckpointOps["snapshotIndex"];
 
     readonly diffCheckpoints: (
@@ -175,6 +177,13 @@ export const make = Effect.gen(function* () {
     return yield* checkpoints.restoreCheckpoint(input);
   });
 
+  const listCheckpointPaths: CheckpointStore["Service"]["listCheckpointPaths"] = Effect.fn(
+    "CheckpointStore.listCheckpointPaths",
+  )(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    return yield* checkpoints.listCheckpointPaths(input);
+  });
+
   const snapshotIndex: CheckpointStore["Service"]["snapshotIndex"] = Effect.fn(
     "CheckpointStore.snapshotIndex",
   )(function* (input) {
@@ -211,6 +220,7 @@ export const make = Effect.gen(function* () {
     hasCheckpointRef,
     copyCheckpointRef,
     restoreCheckpoint,
+    listCheckpointPaths,
     snapshotIndex,
     diffCheckpoints,
     listAuthoredPaths,
