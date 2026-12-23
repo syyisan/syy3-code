@@ -2,12 +2,18 @@ import type { VcsStatusResult } from "@t3tools/contracts";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { chatGitStatusAtom } from "./vcs";
+import { chatGitStatusAtom, vcsEnvironment } from "./vcs";
+
+const live = await vi.hoisted(async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const status = Atom.make<AsyncResult.AsyncResult<VcsStatusResult, never>>(AsyncResult.initial());
+  return { status, reader: Atom.make((get) => get(status)) };
+});
 
 vi.mock("../connection/runtime", () => ({ connectionAtomRuntime: {} }));
 vi.mock("@t3tools/client-runtime/state/vcs", () => ({
   createVcsActionManager: () => ({}),
-  createVcsEnvironmentAtoms: () => ({}),
+  createVcsEnvironmentAtoms: () => ({ status: () => live.reader }),
   createVcsStatusRevalidationAtomFamily: () => () => null,
 }));
 
@@ -65,4 +71,23 @@ describe("chatGitStatusAtom", () => {
     expect(notified).toHaveLength(3);
     unsubscribe();
   });
+});
+
+it("notifies status readers of every changed value, but not of a repeated one", () => {
+  const registry = AtomRegistry.make();
+  const notified: unknown[] = [];
+  const shown = vcsEnvironment.status(null as never);
+  registry.get(shown);
+  const unsubscribe = registry.subscribe(shown, (result) =>
+    notified.push(AsyncResult.getOrElse(result, () => null)?.workingTree.insertions),
+  );
+  const local = (insertions: number) =>
+    status({ workingTree: { files: [], insertions, deletions: 0 } });
+  registry.set(live.status, local(1));
+  registry.set(live.status, local(1));
+  registry.set(live.status, local(2));
+  registry.set(live.status, AsyncResult.initial());
+  registry.set(live.status, local(2));
+  expect(notified).toEqual([1, 2, undefined, 2]);
+  unsubscribe();
 });

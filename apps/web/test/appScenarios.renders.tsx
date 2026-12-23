@@ -4,7 +4,14 @@
 // atoms the app reads. See renderScenarios.renders.tsx for the counting rules.
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { NodeId, RuntimeRequestId, TurnItemId, type ThreadId } from "@t3tools/contracts";
+import {
+  CALM_HOST_PRESSURE,
+  NodeId,
+  RuntimeRequestId,
+  TurnItemId,
+  type HostPressure,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -25,6 +32,7 @@ import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   assistantItem,
+  emitServerConfig,
   emitTerminalMetadata,
   emitThreadEvent,
   emitVcsStatus,
@@ -63,11 +71,14 @@ const HISTORY_TURNS = 20;
 const STREAM_DELTAS = 30;
 const TYPED_TEXT = "fix the flaky tests!";
 const TERMINAL_UPDATES = 20;
-// The stream scenario leaves a turn on its thread, so it streams into one no other scenario opens.
-const THREADS = ["thread-warm", "thread-a", "thread-b", "thread-live"].map((name) =>
+const PRESSURE_SAMPLES = 20;
+const TOOL_CALLS = 10;
+// The stream scenarios leave a turn on their thread, so each streams into one no other opens.
+const THREADS = ["thread-warm", "thread-a", "thread-b", "thread-live", "thread-tools"].map((name) =>
   threadWithHistory(name, HISTORY_TURNS),
 );
-const [WARM, A, B, LIVE] = THREADS.map((thread) => thread.id) as [
+const [WARM, A, B, LIVE, TOOLS] = THREADS.map((thread) => thread.id) as [
+  ThreadId,
   ThreadId,
   ThreadId,
   ThreadId,
@@ -299,49 +310,158 @@ it("app-stream-assistant-turn", async () => {
   await report("app-stream-assistant-turn", [counted], { commits: false });
 });
 
+it("app-stream-tool-calls", async () => {
+  using _clock = frozenClock();
+  await using _app = (await openThread(TOOLS)).screen;
+  const live = runningRun(TOOLS, "tools-run", HISTORY_TURNS + 1, "tools-user");
+  const command = (index: number, status: "running" | "completed") => ({
+    ...assistantItem(TOOLS, live.id, `command-${index}`, HISTORY_TURNS * 2 + 1 + index, ""),
+    type: "command_execution" as const,
+    input: `echo step-${index}`,
+    status,
+    completedAt: status === "running" ? null : QUESTION_AT,
+  });
+  await act(async () => {
+    await emitThreadEvent(TOOLS, { type: "run.created", payload: live });
+    await emitThreadEvent(TOOLS, {
+      type: "turn-item.updated",
+      payload: userItem(TOOLS, live.id, "tools-user", HISTORY_TURNS * 2, "Continue"),
+    });
+  });
+  await expect.element(page.getByText("Continue", { exact: true })).toBeVisible();
+  const counted = await measure(async () => {
+    for (let index = 0; index < TOOL_CALLS; index++) {
+      for (const status of ["running", "completed"] as const) {
+        await act(() =>
+          emitThreadEvent(TOOLS, { type: "turn-item.updated", payload: command(index, status) }),
+        );
+      }
+    }
+  });
+  // The commands fold into one summary row, which keeps its icon while they come and go.
+  expect(counted.components.ToolActivityIconView).toBe(1);
+  await report("app-stream-tool-calls", [counted], { commits: false });
+});
+
+const terminalUpdate = (threadId: ThreadId, label: string, hasRunningSubprocess: boolean) =>
+  act(() =>
+    emitTerminalMetadata({
+      type: "upsert",
+      terminal: {
+        threadId,
+        terminalId: "default",
+        cwd: "/repo",
+        worktreePath: null,
+        status: "running",
+        pid: 42,
+        exitCode: null,
+        exitSignal: null,
+        hasRunningSubprocess,
+        label,
+        updatedAt: "2026-03-18T09:01:00.000Z",
+      },
+    }),
+  );
+
 it("app-terminal-updates-in-other-thread", async () => {
   using _clock = frozenClock();
   await using _app = (await openThread(A)).screen;
+  const running = page.getByTestId(`sidebar-terminal-status-${B}`);
   const counted = await measure(async () => {
     for (let update = 0; update < TERMINAL_UPDATES; update++) {
-      await act(() =>
-        emitTerminalMetadata({
-          type: "upsert",
-          terminal: {
-            threadId: B,
-            terminalId: "default",
-            cwd: "/repo",
-            worktreePath: null,
-            status: "running",
-            pid: 42,
-            exitCode: null,
-            exitSignal: null,
-            hasRunningSubprocess: true,
-            label: `command ${update}`,
-            updatedAt: `2026-03-18T09:01:${String(update).padStart(2, "0")}.000Z`,
-          },
-        }),
-      );
+      await terminalUpdate(B, `command ${update}`, true);
+    }
+    await expect.element(running).toBeInTheDocument();
+  });
+  // Thread B's row marks a running terminal, so only the first update changes it.
+  expect(counted.components.ChatView).toBeUndefined();
+  expect(counted.components.SidebarThreadRow).toBe(1);
+  await report("app-terminal-updates-in-other-thread", [counted]);
+  await terminalUpdate(B, "zsh", false);
+  await expect.element(running).not.toBeInTheDocument();
+});
+
+it("app-draft-terminal-labels", async () => {
+  using _clock = frozenClock();
+  const drafts = useComposerDraftStore.getState();
+  const draftId = DraftId.make("draft-terminal");
+  drafts.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+  using _draft = { [Symbol.dispose]: () => drafts.clearDraftThread(draftId) };
+  const draftThread = useComposerDraftStore.getState().draftThreadsByThreadKey[draftId]!.threadId;
+  await using _app = (await openThread(A)).screen;
+  const other = await measure(async () => {
+    for (let update = 0; update < TERMINAL_UPDATES; update++) {
+      await terminalUpdate(B, `command ${update}`, false);
     }
   });
-  // Only thread B's sidebar row shows these updates.
+  expect(other.components.Sidebar).toBeUndefined();
+  await report("app-draft-terminal-labels", [other]);
+  // The draft is listed for its terminal, under the terminal's current label.
+  await terminalUpdate(draftThread, "draft server", false);
+  await expect.element(page.getByText("draft server")).toBeVisible();
+  await terminalUpdate(draftThread, "draft tests", false);
+  await expect.element(page.getByText("draft tests")).toBeVisible();
+});
+
+it("app-host-pressure-samples", async () => {
+  using _clock = frozenClock();
+  await using _app = (await openThread(A)).screen;
+  const sample = (pressure: Partial<HostPressure>) =>
+    act(() =>
+      emitServerConfig({
+        version: 1,
+        type: "hostPressureUpdated",
+        payload: { ...CALM_HOST_PRESSURE, ...pressure },
+      }),
+    );
+  const counted = await measure(async () => {
+    for (let index = 1; index <= PRESSURE_SAMPLES; index++) {
+      await sample({ disk: "elevated", diskFreeBytes: index * 1024 ** 3 });
+    }
+  });
+  // Nothing is severe, so the samples change nothing on screen.
   expect(counted.components.ChatView).toBeUndefined();
-  expect(counted.components.SidebarThreadRow).toBe(TERMINAL_UPDATES);
-  await report("app-terminal-updates-in-other-thread", [counted]);
+  expect(counted.components.ConversationTimeline).toBeUndefined();
+  expect(counted.components.Sidebar).toBeUndefined();
+  expect(counted.components.SidebarThreadRow).toBeUndefined();
+  await report("app-host-pressure-samples", [counted]);
+  await sample({
+    memory: "severe",
+    heaviestAgents: [{ threadId: B, agent: "codex", memoryBytes: 1024 ** 3, cpuCores: null }],
+  });
+  const culprit = page.getByTestId(`sidebar-host-pressure-${B}`);
+  await expect.element(culprit).toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Dismiss notice" })).toBeInTheDocument();
+  await sample({});
+  await expect.element(culprit).not.toBeInTheDocument();
 });
 
 it("app-type-in-composer", async () => {
   using _clock = frozenClock();
-  await using _app = (await openThread(A)).screen;
+  const { screen, router } = await openThread(A);
+  await using _app = screen;
   const editor = page.getByTestId("composer-editor");
   await userEvent.click(editor);
+  using _draft = {
+    [Symbol.dispose]: () =>
+      useComposerDraftStore.getState().setPrompt(scopeThreadRef(ENVIRONMENT_ID, A), ""),
+  };
   const counted = await measure(async () => {
     await userEvent.type(editor, TYPED_TEXT);
     await expect.element(editor).toHaveTextContent(TYPED_TEXT);
   });
   // The footer controls re-render for the first character only, not per keystroke.
   expect(counted.components.ComposerControlsBar).toBe(1);
+  // The open thread's row shows no draft mark, so its draft does not reach the row.
+  expect(counted.components.SidebarThreadRow).toBeUndefined();
   await report("app-type-in-composer", [counted]);
+  const draftMark = page.getByTestId(`sidebar-draft-indicator-${A}`);
+  await expect.element(draftMark).not.toBeInTheDocument();
+  await goToThread(router, B)();
+  await expect.element(draftMark).toBeInTheDocument();
+  await goToThread(router, A)();
+  await expect.element(draftMark).not.toBeInTheDocument();
+  await expect.element(editor).toHaveTextContent(TYPED_TEXT);
 });
 
 it("app-answer-question", async () => {
