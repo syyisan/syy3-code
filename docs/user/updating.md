@@ -16,6 +16,9 @@ background service stays on its current release channel. A remote desktop app
 installs the latest release from its own channel. Hover the button to see what
 it will update.
 
+The button shows only when there is something to update, or after a failed check
+so that you can retry. To check by hand, use **Settings → About**.
+
 While it runs, the button widens to show progress. It names a machine that is
 taking longer than usual, and offers **Retry** for a server that failed. Click
 it to see every machine. The desktop app restarts once each server has started
