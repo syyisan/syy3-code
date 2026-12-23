@@ -1151,6 +1151,71 @@ async function discardDatabaseBackup(baseDir: string, updateId: string): Promise
   await NodeFSP.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
 }
 
+const SUPERSEDED_BACKUP = ".superseded";
+
+/**
+ * An install that clears a pending update leaves copies no launcher will look up again. Its caller
+ * must know that no launcher runs. The new version has not started yet, so only rename them.
+ */
+export async function supersedeDatabaseBackup(baseDir: string, updateId: string): Promise<void> {
+  const backupDir = databaseBackupDir(baseDir, updateId);
+  for (const copy of [backupDir, `${backupDir}.staging`]) {
+    await NodeFSP.rename(copy, `${copy}${SUPERSEDED_BACKUP}`).catch((cause: unknown) => {
+      if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+    });
+  }
+}
+
+/**
+ * Deletes superseded copies. Call only from a service that accepts work on `dbPath`. A complete
+ * copy also has to be the live database's own past: its latest event is in the live database.
+ * Anything that cannot be confirmed stays. Returns the copies it deleted.
+ */
+export async function discardSupersededBackups(
+  baseDir: string,
+  dbPath: string,
+): Promise<ReadonlyArray<string>> {
+  const backupRoot = NodePath.join(baseDir, "runtime", "db-backup");
+  const discarded: Array<string> = [];
+  for (const entry of await NodeFSP.readdir(backupRoot).catch(() => [])) {
+    if (!entry.endsWith(SUPERSEDED_BACKUP)) continue;
+    const copy = NodePath.join(backupRoot, entry);
+    // An interrupted copy was never a usable backup.
+    const complete = !entry.endsWith(`.staging${SUPERSEDED_BACKUP}`);
+    try {
+      if (complete && !(await databaseContinues(dbPath, databaseBackupFile(copy, "")))) continue;
+      await NodeFSP.rm(copy, { recursive: true, force: true });
+      discarded.push(copy);
+    } catch {}
+  }
+  return discarded;
+}
+
+async function databaseContinues(dbPath: string, backupPath: string): Promise<boolean> {
+  const { DatabaseSync } = await import("node:sqlite");
+  const query = (filename: string, sql: string, ...values: Array<string | number>) => {
+    const db = new DatabaseSync(filename, { readOnly: true, timeout: 5_000 });
+    try {
+      return db.prepare(sql).get(...values);
+    } finally {
+      db.close();
+    }
+  };
+  const last = query(
+    backupPath,
+    "SELECT sequence, event_id FROM orchestration_events ORDER BY sequence DESC LIMIT 1",
+  );
+  if (typeof last?.sequence !== "number" || typeof last.event_id !== "string") return false;
+  return (
+    query(
+      dbPath,
+      "SELECT 1 FROM orchestration_events WHERE sequence = ? AND event_id = ?",
+      last.sequence,
+      last.event_id,
+    ) !== undefined
+  );
+}
+
 export async function readServiceState(filePath: string): Promise<ServiceState> {
   const contents = await NodeFSP.readFile(filePath, "utf8");
   const state = parseServiceState(contents) ?? adoptLegacyServiceState(contents);

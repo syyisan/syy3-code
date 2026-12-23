@@ -29,6 +29,7 @@ import { acquireServiceSelectionLock } from "./serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 import {
   restoreMarkerPath,
+  supersedeDatabaseBackup,
   serviceHomeInUse,
   serviceLauncherIsRunning,
   serviceLauncherLockPath,
@@ -1607,6 +1608,20 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
                 Effect.filterOrFail(
                   (mayRun) => !mayRun,
                   () => refusePending,
+                ),
+                // The launcher finds a copy only through the record cleared above. The server this
+                // install starts deletes it once that server is up.
+                Effect.andThen(
+                  Effect.tryPromise(() =>
+                    supersedeDatabaseBackup(input.baseDir, pendingUpdate.id),
+                  ).pipe(
+                    Effect.catch((cause) =>
+                      Effect.logWarning(
+                        "Could not mark the interrupted update's database copy for removal.",
+                        { updateId: pendingUpdate.id, cause },
+                      ),
+                    ),
+                  ),
                 ),
                 Effect.uninterruptible,
               );

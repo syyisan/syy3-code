@@ -23,6 +23,7 @@ import {
 import {
   countExtents,
   databaseBackupBlocker,
+  discardSupersededBackups,
   Launcher,
   main,
   readServiceEnvironment,
@@ -1835,6 +1836,57 @@ if (context.update?.status === "pending") {
         yield* Effect.promise(() => running);
         assert.isFalse(yield* inUse);
       }),
+  );
+
+  const writeEvents = (file: string, eventIds: ReadonlyArray<string>) =>
+    Effect.sync(() => {
+      const db = new NodeSqlite.DatabaseSync(file);
+      try {
+        db.exec("PRAGMA journal_mode = WAL");
+        db.exec(
+          "CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, event_id TEXT NOT NULL)",
+        );
+        const insert = db.prepare("INSERT INTO orchestration_events (event_id) VALUES (?)");
+        for (const id of eventIds) insert.run(id);
+      } finally {
+        db.close();
+      }
+    });
+  it.effect.each([
+    {
+      name: "deletes the copies once the live database continues from them",
+      live: ["a", "b", "c"],
+    },
+    { name: "keeps a complete copy of another history", live: ["a", "x", "c"], kept: true },
+    { name: "keeps a complete copy that is newer", live: ["a"], kept: true },
+    { name: "keeps a complete copy when the live database is missing", kept: true },
+    { name: "keeps a copy it cannot read", live: ["a", "b"], unreadable: true, kept: true },
+  ])("$name", ({ live, kept = false, unreadable = false }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-superseded-" });
+      const backups = path.join(root, "runtime", "db-backup");
+      const dbPath = path.join(root, "statev2.sqlite");
+      // Only the renamed copies belong to an update that an install cleared.
+      const others = ["another-update", "another-update.retained", "another-update.staging"];
+      for (const copy of ["update-1.superseded", "update-1.staging.superseded", ...others]) {
+        yield* fs.makeDirectory(path.join(backups, copy), { recursive: true });
+        yield* fs.writeFileString(path.join(backups, copy, "database"), "partial");
+      }
+      if (!unreadable) {
+        yield* fs.remove(path.join(backups, "update-1.superseded", "database"));
+        yield* writeEvents(path.join(backups, "update-1.superseded", "database"), ["a", "b"]);
+      }
+      if (live !== undefined) yield* writeEvents(dbPath, live);
+
+      yield* Effect.promise(() => discardSupersededBackups(root, dbPath));
+
+      assert.deepEqual(
+        (yield* fs.readDirectory(backups)).toSorted(),
+        kept ? [...others, "update-1.superseded"] : others,
+      );
+    }),
   );
 
   it.effect("preserves live files when an interrupted restore lacks the main backup", () =>

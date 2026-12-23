@@ -34,6 +34,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { plannedRestartPending } from "./cloud/updateHandoff.ts";
+import { discardSupersededBackups } from "./serviceLauncher.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -719,6 +720,17 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         },
       }),
     );
+    if (launcher.managed) {
+      yield* Effect.promise(() =>
+        discardSupersededBackups(serverConfig.baseDir, serverConfig.dbPath),
+      ).pipe(
+        Effect.tap((discarded) =>
+          discarded.length === 0
+            ? Effect.void
+            : Effect.logInfo("Removed database copies of an interrupted update.", { discarded }),
+        ),
+      );
+    }
     yield* Effect.logDebug("startup phase: complete");
     yield* flushCompileCache;
   }).pipe(
