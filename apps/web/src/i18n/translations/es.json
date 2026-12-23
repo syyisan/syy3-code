@@ -14127,5 +14127,15 @@
   "86483cadbf3ff97f": "Solo funciona con acceso completo. En cualquier otro modo, la ejecución falla.",
   "ff53ef54b5e598e6": "{appName} en {host} devolvió un error",
   "1909260bbe860a37": "Vuelve a intentarlo. Si sigue fallando, reinicia {appName} en {host}.",
-  "e6515b7fdce858fd": "Si eso no ayuda, copia el diagnóstico y busca el ID de traza en el registro de {appName} en {host}."
+  "e6515b7fdce858fd": "Si eso no ayuda, copia el diagnóstico y busca el ID de traza en el registro de {appName} en {host}.",
+  "af86f4d50d502f0b": "{error} {count, plural, one {{count} proyecto más no se pudo buscar.} other {{count} proyectos más no se pudieron buscar.}}",
+  "762c4cddf4a29acb": [
+    "No se pudo completar la búsqueda de «",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "»"
+  ]
 }

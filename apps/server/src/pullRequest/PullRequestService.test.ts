@@ -2114,6 +2114,42 @@ it.effect("stops new reads after a rate limit while leaving manual actions avail
   }),
 );
 
+it.effect("one endpoint's own limit is named in the list and does not pause the host", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "cloud", workspaceRoot: "/cloud", repository: "acme/web" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () =>
+            Effect.suspend(() => {
+              reads += 1;
+              return Effect.fail(
+                new PullRequestProviderError({
+                  provider: SourceControlProviderKind.make("github"),
+                  operation: "listChangeRequests",
+                  reason: "rate-limited",
+                  rateLimitResource: "endpoint",
+                  detail: "Search is limited.",
+                }),
+              );
+            }),
+        }),
+      ],
+    });
+
+    const first = yield* service.list({ state: "open", involvement: "all" });
+    yield* service.list({ state: "open", involvement: "authored" });
+    assert.deepStrictEqual(
+      first.errors.map((error) => error.message),
+      ["acme/web could not be read due to a rate limit. Try again later."],
+    );
+    assert.strictEqual(reads, 2);
+  }),
+);
+
 it.effect(
   "opening a pull request during a rate-limit pause still reads its detail and activity",
   () =>

@@ -14139,5 +14139,15 @@
   "86483cadbf3ff97f": "Det fungerar bara med full åtkomst. I alla andra lägen misslyckas körningen.",
   "ff53ef54b5e598e6": "{appName} på {host} returnerade ett fel",
   "1909260bbe860a37": "Försök igen. Om det fortsätter att misslyckas, starta om {appName} på {host}.",
-  "e6515b7fdce858fd": "Om det inte hjälper, kopiera diagnostiken och sök efter spårnings-ID:t i {appName}s logg på {host}."
+  "e6515b7fdce858fd": "Om det inte hjälper, kopiera diagnostiken och sök efter spårnings-ID:t i {appName}s logg på {host}.",
+  "af86f4d50d502f0b": "{error} {count, plural, one {{count} projekt till kunde inte genomsökas.} other {{count} projekt till kunde inte genomsökas.}}",
+  "762c4cddf4a29acb": [
+    "Det gick inte att slutföra sökningen efter ”",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”"
+  ]
 }

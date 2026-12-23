@@ -14145,5 +14145,15 @@
   "86483cadbf3ff97f": "It works only in Full access. In any other mode, the run fails.",
   "ff53ef54b5e598e6": "{appName} on {host} returned an error",
   "1909260bbe860a37": "Retry. If it keeps failing, restart {appName} on {host}.",
-  "e6515b7fdce858fd": "If that doesn't help, copy the diagnostics and check {appName}'s log on {host} for the trace ID."
+  "e6515b7fdce858fd": "If that doesn't help, copy the diagnostics and check {appName}'s log on {host} for the trace ID.",
+  "af86f4d50d502f0b": "{error} {count, plural, one {{count} more project could not be searched.} other {{count} more projects could not be searched.}}",
+  "762c4cddf4a29acb": [
+    "Could not finish searching for “",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”"
+  ]
 }

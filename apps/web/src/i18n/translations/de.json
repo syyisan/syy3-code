@@ -14132,5 +14132,15 @@
   "86483cadbf3ff97f": "Es funktioniert nur mit Vollzugriff. In jedem anderen Modus schlägt der Lauf fehl.",
   "ff53ef54b5e598e6": "{appName} auf {host} hat einen Fehler zurückgegeben",
   "1909260bbe860a37": "Versuche es erneut. Wenn es weiter fehlschlägt, starte {appName} auf {host} neu.",
-  "e6515b7fdce858fd": "Wenn das nicht hilft, kopiere die Diagnosedaten und suche im Protokoll von {appName} auf {host} nach der Trace-ID."
+  "e6515b7fdce858fd": "Wenn das nicht hilft, kopiere die Diagnosedaten und suche im Protokoll von {appName} auf {host} nach der Trace-ID.",
+  "af86f4d50d502f0b": "{error} {count, plural, one {{count} weiteres Projekt konnte nicht durchsucht werden.} other {{count} weitere Projekte konnten nicht durchsucht werden.}}",
+  "762c4cddf4a29acb": [
+    "Die Suche nach „",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "“ konnte nicht abgeschlossen werden"
+  ]
 }

@@ -14131,5 +14131,15 @@
   "86483cadbf3ff97f": "Il ne fonctionne qu’en accès complet. Dans tout autre mode, l’exécution échoue.",
   "ff53ef54b5e598e6": "{appName} sur {host} a renvoyé une erreur",
   "1909260bbe860a37": "Réessayez. Si l’échec persiste, redémarrez {appName} sur {host}.",
-  "e6515b7fdce858fd": "Si cela ne suffit pas, copiez les diagnostics et recherchez l’ID de trace dans le journal de {appName} sur {host}."
+  "e6515b7fdce858fd": "Si cela ne suffit pas, copiez les diagnostics et recherchez l’ID de trace dans le journal de {appName} sur {host}.",
+  "af86f4d50d502f0b": "{error} {count, plural, one {{count} autre projet n’a pas pu être parcouru.} other {{count} autres projets n’ont pas pu être parcourus.}}",
+  "762c4cddf4a29acb": [
+    "Impossible de terminer la recherche de « ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " »"
+  ]
 }

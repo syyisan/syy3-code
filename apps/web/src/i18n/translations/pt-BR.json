@@ -14131,5 +14131,15 @@
   "86483cadbf3ff97f": "Funciona apenas com acesso total. Em qualquer outro modo, a execução falha.",
   "ff53ef54b5e598e6": "O {appName} em {host} retornou um erro",
   "1909260bbe860a37": "Tente novamente. Se continuar falhando, reinicie o {appName} em {host}.",
-  "e6515b7fdce858fd": "Se isso não ajudar, copie o diagnóstico e procure o ID de rastreamento no log do {appName} em {host}."
+  "e6515b7fdce858fd": "Se isso não ajudar, copie o diagnóstico e procure o ID de rastreamento no log do {appName} em {host}.",
+  "af86f4d50d502f0b": "{error} {count, plural, one {{count} outro projeto não pôde ser pesquisado.} other {{count} outros projetos não puderam ser pesquisados.}}",
+  "762c4cddf4a29acb": [
+    "Não foi possível concluir a pesquisa por “",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”"
+  ]
 }
