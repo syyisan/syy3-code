@@ -5884,6 +5884,7 @@
   "fa347e700afd8d04": "La ruta lleva a una ubicación fuera del espacio de trabajo.",
   "2d6da78ecabfd210": "No se pudo acceder a la carpeta del espacio de trabajo.",
   "fdf4cf5389fb7848": "No se pudo acceder al archivo ni leerlo. Puede que falte o que no sea accesible.",
+  "5c1095124930fa19": "{path} cambió en disco mientras lo editabas. Ábrelo de nuevo para elegir qué versión conservar.",
   "37cbd2ecc659a007": "Archivo",
   "b5188f172f59ca79": "Esta conexión no puede leer archivos del host.",
   "c3c5d36466ad2191": "Abrir el archivo en el navegador de vista previa",

@@ -2,7 +2,7 @@ import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { StrictMode, type ReactNode } from "react";
+import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
@@ -18,6 +18,8 @@ import {
 const state = vi.hoisted(() => ({
   file: null as ProjectReadFileResult | null,
   optimistic: null as ProjectReadFileResult | null,
+  unsaved: { replaces: [] as ReadonlyArray<string> | null, changedOnDisk: false },
+  optimisticListeners: new Set<() => void>(),
   writeFile: vi.fn(),
   assetUrl: { _tag: "Loading" } as import("~/assets/assetUrls").AssetUrlState,
   assetResources: [] as Array<import("@t3tools/contracts").AssetResource>,
@@ -153,17 +155,42 @@ vi.mock(import("../DiffWorkerPoolProvider"), () => ({
 }));
 vi.mock(import("./projectFilesQueryState"), async (original) => ({
   ...(await original()),
-  useProjectFileQuery: () => ({
-    data: state.file,
-    error: null,
-    isPending: false,
-    readError: null,
-    isNotFile: false,
-    isFile: true,
-    refresh: vi.fn(),
-  }),
+  useProjectFileQuery: () => {
+    // Like the real query, an unsaved edit re-renders the panel and wins over the read.
+    const optimistic = useSyncExternalStore(
+      (listener) => {
+        state.optimisticListeners.add(listener);
+        return () => state.optimisticListeners.delete(listener);
+      },
+      () => state.optimistic,
+    );
+    return {
+      data: optimistic ?? state.file,
+      error: null,
+      isPending: false,
+      readError: null,
+      isNotFile: false,
+      isFile: true,
+      changedOnDisk: state.unsaved.changedOnDisk,
+      isOverwriting: state.unsaved.replaces === null,
+      refresh: vi.fn(),
+    };
+  },
   getOptimisticProjectFileQueryData: () => state.optimistic,
-  getUnsavedProjectFileQueryData: () => null,
+  getUnsavedProjectFile: () =>
+    state.optimistic && {
+      saved: false,
+      data: state.optimistic,
+      ...state.unsaved,
+    },
+  updateUnsavedProjectFile: (_environmentId, _cwd, _relativePath, update) => {
+    Object.assign(state.unsaved, update);
+  },
+  clearProjectFileQueryData: () => {
+    state.optimistic = null;
+    state.unsaved = { replaces: [], changedOnDisk: false };
+    for (const listener of state.optimisticListeners) listener();
+  },
   setProjectFileQueryData: (
     _environmentId: EnvironmentId,
     _cwd: string,
@@ -171,6 +198,7 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
     contents: string,
   ) => {
     state.optimistic = { relativePath, contents, truncated: false, byteLength: contents.length };
+    for (const listener of state.optimisticListeners) listener();
   },
   confirmProjectFileQueryData: () => true,
 }));
@@ -188,6 +216,7 @@ function setup() {
   localStorage.setItem(keys[1]!, "true");
   state.file = null;
   state.optimistic = null;
+  state.unsaved = { replaces: [], changedOnDisk: false };
   useRightPanelStore.setState({ byThreadKey: {} });
   state.assetUrl = { _tag: "Loading" };
   state.assetResources = [];
@@ -370,6 +399,18 @@ describe("source file focus", () => {
     await screen.rerender(file("const server = 2;\r\nconst port = 3;\n"));
     await vi.waitFor(() => expect(editor()?.textContent).toContain("port = 3"));
     expect(state.optimistic).toBeNull();
+
+    await vi.waitFor(() => expect(editor()?.getAttribute("contenteditable")).toBe("true"));
+    await userEvent.click(editor()!);
+    await userEvent.keyboard("{Control>}{Home}{/Control}x");
+    await vi.waitFor(() => expect(editor()?.textContent).toContain("xconst server"));
+    expect(state.optimistic?.contents).toContain("xconst server");
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform) ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}",
+    );
+    await vi.waitFor(() =>
+      expect(state.optimistic?.contents).toBe("const server = 2;\r\nconst port = 3;\n"),
+    );
   });
 
   it("focuses the editor when a file row is clicked or activated with Enter", async () => {
@@ -547,6 +588,45 @@ describe("source file focus", () => {
       expect(JSON.stringify(state.writeFile.mock.calls)).toContain(JSON.stringify(edited.contents)),
     );
   });
+
+  it.each([
+    { choice: "Save", shown: "mine", written: ["mine"] },
+    { choice: "Load the file and drop my changes", shown: "from an agent", written: [] },
+  ])(
+    "asks which text to keep when the file changed on disk: $choice",
+    async ({ choice, shown, written }) => {
+      using _settings = setup();
+      await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+      const file = (contents: string) => ({
+        relativePath: "server.ts",
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+      });
+      state.file = file("from an agent");
+      state.optimistic = file("mine");
+      state.unsaved = { replaces: ["opened"], changedOnDisk: true };
+      const editor = () =>
+        [...document.querySelectorAll("*")]
+          .map((element) => element.shadowRoot?.querySelector<HTMLElement>("[data-content]"))
+          .find((content) => content != null);
+
+      await using screen = await render(filePreview("server.ts"));
+      await expect
+        .element(screen.getByText(/changed on disk while you were editing/))
+        .toBeVisible();
+      await vi.waitFor(() => expect(editor()?.textContent).toContain("mine"));
+      expect(state.writeFile).not.toHaveBeenCalled();
+
+      await userEvent.click(screen.getByRole("button", { name: choice, exact: true }));
+      await vi.waitFor(() => expect(editor()?.textContent).toContain(shown));
+      await vi.waitFor(() =>
+        expect(state.writeFile.mock.calls.map(([request]) => request.input)).toEqual(
+          written.map((contents) => ({ cwd: "/workspace", relativePath: "server.ts", contents })),
+        ),
+      );
+    },
+  );
 
   it("saves an edit and keeps its preview tab when another file is opened", async () => {
     using _settings = setup();
@@ -1043,6 +1123,7 @@ describe("rendered Markdown task saves", () => {
         cwd: "/workspace",
         relativePath: "tasks.md",
         contents: "- [x] Keep the rest of this file\n",
+        ifRevisions: [],
       },
     });
   });

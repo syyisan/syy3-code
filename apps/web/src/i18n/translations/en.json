@@ -5886,6 +5886,7 @@
   "fa347e700afd8d04": "The path resolves to a location outside the workspace.",
   "2d6da78ecabfd210": "The workspace folder could not be accessed.",
   "fdf4cf5389fb7848": "The file could not be accessed or read. It may be missing or inaccessible.",
+  "5c1095124930fa19": "{path} changed on disk while you were editing. Open it again to choose which version to keep.",
   "37cbd2ecc659a007": "File",
   "b5188f172f59ca79": "This connection cannot read host files.",
   "c3c5d36466ad2191": "Open file in preview browser",
