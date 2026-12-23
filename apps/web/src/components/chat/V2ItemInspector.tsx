@@ -28,7 +28,11 @@ import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { FileReadResult } from "./FileReadResult";
 import { FileSearchResults } from "./FileSearchResults";
-import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
+import {
+  CommandOutputNotice,
+  CommandOutputPanel,
+  useCommandOutputStreaming,
+} from "./CommandOutputPanel";
 import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ShellCommandBlock } from "./ShellCommandBlock";
@@ -329,7 +333,12 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
                 itemId={props.projectedItem.sourceItemId}
                 source={props.source?.commandOutput}
               />
-            ) : undefined
+            ) : item.savedOutputPath === undefined ? undefined : (
+              <>
+                <ToolOutput {...outputState} />
+                <CommandOutputNotice path={item.savedOutputPath} />
+              </>
+            )
           }
         />
       ) : null}
