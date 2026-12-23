@@ -17,6 +17,7 @@ import { lazy, Suspense, useRef, useState } from "react";
 import { CopyIcon } from "lucide-react";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { reserveBrowserTab } from "../../browser/reserveBrowserTab";
 import { isWebUrl } from "../../browser/webUrl";
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
@@ -153,20 +154,28 @@ export function ProviderAuthenticationSection({
       return;
     }
     const requiresConsent = interaction?.type === "browser" && interaction.requiresConsent;
+    const couldNotOpen = gt(
+      "Could not open the sign-in page. Copy the link and open it in your browser.",
+    );
     // Reserve tabs before awaiting consent; browsers block later opens.
-    const pending = requiresConsent && !window.desktopBridge ? window.open("", "_blank") : null;
-    if (pending) pending.opener = null;
+    const reserve = requiresConsent && !window.desktopBridge;
+    const pending = reserve ? reserveBrowserTab() : null;
+    // Consent is only sent for a page that can be shown.
+    if (reserve && !pending) {
+      setError(couldNotOpen);
+      return;
+    }
     try {
       if (requiresConsent && !(await send({ type: "browser", action: "accept" }))) {
         pending?.close();
         return;
       }
-      if (pending) pending.location.href = url;
+      if (pending) pending.navigate(url);
       else await ensureLocalApi().shell.openExternal(url);
       setError(null);
     } catch {
       pending?.close();
-      setError(gt("Could not open the sign-in page. Copy the link and open it in your browser."));
+      setError(couldNotOpen);
     }
   }
 
