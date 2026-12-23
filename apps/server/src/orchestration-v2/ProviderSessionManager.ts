@@ -109,12 +109,12 @@ type ProviderRetryItem = ProviderErrorItem & {
 };
 /** Suggestions outlive their sessions, so keep only the most recently updated threads. */
 const MAX_PROMPT_SUGGESTIONS = 256;
-const WORKING_RUN_STATUSES: ReadonlySet<string> = new Set([
+const WORKING_RUN_STATUSES: ReadonlyArray<OrchestrationV2Run["status"]> = [
   "preparing",
   "starting",
   "running",
   "waiting",
-]);
+];
 
 /** Matches planDelegatedCompletionDelivery: true while a delegated task's result still wakes the thread. */
 export const delegatedTaskWillWake = (records: {
@@ -344,6 +344,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 >()("t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
 interface LiveSessionEntry {
+  readonly openedCwd: string | null;
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly lastDetachedThreadId?: ThreadId;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
@@ -927,10 +928,11 @@ export const layerWithOptions = (
         }
       });
 
-      const makeIdleDetachEvent = Effect.fn("ProviderSessionManager.makeIdleDetachEvent")(
+      const makeDetachEvent = Effect.fn("ProviderSessionManager.makeDetachEvent")(
         function* (input: {
           readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
           readonly threadId: ThreadId;
+          readonly reason?: string;
         }) {
           const now = yield* DateTime.now;
           return {
@@ -946,7 +948,7 @@ export const layerWithOptions = (
             payload: {
               providerSessionId: input.runtime.providerSessionId,
               detachedAt: now,
-              reason: "Idle thread unloaded from the shared provider session.",
+              ...(input.reason === undefined ? {} : { reason: input.reason }),
             },
           } satisfies OrchestrationV2DomainEvent;
         },
@@ -957,7 +959,14 @@ export const layerWithOptions = (
           readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
           readonly threadId: ThreadId;
         }) {
-          yield* eventSink.write({ events: [yield* makeIdleDetachEvent(input)] });
+          yield* eventSink.write({
+            events: [
+              yield* makeDetachEvent({
+                ...input,
+                reason: "Idle thread unloaded from the shared provider session.",
+              }),
+            ],
+          });
         },
       );
 
@@ -999,7 +1008,7 @@ export const layerWithOptions = (
           ...(viaDetached
             ? {
                 append: [
-                  yield* makeIdleDetachEvent({
+                  yield* makeDetachEvent({
                     runtime: input.entry.runtime,
                     threadId: lastDetachedThreadId,
                   }),
@@ -3460,7 +3469,32 @@ export const layerWithOptions = (
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
               if (live !== undefined) yield* releaseForLinkedEnvironments(live);
-              const existing = (yield* Ref.get(sessions)).get(key);
+              let existing = (yield* Ref.get(sessions)).get(key);
+              // An exclusive runtime can capture its launch directory for later native restarts.
+              // Shared sessions may legitimately serve threads in different directories.
+              if (
+                existing !== undefined &&
+                !existing.supportsMultipleProviderThreads &&
+                existing.attachedThreadIds.has(input.threadId) &&
+                existing.openedCwd !== cwd
+              ) {
+                // Pins such as a listening dev server must not keep a new turn in a stale directory.
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  reason: "manual_shutdown",
+                  detail: "The thread's working directory changed.",
+                  keepIfBusyOtherThan: { providerThreadIds: [], throughRunOrdinal: 0 },
+                });
+                existing = (yield* Ref.get(sessions)).get(key);
+                if (existing !== undefined) {
+                  return yield* new ProviderSessionOpenError({
+                    instanceId: input.modelSelection.instanceId,
+                    providerSessionId: input.providerSessionId,
+                    cause:
+                      "The session is still busy in the previous working directory. Retry when the turn finishes.",
+                  });
+                }
+              }
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {
@@ -3570,6 +3604,7 @@ export const layerWithOptions = (
               >(new Map());
               const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
               const entry: LiveSessionEntry = {
+                openedCwd: cwd,
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 openedWithLinkedEnvironments,
@@ -3778,11 +3813,12 @@ export const layerWithOptions = (
                 // Runs, not the shell's activeRunId: the shell omits silent runs such as idle
                 // compaction. Background work outlives its run and still needs the process.
                 Effect.zipWith(
-                  projectionStore.getThreadRecords(threadId, ["runs"]),
+                  projectionStore.getThreadRecords(threadId, ["runs"], {
+                    runStatuses: WORKING_RUN_STATUSES,
+                  }),
                   projectionStore.getThreadShell(threadId),
                   ({ runs }, shell) =>
-                    runs.some((run) => WORKING_RUN_STATUSES.has(run.status)) ||
-                    (shell?.pendingBackgroundTasks?.length ?? 0) > 0,
+                    runs.length > 0 || (shell?.pendingBackgroundTasks?.length ?? 0) > 0,
                 ).pipe(
                   // An unreadable thread may still be working; never kill it unseen.
                   Effect.orElseSucceed(() => true),
