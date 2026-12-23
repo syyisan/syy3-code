@@ -4449,6 +4449,62 @@ it.effect("keeps reading a host's thinned-out slices until a filtered page is fu
   }),
 );
 
+it.effect("reads past a slice its host emptied, and retries when that read fails", () =>
+  Effect.gen(function* () {
+    let failing = true;
+    const reads: Array<string | undefined> = [];
+    const service = yield* makeService({
+      projects: [
+        project({
+          id: "p1",
+          title: "on gitlab",
+          workspaceRoot: "/a",
+          repository: "acme/web",
+          provider: SourceControlProviderKind.make("gitlab"),
+        }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {
+          listChangeRequests: ({ cursor }) => {
+            reads.push(cursor?.resumeAfter);
+            if (cursor === undefined) {
+              return Effect.succeed({
+                items: [],
+                truncated: true,
+                continues: true,
+                thinned: true,
+                cursorAdvance: 2,
+                resumeAfter: "second",
+              });
+            }
+            return failing
+              ? Effect.fail(requestFailed)
+              : Effect.succeed({
+                  items: [changeRequest(3, "2026-07-01T00:00:00Z")],
+                  truncated: false,
+                  continues: true,
+                });
+          },
+        }),
+      ],
+    });
+    const list = () => service.list({ state: "open", involvement: "reviewing", limit: 4 });
+
+    const failed = yield* list();
+    assert.deepStrictEqual(failed.entries, []);
+    assert.strictEqual(failed.errors.length, 1);
+    assert.match(Object.values(failed.nextCursors)[0] ?? "", /\|second$/);
+
+    failing = false;
+    const listed = yield* list();
+    assert.deepStrictEqual(
+      listed.entries.map((entry) => entry.number),
+      [3],
+    );
+    assert.deepStrictEqual(reads, [undefined, "second", undefined, "second"]);
+  }),
+);
+
 it.effect("hands a host's own resume position back on the next read", () =>
   Effect.gen(function* () {
     const resumed: Array<string | undefined> = [];

@@ -1124,6 +1124,41 @@ describe("review decisions", () => {
       }),
   );
 
+  it.effect("leaves out merge requests the viewer already reviewed from Review requested", () =>
+    Effect.gen(function* () {
+      const requested = { ...item, reviewRequestLogins: ["Me", "sam"] };
+      const provider = yield* providerWith(() => Effect.die("the page carries its own states"), {
+        supportsGraphqlList: () => Effect.succeed(true),
+        listMergeRequests: () =>
+          Effect.succeed({
+            items: [
+              { ...requested, number: 7 },
+              { ...requested, number: 8 },
+            ],
+            truncated: true,
+            cursorAdvance: 2,
+            resumeAfter: "eyJpZCI6IjgifQ",
+            listStates: new Map([
+              [7, { checksState: null, reviewedLogins: ["me"] }],
+              [8, { checksState: null, reviewedLogins: ["sam"] }],
+            ]),
+          }),
+      });
+      const listAs = (involvement: "reviewing" | "all") =>
+        provider.listChangeRequests({ ...listing, viewer: "me", involvement });
+
+      const reviewing = yield* listAs("reviewing");
+      expect(reviewing.items.map((row) => row.number)).toEqual([8]);
+      expect(reviewing).toMatchObject({ thinned: true, cursorAdvance: 2 });
+      expect(reviewing.items[0]?.reviewRequestLogins).toEqual(["Me"]);
+
+      const all = yield* listAs("all");
+      expect(all.items.map((row) => row.number)).toEqual([7, 8]);
+      expect(all.items[0]?.reviewRequestLogins).toEqual(["sam"]);
+      expect(all.thinned).toBe(false);
+    }),
+  );
+
   it.effect(
     "lists through GraphQL where the host takes it, using the states that read carried",
     () =>
