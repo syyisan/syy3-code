@@ -44,6 +44,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#323 プロバイダーの再開で別のセッションを干渉させない](upstream-ledger/syy3-323.md)
 - [#324 サブエージェントの起動・停止・完了を親に反映する](upstream-ledger/syy3-324.md)
 - [#325 予約タスクを予定どおり一度だけ起動する](upstream-ledger/syy3-325.md)
+- [#326 ワークフローのステップと履歴を正しく進める](upstream-ledger/syy3-326.md)
 - [#327 Webhook のフィルター・埋め込み・重複判定の食い違いと、設定の保存](upstream-ledger/syy3-327.md)
 - [#328 選択した変更のステージとコミット](upstream-ledger/328.md)
 - [#331 デスクトップの更新を完了し再起動できるようにする](upstream-ledger/syy3-331.md)
