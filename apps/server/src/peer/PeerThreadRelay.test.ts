@@ -80,7 +80,13 @@ const serveBox = Effect.gen(function* () {
   });
   const peer = yield* servePeer(box, Layer.empty, LinkThreadHttp.layer).pipe(
     Effect.provide(
-      Layer.merge(threads, Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({})),
+      Layer.merge(
+        threads,
+        Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+          eventLogId: "test-log",
+          holdsCursor: () => true,
+        }),
+      ),
     ),
   );
   return { ...peer, live, closed };

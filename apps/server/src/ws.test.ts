@@ -790,7 +790,11 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
         ["thread.updated", longGapHead, "thread:active"],
       ],
     );
-    assert.deepEqual(longGapItems.at(-1), { kind: "synchronized", throughSequence: longGapHead });
+    assert.deepEqual(longGapItems.at(-1), {
+      kind: "synchronized",
+      throughSequence: longGapHead,
+      eventLogId: store.eventLogId,
+    });
     assert.deepEqual(shellReads, [["thread:archived", "thread:missing", "thread:active"]]);
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
@@ -983,7 +987,9 @@ it.effect(
           requestCompletionMarker: true,
         }),
       );
-      assert.deepEqual(firstResume, [{ kind: "synchronized", throughSequence: 10_900 }]);
+      assert.deepEqual(firstResume, [
+        { kind: "synchronized", throughSequence: 10_900, eventLogId: store.eventLogId },
+      ]);
 
       // Idle resume at highWater omits throughSequence.
       const idleResume = Array.from(
@@ -993,7 +999,7 @@ it.effect(
           requestCompletionMarker: true,
         }),
       );
-      assert.deepEqual(idleResume, [{ kind: "synchronized" }]);
+      assert.deepEqual(idleResume, [{ kind: "synchronized", eventLogId: store.eventLogId }]);
 
       // Full snapshot omits throughSequence on synchronized (snapshot already carries snapshotSequence).
       const fullSnapshot = Array.from(
@@ -1003,7 +1009,7 @@ it.effect(
       );
       assert.deepEqual(
         fullSnapshot.map((item) => (item.kind === "synchronized" ? item : { kind: item.kind })),
-        [{ kind: "snapshot" }, { kind: "synchronized" }],
+        [{ kind: "snapshot" }, { kind: "synchronized", eventLogId: store.eventLogId }],
       );
 
       // Old client omitting requestCompletionMarker receives no synchronized marker.
@@ -1034,7 +1040,7 @@ it.effect(
         ),
         [
           { kind: "project.updated", sequence: visible },
-          { kind: "synchronized", throughSequence: 11_001 },
+          { kind: "synchronized", throughSequence: 11_001, eventLogId: store.eventLogId },
         ],
       );
 
@@ -1122,7 +1128,7 @@ it.effect(
         ),
         [
           { kind: "project.updated", sequence: visible },
-          { kind: "synchronized", throughSequence: afterSecondGap },
+          { kind: "synchronized", throughSequence: afterSecondGap, eventLogId: store.eventLogId },
         ],
       );
 
@@ -1140,7 +1146,7 @@ it.effect(
         }),
       );
       assert.deepEqual(changesAllFiltered, [
-        { kind: "synchronized", throughSequence: afterLongFiltered },
+        { kind: "synchronized", throughSequence: afterLongFiltered, eventLogId: store.eventLogId },
       ]);
 
       // Oversize event replay falls back to verified changed-key replay when covered, or refuses when not.
@@ -1160,7 +1166,7 @@ it.effect(
         ),
       );
       assert.deepEqual(oversizeCovered, [
-        { kind: "synchronized", throughSequence: afterLongFiltered },
+        { kind: "synchronized", throughSequence: afterLongFiltered, eventLogId: store.eventLogId },
       ]);
 
       // Evicting the cursor from ShellChangeLog (> 50 distinct keys) forces snapshot-required or an
@@ -1203,7 +1209,7 @@ it.effect(
       );
       assert.deepEqual(
         evictedSnapshot.map((item) => (item.kind === "synchronized" ? item : { kind: item.kind })),
-        [{ kind: "snapshot" }, { kind: "synchronized" }],
+        [{ kind: "snapshot" }, { kind: "synchronized", eventLogId: store.eventLogId }],
       );
       const oversizeEvicted = Array.from(
         yield* runShell(
@@ -1581,7 +1587,10 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(McpAppRequests.McpAppRequests)({}),
   Layer.mock(McpSignIn.McpSignIn)({}),
   Layer.mock(ModelManifest.ModelManifest)({}),
-  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
+  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+    eventLogId: "test-log",
+    holdsCursor: () => true,
+  }),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
@@ -3747,6 +3756,65 @@ it.effect.each([
     }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
+// Only a log that lost the cursor's run explains an id it never recorded: the same sequence there
+// names another event, so even a cursor at the head must be answered with a snapshot.
+it.effect.each(["thread", "shell"] as const)(
+  "a %s cursor from a run the restored database never recorded gets a snapshot",
+  (scope) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { eventLogId } = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const now = "2026-10-13T00:00:00.000Z";
+      const threadId = ThreadId.make("thread:restored");
+      const [last] = yield* sql<{ sequence: number }>`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+        ) VALUES (
+          'restored:0', 'thread', ${threadId}, 0, 'provider-session.detached',
+          ${now}, 'server',
+          ${JSON.stringify({ providerSessionId: "session:restored", detachedAt: now })}, '{}', 2
+        ) RETURNING sequence
+      `;
+      const changes = yield* PubSub.unbounded();
+      const resume = (cursorLogId: string) => {
+        const input = { afterSequence: last!.sequence, eventLogId: cursorLogId };
+        return (
+          scope === "thread"
+            ? subscribeOrchestrationV2Thread({ threadId, ...input }).pipe(Effect.asVoid)
+            : subscribeOrchestrationV2Shell(input).pipe(
+                Effect.flatMap((stream) => stream.pipe(Stream.take(1), Stream.runDrain)),
+              )
+        ).pipe(
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ensureLegacyTranscript: () => Effect.void,
+            getThreadSnapshot: () => Effect.die("snapshot"),
+            listActiveShellIndex: () => Effect.die("snapshot"),
+            readShellSnapshot: () => Effect.die("snapshot"),
+            listActiveSubagentThreadIds: () => Effect.succeed([]),
+            streamStoredEventsFrom: () => Stream.empty,
+          } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+          Effect.provideService(ProjectStore.ProjectStoreV2, {
+            listShells: () => Effect.succeed([]),
+          } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+          Effect.provideService(
+            ProjectService.ProjectService,
+            {} as ProjectService.ProjectService["Service"],
+          ),
+          Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, {
+            subscribeChanges: PubSub.subscribe(changes),
+          } as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"]),
+          Effect.timeoutOption("1 second"),
+          Effect.exit,
+          Effect.map((exit) => (Exit.isFailure(exit) ? Cause.squash(exit.cause) : "resumed")),
+          TestClock.withLive,
+        );
+      };
+      assert.equal(yield* resume("lost-run"), "snapshot");
+      assert.equal(yield* resume(eventLogId), "resumed");
+    }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
 const acpDriver = ProviderDriverKind.make("acpRegistry");
 const acpInstanceId = ProviderInstanceId.make("acpRegistry_test");
 const acpProjectId = ProjectId.make("project:acp");
@@ -4481,6 +4549,8 @@ it.effect("a worktree's thread ids include an archived thread that still uses it
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+        eventLogId: "test-log",
+        holdsCursor: () => true,
         latestApplicationSequence: Effect.succeed(0),
       }),
       // The lookup itself is real; only the stored thread paths are made up.
