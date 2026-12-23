@@ -2551,6 +2551,10 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
     readonly skipInitialReply?: boolean;
     readonly skipInitialUsage?: boolean;
+    /** Turn 1 sets this native goal. */
+    readonly goal?: string;
+    /** Another thread delegated this one and waits for its result. */
+    readonly delegated?: boolean;
     readonly runtimeMode?: "full-access" | "approval-required";
     readonly hasPendingReply?: () => Effect.Effect<boolean>;
     readonly onSteerPrompt?: (input: {
@@ -2712,6 +2716,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     },
     withProcess: (_stop, task) => task,
     defaultModel: Effect.undefined,
+    ...(options?.goal === undefined ? {} : { supportsNativeGoals: Effect.succeed(true) }),
     ...(profileDirectory === undefined ? {} : { profileDirectory }),
   };
   const trailingTranscriptGate = options?.trailingTranscriptGate;
@@ -2845,7 +2850,14 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         branch: null,
         worktreePath: process.cwd(),
         activeProviderThreadId: providerThread.id,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        lineage:
+          options?.delegated === true
+            ? {
+                parentThreadId: ThreadId.make("thread-delegating"),
+                relationshipToParent: "subagent",
+                rootThreadId: ThreadId.make("thread-delegating"),
+              }
+            : { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
         forkedFrom: null,
         createdAt: now,
         updatedAt: now,
@@ -2867,7 +2879,10 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           ? { createdBy: "agent" as const, creationSource: "provider" as const }
           : { createdBy: "user" as const, creationSource: "web" as const }),
         messageId: MessageId.make(`message-antigravity-wake-${ordinal}`),
-        text: "chart the throughput",
+        text:
+          options?.goal !== undefined && ordinal === 1
+            ? `/goal ${options.goal}`
+            : "chart the throughput",
         attachments: [],
       },
       modelSelection,
@@ -2952,6 +2967,84 @@ const writeAntigravityStep = (
     database.close();
   }
 };
+
+/** Records of one swarm worker, `worker-1`, that `mock-session-1` launched. */
+const makeSwarmWorkerProfile = Effect.fn("makeSwarmWorkerProfile")(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const profile = yield* fileSystem.makeTempDirectoryScoped({
+    prefix: "t3-antigravity-swarm-adopt-",
+  });
+  const write = (conversationId: string, kind: string, name: string, body: string) => {
+    const directory = path.join(
+      profile,
+      "antigravity-acp",
+      "brain",
+      conversationId,
+      ".system_generated",
+      kind,
+    );
+    return fileSystem
+      .makeDirectory(directory, { recursive: true })
+      .pipe(Effect.andThen(fileSystem.writeFileString(path.join(directory, name), body)));
+  };
+  const writeTranscript = (replies: ReadonlyArray<string>) =>
+    write(
+      "worker-1",
+      "logs",
+      "transcript.jsonl",
+      [
+        { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: "Write" },
+        ...replies.map((content, index) => ({
+          step_index: index + 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content,
+        })),
+      ]
+        .map((step) => `${JSON.stringify(step)}\n`)
+        .join(""),
+    );
+  const writeMember = (member: Record<string, unknown>) =>
+    write(
+      "mock-session-1",
+      "swarm",
+      "members.json",
+      JSON.stringify({
+        members: { author: { conversation_id: "worker-1", role: "worker", ...member } },
+      }),
+    );
+  yield* write(
+    "mock-session-1",
+    "subagents",
+    "worker-1.json",
+    JSON.stringify({
+      conversationId: "worker-1",
+      subagentDescriptor: { typeName: "self", role: "Swarm Worker (author)" },
+      state: "SUBAGENT_STATE_ALIVE",
+    }),
+  );
+  yield* write(
+    "worker-1",
+    "messages",
+    "launch.json",
+    JSON.stringify({
+      sender: "mock-session-1",
+      content: "Write",
+      sourceMetadata: {
+        tool: {
+          conversationId: "mock-session-1",
+          toolCall: {
+            id: "call_swarm_author",
+            name: "swarm",
+            argumentsJson: JSON.stringify({ action: "add", name: "author", brief: "Write" }),
+          },
+        },
+      },
+    }),
+  );
+  return { profile, writeTranscript, writeMember };
+});
 
 describe("AntigravityAdapterV2 work after the prompt ends", () => {
   // agy sets `IsDaemon` on a command it does not wait for. When it exits, the agent replies
@@ -6042,79 +6135,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
     "adopts a parked worker, retries a cancelled wake and clears Waiting on a quiet kill",
     () =>
       Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const profile = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-antigravity-swarm-adopt-",
-        });
-        const write = (conversationId: string, kind: string, name: string, body: string) => {
-          const directory = path.join(
-            profile,
-            "antigravity-acp",
-            "brain",
-            conversationId,
-            ".system_generated",
-            kind,
-          );
-          return fileSystem
-            .makeDirectory(directory, { recursive: true })
-            .pipe(Effect.andThen(fileSystem.writeFileString(path.join(directory, name), body)));
-        };
-        const writeTranscript = (replies: ReadonlyArray<string>) =>
-          write(
-            "worker-1",
-            "logs",
-            "transcript.jsonl",
-            [
-              { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: "Write" },
-              ...replies.map((content, index) => ({
-                step_index: index + 1,
-                type: "PLANNER_RESPONSE",
-                status: "DONE",
-                content,
-              })),
-            ]
-              .map((step) => `${JSON.stringify(step)}\n`)
-              .join(""),
-          );
-        const writeMember = (member: Record<string, unknown>) =>
-          write(
-            "mock-session-1",
-            "swarm",
-            "members.json",
-            JSON.stringify({
-              members: { author: { conversation_id: "worker-1", role: "worker", ...member } },
-            }),
-          );
-        yield* write(
-          "mock-session-1",
-          "subagents",
-          "worker-1.json",
-          JSON.stringify({
-            conversationId: "worker-1",
-            subagentDescriptor: { typeName: "self", role: "Swarm Worker (author)" },
-            state: "SUBAGENT_STATE_ALIVE",
-          }),
-        );
-        yield* write(
-          "worker-1",
-          "messages",
-          "launch.json",
-          JSON.stringify({
-            sender: "mock-session-1",
-            content: "Write",
-            sourceMetadata: {
-              tool: {
-                conversationId: "mock-session-1",
-                toolCall: {
-                  id: "call_swarm_author",
-                  name: "swarm",
-                  argumentsJson: JSON.stringify({ action: "add", name: "author", brief: "Write" }),
-                },
-              },
-            },
-          }),
-        );
+        const { profile, writeTranscript, writeMember } = yield* makeSwarmWorkerProfile();
         yield* writeTranscript(["First."]);
         yield* writeMember({ wake_mode: "mentions" });
 
@@ -6226,6 +6247,101 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         assert.equal(lastSubagent(killed)?.childThreadId, parked?.childThreadId);
         assert.lengthOf(offers, 4);
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([false, true])(
+    "keeps the goal while a parked worker can continue it, except in a delegated thread (%s)",
+    (delegated) =>
+      Effect.gen(function* () {
+        const { profile, writeTranscript, writeMember } = yield* makeSwarmWorkerProfile();
+        yield* writeTranscript(["First."]);
+        yield* writeMember({ wake_mode: "mentions" });
+        const { startTurn, throughTerminal, until, pollParkedSubagents, session } =
+          yield* openSessionWithRunningCommand({}, undefined, undefined, {
+            profileDirectory: profile,
+            goal: "Write it",
+            delegated,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_post",
+                kind: "other",
+                title: "Run post_message",
+                status: "completed",
+                rawInput: { text: "@author continue" },
+              },
+            ],
+          });
+        yield* startTurn(1, false);
+        yield* TestClock.adjust("3 seconds");
+        const settled = (yield* throughTerminal).findLast(
+          (event) => event.type === "provider_thread.updated",
+        );
+        if (settled?.type !== "provider_thread.updated") return assert.fail("no settled thread");
+        const { goal, pendingBackgroundTasks } = settled.providerThread;
+        if (delegated) {
+          // Nothing may ever wake the worker, and the parent waits for this thread to finish.
+          assert.isNull(goal);
+          assert.deepEqual(pendingBackgroundTasks ?? [], []);
+          assert.isFalse(yield* session.hasPendingBackgroundWork!);
+          return;
+        }
+        assert.equal(goal?.objective, "Write it");
+        assert.deepEqual(
+          pendingBackgroundTasks?.map((task) => [task.kind, task.taskId]),
+          [["subagent", "call_swarm_author"]],
+        );
+        assert.isTrue(yield* session.hasPendingBackgroundWork!);
+
+        yield* writeMember({ killed: true });
+        yield* pollParkedSubagents;
+        const cleared = (yield* until(
+          (event) => event.type === "provider_thread.updated" && event.providerThread.goal === null,
+        )).at(-1);
+        assert.deepEqual(
+          cleared?.type === "provider_thread.updated" &&
+            cleared.providerThread.pendingBackgroundTasks,
+          [],
+        );
+        assert.isFalse(yield* session.hasPendingBackgroundWork!);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps a held command and its goal when a follow-up ends the settled turn", () =>
+    Effect.gen(function* () {
+      const agy = yield* openSessionWithRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        undefined,
+        undefined,
+        { goal: "Chart it" },
+      );
+      yield* agy.startTurn(1, false);
+      yield* Queue.take(agy.promptSettledWithBackgroundWork);
+      const providerTurnId = (yield* Queue.clear(agy.events)).flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0]!;
+      yield* agy.session.interruptTurn({ providerThread: agy.providerThread, providerTurnId });
+      const ended = yield* agy.throughTerminal;
+      const terminal = ended.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "interrupted");
+      assert.isFalse(
+        ended.some(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === agy.command.toolCallId &&
+            event.turnItem.status === "interrupted",
+        ),
+        "the command still runs in agy",
+      );
+      const thread = ended.findLast((event) => event.type === "provider_thread.updated");
+      if (thread?.type !== "provider_thread.updated") return assert.fail("no settled thread");
+      assert.equal(thread.providerThread.goal?.objective, "Chart it");
+      assert.deepEqual(
+        thread.providerThread.pendingBackgroundTasks?.map((task) => task.taskId),
+        [agy.command.toolCallId],
+      );
+      assert.equal(agy.cancels(), 0);
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect(
@@ -9589,6 +9705,7 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
     ) => NonNullable<
       NonNullable<Parameters<typeof openSessionWithRunningCommand>[3]>["onSteerPrompt"]
     >,
+    goal?: string,
   ) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -9604,6 +9721,7 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         profileDirectory: profile,
         skipInitialUsage: true,
         ...(onSteerPrompt === undefined ? {} : { onSteerPrompt: onSteerPrompt(databasePath) }),
+        ...(goal === undefined ? {} : { goal }),
       },
     );
     yield* agy.startTurn(1, false);
@@ -9646,7 +9764,7 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         event.type === "provider_thread.updated" ? [event.providerThread] : [],
       );
     });
-    return { ...agy, databasePath, settledTurnId, commandExits, threads };
+    return { ...agy, databasePath, settled, settledTurnId, commandExits, threads };
   });
 
   // regression: the wake turn must not keep advertising the command that woke it
@@ -9777,6 +9895,70 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         ["idle", []],
       );
       assert.isFalse(yield* agy.session.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each(["its wake ends without starting", "Stop"] as const)(
+    "keeps the goal while a settled turn's command runs and clears it when %s",
+    (ending) =>
+      Effect.gen(function* () {
+        const agy = yield* openDetachedCommand(undefined, "Chart it");
+        const goal = { objective: "Chart it", status: "active" as const };
+        const { settled } = agy;
+        if (settled?.type !== "provider_thread.updated") return assert.fail("no settled thread");
+        assert.isTrue(settled.pendingBackgroundWork, "the settled run must keep reading");
+        assert.deepEqual(settled.providerThread.goal, goal);
+        assert.isTrue(yield* agy.session.hasPendingBackgroundWork!);
+        yield* agy.threads;
+        if (ending === "Stop") {
+          yield* agy.session.interruptTurn({
+            providerThread: agy.providerThread,
+            providerTurnId: agy.settledTurnId,
+            requestRuntimeRestart: true,
+          });
+        } else {
+          yield* agy.commandExits;
+          assert.deepEqual(yield* agy.threads, []);
+          yield* agy.offers[0]!.onRunEndedWithoutStarting!();
+        }
+        const ended = (yield* agy.threads).at(-1);
+        assert.isNull(ended?.goal);
+        assert.equal(ended?.status, "idle");
+        assert.deepEqual(ended?.pendingBackgroundTasks, []);
+        // Without Stop, the open prompt keeps the process.
+        if (ending === "Stop") assert.isFalse(yield* agy.session.hasPendingBackgroundWork!);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("carries the goal into the wake turn and ends it with the agent's marker", () =>
+    Effect.gen(function* () {
+      const agy = yield* openDetachedCommand(undefined, "Chart it");
+      yield* agy.commandExits;
+      yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+      yield* agy.threads;
+      yield* agy.startTurn(2, true);
+      const started = (yield* agy.threads).find(({ status }) => status === "active");
+      assert.equal(started?.goal?.objective, "Chart it");
+      // Another command still runs, so only the marker can end the goal here.
+      yield* agy.send({
+        sessionUpdate: "tool_call",
+        toolCallId: "call_server",
+        kind: "execute",
+        title: "node serve.mjs",
+        rawInput: { CommandLine: "node serve.mjs", WaitMsBeforeAsync: 500 },
+        status: "in_progress",
+      });
+      yield* agy.send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Charted. <!-- GOAL_COMPLETE -->" },
+      });
+      writePlannerStep(agy.databasePath, 1, { status: 3 });
+      yield* agy.send(agy.usage);
+      yield* TestClock.adjust("31 minutes");
+      const settled = (yield* agy.throughTerminal).findLast(
+        (event) => event.type === "provider_thread.updated",
+      );
+      assert.isNull(settled?.type === "provider_thread.updated" && settled.providerThread.goal);
     }).pipe(Effect.provide(layerSession)),
   );
 
