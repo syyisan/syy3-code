@@ -63,6 +63,10 @@ const state = vi.hoisted(() => ({
   onArchivedSnapshotRead: undefined as (() => void) | undefined,
   archivedSnapshotFails: false,
   sessionLookupFails: false,
+  taskFolder: null as object | null,
+  taskFolderLookupFails: false,
+  /** By checkout path; one that is absent is clean, and `null` cannot be read. */
+  statuses: new Map<string, object | null>(),
 }));
 
 vi.mock("react", () => ({
@@ -87,7 +91,19 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand:
     (action: string) =>
-    async (request: { environmentId: string; input: { threadId?: string } }) => {
+    async (request: { environmentId: string; input: { threadId?: string; cwd?: string } }) => {
+      if (action === "refreshLocalStatusForPicker") {
+        const status = state.statuses.get(request.input.cwd!);
+        return status === null
+          ? AsyncResult.failure(Cause.fail(new Error("Status failed")))
+          : AsyncResult.success({
+              isRepo: true,
+              refName: "feature",
+              hasWorkingTreeChanges: false,
+              workingTree: { files: [] },
+              ...status,
+            });
+      }
       state.requests.push({ action, ...request });
       const scope =
         action === "removeWorktree" ? AuthSourceControlWriteScope : AuthOrchestrationOperateScope;
@@ -116,13 +132,17 @@ vi.mock("../state/use-atom-query-runner", () => ({
                     projects: [...state.projects, ...state.archivedProjects],
                   });
             })()
-          : state.sessionLookupFails
-            ? AsyncResult.failure(Cause.fail(new Error("Session lookup failed")))
-            : AsyncResult.success({
-                authenticated: true,
-                scopes: [...(state.scopes.get(environmentId) ?? [])],
-                auth: { serverUpdateScope: "environment:maintain" },
-              }),
+          : family === "taskFolder"
+            ? state.taskFolderLookupFails
+              ? AsyncResult.failure(Cause.fail(new Error("Task folder lookup failed")))
+              : AsyncResult.success({ taskFolder: state.taskFolder })
+            : state.sessionLookupFails
+              ? AsyncResult.failure(Cause.fail(new Error("Session lookup failed")))
+              : AsyncResult.success({
+                  authenticated: true,
+                  scopes: [...(state.scopes.get(environmentId) ?? [])],
+                  auth: { serverUpdateScope: "environment:maintain" },
+                }),
 }));
 vi.mock("../state/orchestration", () => ({
   orchestrationEnvironment: {
@@ -157,8 +177,13 @@ vi.mock("../state/threads", () => ({
   ),
 }));
 vi.mock("../state/vcs", () => ({
-  vcsEnvironment: { removeWorktree: "removeWorktree", refreshStatus: "refreshStatus" },
+  vcsEnvironment: {
+    removeWorktree: "removeWorktree",
+    refreshStatus: "refreshStatus",
+    refreshLocalStatusForPicker: "refreshLocalStatusForPicker",
+  },
 }));
+vi.mock("../state/filesystem", () => ({ filesystemEnvironment: { taskFolder: "taskFolder" } }));
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readThreadShell: (ref: ScopedThreadRef) =>
@@ -354,6 +379,9 @@ beforeEach(() => {
   state.onArchivedSnapshotRead = undefined;
   state.archivedSnapshotFails = false;
   state.sessionLookupFails = false;
+  state.taskFolder = null;
+  state.taskFolderLookupFails = false;
+  state.statuses = new Map();
   useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
   useDiffPanelStore.setState(useDiffPanelStore.getInitialState(), true);
   usePreviewMiniPlayerStore.setState(usePreviewMiniPlayerStore.getInitialState(), true);
@@ -555,6 +583,124 @@ describe("thread action permissions", () => {
       },
     ]);
     await expectWorktreeDelete("removed");
+  });
+
+  const dirty = (...paths: string[]) => ({
+    hasWorkingTreeChanges: true,
+    workingTree: { files: paths.map((path) => ({ path, insertions: 0, deletions: 0 })) },
+  });
+  const taskFolder = (root: string, separator: string, projectIsWorktree: boolean) => {
+    const projectPath = `${root}${separator}app`;
+    return {
+      root,
+      projectPath,
+      projectIsWorktree,
+      repositories: ["one", "two"].map((name) => ({
+        name,
+        repositoryPath: `/project/${name}`,
+        worktreePath: `${projectPath}${separator}${name}`,
+      })),
+    };
+  };
+  const LOST = (names: string) =>
+    `Uncommitted changes and untracked files in ${names} will be permanently deleted.`;
+  const UNCHECKED = (names: string) =>
+    `Could not check ${names} for local changes. Any there will be permanently deleted.`;
+  const DETACHED = (names: string) =>
+    `Not on a branch: ${names}. Commits made there may be permanently lost.`;
+
+  it.each<{
+    name: string;
+    worktreePath?: string;
+    taskFolder?: object;
+    taskFolderLookupFails?: boolean;
+    statuses?: Record<string, object | null>;
+    warnings: string[];
+  }>([
+    { name: "a clean worktree", warnings: [] },
+    {
+      name: "a worktree with changes",
+      statuses: { "/worktrees/thread": dirty("notes.md") },
+      warnings: [LOST("project")],
+    },
+    {
+      name: "a worktree whose status cannot be read",
+      statuses: { "/worktrees/thread": null },
+      warnings: [UNCHECKED("project")],
+    },
+    {
+      name: "a worktree Git does not recognize",
+      statuses: { "/worktrees/thread": { isRepo: false, refName: null } },
+      warnings: [UNCHECKED("project")],
+    },
+    {
+      name: "a worktree on no branch",
+      statuses: { "/worktrees/thread": { refName: null } },
+      warnings: [DETACHED("project")],
+    },
+    {
+      name: "a worktree whose repositories cannot be listed",
+      taskFolderLookupFails: true,
+      warnings: [UNCHECKED("project")],
+    },
+    {
+      name: "a task folder, naming each repository by what happens to it",
+      worktreePath: "/tasks/t/app",
+      taskFolder: taskFolder("/tasks/t", "/", true),
+      statuses: {
+        "/tasks/t/app": dirty("one/", "two", "notes.md"),
+        "/tasks/t/app/one": dirty("a.ts"),
+        "/tasks/t/app/two": null,
+      },
+      warnings: [LOST("project and one"), UNCHECKED("two")],
+    },
+    {
+      name: "a clean Windows task folder whose project sees only the repositories inside it",
+      worktreePath: "C:\\tasks\\t\\app",
+      taskFolder: taskFolder("C:\\tasks\\t", "\\", true),
+      statuses: { "C:\\tasks\\t\\app": dirty("one/", "two/") },
+      warnings: [],
+    },
+    {
+      name: "a task folder whose project is a plain folder",
+      worktreePath: "/tasks/t/app",
+      taskFolder: taskFolder("/tasks/t", "/", false),
+      warnings: [UNCHECKED("project")],
+    },
+    {
+      name: "one repository of a task folder, which is removed alone",
+      worktreePath: "/tasks/t/app/one",
+      taskFolder: taskFolder("/tasks/t", "/", true),
+      statuses: {
+        "/tasks/t/app/one": dirty("a.ts"),
+        "/tasks/t/app/two": dirty("b.ts"),
+      },
+      warnings: [LOST("one")],
+    },
+  ])("warns what deleting $name loses", async (scenario) => {
+    seedWorktreeThread();
+    state.threads[0]!.worktreePath = scenario.worktreePath ?? "/worktrees/thread";
+    state.taskFolder = scenario.taskFolder ?? null;
+    state.taskFolderLookupFails = scenario.taskFolderLookupFails ?? false;
+    state.statuses = new Map(Object.entries(scenario.statuses ?? {}));
+    await expectWorktreeDelete("removed");
+    const lines = state.confirm.mock.calls[0]![0].split("\n");
+    expect(lines.slice(3, -1).filter(Boolean)).toEqual(scenario.warnings);
+    expect(lines.at(-1)).toBe("Delete the worktree too?");
+  });
+
+  it("warns once when the selected threads that share a worktree are deleted together", async () => {
+    const other = ThreadId.make("other");
+    seedWorktreeThread([{ id: other, relationship: "fork" }]);
+    state.statuses.set("/worktrees/thread", dirty("notes.md"));
+    const deletedThreadKeys = new Set([
+      scopedThreadKey({ environmentId: secondary, threadId: other }),
+    ]);
+    await useThreadActions().deleteThread(target, { deletedThreadKeys });
+    expect(state.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(LOST("project")),
+      { variant: "destructive" },
+    );
   });
 
   it("offers to delete the worktree when idle subagents are omitted from the shell, and keeps it if family lookup fails", async () => {
