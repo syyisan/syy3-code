@@ -11,6 +11,7 @@ import {
   type ScopedProjectRef,
   WS_METHODS,
 } from "@t3tools/contracts";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import { vi } from "vite-plus/test";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -49,6 +50,8 @@ const PROJECT = {
 const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
   const metadataRequests: string[][] = [];
   const file = { byteLength: 5 };
+  const capabilities: { fileWriteRevisions?: boolean } = {};
+  const writes: string[] = [];
   const readResponse = {
     wait: Effect.void as Effect.Effect<void, ProjectReadFileError>,
     missing: false,
@@ -85,8 +88,9 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
                     },
               );
             }),
-          [WS_METHODS.projectsWriteFile]: () =>
+          [WS_METHODS.projectsWriteFile]: (input: { contents: string }) =>
             Effect.sync(() => {
+              writes.push(input.contents);
               file.byteLength = 10;
               return { relativePath: "foo" };
             }),
@@ -102,6 +106,7 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
               };
             }),
         },
+        initialConfig: Effect.succeed({ environment: { capabilities } }),
       } as unknown as RpcSession),
     ),
     state: yield* SubscriptionRef.make({
@@ -149,7 +154,16 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
   const openScratch = Effect.exit(
     commands.openScratch.run(registry, { environmentId: ENVIRONMENT_ID, input: {} }),
   );
-  return { registry, storedProject, openScratch, commands, metadataRequests, readResponse };
+  return {
+    registry,
+    storedProject,
+    openScratch,
+    commands,
+    metadataRequests,
+    readResponse,
+    capabilities,
+    writes,
+  };
 });
 
 describe("readFile", () => {
@@ -179,6 +193,50 @@ describe("readFile", () => {
       h.readResponse.contents = "saved elsewhere";
       h.registry.mount(query);
       expect(yield* readContents).toBe("saved elsewhere");
+    }),
+  );
+});
+
+describe("writeFile", () => {
+  it.effect("compares the file itself only for a server that ignores the revisions", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const save = (contents: string, ifRevisions?: string[]) =>
+        Effect.exit(
+          h.commands.writeFile.run(h.registry, {
+            environmentId: ENVIRONMENT_ID,
+            input: {
+              cwd: "/repo",
+              relativePath: "foo",
+              contents,
+              ...(ifRevisions && { ifRevisions }),
+            },
+          }),
+        );
+      const opened = [fileContentRevision("opened")];
+      const refused = { _tag: "Failure" };
+
+      h.readResponse.contents = "from an agent";
+      const result = yield* save("mine", opened);
+      expect(result).toMatchObject(refused);
+      expect(JSON.stringify(result)).toContain("changed_on_disk");
+      h.readResponse.missing = true;
+      expect(yield* save("mine", opened)).toMatchObject(refused);
+      h.readResponse.missing = false;
+      h.readResponse.wait = Effect.fail(
+        new ProjectReadFileError({ cwd: "/repo", relativePath: "foo", failure: "binary_file" }),
+      );
+      expect(JSON.stringify(yield* save("mine", opened))).toContain("changed_on_disk");
+      h.readResponse.wait = Effect.void;
+      expect(h.writes).toEqual([]);
+
+      h.readResponse.contents = "opened";
+      expect(yield* save("mine", opened)).toMatchObject({ _tag: "Success" });
+      h.readResponse.contents = "from an agent";
+      expect(yield* save("chosen")).toMatchObject({ _tag: "Success" });
+      h.capabilities.fileWriteRevisions = true;
+      expect(yield* save("checked there", opened)).toMatchObject({ _tag: "Success" });
+      expect(h.writes).toEqual(["mine", "chosen", "checked there"]);
     }),
   );
 });

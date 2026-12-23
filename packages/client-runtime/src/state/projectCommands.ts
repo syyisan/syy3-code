@@ -4,6 +4,7 @@ import {
   type EnvironmentId,
   ProjectId,
   type ProjectReadFileResult,
+  ProjectWriteFileError,
   type ScopedProjectRef,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -18,6 +19,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import {
   type EnvironmentRpcInput,
   type EnvironmentRpcSuccess,
+  getInitialServerConfig,
   request,
   requestGuarded,
 } from "../rpc/client.ts";
@@ -31,6 +33,7 @@ import {
 import { createProject, deleteProject, updateProject } from "../operations/commands.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { createFileMetadataAtoms } from "./fileMetadata.ts";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import { normalizeProjectPathForComparison, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 
 export type {
@@ -79,6 +82,52 @@ function writtenFilePaths(
     ),
   );
 }
+
+/**
+ * Compares the file here for a server that ignores `ifRevisions`. A change between this read and
+ * the write is still lost there.
+ */
+const checkRevisionsForOlderServer = Effect.fn("projects.checkRevisionsForOlderServer")(function* (
+  input: EnvironmentRpcInput<typeof WS_METHODS.projectsWriteFile>,
+) {
+  const { cwd, relativePath, contents, ifRevisions } = input;
+  if (ifRevisions === undefined) return;
+  const checkedByServer = yield* getInitialServerConfig().pipe(
+    Effect.map((config) => config.environment.capabilities.fileWriteRevisions === true),
+    Effect.orElseSucceed(() => false),
+  );
+  if (checkedByServer) return;
+  const matches = yield* requestGuarded(WS_METHODS.projectsReadFile, {
+    cwd,
+    relativePath,
+    allowMissing: true,
+  }).pipe(
+    Effect.map(
+      (disk) =>
+        disk.exists !== false &&
+        !disk.truncated &&
+        [...ifRevisions, fileContentRevision(contents)].includes(
+          fileContentRevision(disk.contents),
+        ),
+    ),
+    Effect.catchTags({
+      ProjectReadFileError: (cause) =>
+        cause.failure === "binary_file"
+          ? Effect.succeed(false)
+          : Effect.fail(
+              new ProjectWriteFileError({
+                cwd,
+                relativePath,
+                failure: cause.failure ?? "operation_failed",
+                cause,
+              }),
+            ),
+    }),
+  );
+  if (!matches) {
+    return yield* new ProjectWriteFileError({ cwd, relativePath, failure: "changed_on_disk" });
+  }
+});
 
 export class ScratchProjectNotLoadedError extends Schema.TaggedError<ScratchProjectNotLoadedError>()(
   "ScratchProjectNotLoadedError",
@@ -265,7 +314,8 @@ export function createProjectEnvironmentAtoms<R, E>(
           JSON.stringify([environmentId, input.cwd, input.relativePath]),
       },
       execute: (input) =>
-        requestGuarded(WS_METHODS.projectsWriteFile, input).pipe(
+        checkRevisionsForOlderServer(input).pipe(
+          Effect.andThen(requestGuarded(WS_METHODS.projectsWriteFile, input)),
           Effect.tap((result) =>
             Effect.forEach(writtenFilePaths(input, result), fileMetadata.invalidate),
           ),
