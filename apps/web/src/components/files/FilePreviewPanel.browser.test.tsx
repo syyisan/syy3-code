@@ -1,6 +1,11 @@
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectReadFileError,
+  ThreadId,
+  type ProjectReadFileResult,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -9,6 +14,7 @@ import { act, fakeTimers, render } from "../../../test/render";
 import appCss from "~/index.css?inline";
 import { isMacPlatform } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { ToastProvider } from "~/components/ui/toast";
 import {
   createWorkspaceFocusController,
   startWorkspaceFocus,
@@ -20,6 +26,7 @@ const state = vi.hoisted(() => ({
   optimistic: null as ProjectReadFileResult | null,
   unsaved: { replaces: [] as ReadonlyArray<string> | null, changedOnDisk: false },
   optimisticListeners: new Set<() => void>(),
+  readError: null as import("@t3tools/contracts").ProjectReadFileError | null,
   writeFile: vi.fn(),
   assetUrl: { _tag: "Loading" } as import("~/assets/assetUrls").AssetUrlState,
   assetResources: [] as Array<import("@t3tools/contracts").AssetResource>,
@@ -168,7 +175,7 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
       data: optimistic ?? state.file,
       error: null,
       isPending: false,
-      readError: null,
+      readError: state.readError,
       isNotFile: false,
       isFile: true,
       changedOnDisk: state.unsaved.changedOnDisk,
@@ -205,6 +212,7 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
 
 import FilePreviewPanel from "./FilePreviewPanel";
 import { ChunkedMarkdown } from "./ChunkedMarkdown";
+import NotebookPreview from "./NotebookPreview";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 
 const environmentId = EnvironmentId.make("markdown-preview-test");
@@ -215,6 +223,7 @@ function setup() {
   localStorage.setItem(keys[0]!, "false");
   localStorage.setItem(keys[1]!, "true");
   state.file = null;
+  state.readError = null;
   state.optimistic = null;
   state.unsaved = { replaces: [], changedOnDisk: false };
   useRightPanelStore.setState({ byThreadKey: {} });
@@ -1248,6 +1257,78 @@ describe("rendered Markdown select all", () => {
     await userEvent.click(screen.getByRole("checkbox"));
     await expectFileOnlySelection();
   });
+
+  it("selects and copies the whole file in a large rendered Markdown preview", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    const block = `## Section\n\n${"Paragraph body text. ".repeat(4)}\n\n`;
+    const contents = `Loaded opening body.\n\n${block.repeat(400)}Trailing sentinel.`;
+    state.assetUrl = {
+      _tag: "Success",
+      url: "/assets/large.md",
+      expiresAt: Number.MAX_SAFE_INTEGER,
+    };
+    const realFetch = globalThis.fetch;
+    using _fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) =>
+        new URL(String(input), location.href).pathname === "/assets/large.md"
+          ? Promise.resolve(new Response(contents))
+          : realFetch(input, init),
+      );
+    await using screen = await render(
+      <>
+        <p>Transcript text from the chat thread.</p>
+        {sized(markdownPreview(true, `Initial preview.\n\n${block.repeat(40)}`, "large.md"))}
+      </>,
+    );
+    await expect.element(screen.getByText("Loaded opening body.")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Trailing sentinel.");
+
+    await userEvent.click(screen.getByText("Loaded opening body."));
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform) ? "{Meta>}a{/Meta}" : "{Control>}a{/Control}",
+    );
+    const selection = window.getSelection()?.toString() ?? "";
+    expect(selection).toContain("Loaded opening body.");
+    expect(selection).not.toContain("Transcript text from the chat thread.");
+
+    let copied: string | undefined;
+    const read = (event: ClipboardEvent) => {
+      copied = event.clipboardData?.getData("text/plain");
+    };
+    window.addEventListener("copy", read);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("copy", read) };
+    document.execCommand("copy");
+    expect(copied).toBe(contents);
+  });
+});
+
+describe("table preview select all", () => {
+  it("selects only the table, headers included, in a CSV preview", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    state.file = {
+      relativePath: "cities.csv",
+      contents: "name,city\nAda,London\nBob,Paris\n",
+      byteLength: 31,
+      truncated: false,
+    };
+    await using screen = await render(
+      <>
+        <p>Transcript text from the chat thread.</p>
+        {sized(filePreview("cities.csv"))}
+      </>,
+    );
+    await userEvent.click(screen.getByText("London"));
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform) ? "{Meta>}a{/Meta}" : "{Control>}a{/Control}",
+    );
+    const selection = window.getSelection()?.toString() ?? "";
+    expect(selection).toContain("city");
+    expect(selection).toContain("London");
+    expect(selection).not.toContain("Transcript text from the chat thread.");
+  });
 });
 
 describe("rendered Markdown relative images", () => {
@@ -1421,4 +1502,257 @@ it.each([
   expect(screen.getByRole("button", { name: "Copied" }).query()).toBeNull();
   expect(screen.getByRole("button", { name: "Copy contents" }).query()).not.toBeNull();
   if (truncated) await expect.element(screen.getByText("beta body")).toBeVisible();
+});
+
+it("selects only notebook content on Cmd/Ctrl+A", async () => {
+  using _style = withAppCss();
+  const baseCells = [
+    { kind: "markdown" as const, source: "Quarterly analysis notes.", outputs: [] },
+    {
+      kind: "code" as const,
+      source: "total = 42",
+      outputs: [
+        {
+          kind: "text" as const,
+          text: Array.from({ length: 12 }, (_, index) => `Result: ${42 + index}`).join("\n"),
+        },
+      ],
+    },
+  ];
+  const selectAllKey = isMacPlatform(navigator.platform)
+    ? "{Meta>}a{/Meta}"
+    : "{Control>}a{/Control}";
+  const renderView = (
+    cells: typeof baseCells,
+    style: { width?: number; height: number } = { height: 240 },
+  ) => (
+    <>
+      <p>Transcript text from the chat thread.</p>
+      <button type="button">Before notebook</button>
+      <div style={{ display: "flex", flexDirection: "column", ...style }}>
+        <NotebookPreview
+          notebook={{ type: "notebook", language: "python", cells }}
+          sizeBytes={512}
+        />
+      </div>
+    </>
+  );
+  await using screen = await render(renderView(baseCells));
+  const scroller = screen.container
+    .querySelector<HTMLElement>("section")!
+    .closest<HTMLElement>(".overflow-auto")!;
+
+  const expectNotebookOnlySelection = () => {
+    const selection = window.getSelection()?.toString() ?? "";
+    expect(selection).toContain("Quarterly analysis notes.");
+    expect(selection).toContain("Result: 42");
+    expect(selection).not.toContain("Transcript text from the chat thread.");
+    expect(selection).not.toContain("Saved outputs only. Code is never executed.");
+    expect(selection).not.toContain("cells · python");
+    expect(selection).not.toContain("Show more cells");
+  };
+
+  // Cmd/Ctrl+A inside a code cell's Find input still selects the search query, not the notebook.
+  const firstCodeLine = await vi.waitFor(() => {
+    const line = screen.container
+      .querySelector("diffs-container")
+      ?.shadowRoot?.querySelector<HTMLElement>("[data-line]");
+    expect(line?.textContent).toContain("total = 42");
+    return line!;
+  });
+  await userEvent.click(firstCodeLine);
+  await userEvent.keyboard(
+    isMacPlatform(navigator.platform) ? "{Meta>}f{/Meta}" : "{Control>}f{/Control}",
+  );
+  const findInput = await vi.waitFor(() => {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    expect(active).toBeInstanceOf(HTMLInputElement);
+    return active as HTMLInputElement;
+  });
+  await userEvent.keyboard("total");
+  await userEvent.keyboard(selectAllKey);
+  expect(findInput.selectionStart).toBe(0);
+  expect(findInput.selectionEnd).toBe("total".length);
+  expect(window.getSelection()?.toString() ?? "").not.toContain("Quarterly analysis notes.");
+  await userEvent.keyboard("{Escape}");
+
+  await userEvent.click(screen.getByText("Quarterly analysis notes."));
+  await userEvent.keyboard(selectAllKey);
+  expectNotebookOnlySelection();
+
+  // Clicking blank side gutters or space below the last cell focuses the wrapper, not <body>.
+  await screen.rerender(renderView([baseCells[0]!], { width: 1100, height: 420 }));
+  const inner = scroller.firstElementChild as HTMLElement;
+  const firstCellRect = scroller.querySelector("section")!.getBoundingClientRect();
+  const scrollerRect = scroller.getBoundingClientRect();
+  expect(firstCellRect.left - scrollerRect.left).toBeGreaterThan(60);
+  expect(scrollerRect.bottom - firstCellRect.bottom).toBeGreaterThan(60);
+  for (const position of [
+    { x: 8, y: Math.round(firstCellRect.top - scrollerRect.top + 16) },
+    { x: 200, y: Math.round(scrollerRect.height - 16) },
+  ]) {
+    screen.getByRole("button", { name: "Before notebook" }).element().focus();
+    window.getSelection()?.removeAllRanges();
+    await userEvent.click(scroller, { position });
+    expect(document.activeElement).toBe(inner);
+    await userEvent.keyboard(selectAllKey);
+    const selection = window.getSelection()?.toString() ?? "";
+    expect(selection).toContain("Quarterly analysis notes.");
+    expect(selection).not.toContain("Transcript text from the chat thread.");
+    expect(selection).not.toContain("Saved outputs only. Code is never executed.");
+  }
+
+  // Show more cells pagination chrome stays excluded from notebook selection.
+  await screen.rerender(
+    renderView([
+      ...baseCells,
+      ...Array.from({ length: 19 }, (_, index) => ({
+        kind: "markdown" as const,
+        source: `Extra cell ${index + 3}.`,
+        outputs: [],
+      })),
+    ]),
+  );
+  await expect.element(screen.getByRole("button", { name: /Show more cells/ })).toBeInTheDocument();
+  await userEvent.click(screen.getByText("Quarterly analysis notes."));
+  await userEvent.keyboard(selectAllKey);
+  expectNotebookOnlySelection();
+});
+
+it("reports a denied clipboard write for a CSV past the 1 MB preview", async () => {
+  using _settings = setup();
+  const csv = "Event,Status\nEvent 1,done\nEvent 2,done\n";
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(url) };
+  state.file = {
+    relativePath: "events.csv",
+    contents: "Event,Status\n",
+    byteLength: 1_200_000,
+    truncated: true,
+  };
+  // The fragment keeps the panel's appended revision query out of the blob URL.
+  state.assetUrl = { _tag: "Success", url: `${url}#`, expiresAt: Number.MAX_SAFE_INTEGER };
+  await using screen = await render(
+    <ToastProvider timeout={0}>{sized(filePreview("events.csv"))}</ToastProvider>,
+  );
+  using write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockRejectedValue(new DOMException("Write permission denied.", "NotAllowedError"));
+  // The fork also tries execCommand when the clipboard refuses.
+  using _exec = vi.spyOn(document, "execCommand").mockReturnValue(false);
+  // A cold large-text worker can take longer than the default wait to index on CI.
+  await expect.element(screen.getByText(/2 rows · 2 columns ·/), { timeout: 10_000 }).toBeVisible();
+
+  await screen.getByRole("button", { name: "Copy contents" }).click();
+  await expect.element(page.getByText("Could not copy file")).toBeVisible();
+  expect(write).toHaveBeenCalledWith(csv);
+  expect(screen.getByRole("button", { name: "Copied" }).query()).toBeNull();
+});
+
+describe("binary file previews", () => {
+  it("switches a CSV that is not UTF-8 to source with its one table toggle", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    // "张三" in GBK, which the server cannot read as text.
+    const csv = new Blob(["Name,Role\n", new Uint8Array([0xd5, 0xc5, 0xc8, 0xfd]), ",Engineer\n"]);
+    const url = URL.createObjectURL(csv);
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(url) };
+    state.mintUrl.mockResolvedValue(url);
+    state.readError = new ProjectReadFileError({
+      cwd: "/workspace",
+      relativePath: "people.csv",
+      failure: "binary_file",
+    });
+    state.assetUrl = {
+      _tag: "Success",
+      url,
+      expiresAt: Number.MAX_SAFE_INTEGER,
+    };
+    await using screen = await render(sized(filePreview("people.csv")));
+    const cell = screen.getByRole("cell", { name: "Engineer", exact: true });
+    await expect.element(cell).toBeVisible();
+
+    const showSource = screen.getByRole("button", { name: "Show source", exact: true });
+    expect(showSource.elements()).toHaveLength(1);
+    await userEvent.click(showSource.first());
+    await expect.element(cell).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Show table" })).toBeVisible();
+    // The bytes are not UTF-8, so the source shows replacement characters before the comma.
+    await expect.element(screen.getByText(/,Engineer$/)).toBeVisible();
+  });
+
+  it("switches an HTML page that is not UTF-8 to source with its one source toggle", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    const previous = localStorage.getItem("t3code.renderBrowserFile");
+    using _rendered = {
+      [Symbol.dispose]: () =>
+        previous === null
+          ? localStorage.removeItem("t3code.renderBrowserFile")
+          : localStorage.setItem("t3code.renderBrowserFile", previous),
+    };
+    localStorage.removeItem("t3code.renderBrowserFile");
+    // "张三" in GBK, which the server cannot read as text.
+    const html = new Blob(
+      [
+        '<!doctype html><meta charset="gbk"><h1>Quarterly report</h1><p>',
+        new Uint8Array([0xd5, 0xc5, 0xc8, 0xfd]),
+        "</p>",
+      ],
+      { type: "text/html" },
+    );
+    const url = URL.createObjectURL(html);
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(url) };
+    state.mintUrl.mockResolvedValue(url);
+    state.readError = new ProjectReadFileError({
+      cwd: "/workspace",
+      relativePath: "report.html",
+      failure: "binary_file",
+    });
+    state.assetUrl = { _tag: "Success", url, expiresAt: Number.MAX_SAFE_INTEGER };
+    await using screen = await render(sized(filePreview("report.html")));
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector('iframe[title="report.html"]')).not.toBeNull(),
+    );
+    const showSource = screen.getByRole("button", { name: "Show HTML source", exact: true });
+    await expect.element(showSource).toBeVisible();
+    await userEvent.click(showSource);
+
+    await vi.waitFor(() =>
+      expect(
+        screen.container.querySelector("diffs-container")?.shadowRoot?.querySelector("pre")
+          ?.textContent ?? "",
+      ).toContain("<h1>Quarterly report</h1><p>张三</p>"),
+    );
+    expect(screen.container.querySelector('iframe[title="report.html"]')).toBeNull();
+    expect(showSource.elements()).toHaveLength(0);
+    const showRendered = screen.getByRole("button", { name: "Show rendered page", exact: true });
+    expect(showRendered.elements()).toHaveLength(1);
+
+    await userEvent.click(showRendered);
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector('iframe[title="report.html"]')).not.toBeNull(),
+    );
+    await expect.element(showSource).toBeVisible();
+  });
+});
+
+it("selects only the rendered Markdown file on Cmd/Ctrl+A with a non-Latin layout", async () => {
+  using _settings = setup();
+  await using screen = await render(
+    <>
+      <p>Transcript text from the chat thread.</p>
+      {markdownPreview(false, "Rendered file body.\n")}
+    </>,
+  );
+  await expect.element(screen.getByText("Rendered file body.")).toBeVisible();
+  const body = screen.getByText("Rendered file body.").element();
+  const mod = isMacPlatform(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
+  const init = { bubbles: true, cancelable: true, code: "KeyA", ...mod };
+  // On AZERTY this physical key types Q and must not select the file.
+  expect(body.dispatchEvent(new KeyboardEvent("keydown", { ...init, key: "q" }))).toBe(true);
+  expect(body.dispatchEvent(new KeyboardEvent("keydown", { ...init, key: "ф" }))).toBe(false);
+  expect(window.getSelection()?.toString()).toContain("Rendered file body.");
+  expect(window.getSelection()?.toString()).not.toContain("Transcript text");
 });
