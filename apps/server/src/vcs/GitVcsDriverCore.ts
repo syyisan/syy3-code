@@ -126,6 +126,7 @@ const FETCH_REMOTE_LOW_SPEED_BYTES_PER_SECOND = "1000";
 const FETCH_REMOTE_LOW_SPEED_SECONDS = "30";
 const WORKTREE_INDEX_REFRESH_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const DRIVE_INDEX_REFRESH_WAIT = Duration.seconds(3);
+const DRIVE_INDEX_REFRESH_RETRY_INTERVAL = Duration.minutes(15);
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const REF_SNAPSHOT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
@@ -1354,9 +1355,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const serviceScope = yield* Effect.scope;
   // Keyed by worktree path: a refresh writes beside the index, so removal stops it first.
   const indexRefreshes = yield* FiberMap.make<string>();
-  // Drive-mount index path -> its stamp when a refresh failed. Retrying the same index would
-  // re-read the whole checkout on every poll.
-  const failedDriveRefreshes = new Map<string, string>();
+  // Drive-mount index path -> its stamp when a refresh failed. Retrying the same index on every
+  // poll would re-read the whole checkout each time, but the failure can also be transient.
+  const failedDriveRefreshes = new Map<
+    string,
+    { readonly stamp: string; readonly retryAt: number }
+  >();
   const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
   // WSL Git reading an index Git for Windows wrote on a drive mount sees every inode, owner and
   // ctime differ and re-reads every file, which can outlast a status poll.
@@ -4809,7 +4813,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
       if (yield* isRefreshed) return true;
       const stamp = yield* currentStamp;
-      if (stamp === undefined || failedDriveRefreshes.get(indexFile) === stamp) return false;
+      if (stamp === undefined) return false;
+      const failed = failedDriveRefreshes.get(indexFile);
+      if (failed?.stamp === stamp && (yield* Clock.currentTimeMillis) < failed.retryAt) {
+        return false;
+      }
       const key = path.resolve(repositoryPaths?.worktreeRoot ?? cwd);
       yield* FiberMap.run(
         indexRefreshes,
@@ -4818,9 +4826,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           saveIndexRefresh(cwd, indexFile, env, WORKTREE_INDEX_REFRESH_TIMEOUT_MS),
         ).pipe(
           Effect.andThen(isRefreshed),
-          Effect.map((refreshed) => {
-            if (refreshed) failedDriveRefreshes.delete(indexFile);
-            else failedDriveRefreshes.set(indexFile, stamp);
+          Effect.zip(Clock.currentTimeMillis),
+          Effect.map(([refreshed, now]) => {
+            failedDriveRefreshes.delete(indexFile);
+            if (refreshed) return;
+            failedDriveRefreshes.set(indexFile, {
+              stamp,
+              retryAt: now + Duration.toMillis(DRIVE_INDEX_REFRESH_RETRY_INTERVAL),
+            });
+            if (failedDriveRefreshes.size > STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
+              const oldestKey = failedDriveRefreshes.keys().next().value;
+              if (oldestKey !== undefined) failedDriveRefreshes.delete(oldestKey);
+            }
           }),
         ),
         { onlyIfMissing: true },

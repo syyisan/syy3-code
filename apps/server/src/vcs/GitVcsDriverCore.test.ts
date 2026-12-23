@@ -798,21 +798,24 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("WSL stat check
           return { refreshes, relaxed, files: status.workingTree.files };
         });
 
-        // A failed refresh is not retried until the index changes: it re-reads the whole drive.
+        // A failed refresh is not retried on every poll: it re-reads the whole drive.
         assert.deepStrictEqual(yield* poll, { refreshes: 1, relaxed: true, files: [] });
         assert.deepStrictEqual(yield* poll, { refreshes: 1, relaxed: true, files: [] });
+        yield* TestClock.adjust("15 minutes");
+        assert.deepStrictEqual(yield* poll, { refreshes: 2, relaxed: true, files: [] });
+        assert.deepStrictEqual(yield* poll, { refreshes: 2, relaxed: true, files: [] });
 
         refreshFails = false;
         yield* git(cwd, ["commit", "--allow-empty", "-m", "same index"]);
         NodeFS.utimesSync(path.join(cwd, "README.md"), 1, 1);
         yield* git(cwd, ["update-index", "--refresh"]);
-        assert.deepStrictEqual(yield* poll, { refreshes: 2, relaxed: false, files: [] });
+        assert.deepStrictEqual(yield* poll, { refreshes: 3, relaxed: false, files: [] });
 
         // The refresh cannot see a later touch, so only `git status` proves the file unchanged.
         NodeFS.utimesSync(blob, 100, 100);
-        assert.deepStrictEqual(yield* poll, { refreshes: 2, relaxed: false, files: [] });
         assert.deepStrictEqual(yield* poll, { refreshes: 3, relaxed: false, files: [] });
-        assert.deepStrictEqual(yield* poll, { refreshes: 3, relaxed: false, files: [] });
+        assert.deepStrictEqual(yield* poll, { refreshes: 4, relaxed: false, files: [] });
+        assert.deepStrictEqual(yield* poll, { refreshes: 4, relaxed: false, files: [] });
 
         stalledStatus = true;
         const stalled = yield* driver.statusDetailsLocal(cwd).pipe(Effect.exit, Effect.forkScoped);
@@ -820,7 +823,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("WSL stat check
         yield* TestClock.adjust("1 minute");
         assert.isTrue(Exit.isFailure(yield* Fiber.join(stalled)));
         stalledStatus = false;
-        assert.deepStrictEqual(yield* poll, { refreshes: 4, relaxed: false, files: [] });
+        assert.deepStrictEqual(yield* poll, { refreshes: 5, relaxed: false, files: [] });
       }).pipe(Effect.provide(layerMountInfoTest(wslMountInfo(wslDriveDir)))),
   );
 });
