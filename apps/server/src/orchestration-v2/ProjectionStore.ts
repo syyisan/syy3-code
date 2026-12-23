@@ -7,7 +7,7 @@ import {
   ProviderRequestKind,
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
-import { projectTurnItemForWire } from "./WireProjection.ts";
+import { projectThreadHandoffForWire, projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -2373,7 +2373,9 @@ export function threadShellFromProjection(
     ...(projection.thread.workflowRun === undefined
       ? {}
       : { workflowRun: projection.thread.workflowRun }),
-    ...(projection.thread.handoff === undefined ? {} : { handoff: projection.thread.handoff }),
+    ...(projection.thread.handoff === undefined
+      ? {}
+      : { handoff: projectThreadHandoffForWire(projection.thread).handoff }),
     latestRunId: latestRun?.id ?? null,
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,
@@ -2767,7 +2769,9 @@ function shellFromState(input: {
     ...(input.state.thread.workflowRun === undefined
       ? {}
       : { workflowRun: input.state.thread.workflowRun }),
-    ...(input.state.thread.handoff === undefined ? {} : { handoff: input.state.thread.handoff }),
+    ...(input.state.thread.handoff === undefined
+      ? {}
+      : { handoff: projectThreadHandoffForWire(input.state.thread).handoff }),
     latestRunId: input.state.latestRunId,
     latestRunRequestedAt: input.state.latestRunRequestedAt,
     latestRunStartedAt: input.state.latestRunStartedAt,

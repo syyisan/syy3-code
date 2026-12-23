@@ -7,6 +7,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   NodeId,
+  EnvironmentId,
   EventId,
   ProjectId,
   ProviderDriverKind,
@@ -32,6 +33,7 @@ import {
   projectTurnItemForDetail,
   projectDomainEventForWire,
   projectStoredEventForWire,
+  projectThreadProjectionForWire,
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./ProjectionStore.ts";
 import { MAX_TOOL_OUTPUT_IMAGES, toolOutputImages } from "@t3tools/shared/toolOutput";
@@ -105,9 +107,26 @@ describe("orchestration V2 wire projection", () => {
     expect(item.output.data).toBe("private-image-data");
   });
 
-  it("keeps transcript bodies out of shell rows", () => {
+  it("keeps transcript bodies and a move's sent bundle off the wire", () => {
     const now = DateTime.makeUnsafe("2026-08-13T00:00:00.000Z");
     const threadId = ThreadId.make("thread-shell-budget");
+    const departing = {
+      state: "departing" as const,
+      handoffId: "move-1",
+      environmentId: EnvironmentId.make("environment-box"),
+      label: "Box",
+      confirmingImport: true as const,
+    };
+    const sentBundle = {
+      attachmentId: "bundle-1",
+      branch: "main",
+      tip: "a".repeat(40),
+      snapshot: "b".repeat(40),
+      subagentBranches: Array.from({ length: 500 }, (_, index) => ({
+        branch: `t3code/moved/move-1/${index}`,
+        commit: "c".repeat(40),
+      })),
+    };
     const projection = {
       thread: {
         createdBy: "user",
@@ -128,6 +147,7 @@ describe("orchestration V2 wire projection", () => {
         },
         forkedFrom: null,
         activeProviderThreadId: null,
+        handoff: { ...departing, sentBundle },
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
@@ -152,10 +172,25 @@ describe("orchestration V2 wire projection", () => {
       turnItems: [],
       visibleTurnItems: [],
       plans: [],
+      checkpoints: [],
+      contextHandoffs: [],
       updatedAt: now,
     } as unknown as OrchestrationV2ThreadProjection;
 
     const shell = threadShellFromProjection(projection);
+    const event = {
+      id: EventId.make("move-confirming"),
+      type: "thread.metadata-updated" as const,
+      threadId,
+      occurredAt: now,
+      payload: projection.thread,
+    };
+    expect([
+      shell.handoff,
+      projectThreadProjectionForWire(projection).thread.handoff,
+      (projectDomainEventForWire(event) as typeof event).payload.handoff,
+    ]).toEqual([departing, departing, departing]);
+    expect(projection.thread.handoff).toEqual({ ...departing, sentBundle });
 
     expect(shell.latestVisibleMessage).toBeNull();
     expect(JSON.stringify(shell).length).toBeLessThan(2_000);

@@ -8,6 +8,7 @@ import type {
   OrchestrationV2ContextHandoff,
   OrchestrationV2StoredEvent,
   OrchestrationV2Subagent,
+  OrchestrationV2ThreadHandoff,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadStreamItem,
   OrchestrationV2TurnItem,
@@ -381,6 +382,17 @@ export function projectContextHandoffForWire(
   };
 }
 
+/** Only the server that sent a move's bundle reads it back, from the stored thread. */
+export function projectThreadHandoffForWire<
+  T extends { readonly handoff?: OrchestrationV2ThreadHandoff | null | undefined },
+>(thread: T): T {
+  if (thread.handoff?.state !== "departing" || thread.handoff.sentBundle === undefined) {
+    return thread;
+  }
+  const { sentBundle: _, ...handoff } = thread.handoff;
+  return { ...thread, handoff };
+}
+
 export function projectThreadProjectionForWire(
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadProjection {
@@ -395,6 +407,7 @@ export function projectThreadProjectionForWire(
   };
   return {
     ...projection,
+    thread: projectThreadHandoffForWire(projection.thread),
     checkpoints: projection.checkpoints.map(projectRewindCheckpoint),
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
     turnItems: projection.turnItems.map(project),
@@ -408,6 +421,10 @@ export function projectThreadProjectionForWire(
 export function projectDomainEventForWire(
   event: OrchestrationV2DomainEvent,
 ): OrchestrationV2DomainEvent {
+  if ("handoff" in event.payload) {
+    const payload = projectThreadHandoffForWire(event.payload);
+    return payload === event.payload ? event : ({ ...event, payload } as typeof event);
+  }
   return event.type === "turn-item.updated"
     ? { ...event, payload: projectTurnItemForWire(event.payload) }
     : event.type === "context-handoff.updated"
