@@ -675,6 +675,10 @@
       "types": "./src/pinOrderKey.ts",
       "import": "./src/pinOrderKey.ts"
     },
+    "./worktreeSetAside": {
+      "types": "./src/worktreeSetAside.ts",
+      "import": "./src/worktreeSetAside.ts"
+    },
     "./usageLimitsCopy": {
       "types": "./src/usageLimitsCopy.ts",
       "import": "./src/usageLimitsCopy.ts"

@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-log/tool-presentation";
 import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
+import { worktreeSetAsideFolder } from "@t3tools/shared/worktreeSetAside";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
@@ -502,7 +503,8 @@ function projectedWorkEntry(
         changedFiles: item.files.map((file) => file.path),
         toolData: item,
       };
-    case "system_notice":
+    case "system_notice": {
+      const setAsideFolder = worktreeSetAsideFolder(item.message);
       return {
         ...common,
         label: item.windowsSandboxSetup
@@ -516,9 +518,17 @@ function projectedWorkEntry(
                     .join("; "),
                 }),
               )
-            : item.message,
+            : setAsideFolder !== null
+              ? resolve(
+                  msg(
+                    "Reverting files recreated this thread's worktree. Files that could not be put back were kept in {folder}. Copy what you still need into the worktree, then delete that folder.",
+                    { folder: setAsideFolder },
+                  ),
+                )
+              : item.message,
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
+    }
     case "error": {
       const presentation = providerErrorPresentation(item, resolve);
       return {

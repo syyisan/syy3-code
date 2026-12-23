@@ -1,4 +1,5 @@
 {
+  "6f46be43ee7227b0": "Al revertir los archivos se volvió a crear el worktree de este hilo. Los archivos que no se pudieron devolver se conservaron en {folder}. Copia al worktree lo que aún necesites y luego elimina esa carpeta.",
   "29987bd71cde67a7": "Este worktree se creó sin {repositories}. {reason}",
   "c73dbb940ee53e3e": "En caché",
   "eaaa76956055b6b6": "Bifurcar desde la última respuesta",

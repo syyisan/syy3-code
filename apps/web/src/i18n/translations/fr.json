@@ -1,4 +1,5 @@
 {
+  "6f46be43ee7227b0": "Le rétablissement des fichiers a recréé le worktree de ce fil. Les fichiers qui n’ont pas pu être remis en place ont été conservés dans {folder}. Copiez dans le worktree ce dont vous avez encore besoin, puis supprimez ce dossier.",
   "29987bd71cde67a7": "Ce worktree a été créé sans {repositories}. {reason}",
   "c73dbb940ee53e3e": "En cache",
   "eaaa76956055b6b6": "Créer un fork depuis la dernière réponse",
