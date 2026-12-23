@@ -57,6 +57,16 @@ describe("desktop update button state", () => {
     expect(getDesktopUpdateButtonTooltip(state)).toContain("Click to retry");
   });
 
+  it("says why updates are off instead of claiming to be up to date", () => {
+    const state: DesktopUpdateState = {
+      ...baseState,
+      enabled: false,
+      status: "disabled",
+      message: "Automatic updates are only available in packaged production builds.",
+    };
+    expect(getDesktopUpdateButtonTooltip(state)).toBe(state.message);
+  });
+
   it("shows the download failure after returning to available", () => {
     const state: DesktopUpdateState = {
       ...baseState,
