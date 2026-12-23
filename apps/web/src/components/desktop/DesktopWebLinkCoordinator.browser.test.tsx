@@ -236,9 +236,10 @@ it.each([
       "diff",
     );
   });
-  expect(
-    selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, threadRef),
-  ).toMatchObject({ kind: "commit", sha });
+  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), threadRef)).toMatchObject({
+    kind: "commit",
+    sha,
+  });
   expect(state.preview).toHaveBeenCalledExactlyOnceWith({
     environmentId,
     input: expect.objectContaining({ cwd: "/workspace/effect", commitSha: sha }),

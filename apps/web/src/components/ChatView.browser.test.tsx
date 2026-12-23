@@ -879,7 +879,7 @@ it("retains each thread's diff selection when returning from another thread or S
     }),
   );
   await expect.element(page.getByText(`Answer 0 for ${b.id}.`)).toBeVisible();
-  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, bRef)).toEqual({
+  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), bRef)).toEqual({
     kind: "branch",
     baseRef: "origin/release",
   });
@@ -890,7 +890,7 @@ it("retains each thread's diff selection when returning from another thread or S
     }),
   );
   await expect.element(page.getByText(`Answer 0 for ${a.id}.`)).toBeVisible();
-  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, aRef)).toEqual({
+  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), aRef)).toEqual({
     kind: "unstaged",
   });
 
@@ -906,9 +906,7 @@ it("retains each thread's diff selection when returning from another thread or S
     }),
   );
   await expect.element(page.getByText(`Answer 0 for ${a.id}.`)).toBeVisible();
-  expect(
-    selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, aRef),
-  ).toMatchObject({
+  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), aRef)).toMatchObject({
     kind: "turn",
     turnId: a.runs[0]!.id,
   });
@@ -2110,7 +2108,9 @@ it("a new thread on a branch with changes opens them from thread details", async
     // AppRoot brings its own router.
     router: false,
   });
-  const changesRow = page.getByRole("button", { name: /^Changes\s*vs main\s*\+150/ });
+  const changesRow = page.getByRole("button", {
+    name: /^Changes\s*vs main\s*150 additions, 97 deletions/,
+  });
   // The row already shows the branch's totals, so it has to open them.
   await expect.element(changesRow).toBeEnabled();
 
