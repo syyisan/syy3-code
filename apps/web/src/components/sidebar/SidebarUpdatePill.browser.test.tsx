@@ -1,9 +1,12 @@
 import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { CSSProperties } from "react";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render, stubGlobal } from "../../../test/render";
+import { Sidebar, SidebarProvider } from "../ui/sidebar";
+import { SidebarChromeFooter } from "./SidebarChrome";
 import { SidebarUpdateDeprecationWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import type { UpdateEverythingRow } from "./updateEverything.logic";
 import { APP_BASE_NAME } from "~/branding";
@@ -35,6 +38,16 @@ vi.mock("../../state/desktopUpdate", async (importOriginal) => ({
 vi.mock("../../env", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../env")>()),
   isElectron: true,
+}));
+vi.mock("../../state/environments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/environments")>()),
+  usePullRequestsSupported: () => true,
+  useIssuesSupported: () => true,
+}));
+// The plugins button takes the last place in the row.
+vi.mock("../m3PluginManagerStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../m3PluginManagerStore")>()),
+  selectHasUsablePlugin: () => true,
 }));
 vi.mock("./useUpdateEverything", () => ({
   useUpdateEverything: () => ({
@@ -286,5 +299,26 @@ describe("SidebarUpdatePill update everything", () => {
 
     await publish({ ...upToDate, status: "error", errorContext: "check", message: "offline" });
     await expect.element(screen.getByRole("button", { name: /Check for updates/ })).toBeVisible();
+  });
+});
+
+describe("SidebarChromeFooter at the narrowest sidebar", () => {
+  it("keeps every button inside", async () => {
+    await page.viewport(1280, 800);
+    setup(nightlyUpdate([]), { hasUpdates: true });
+    await using screen = await render(
+      <SidebarProvider style={{ "--sidebar-width": "13rem" } as CSSProperties}>
+        <Sidebar>
+          <SidebarChromeFooter isElectron />
+        </Sidebar>
+      </SidebarProvider>,
+    );
+    const last = screen.getByRole("button", { name: "Update everything" });
+    await expect.element(last).toBeVisible();
+    const footer = last.element().closest('[data-sidebar="footer"]')!;
+    expect(footer.querySelectorAll("button")).toHaveLength(6);
+    expect(last.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+      footer.getBoundingClientRect().right,
+    );
   });
 });
