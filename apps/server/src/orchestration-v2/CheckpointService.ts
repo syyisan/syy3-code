@@ -274,6 +274,11 @@ export interface CheckpointServiceV2Shape {
     /** Every folder of the thread with checkpoints of its own; a restore leaves the others' alone. */
     readonly scopes: ReadonlyArray<Pick<OrchestrationV2CheckpointScope, "id" | "cwd">>;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
+  /** The paths a restore of this checkpoint writes, relative to the scope's folder. */
+  readonly listCheckpointPaths: (input: {
+    readonly scope: Pick<OrchestrationV2CheckpointScope, "cwd">;
+    readonly checkpoint: Pick<OrchestrationV2Checkpoint, "ref">;
+  }) => Effect.Effect<ReadonlySet<string>, CheckpointStoreError>;
   readonly deleteStaleRefs: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
     readonly checkpoints: ReadonlyArray<OrchestrationV2Checkpoint>;
@@ -1002,7 +1007,7 @@ export const layer: Layer.Layer<
                 // A kept snapshot predates whatever is staged now, so that is not its index.
                 const restoreIndex = kept
                   ? Effect.void
-                  : yield* checkpointStore.snapshotIndex(target.scope.cwd);
+                  : yield* checkpointStore.snapshotIndex(folder);
                 if (!kept) {
                   yield* checkpointStore.captureCheckpoint({
                     ...folder,
@@ -1032,7 +1037,10 @@ export const layer: Layer.Layer<
               ({ folder: snapshot, restoreIndex }) =>
                 withWorkspaceLock(
                   snapshot.cwd,
-                  checkpointStore.restoreCheckpoint(snapshot).pipe(
+                  // Git cannot run in a folder the failed restore removed.
+                  fileSystem.makeDirectory(snapshot.cwd, { recursive: true }).pipe(
+                    Effect.ignore,
+                    Effect.andThen(checkpointStore.restoreCheckpoint(snapshot)),
                     Effect.flatMap((restored) =>
                       restored
                         ? Effect.void
@@ -1347,6 +1355,8 @@ export const layer: Layer.Layer<
       capture,
       capturesSoFar: (cwd: string) => Effect.sync(() => capturesSoFar(cwd)),
       captureRepository,
+      listCheckpointPaths: ({ scope, checkpoint }) =>
+        checkpointStore.listCheckpointPaths({ cwd: scope.cwd, checkpointRef: checkpoint.ref }),
       restore,
       deleteStaleRefs,
       discardRepositorySnapshots,

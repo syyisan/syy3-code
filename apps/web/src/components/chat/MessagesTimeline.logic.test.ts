@@ -25,6 +25,8 @@ import {
 } from "../../test-fixtures";
 import type { TurnDiffSummary } from "../../types";
 import { describe, expect, it } from "vite-plus/test";
+import { worktreeSetAsideMessage } from "@t3tools/shared/worktreeSetAside";
+import { m, type MessageResolver } from "../../i18n/messages";
 import { MessageId, RunId } from "@t3tools/contracts";
 import {
   computeStableMessagesTimelineRows,
@@ -541,6 +543,23 @@ describe("deriveMessagesTimelineRows", () => {
       });
       expect(skipped?.kind === "work" && skipped.entry.label).toBe(
         "This worktree was made without copy, docs. Git reported {a broken} worktree; It has no commits",
+      );
+      const folder = "C:\\work trees\\{repo}\\.t3-replaced-a1B2c3";
+      const [setAside] = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          {
+            ...source,
+            item: {
+              ...source.item,
+              message: worktreeSetAsideMessage(folder),
+            } as typeof source.item,
+          },
+        ],
+        optimisticMessages: [],
+        resolve: ((message: string) => `[${m(message)}]`) as MessageResolver,
+      });
+      expect(setAside?.kind === "work" && setAside.entry.label).toBe(
+        `[${worktreeSetAsideMessage(folder)}]`,
       );
       const rows = deriveMessagesTimelineRows({
         timelineEntries: [

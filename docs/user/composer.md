@@ -204,6 +204,12 @@ active work, pending requests, or background tasks. A thread that works in the p
 directory rewinds the conversation only. The selected prompt and its attachments return to the composer for editing and
 resending. Any unsent draft stays above the restored prompt.
 
+If the worktree has lost its Git checkout, **Revert files too** makes a new one and brings
+your ignored files, such as `.env`, across. Files it cannot put back, including those of a submodule whose
+repository was lost, stay in a `.t3-replaced-` folder beside the worktree. A notice in the thread
+names that folder. Copy what you still need into the worktree, then delete the folder yourself;
+syy3code never deletes it.
+
 This removes the selected message and later conversation from the active thread
 and provider history. It does not undo external actions or separate provider
 memory. The action is available only when the provider supports rewind.

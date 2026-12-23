@@ -1,4 +1,5 @@
 {
+  "6f46be43ee7227b0": "Reverting files recreated this thread's worktree. Files that could not be put back were kept in {folder}. Copy what you still need into the worktree, then delete that folder.",
   "29987bd71cde67a7": "This worktree was made without {repositories}. {reason}",
   "c73dbb940ee53e3e": "Cached",
   "eaaa76956055b6b6": "Fork from the last response",

@@ -120,15 +120,20 @@ export interface VcsCheckpointOps {
   readonly copyCheckpointRef: (
     input: Omit<VcsListAuthoredPathsInput, "range">,
   ) => Effect.Effect<boolean, VcsError>;
+  /** Every path the checkpoint has below `cwd`, relative to it with `/` separators. */
+  readonly listCheckpointPaths: (
+    input: Omit<VcsRestoreCheckpointInput, "fallbackToHead" | "excludePaths">,
+  ) => Effect.Effect<ReadonlySet<string>, VcsError>;
   readonly restoreCheckpoint: (
     input: VcsRestoreCheckpointInput,
   ) => Effect.Effect<boolean, VcsError>;
   /**
    * Copies what is staged in the folder and its submodules for the scope's lifetime, and returns
    * how to stage it again. Checkpoints record files only, and restoring one unstages everything.
+   * What is staged by then in the repository's other folders, `excludePaths` included, stays.
    */
   readonly snapshotIndex: (
-    cwd: string,
+    input: Pick<VcsRestoreCheckpointInput, "cwd" | "excludePaths">,
   ) => Effect.Effect<Effect.Effect<void, VcsError>, VcsError, Scope.Scope>;
   readonly diffCheckpoints: (input: VcsDiffCheckpointsInput) => Effect.Effect<string, VcsError>;
   readonly listAuthoredPaths: (

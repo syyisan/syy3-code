@@ -266,6 +266,7 @@ it.effect.each([
           }),
           Layer.mock(CheckpointService.CheckpointServiceV2)({
             discardRepositorySnapshots: () => Effect.void,
+            listCheckpointPaths: () => Effect.succeed(new Set<string>()),
             restore: () =>
               Effect.gen(function* () {
                 assert.isTrue(

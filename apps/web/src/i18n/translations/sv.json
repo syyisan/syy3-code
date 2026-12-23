@@ -1,4 +1,5 @@
 {
+  "6f46be43ee7227b0": "När filerna återställdes skapades trådens worktree på nytt. Filer som inte kunde läggas tillbaka finns kvar i {folder}. Kopiera det du fortfarande behöver till worktreen och ta sedan bort mappen.",
   "29987bd71cde67a7": "Den här worktreen skapades utan {repositories}. {reason}",
   "c73dbb940ee53e3e": "Cachad",
   "eaaa76956055b6b6": "Forka från det senaste svaret",
