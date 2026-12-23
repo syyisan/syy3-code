@@ -1922,6 +1922,52 @@ if (update?.status === "pending") process.send({ type: "prepared", updateId: upd
     }),
   );
 
+  // Copied while a connection is open, so the newest event is only in the WAL and there is no -shm,
+  // which is how a pre-update copy looks.
+  const writeWalCopy = (source: string, copy: string) =>
+    Effect.sync(() => {
+      const db = new NodeSqlite.DatabaseSync(source);
+      try {
+        db.exec("PRAGMA journal_mode = WAL");
+        db.exec("PRAGMA wal_autocheckpoint = 0");
+        db.exec(
+          "CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, event_id TEXT NOT NULL)",
+        );
+        db.exec("INSERT INTO orchestration_events (event_id) VALUES ('a')");
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        db.exec("INSERT INTO orchestration_events (event_id) VALUES ('b')");
+        NodeFS.copyFileSync(source, copy);
+        NodeFS.copyFileSync(`${source}-wal`, `${copy}-wal`);
+      } finally {
+        db.close();
+      }
+    });
+  it.effect.each([
+    { name: "deletes a copy whose newest event is only in its WAL", live: ["a", "b", "c"] },
+    {
+      name: "keeps a copy of another history as it was when only its WAL tells",
+      live: ["a", "x", "c"],
+      kept: ["database", "database-wal"],
+    },
+  ])("$name", ({ live, kept }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-superseded-wal-" });
+      const backups = path.join(root, "runtime", "db-backup");
+      const copy = path.join(backups, "update-1.superseded");
+      const dbPath = path.join(root, "statev2.sqlite");
+      yield* fs.makeDirectory(copy, { recursive: true });
+      yield* writeWalCopy(path.join(root, "source.sqlite"), path.join(copy, "database"));
+      yield* writeEvents(dbPath, live);
+
+      yield* Effect.promise(() => discardSupersededBackups(root, dbPath));
+
+      assert.deepEqual(yield* fs.readDirectory(backups), kept ? ["update-1.superseded"] : []);
+      if (kept) assert.deepEqual((yield* fs.readDirectory(copy)).toSorted(), kept);
+    }),
+  );
+
   const writeEvents = (file: string, eventIds: ReadonlyArray<string>) =>
     Effect.sync(() => {
       const db = new NodeSqlite.DatabaseSync(file);

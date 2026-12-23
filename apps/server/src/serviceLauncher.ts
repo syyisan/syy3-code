@@ -1213,10 +1213,20 @@ async function databaseContinues(dbPath: string, backupPath: string): Promise<bo
       db.close();
     }
   };
-  const last = query(
-    backupPath,
-    "SELECT sequence, event_id FROM orchestration_events ORDER BY sequence DESC LIMIT 1",
-  );
+  // Reading a WAL database creates its sidecars and a read-only connection leaves them behind.
+  const added: Array<string> = [];
+  for (const sidecar of [`${backupPath}-wal`, `${backupPath}-shm`]) {
+    if (!(await pathExists(sidecar))) added.push(sidecar);
+  }
+  let last: ReturnType<typeof query>;
+  try {
+    last = query(
+      backupPath,
+      "SELECT sequence, event_id FROM orchestration_events ORDER BY sequence DESC LIMIT 1",
+    );
+  } finally {
+    for (const sidecar of added) await NodeFSP.rm(sidecar, { force: true }).catch(() => undefined);
+  }
   if (typeof last?.sequence !== "number" || typeof last.event_id !== "string") return false;
   return (
     query(
