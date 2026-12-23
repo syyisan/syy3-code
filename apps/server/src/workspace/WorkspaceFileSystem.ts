@@ -270,18 +270,25 @@ async function saveFile(
       }
       if (!(await isExpected())) return false;
     }
-    // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
+    let handle: NodeFSP.FileHandle;
     try {
-      await NodeFSP.writeFile(filePath, contents, {
-        flag:
-          NodeFS.constants.O_WRONLY |
+      // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
+      handle = await NodeFSP.open(
+        filePath,
+        NodeFS.constants.O_WRONLY |
           (expectedVersion === null ? NodeFS.constants.O_CREAT : 0) |
-          NodeFS.constants.O_TRUNC |
           (NodeFS.constants.O_NOFOLLOW ?? 0),
-      });
+      );
     } catch (error) {
       if (expectedVersion !== null && errorCode(error) === "ENOENT") return false;
       throw error;
+    }
+    try {
+      // Windows rejects O_TRUNC without O_CREAT, so the open file is emptied instead.
+      await handle.truncate();
+      await handle.writeFile(contents);
+    } finally {
+      await handle.close();
     }
     return true;
   } finally {
