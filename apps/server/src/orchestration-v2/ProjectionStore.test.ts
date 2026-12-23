@@ -3658,7 +3658,7 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
       yield* projectionStore.getThreadShell(threadId),
     );
   }
-  return { projectId, activeThreadId, forkThreadId, otherThreadId };
+  return { projectId, activeThreadId, archivedThreadId, forkThreadId, otherThreadId };
 });
 
 it.effect("finished tasks without a thread here are summarized without their history", () =>
@@ -3878,6 +3878,38 @@ it.effect("finished tasks without a thread here are summarized without their his
     assert.lengthOf(capped, limit);
     assert.isTrue(capped.every((summary) => summary.id.startsWith("copy:")));
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "checkout candidates keep archived runs and provider subagents working without runs",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const { projectId, activeThreadId, archivedThreadId, forkThreadId } =
+        yield* assertProjectScopedShells("checkout");
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+        VALUES ('checkout-run', ${archivedThreadId}, 1, ${driver}, ${providerInstanceId},
+          'waiting', ${DateTime.formatIso(yield* DateTime.now)}, '{}')`;
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json,
+        '$.creationSource', 'provider', '$.lineage.relationshipToParent', 'subagent',
+        '$.lineage.parentThreadId', ${forkThreadId}, '$.lineage.rootThreadId', ${forkThreadId})
+        WHERE thread_id = ${activeThreadId}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_nodes
+        (node_id, thread_id, root_node_id, kind, status, payload_json)
+        VALUES ('checkout-node', ${activeThreadId}, 'checkout-node', 'root_turn', 'pending', '{}')`;
+
+      const snapshot = yield* store.getShellSnapshot({ projectId, activityCandidatesOnly: true });
+      assert.deepEqual(
+        snapshot.threads.map((t) => [t.id, t.activityRunStatus]),
+        [[activeThreadId, "starting"]],
+      );
+      assert.deepEqual(
+        snapshot.archivedThreads.map((t) => [t.id, t.activityRunStatus]),
+        [[archivedThreadId, "waiting"]],
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("SQL shells read a subagent family and a worktree's threads", () =>
@@ -8778,6 +8810,23 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         scoped.threads.map((thread) => thread.id),
         [activeThreadId, forkThreadId],
       );
+
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+        VALUES ('list-running', ${activeThreadId}, 1, ${driver}, ${providerInstanceId}, 'running', ${now}, '{}'),
+               ('list-queued', ${otherThreadId}, 1, ${driver}, ${providerInstanceId}, 'queued', ${now}, '{}')`;
+      const candidates = yield* projectionStore.listActiveThreads(undefined, true);
+      assert.includeMembers(
+        candidates.map((thread) => thread.id),
+        [activeThreadId, otherThreadId],
+      );
+      const projectCandidates = yield* projectionStore.listActiveThreads(projectId, true);
+      assert.isTrue(projectCandidates.some((thread) => thread.id === activeThreadId));
+      assert.isTrue(projectCandidates.every((thread) => thread.projectId === projectId));
+      assert.isFalse(projectCandidates.some((thread) => thread.id === forkThreadId));
+      const ordinary = yield* projectionStore.listActiveThreads(projectId);
+      assert.isTrue(ordinary.some((thread) => thread.id === forkThreadId));
     }),
   );
 

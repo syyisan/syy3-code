@@ -5,8 +5,9 @@ import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ThreadPreviewState } from "../../previewStateStore";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
-import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { type ScopedThreadRef, type PreviewSessionSnapshot } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
@@ -302,22 +303,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   };
   const moveRightPanelSurfacesStable = useStableCallback(moveRightPanelSurfaces);
   const copyRightPanelFilePath = (relativePath: string) => {
-    if (typeof window === "undefined" || !navigator.clipboard?.writeText) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: m(msg("Failed to copy path")),
-          description: m(msg("Clipboard API unavailable.")),
-        }),
-      );
-      return;
-    }
-
+    const cwd = gitCwd ?? activeProjectCwd;
     const clipboardPath = formatFilePathForClipboard(
-      relativePath,
-      resolvePathLinkTarget(relativePath, gitCwd ?? activeProjectCwd ?? ""),
+      cwd ? resolveWorkspaceFilePath(relativePath, cwd) : relativePath,
     );
-    void navigator.clipboard.writeText(clipboardPath).then(undefined, (error) => {
+    void writeTextToClipboard(clipboardPath).then(undefined, (error) => {
       toastManager.add(
         stackedThreadToast({
           type: "error",

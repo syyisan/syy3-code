@@ -255,6 +255,10 @@
       "types": "./src/dpopCommon.ts",
       "import": "./src/dpopCommon.ts"
     },
+    "./fileContentRevision": {
+      "types": "./src/fileContentRevision.ts",
+      "import": "./src/fileContentRevision.ts"
+    },
     "./relayAuth": {
       "types": "./src/relayAuth.ts",
       "import": "./src/relayAuth.ts"
@@ -426,6 +430,10 @@
     "./testing/longTempDir": {
       "types": "./src/testing/longTempDir.ts",
       "import": "./src/testing/longTempDir.ts"
+    },
+    "./testing/tempDirectory": {
+      "types": "./src/testing/tempDirectory.ts",
+      "import": "./src/testing/tempDirectory.ts"
     },
     "./testing/windowsSh": {
       "types": "./src/testing/windowsSh.ts",

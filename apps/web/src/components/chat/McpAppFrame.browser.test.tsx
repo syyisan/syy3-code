@@ -153,7 +153,7 @@ describe("McpAppFrame", () => {
     const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
     const row = frame.parentElement!.parentElement!;
     // The app resizes only after the host's answer reached it, so the bridge works both ways.
-    await expect.element(row).toHaveStyle({ height: "321px" });
+    await expect.element(row).toHaveStyle({ height: "321px", borderTopWidth: "0px" });
 
     // A tool update hands the row an equal app in a new object, which re-attaches the host.
     await screen.rerender(element());
@@ -194,6 +194,35 @@ describe("McpAppFrame", () => {
     expect(commands.labels).toEqual([]);
   });
 
+  it("frames an app that requests a border without shrinking its height", async () => {
+    setup(NAVIGATING_APP_HTML);
+    const renderFrame = (prefersBorder: boolean) => (
+      <McpAppFrame
+        environmentId={EnvironmentId.make("environment")}
+        threadId={ThreadId.make("thread")}
+        conversationThreadId={ThreadId.make("thread")}
+        itemId={TurnItemId.make("item")}
+        revision="1"
+        app={{
+          attachmentId: "attachment",
+          server: "Demo",
+          tool: "show",
+          resourceUri: "ui://demo/app",
+          prefersBorder,
+        }}
+        onSendMessage={undefined}
+      />
+    );
+    await using screen = await render(renderFrame(true));
+    const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
+    const row = frame.parentElement!.parentElement!;
+    await expect.element(row).toHaveStyle({ height: "321px", borderTopWidth: "1px" });
+    expect(frame.clientHeight).toBe(321);
+
+    await screen.rerender(renderFrame(false));
+    await expect.element(row).toHaveStyle({ height: "321px", borderTopWidth: "0px" });
+  });
+
   it("answers an app whose document carries the bootstrap", async () => {
     setup(injectMcpAppDocumentBootstrap(`<script>${HOST_REQUESTS}</script>`, DOCUMENT_PROOF));
     await using screen = await render(
@@ -222,6 +251,131 @@ describe("McpAppFrame", () => {
         "environment-command:mcp-apps:update-model-context",
       ]),
     );
+  });
+
+  it("opens a same-environment thread link in T3 instead of a browser tab", async () => {
+    const target = "https://app.t3.codes/threads/environment/other-thread";
+    setup(
+      injectMcpAppDocumentBootstrap(
+        `<script>
+addEventListener("message", (event) => {
+  if (event.data === "tap") parent.postMessage({ jsonrpc: "2.0", id: "link", method: "ui/open-link", params: { url: ${JSON.stringify(target)} } }, "*");
+  else if (event.data?.id === "init") ${sizeChanged(200)}
+  else if (event.data?.id === "link") parent.postMessage({ answered: event.data }, "*");
+});
+parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params: {} }, "*");
+</script>`,
+        DOCUMENT_PROOF,
+      ),
+    );
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    await using screen = await render(
+      <McpAppFrame
+        environmentId={EnvironmentId.make("environment")}
+        threadId={ThreadId.make("thread")}
+        conversationThreadId={ThreadId.make("thread")}
+        itemId={TurnItemId.make("item")}
+        revision="1"
+        app={{
+          attachmentId: "attachment",
+          server: "Demo",
+          tool: "show",
+          resourceUri: "ui://demo/app",
+        }}
+        onSendMessage={undefined}
+      />,
+    );
+    const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
+    await expect.element(frame.parentElement!.parentElement!).toHaveStyle({ height: "200px" });
+    const answered = new Promise((resolve) =>
+      addEventListener("message", (event) => event.data?.answered && resolve(event.data.answered)),
+    );
+    // A tap inside the app: the frame has focus and the page has user activation.
+    frame.focus();
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: { isActive: true, hasBeenActive: true },
+    });
+    try {
+      frame.contentWindow!.postMessage("tap", "*");
+      await answered;
+      expect(open).not.toHaveBeenCalledWith(target, expect.anything(), expect.anything());
+    } finally {
+      Reflect.deleteProperty(navigator, "userActivation");
+      open.mockRestore();
+    }
+  });
+
+  it("reports a loopback link it cannot reach instead of resolving, and opens other links", async () => {
+    setup(
+      injectMcpAppDocumentBootstrap(
+        `<script>
+addEventListener("message", (event) => {
+  if (typeof event.data?.tap === "string") {
+    parent.postMessage({ jsonrpc: "2.0", id: event.data.id, method: "ui/open-link", params: { url: event.data.tap } }, "*");
+  } else if (event.data?.id === "init") {
+    ${sizeChanged(200)}
+  } else if (event.data?.id) {
+    parent.postMessage({ answered: event.data }, "*");
+  }
+});
+parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params: {} }, "*");
+</script>`,
+        DOCUMENT_PROOF,
+      ),
+    );
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    await using screen = await render(
+      <McpAppFrame
+        environmentId={EnvironmentId.make("environment")}
+        threadId={ThreadId.make("thread")}
+        conversationThreadId={ThreadId.make("thread")}
+        itemId={TurnItemId.make("item")}
+        revision="1"
+        app={{
+          attachmentId: "attachment",
+          server: "Demo",
+          tool: "show",
+          resourceUri: "ui://demo/app",
+        }}
+        onSendMessage={undefined}
+      />,
+    );
+    const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
+    await expect.element(frame.parentElement!.parentElement!).toHaveStyle({ height: "200px" });
+    const tap = (id: string, url: string) =>
+      new Promise<{ readonly result?: unknown; readonly error?: { readonly message?: string } }>(
+        (resolve) => {
+          const onMessage = (event: MessageEvent) => {
+            if (event.data?.answered?.id !== id) return;
+            removeEventListener("message", onMessage);
+            resolve(event.data.answered);
+          };
+          addEventListener("message", onMessage);
+          frame.contentWindow!.postMessage({ id, tap: url }, "*");
+        },
+      );
+    frame.focus();
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: { isActive: true, hasBeenActive: true },
+    });
+    try {
+      const loopbackReply = await tap("loopback", "http://127.0.0.1:4978/#/f/123");
+      expect(open).not.toHaveBeenCalled();
+      expect(loopbackReply.error?.message).toContain("localhost:4978");
+
+      const webReply = await tap("web", "https://example.com/docs");
+      expect(open).toHaveBeenCalledWith(
+        "https://example.com/docs",
+        "_blank",
+        "noopener,noreferrer",
+      );
+      expect(webReply.error).toBeUndefined();
+    } finally {
+      Reflect.deleteProperty(navigator, "userActivation");
+      open.mockRestore();
+    }
   });
 
   it("runs an app in a thread pop-out, and goes full screen only from input in the app", async () => {

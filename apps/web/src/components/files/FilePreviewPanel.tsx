@@ -5,6 +5,7 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { shortcutLabelForCommand } from "~/keybindings";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import {
   type AssetResource,
@@ -28,7 +29,7 @@ import {
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import {
-  normalizeLineBreaks,
+  uniformLineEndings,
   VirtualizedFile,
   type File as FileInstance,
   type FileContents,
@@ -153,7 +154,12 @@ import {
   workspaceAssetResource,
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
-import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
+import {
+  changeFileSaveSession,
+  dropFileDraft,
+  saveOverChangedFile,
+  useFileSaveSession,
+} from "./fileSaveSessions";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import {
   getOptimisticProjectFileQueryData,
@@ -934,6 +940,16 @@ function FileCommentAnnotation({
   );
 }
 
+function WorkspaceSourcePreview({
+  cwd,
+  name,
+  text,
+  ...props
+}: Omit<ComponentProps<typeof SourceFilePreview>, "cacheKey"> & { cwd: string }) {
+  const cacheKey = projectFileCacheKey(cwd, name, text);
+  return <SourceFilePreview {...props} name={name} text={text} cacheKey={cacheKey} />;
+}
+
 interface EditableFileSurfaceProps {
   environmentId: EnvironmentId;
   projectId?: ProjectId | undefined;
@@ -1023,25 +1039,25 @@ function EditableFileSurface({
     },
   };
 
+  const editorBaseline = uniformLineEndings(externalFile.contents);
   const handleEditChange = ({
     file,
     editor,
     lineAnnotations: nextLineAnnotations,
   }: EditorChangeEvent<"file", FileCommentAnnotationGroup, undefined>) => {
-    // The editor echoes a file reloaded from disk with one line ending for the whole file, so a
-    // mixed-EOL file is not an edit. It applies the reload as an undoable edit; undoing it would
-    // autosave the earlier contents over the file on disk, so the reload starts a new history.
-    if (
-      editedContents === null &&
-      normalizeLineBreaks(file.contents) === normalizeLineBreaks(externalFile.contents)
-    ) {
+    // The editor uses one line ending throughout. Undoing back to the loaded text must
+    // restore the original line endings, including mixed ones.
+    const atBaseline = file.contents === editorBaseline;
+    if (editedContents === null && atBaseline) {
+      // A reload is an undoable edit that would autosave the previous file over it.
       editor.getEditState()?.document?.clearHistory();
       return;
     }
-    if (file.contents === getProjectFileContents(environmentId, cwd, relativePath)) return;
-    setEditedContents(file.contents);
-    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents);
-    changeFileSaveSession(saveTarget, file.contents);
+    const nextContents = atBaseline ? externalFile.contents : file.contents;
+    if (nextContents === getProjectFileContents(environmentId, cwd, relativePath)) return;
+    setEditedContents(nextContents);
+    setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, contents);
+    changeFileSaveSession(saveTarget, nextContents);
     if (!nextLineAnnotations) return;
     const remapped = remapFileCommentAnnotations(nextLineAnnotations);
     // The editor hands back the array it was given until an edit moves an annotation.
@@ -1058,7 +1074,7 @@ function EditableFileSurface({
             startLine: entry.startLine,
             endLine: entry.endLine,
             text: entry.text,
-            contents: file.contents,
+            contents: nextContents,
           }),
         );
       }
@@ -1314,7 +1330,7 @@ function RenderedMarkdownSurface({
           getOptimisticProjectFileQueryData(environmentId, cwd, relativePath)?.contents ?? contents;
         const nextContents = setMarkdownTaskChecked(currentContents, markerOffset, checked);
         if (nextContents === currentContents) return;
-        setProjectFileQueryData(environmentId, cwd, relativePath, nextContents);
+        setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, currentContents);
         changeFileSaveSession(saveTarget, nextContents);
       };
 
@@ -1768,6 +1784,15 @@ export default function FilePreviewPanel({
               fileManagerAction={fileManagerAction}
             />
           ) : null}
+          {showsRawText ? (
+            <FileSurfaceAction
+              label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
+              pressed={wordWrap}
+              onPress={() => setWordWrapOverride(!wordWrap)}
+            >
+              <WrapTextIcon className="size-3.5" />
+            </FileSurfaceAction>
+          ) : null}
           {canToggleRendered && renderedMode ? (
             <FileSurfaceAction
               label={renderedToggleLabel(renderedMode, rendered, m)}
@@ -1795,15 +1820,6 @@ export default function FilePreviewPanel({
               ) : (
                 <EyeIcon className="size-3.5" />
               )}
-            </FileSurfaceAction>
-          ) : null}
-          {showsRawText ? (
-            <FileSurfaceAction
-              label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
-              pressed={wordWrap}
-              onPress={() => setWordWrapOverride(!wordWrap)}
-            >
-              <WrapTextIcon className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
           {copyableContents !== null && previewPath !== null ? (
@@ -1851,6 +1867,38 @@ export default function FilePreviewPanel({
       {relativePath && !attachment && !isHostFile && !canWriteFiles && !fileAccess.isPending ? (
         <div className="shrink-0 border-b px-3 py-1.5 text-2xs text-muted-foreground">
           <T>Read-only connection. Unsaved edits are kept until write access returns.</T>
+        </div>
+      ) : null}
+      {relativePath && file.changedOnDisk ? (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs"
+        >
+          <span className="min-w-48 flex-1 text-muted-foreground">
+            <T>The file changed on disk while you were editing. Saving replaces that change.</T>
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!canWriteFiles || file.isOverwriting}
+            onClick={() =>
+              saveOverChangedFile({ environmentId, cwd, relativePath }, handlePendingChange)
+            }
+          >
+            <T>Save</T>
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={file.isOverwriting}
+            onClick={() => {
+              dropFileDraft({ environmentId, cwd, relativePath });
+              handlePendingChange(relativePath, false);
+              file.refresh();
+            }}
+          >
+            <T>Load the file and drop my changes</T>
+          </Button>
         </div>
       ) : null}
       {previewPath &&
@@ -2039,10 +2087,10 @@ export default function FilePreviewPanel({
               file.data.readOnly === true ||
               isHostFile ||
               !canWriteFiles ? (
-              <SourceFilePreview
+              <WorkspaceSourcePreview
+                cwd={cwd}
                 name={relativePath}
                 text={file.data.contents}
-                cacheKey={projectFileCacheKey(cwd, relativePath, file.data.contents)}
                 onPostRender={fileLineReveal("codeView")}
                 wordWrap={wordWrap}
               />

@@ -4,6 +4,7 @@ import {
   type EnvironmentId,
   ProjectId,
   type ProjectReadFileResult,
+  ProjectWriteFileError,
   type ScopedProjectRef,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -18,6 +19,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import {
   type EnvironmentRpcInput,
   type EnvironmentRpcSuccess,
+  getInitialServerConfig,
   request,
   requestGuarded,
 } from "../rpc/client.ts";
@@ -31,6 +33,7 @@ import {
 import { createProject, deleteProject, updateProject } from "../operations/commands.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { createFileMetadataAtoms } from "./fileMetadata.ts";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import { normalizeProjectPathForComparison, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 
 export type {
@@ -42,7 +45,16 @@ export type {
 export type OptimisticProjectFile = {
   readonly data: ProjectReadFileResult;
 } & (
-  | { readonly saved: false }
+  | {
+      readonly saved: false;
+      /**
+       * Revisions of the texts a save may replace: what the person saw before the edit, and what a
+       * save that got no answer may have left. Null is the person's decision to replace anything.
+       */
+      readonly replaces: ReadonlyArray<string> | null;
+      /** The file has another text on disk, so only a save that the person decided on goes out. */
+      readonly changedOnDisk: boolean;
+    }
   | {
       readonly saved: true;
       /** Only this query's next successful answer can replace the saved contents. */
@@ -71,6 +83,52 @@ function writtenFilePaths(
   );
 }
 
+/**
+ * Compares the file here for a server that ignores `ifRevisions`. A change between this read and
+ * the write is still lost there.
+ */
+const checkRevisionsForOlderServer = Effect.fn("projects.checkRevisionsForOlderServer")(function* (
+  input: EnvironmentRpcInput<typeof WS_METHODS.projectsWriteFile>,
+) {
+  const { cwd, relativePath, contents, ifRevisions } = input;
+  if (ifRevisions === undefined) return;
+  const checkedByServer = yield* getInitialServerConfig().pipe(
+    Effect.map((config) => config.environment.capabilities.fileWriteRevisions === true),
+    Effect.orElseSucceed(() => false),
+  );
+  if (checkedByServer) return;
+  const matches = yield* requestGuarded(WS_METHODS.projectsReadFile, {
+    cwd,
+    relativePath,
+    allowMissing: true,
+  }).pipe(
+    Effect.map(
+      (disk) =>
+        disk.exists !== false &&
+        !disk.truncated &&
+        [...ifRevisions, fileContentRevision(contents)].includes(
+          fileContentRevision(disk.contents),
+        ),
+    ),
+    Effect.catchTags({
+      ProjectReadFileError: (cause) =>
+        cause.failure === "binary_file" || cause.failure === "path_not_file"
+          ? Effect.succeed(false)
+          : Effect.fail(
+              new ProjectWriteFileError({
+                cwd,
+                relativePath,
+                failure: cause.failure ?? "operation_failed",
+                cause,
+              }),
+            ),
+    }),
+  );
+  if (!matches) {
+    return yield* new ProjectWriteFileError({ cwd, relativePath, failure: "changed_on_disk" });
+  }
+});
+
 export class ScratchProjectNotLoadedError extends Schema.TaggedError<ScratchProjectNotLoadedError>()(
   "ScratchProjectNotLoadedError",
   { projectId: ProjectId },
@@ -85,6 +143,8 @@ export class ScratchProjectNotLoadedError extends Schema.TaggedError<ScratchProj
     ];
   }
 }
+
+const FILE_CACHE_IDLE_TTL_MS = 5 * 60_000;
 
 // Kept alive so a swept node does not reset the count and fake a refresh. Only directories a
 // diff preview has read are ever created.
@@ -103,6 +163,8 @@ export function createProjectEnvironmentAtoms<R, E>(
   const fileScheduler = createAtomCommandScheduler();
   const optimisticFileFamily = Atom.family((key: string) =>
     Atom.make<OptimisticProjectFile | null>(null).pipe(
+      // A saved overlay outlives a closed preview as long as the stale read it covers.
+      Atom.setIdleTTL(FILE_CACHE_IDLE_TTL_MS),
       Atom.withLabel(`environment-data:projects:optimistic-file:${key}`),
     ),
   );
@@ -112,7 +174,7 @@ export function createProjectEnvironmentAtoms<R, E>(
     // A file can change outside this client, so reopening it reads it again. The idle TTL only
     // keeps the last contents on screen while that read runs.
     staleTimeMs: 0,
-    idleTtlMs: 5 * 60_000,
+    idleTtlMs: FILE_CACHE_IDLE_TTL_MS,
     onAnswer: (target, _value, registry): Effect.Effect<void> =>
       Effect.sync(() => {
         const atom = optimisticFileFamily(
@@ -256,7 +318,8 @@ export function createProjectEnvironmentAtoms<R, E>(
           JSON.stringify([environmentId, input.cwd, input.relativePath]),
       },
       execute: (input) =>
-        requestGuarded(WS_METHODS.projectsWriteFile, input).pipe(
+        checkRevisionsForOlderServer(input).pipe(
+          Effect.andThen(requestGuarded(WS_METHODS.projectsWriteFile, input)),
           Effect.tap((result) =>
             Effect.forEach(writtenFilePaths(input, result), fileMetadata.invalidate),
           ),

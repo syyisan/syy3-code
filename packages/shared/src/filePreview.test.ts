@@ -221,6 +221,47 @@ describe("attachment preview classification", () => {
     expect(() => decodeFilePreviewText(new Uint8Array([65, 0, 66]))).toThrow("binary");
     expect(() => decodeFilePreviewText(new Uint8Array([255]))).toThrow("UTF-8");
   });
+  it("decodes a GBK source file instead of rejecting it", () => {
+    const gbk = new Uint8Array([
+      0x2f, 0x2f, 0x20, 0xd6, 0xd0, 0xce, 0xc4, 0xd7, 0xa2, 0xca, 0xcd, 0x0a, 0x69, 0x6e, 0x74,
+      0x20, 0x61, 0x20, 0x3d, 0x20, 0x31, 0x3b, 0x0a,
+    ]);
+    expect(decodeFilePreviewText(gbk)).toEqual({
+      text: "// 中文注释\nint a = 1;\n",
+      truncated: false,
+    });
+    // Every byte pair here is also a Hangul syllable in CP949.
+    const hello = [0xc4, 0xe3, 0xba, 0xc3];
+    expect(decodeFilePreviewText(new Uint8Array(hello)).text).toBe("你好");
+    expect(
+      decodeFilePreviewText(new Uint8Array([...hello, ...hello, ...hello, ...hello])).text,
+    ).toBe("你好你好你好你好");
+  });
+  it("does not show a CP949/EUC-KR file as GB18030 Chinese mojibake", () => {
+    // "배정번호,건조 1존 OP\n102410,75.6648\n" encoded as CP949
+    const cp949 = new Uint8Array([
+      0xb9, 0xe8, 0xc1, 0xa4, 0xb9, 0xf8, 0xc8, 0xa3, 0x2c, 0xb0, 0xc7, 0xc1, 0xb6, 0x20, 0x31,
+      0xc1, 0xb8, 0x20, 0x4f, 0x50, 0x0a, 0x31, 0x30, 0x32, 0x34, 0x31, 0x30, 0x2c, 0x37, 0x35,
+      0x2e, 0x36, 0x36, 0x34, 0x38, 0x0a,
+    ]);
+    expect(decodeFilePreviewText(cp949).text).toBe("배정번호,건조 1존 OP\n102410,75.6648\n");
+    expect(decodeFilePreviewText(cp949.subarray(4, 21)).text).toBe("번호,건조 1존 OP\n");
+    expect(decodeFilePreviewText(cp949.subarray(0, 8)).text).toBe("배정번호");
+  });
+  it("still prefers UTF-8 when the bytes are valid UTF-8", () => {
+    expect(decodeFilePreviewText(new TextEncoder().encode("// 中文注释\n")).text).toBe(
+      "// 中文注释\n",
+    );
+  });
+  it("drops a GBK character split by the preview boundary", () => {
+    const bytes = new Uint8Array(FILE_TEXT_PREVIEW_MAX_BYTES + 1).fill(0x61);
+    bytes.set([0xd6, 0xd0], 0);
+    bytes.set([0xce, 0xc4], FILE_TEXT_PREVIEW_MAX_BYTES - 1);
+    expect(decodeFilePreviewText(bytes)).toEqual({
+      text: `中${"a".repeat(FILE_TEXT_PREVIEW_MAX_BYTES - 3)}`,
+      truncated: true,
+    });
+  });
   it.each(["doc", "xls", "ppt", "7z", "rar"])(
     "retains the binary fallback for %s, which opencode does not render",
     (extension) => {

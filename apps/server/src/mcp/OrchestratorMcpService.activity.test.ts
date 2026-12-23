@@ -15,6 +15,10 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import {
+  expandAssistantCitationsForProvider,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -248,6 +252,7 @@ it("readThread preserves caller access errors and prefers activity-run status ov
     expect(result.thread.status).toBe("running");
     expect(result.thread.latestRunId).toBe(cancelledRunId);
     expect(result.thread.activeRunId).toBe(activeRunId);
+    expect(result.recentRuns.map((run) => run.ordinal)).toEqual([2]);
     expect(result.thread.pinned).toBe(true);
     expect(result.thread.blockedOnThreadWait).toBe(true);
     expect(result.thread.pendingBackgroundTasks).toEqual([
@@ -308,7 +313,23 @@ it("readThread preserves caller access errors and prefers activity-run status ov
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-it("readThread pages cut-off text without splitting an emoji across pages", async () => {
+it("readThread preserves emoji and pages the user reply before quoted excerpts", async () => {
+  const replyId = TurnItemId.make("reply");
+  const quotes = ["春", "夏", "秋"].map((season) => {
+    const text = season.repeat(200);
+    return serializeAssistantCitation({
+      version: 1,
+      environmentId,
+      threadId: parentThreadId,
+      messageId: MessageId.make(`answer-${season}`),
+      text,
+      start: 0,
+      end: text.length,
+      prefix: "",
+      suffix: "",
+    });
+  });
+  const reply = `読む順番は${quotes.join("、")}です。冬も追加してください。`;
   const text = "a😀bc";
   const itemId = TurnItemId.make("turn-item-mcp-reasoning");
   const webhookToolItemId = TurnItemId.make("turn-item-mcp-webhook-tool");
@@ -320,7 +341,16 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
       instanceId: parentInstanceId,
       model: "gpt-5.4",
     }),
-    runs: [makeRun({ id: activeRunId, ordinal: 1, status: "running" })],
+    runs: [
+      ...Array.from({ length: 5 }, (_, index) =>
+        makeRun({
+          id: RunId.make(`run-mcp-compact-${index + 1}`),
+          ordinal: index + 1,
+          status: "completed",
+        }),
+      ),
+      makeRun({ id: activeRunId, ordinal: 6, status: "running" }),
+    ],
     visibleTurnItems: [],
     providerTurns: [],
     runtimeRequests: [],
@@ -372,6 +402,17 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
         },
       },
     },
+    {
+      ...row,
+      position: 13,
+      sourceItemId: replyId,
+      item: {
+        ...row.item,
+        type: "user_message",
+        messageId: MessageId.make("reply"),
+        text: reply,
+      },
+    },
   ];
 
   const layer = layerOrchestratorService.pipe(
@@ -382,6 +423,7 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
             const remaining = rows.filter(
               (candidate) =>
                 candidate.position > (options.afterPosition ?? -1) &&
+                candidate.position < (options.beforePosition ?? Infinity) &&
                 (options.itemId === undefined || candidate.sourceItemId === options.itemId),
             );
             return Effect.succeed({
@@ -395,7 +437,13 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
             });
           },
           getThreadRecords: () => Effect.succeed(projection),
-          getProjectThreadRecords: () => Effect.succeed(projection),
+          getProjectThreadRecords: (_input, _fields, filter) =>
+            Effect.succeed({
+              ...projection,
+              runs: projection.runs
+                .toSorted((left, right) => right.ordinal - left.ordinal)
+                .slice(0, filter?.latestRunLimit),
+            }),
           getRunCount: () => Effect.succeed(projection.runs.length),
           getThreadShell: () =>
             Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
@@ -437,8 +485,10 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
         expect(result.items[0]).toMatchObject({
           text,
           textTruncated: index < expected.length - 1,
-          nextTextOffset: index < expected.length - 1 ? textOffset : null,
         });
+        expect(result.items[0]?.nextTextOffset).toBe(
+          index < expected.length - 1 ? textOffset : undefined,
+        );
       }
     }
     const first = yield* service.readThread(makeScope(), {
@@ -453,6 +503,47 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
     expect(first.items).toHaveLength(10);
     expect(first).toMatchObject({ nextPosition: 9, hasMore: true });
 
+    expect(first.recentRuns.map((run) => run.ordinal)).toEqual([6]);
+    expect("executedModel" in first.recentRuns[0]!).toBe(false);
+    expect("pullRequests" in first.thread).toBe(false);
+    expect("pullRequestCount" in first.thread).toBe(false);
+    expect("openPullRequestCount" in first.thread).toBe(false);
+    expect("lastTitleRegeneration" in first.thread).toBe(false);
+    expect("pinned" in first.thread).toBe(false);
+    expect("blockedOnThreadWait" in first.thread).toBe(false);
+    expect("pendingBackgroundTasks" in first.thread).toBe(false);
+    expect("earlierPosition" in first).toBe(false);
+    expect("nextTextOffset" in first.items[0]!).toBe(false);
+
+    const paged = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      beforePosition: 1,
+    });
+    expect(paged.recentRuns).toEqual([]);
+    expect(paged.thread).toMatchObject({ status: "running", latestRunId: activeRunId });
+
+    const explicit = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      runLimit: 4,
+    });
+    expect(explicit.recentRuns.map((run) => run.ordinal)).toEqual([6, 5, 4, 3]);
+
+    const read = { threadId: parentThreadId, itemId: replyId, maxCharsPerItem: 1_500 };
+    const page = (yield* service.readThread(makeScope(), read)).items[0]!;
+    expect(page.text).toContain("冬も追加してください。\n\n<assistant_citations>");
+    expect(page.text).not.toContain("t3-citation://");
+    expect(page.textTruncated).toBe(true);
+    const rest = yield* service.readThread(makeScope(), {
+      ...read,
+      textOffset: page.nextTextOffset!,
+    });
+    expect(rest.items[0]?.textTruncated).toBe(false);
+    expect([page.text, rest.items[0]?.text].join("")).toBe(
+      expandAssistantCitationsForProvider(reply),
+    );
+
     const webhookTool = yield* service.readThread(makeScope(), {
       threadId: parentThreadId,
       view: "activity",
@@ -464,6 +555,9 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
     expect(webhookToolText).toContain("/api/hooks/task-1/[withheld]");
     expect(webhookToolText).not.toContain(webhookToken);
     expect(webhookToolText).not.toContain('"s3"');
+    expect(webhookToolText).not.toContain('\n  "');
+    expect(webhookTool.recentRuns).toEqual([]);
+    expect(webhookTool.earlierPosition).toBeUndefined();
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
