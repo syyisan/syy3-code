@@ -24,6 +24,7 @@ import {
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
 } from "@t3tools/contracts";
 import {
@@ -2788,6 +2789,179 @@ it.effect("refuses a limited caller's answer to a turn started above its limit",
       assert.equal(
         (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]?.status,
         "resolved",
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+// A manager relayed a user's answer with t3_thread_send while the worker's turn waited on
+// AskUserQuestion; the send reported steered and the worker stayed blocked.
+it.effect("refuses an agent's steer into a turn blocked on a live question", () =>
+  Effect.gen(function* () {
+    const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness("steer-question");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const now = yield* DateTime.now;
+      const requestId = RuntimeRequestId.make("request:question");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const turn = projection.providerTurns[0]!;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("question"),
+            type: "runtime-request.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: requestId,
+              nodeId: turn.nodeId,
+              providerTurnId: turn.id,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: projection.providerSessions[0]!.id,
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        ],
+      });
+      const send = (name: string, source: "mcp" | "web") =>
+        ({
+          type: "message.dispatch",
+          commandId: CommandId.make(name),
+          threadId,
+          messageId: MessageId.make(`message:${name}`),
+          text: "Use Postgres.",
+          attachments: [],
+          dispatchMode: { type: "steer_active", targetRunId: projection.runs[0]!.id },
+          deliveryIntent: "auto",
+          createdBy: source === "mcp" ? "agent" : "user",
+          creationSource: source,
+        }) as const;
+      const refused = yield* orchestrator.dispatch(send("relay", "mcp")).pipe(Effect.flip);
+      assert.ok(refused._tag === "OrchestratorSteerBlockedByQuestionError");
+      assert.deepEqual(refused.requestIds, [requestId]);
+      assert.include(refused.message, requestId);
+      yield* worker.drain();
+      assert.deepEqual(steered, []);
+      assert.isFalse(
+        (yield* orchestrator.getThreadProjection(threadId)).messages.some(
+          (message) => message.id === MessageId.make("message:relay"),
+        ),
+      );
+
+      // The user's own steer is unchanged.
+      yield* orchestrator.dispatch(send("user", "web"));
+      yield* worker.drain();
+      assert.lengthOf(steered, 1);
+
+      // The refusal records no receipt, so the same send goes through once the question is answered.
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("answer"),
+        threadId,
+        requestId,
+        answers: { database: "Postgres" },
+      });
+      yield* orchestrator.dispatch(send("relay", "mcp"));
+      yield* worker.drain();
+      assert.lengthOf(steered, 2);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a linked agent's queued message only holds back its own later sends", () =>
+  Effect.gen(function* () {
+    const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness("linked-order");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const targetRunId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+      const sender = {
+        environmentId: EnvironmentId.make("one"),
+        threadId: ThreadId.make("thread:sender"),
+        title: "Sender",
+      };
+      const send = (text: string, linkedSender?: OrchestrationV2LinkedSender) =>
+        orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(text),
+            threadId,
+            messageId: MessageId.make(`message:${text}`),
+            text,
+            attachments: [],
+            dispatchMode: { type: "steer_active", targetRunId },
+            deliveryIntent: "auto",
+            createdBy: "agent",
+            creationSource: "mcp",
+            ...(linkedSender === undefined ? {} : { linkedSender }),
+          })
+          .pipe(Effect.andThen(worker.drain()));
+      yield* send("/context", sender);
+      yield* send("same sender", { ...sender, title: "Renamed" });
+      assert.deepEqual(steered, []);
+
+      yield* send("other thread", { ...sender, threadId: ThreadId.make("thread:other") });
+      yield* send("other environment", { ...sender, environmentId: EnvironmentId.make("two") });
+      yield* send("local");
+      assert.lengthOf(steered, 3);
+      assert.match(steered[0]!, /other thread$/);
+      assert.match(steered[1]!, /other environment$/);
+      assert.match(steered[2]!, /local$/);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
+        ["running", "queued", "queued"],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("agent auto sends stop overtaking a turn queued for too long", () =>
+  Effect.gen(function* () {
+    const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness("queued-fairness");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const targetRunId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+      const send = (text: string, sender: string, mode: "auto" | "steer" | "queue") =>
+        orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(text),
+            threadId,
+            messageId: MessageId.make(`message:${text}`),
+            text,
+            attachments: [],
+            ...(mode === "queue"
+              ? { dispatchMode: { type: "queue_after_active" }, explicitQueue: true }
+              : { dispatchMode: { type: "steer_active", targetRunId }, deliveryIntent: mode }),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make(sender),
+          })
+          .pipe(Effect.andThen(worker.drain()));
+      yield* send("next task", "thread:lead", "queue");
+      yield* send("lead fix", "thread:lead", "auto");
+      yield* send("worker ping", "thread:worker", "auto");
+      assert.lengthOf(steered, 2);
+
+      yield* TestClock.adjust("5 minutes");
+      yield* send("late ping", "thread:worker", "auto");
+      yield* send("explicit steer", "thread:worker", "steer");
+      assert.lengthOf(steered, 3);
+      assert.match(steered[2]!, /explicit steer$/);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
+        ["running", "queued", "queued"],
       );
     }).pipe(Effect.provide(layer));
   }),
