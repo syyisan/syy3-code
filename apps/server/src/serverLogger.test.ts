@@ -9,9 +9,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redactable from "effect/Redactable";
 import * as Path from "effect/Path";
+import * as TestConsole from "effect/testing/TestConsole";
 
+import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerConfig from "./config.ts";
+import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ServerLogger from "./serverLogger.ts";
+import { openStartupBrowser } from "./serverRuntimeStartup.ts";
 
 const layerConfig = (overrides: Partial<ServerConfig.ServerConfig["Service"]> = {}) =>
   Layer.effect(
@@ -105,5 +109,36 @@ describe("ServerLoggerLive", () => {
       assert.include(output, "cause: 'cause'");
       assert.notInclude(output, "secret-token-value");
     }),
+  );
+
+  it.effect("prints the pairing URL and opens the browser on the server's own URL", () =>
+    Effect.gen(function* () {
+      const launched: Array<string> = [];
+      yield* openStartupBrowser.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerConfig({ host: "localhost", port: 3773 }),
+            Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+              issueStartupPairingUrl: (baseUrl) =>
+                Effect.succeed(`${baseUrl}/pair#token=PAIRTOKEN7Q4K9`),
+            }),
+            Layer.mock(ExternalLauncher.ExternalLauncher)({
+              launchBrowser: (target) => Effect.sync(() => void launched.push(target)),
+            }),
+          ),
+        ),
+      );
+
+      // Another OS account can read a launcher's command line, so the token stays off it.
+      assert.deepStrictEqual(launched, ["http://localhost:3773"]);
+      const printed = (yield* TestConsole.logLines).map((line) =>
+        Array.isArray(line) ? line.join(" ") : String(line),
+      );
+      assert.isTrue(
+        printed.some((line) =>
+          line.includes("pairingUrl: http://localhost:3773/pair#token=PAIRTOKEN7Q4K9"),
+        ),
+      );
+    }).pipe(Effect.provide(TestConsole.layer)),
   );
 });

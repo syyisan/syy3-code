@@ -92,6 +92,7 @@ it.effect.each([
     const inputs: unknown[] = [];
     const attachments: Parameters<ServerBrowser.ServerBrowser["Service"]["attachViewer"]>[0][] = [];
     const delivered = Promise.withResolvers<void>();
+    const frameCaps = yield* Queue.unbounded<readonly [number, number]>();
     const frame = new Uint8Array([255, 216, 255, 217]);
     const output = yield* Queue.make<ServerBrowser.ServerBrowserViewerOutput>();
     yield* Queue.offer(output, { _tag: "viewport", width: 1280, height: 800 });
@@ -109,6 +110,7 @@ it.effect.each([
           attachments.push(input);
           return {
             output,
+            setFrameCap: (maxWidth, maxHeight) => Queue.offer(frameCaps, [maxWidth, maxHeight]),
             input: (message) =>
               Effect.sync(() => {
                 if (inputs.push(message) > mutations.length) delivered.resolve();
@@ -156,7 +158,13 @@ it.effect.each([
     // Input is forked, so a viewer allowed to operate also waits for the last of it.
     if (canOperate) yield* Effect.promise(() => delivered.promise);
     expect(frames).toEqual([frame, frame]);
-    expect(viewports).toEqual([{ type: "viewport", width: 1280, height: 800 }]);
+    expect(viewports).toEqual([
+      { type: "frameCapSupported" },
+      { type: "viewport", width: 1280, height: 800 },
+    ]);
+    // A new cap, clamped, reaches the attached viewer even when it only reads.
+    socket.send(JSON.stringify({ type: "frameCap", maxWidth: 1600, maxHeight: 9000 }));
+    expect(yield* Queue.take(frameCaps)).toEqual([1600, 4320]);
     expect(inputs).toEqual(canOperate ? [...mutations, null] : []);
     expect(attachments).toEqual([
       {
@@ -202,7 +210,8 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
-      attachViewer: () => Effect.succeed({ output, input: () => Effect.void }),
+      attachViewer: () =>
+        Effect.succeed({ output, setFrameCap: () => Effect.void, input: () => Effect.void }),
     });
     const services = yield* Layer.build(
       HttpRouter.serve(
@@ -235,6 +244,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     socket.binaryType = "arraybuffer";
     socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string" && (event.data as ArrayBuffer).byteLength === 0) return;
+      if (event.data === '{"type":"frameCapSupported"}') return;
       received.push(
         typeof event.data === "string"
           ? JSON.parse(event.data).type

@@ -1,5 +1,6 @@
 {
   "29987bd71cde67a7": "Este worktree se creó sin {repositories}. {reason}",
+  "c73dbb940ee53e3e": "En caché",
   "eaaa76956055b6b6": "Bifurcar desde la última respuesta",
   "4d52ed8049ea3976": "No se puede bifurcar desde la última respuesta.",
   "4bcfa3b976a421cf": "Chat lateral",
@@ -7932,9 +7933,8 @@
   "95e792b0c8b0121a": "Crea un enlace nuevo para compartir desde este cliente.",
   "c70997735272aa6c": "Copia el token y empareja desde otro cliente usando el host accesible de este backend.",
   "13488d9b83ff07dc": "Compartir",
-  "be77eeb30301c795": "Copiar código",
   "5adbfd44f824ee4e": "Acceder a esta máquina mediante",
-  "8da0cf9e4d783da6": "Copiar solo el código",
+  "9a6bcf12047ed04f": "Copiar solo el código",
   "ee9a4237b04b3cf5": "No hay QR para este endpoint. Otro dispositivo que escanee un enlace de loopback se conectaría a sí mismo; copia la URL para usarla en esta máquina.",
   "415be9664d98e332": "Este dispositivo",
   "ee9249732796c1e0": "Usar en otra app (MCP)",

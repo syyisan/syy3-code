@@ -1,5 +1,6 @@
 {
   "29987bd71cde67a7": "This worktree was made without {repositories}. {reason}",
+  "c73dbb940ee53e3e": "Cached",
   "eaaa76956055b6b6": "Fork from the last response",
   "4d52ed8049ea3976": "Cannot fork from the last response.",
   "4bcfa3b976a421cf": "Side chat",
@@ -7940,9 +7941,8 @@
   "95e792b0c8b0121a": "Create a new link to share from this client.",
   "c70997735272aa6c": "Copy the token and pair from another client using this backend's reachable host.",
   "13488d9b83ff07dc": "Share",
-  "be77eeb30301c795": "Copy code",
   "5adbfd44f824ee4e": "Reach this machine via",
-  "8da0cf9e4d783da6": "Copy code only",
+  "9a6bcf12047ed04f": "Copy code only",
   "ee9a4237b04b3cf5": "No QR for this endpoint. Another device scanning a loopback link would dial itself; copy the URL for use on this machine instead.",
   "415be9664d98e332": "This device",
   "ee9249732796c1e0": "Use in another app (MCP)",

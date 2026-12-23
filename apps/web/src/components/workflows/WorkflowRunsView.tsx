@@ -1,4 +1,8 @@
-import { type EnvironmentId, type WorkflowRunReference } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  WorkflowRequestError,
+  type WorkflowRunReference,
+} from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { WorkflowIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
@@ -28,6 +32,7 @@ import {
   groupWorkflowRuns,
   listedWorkflowRuns,
   workflowQuestionKinds,
+  withWorkflowRun,
   workflowRunAskingKind,
   workflowRunAsksKind,
   workflowRunLists,
@@ -39,6 +44,7 @@ import {
 } from "@t3tools/client-runtime/workflows";
 
 const WORKFLOWS_GUIDE_URL = "https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md";
+const isWorkflowRequestError = Schema.is(WorkflowRequestError);
 const EVERY_WORKFLOW = "";
 // Never a kind: the questions of no kind are filtered by the empty kind.
 const EVERY_KIND = "*";
@@ -108,16 +114,27 @@ export function WorkflowRunsView({
   const gt = useGT();
   const m = useMessages();
   const [showSkipped, setShowSkipped] = useState(false);
-  const snapshot = live.data;
+  // The list holds only the newest runs, so an older one opened by its link is read on its own.
+  const lookUp =
+    selectedRunId !== null &&
+    live.data !== null &&
+    !live.data.runs.some((run) => run.runId === selectedRunId);
+  const unlisted = useEnvironmentQuery(
+    lookUp
+      ? serverEnvironment.workflowRun({ environmentId, input: { runId: selectedRunId } })
+      : null,
+  );
+  const snapshot = live.data === null ? null : withWorkflowRun(live.data, unlisted.data);
   if (live.error) {
     return <WorkflowsEmpty title={gt("Could not load workflow runs")} description={live.error} />;
   }
+  const loading = (
+    <p className="p-6 text-sm text-muted-foreground" role="status">
+      <T>Loading workflow runs…</T>
+    </p>
+  );
   if (!snapshot) {
-    return (
-      <p className="p-6 text-sm text-muted-foreground" role="status">
-        <T>Loading workflow runs…</T>
-      </p>
-    );
+    return loading;
   }
   // A broken file is said even where nothing has run, or its workflows would just seem missing.
   const problemAlert =
@@ -148,7 +165,13 @@ export function WorkflowRunsView({
         {empty}
       </div>
     );
-  const notHere = (
+  // Only the server's answer says there is no such run; a dropped connection says why.
+  const lookupFailed = unlisted.error !== null && !isWorkflowRequestError(unlisted.failure);
+  const notHere = lookupFailed ? (
+    <WorkflowsEmpty title={gt("Could not load workflow runs")} description={unlisted.error} />
+  ) : unlisted.isPending && unlisted.error === null ? (
+    loading
+  ) : (
     <WorkflowsEmpty
       title={gt("This run is not here")}
       description={
