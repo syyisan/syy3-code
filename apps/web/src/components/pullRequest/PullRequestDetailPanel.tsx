@@ -1541,8 +1541,8 @@ export function PullRequestDetailPanel({
       ? summarizePullRequestChecks(detail.checks, resolve)
       : null;
   const approvalCount =
-    detail && !detail.commentsTruncated
-      ? latestPullRequestReviewOutcomes(detail.comments, detail.commits).filter(
+    detail && (!detail.commentsTruncated || detail.currentApprovers !== undefined)
+      ? latestPullRequestReviewOutcomes(detail).filter(
           (entry) => entry.outcome === "approved" && !entry.stale,
         ).length
       : 0;

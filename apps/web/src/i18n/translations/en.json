@@ -7580,6 +7580,7 @@
   "e9b5bb104e03c539": "View commit {sha}",
   "47ba24d84b28d26d": "Untitled commit",
   "082161883c5b2ac9": "{term, select, mr {Merge request} cr {Change request} other {Pull request}} opened",
+  "73897b408a55cf27": "Previously approved",
   "06aa7fbb04bee0f3": "Approved, before the latest commits",
   "042d9dd81dd9fef3": "Changes requested, before the latest commits",
   "5f7a8589a5b15102": "Review dismissed, before the latest commits",

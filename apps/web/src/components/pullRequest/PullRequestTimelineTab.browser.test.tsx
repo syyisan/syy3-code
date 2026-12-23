@@ -177,6 +177,50 @@ it.each(["review", "issue-comment", "resolved-reply"] as const)(
   },
 );
 
+it("marks a GitLab approval that no longer counts, and keeps its withdrawal", async () => {
+  const verdict = (
+    id: string,
+    login: string,
+    reviewState: string,
+    approvalConfirmed?: boolean,
+  ) => ({
+    id,
+    kind: "review" as const,
+    author: { login, name: null, avatarUrl: null },
+    body: "",
+    createdAt: `2026-10-01T00:00:0${id}Z`,
+    url: null,
+    path: null,
+    reviewState,
+    ...(approvalConfirmed === undefined ? {} : { approvalConfirmed }),
+  });
+  await using screen = await render(
+    <div style={{ height: 600 }}>
+      <PullRequestTimelineTab
+        scrollerRef={() => {}}
+        detail={{
+          ...detail,
+          provider: SourceControlProviderKind.make("gitlab"),
+          commits: [],
+          comments: [
+            verdict("1", "ada", "APPROVED", false),
+            verdict("2", "ada", "DISMISSED"),
+            verdict("3", "grace", "APPROVED", true),
+          ],
+        }}
+        environmentId={EnvironmentId.make("environment")}
+        reference={detail}
+        order="oldest"
+        onOpenCommit={() => {}}
+        onRefresh={() => {}}
+      />
+    </div>,
+  );
+  await expect.element(screen.getByText("Previously approved")).toBeVisible();
+  await expect.element(screen.getByText("Approved", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Review dismissed", { exact: true })).toBeVisible();
+});
+
 it("gives each comment and review a heading for screen reader navigation", async () => {
   const commented: PullRequestDetailView = {
     ...detail,

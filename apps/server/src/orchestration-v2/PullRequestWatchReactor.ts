@@ -44,6 +44,7 @@ import {
   type ProviderChangeRequestWatchFingerprint,
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import { agentPullRequestActivity } from "../pullRequest/agentPullRequestActivity.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -801,7 +802,7 @@ export const make = Effect.gen(function* () {
       ? yield* readRemarks(
           group.key,
           reference,
-          activity.value,
+          agentPullRequestActivity(activity.value, detail.provider),
           now,
           fingerprint === null ? QUIET_REREAD_MS : FINGERPRINT_REREAD_MS,
         )
