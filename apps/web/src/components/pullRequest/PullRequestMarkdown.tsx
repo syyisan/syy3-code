@@ -139,7 +139,7 @@ function PullRequestBodySegmentView({
             ? { extensions: context.extensions }
             : {})}
         lineBreaks={lineBreaks}
-        sourceControlMedia
+        sourceControlContent
         sourceControlMediaRepository={repository}
         onTaskListChange={
           onTaskListChange && segment.kind === "markdown"
