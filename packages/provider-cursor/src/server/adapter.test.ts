@@ -11,6 +11,7 @@ import {
   MessageId,
   NodeId,
   type OrchestrationV2ProviderTurn,
+  OrchestrationV2TurnItem,
   ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
@@ -31,6 +32,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 
@@ -132,8 +134,10 @@ const openCursorRunHarness = Effect.fnUntraced(function* (input: {
     text,
     attachments: [],
   });
+  const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
   const startTurn = Effect.fnUntraced(function* (text: string) {
     const terminal = yield* runtime.events.pipe(
+      Stream.tap((event) => Effect.sync(() => seen.push(event))),
       Stream.filter((event) => event.type === "turn.terminal"),
       Stream.runHead,
       Effect.map(Option.getOrThrow),
@@ -192,6 +196,8 @@ const openCursorRunHarness = Effect.fnUntraced(function* (input: {
     };
   });
   return {
+    turnItems: () =>
+      seen.flatMap((event) => (event.type === "turn_item.updated" ? [event.turnItem] : [])),
     thread: {
       startTurn,
       turn: Effect.fnUntraced(function* (text: string) {
@@ -817,6 +823,75 @@ describe("CursorAdapterV2", () => {
       const { terminal } = yield* thread.turn("hi");
       assert.isTrue(cancelled, "the run repeated its answer until the SDK gave up");
       assert.equal(terminal.status, "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerCursorTest)),
+  );
+
+  it.effect("labels file changes without a path by their tool instead of failing the turn", () =>
+    Effect.gen(function* () {
+      const edited = { linesAdded: 1, linesRemoved: 0, diffString: "+x" };
+      const call = (
+        type: "tool-call-started" | "tool-call-completed",
+        callId: string,
+        toolCall: unknown,
+      ) =>
+        // The SDK types promise a path; models sometimes leave it out.
+        ({ type, callId, modelCallId: "model-call", toolCall }) as InteractionUpdate;
+      const ok = (callId: string, type: string, args: object, value: object) =>
+        call("tool-call-completed", callId, { type, args, result: { status: "success", value } });
+      const failed = (callId: string, type: string) =>
+        call("tool-call-completed", callId, {
+          type,
+          args: {},
+          result: { status: "error", error: "path: Invalid input" },
+        });
+      const { thread, turnItems } = yield* openCursorRunHarness({
+        onSend: Effect.fnUntraced(function* ({ emitDelta, agentId, runId }) {
+          for (const update of [
+            call("tool-call-started", "edit-started", { type: "edit", args: {} }),
+            failed("edit-failed", "edit"),
+            failed("read-failed", "read"),
+            ok("image-blank", "generateImage", { filePath: " " }, {}),
+            ok("edit-none", "edit", {}, edited),
+            ok("write-blank", "write", { path: "  ", fileText: "x" }, {}),
+            ok("delete-empty", "delete", { path: "" }, {}),
+            ok("edit-real", "edit", { path: "src/a.ts" }, edited),
+          ]) {
+            yield* emitDelta(update);
+          }
+          return {
+            agentId,
+            runId,
+            wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+            cancel: Effect.void,
+          };
+        }),
+      });
+      const { terminal } = yield* thread.turn("hi");
+      assert.equal(terminal.status, "completed");
+      const isTurnItem = Schema.is(OrchestrationV2TurnItem);
+      assert.deepEqual(
+        turnItems().filter((item) => !isTurnItem(item)),
+        [],
+      );
+      const labels = new Map(
+        turnItems().flatMap((item) =>
+          item.type === "file_change"
+            ? [[item.nativeItemRef?.nativeId, [item.fileName, item.status]] as const]
+            : item.type === "dynamic_tool"
+              ? [[item.nativeItemRef?.nativeId, [item.title, item.status]] as const]
+              : [],
+        ),
+      );
+      assert.deepEqual(Object.fromEntries(labels), {
+        "edit-started": ["edit", "interrupted"],
+        "edit-failed": ["edit", "failed"],
+        "read-failed": ["Read file", "failed"],
+        "image-blank": ["generated-image", "completed"],
+        "edit-none": ["edit", "completed"],
+        "write-blank": ["write", "completed"],
+        "delete-empty": ["delete", "completed"],
+        "edit-real": ["src/a.ts", "completed"],
+      });
     }).pipe(Effect.scoped, Effect.provide(layerCursorTest)),
   );
 
