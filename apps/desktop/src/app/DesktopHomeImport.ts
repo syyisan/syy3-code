@@ -25,6 +25,7 @@ import {
 import {
   LAST_SHARED_MIGRATION_ID,
   migrationManifest,
+  sameIdAsUpstream,
   startupMigrationHistoryProblem,
   type MigrationRow,
 } from "@t3tools/shared/databaseMigrationHistory";
@@ -278,7 +279,7 @@ function isRejectedUpstreamHistory(database: NodeSqlite.DatabaseSync) {
     shared.every(({ id, name }) => manifestNames.get(id) === name) &&
     later.length > 0 &&
     new Set(later.map(({ id }) => id)).size === later.length &&
-    later.every(({ id, name }) => manifestNames.get(id) !== name) &&
+    later.every(({ id, name }) => manifestNames.get(id) !== name || sameIdAsUpstream.has(id)) &&
     startupMigrationHistoryProblem(history) !== undefined
   );
 }

@@ -43,6 +43,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import {
   descriptorOf,
   layerLinkingEnvironment,
+  linkTo,
   servePeer,
   type ServedPeer,
 } from "./PeerLinks.testkit.ts";
@@ -586,6 +587,53 @@ it.effect("never sends a link's token to an address that stops answering as that
       expect(failed.message).toContain("Box did not answer");
       expect(yield* Ref.get(b.bearers)).toEqual([]);
       expect((yield* a.links.list).map((link) => link.status)).toEqual(["unreachable"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("relinking a peer that moved ends the replaced session at its new address", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      yield* linkTo(a.links, b);
+      // The old address now belongs to another environment, as a reused LAN address would.
+      const requests = yield* Ref.make<ReadonlyArray<string>>([]);
+      const other = yield* serveRaw((request) =>
+        Ref.update(requests, (seen) => [...seen, request.url]).pipe(
+          Effect.andThen(
+            HttpServerResponse.json(descriptorOf("environment-other", "Other")).pipe(Effect.orDie),
+          ),
+        ),
+      );
+      yield* a.sql`UPDATE peer_environment_links SET urls_json = ${JSON.stringify([other])}`;
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({
+        url: b.url,
+        pairingCode: pairing.credential,
+        access: "auto",
+        expectedEnvironmentId: box.environmentId,
+      });
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+
+      // A link paired over https never sends its token to a plain http address.
+      yield* a.sql`
+        UPDATE peer_environment_links SET urls_json = ${JSON.stringify(["https://box.invalid"])}
+      `;
+      const secure = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({
+        url: b.url,
+        pairingCode: secure.credential,
+        access: "auto",
+        expectedEnvironmentId: box.environmentId,
+      });
+      expect(yield* linkedSessions(b)).toHaveLength(2);
+
+      // Only its descriptor was ever asked for, so the token never reached it.
+      expect((yield* Ref.get(requests)).length).toBeGreaterThan(0);
+      expect((yield* Ref.get(requests)).filter((url) => !url.startsWith("/.well-known/"))).toEqual(
+        [],
+      );
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

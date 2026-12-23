@@ -5,7 +5,6 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { GaugeIcon } from "lucide-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
-import { ensureLocalApi } from "../../localApi";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { providerClients } from "../settings/providerDriverMeta";
@@ -13,6 +12,7 @@ import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { LimitWindows, ResetCredits } from "../usage/UsageLimits";
 import { ComposerBanner } from "./ComposerBanner";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
+import { openExternalOrToast } from "../../lib/openExternalOrToast";
 
 function accountLabel(account: UsageLimitsReport["accounts"][number]): string {
   if (!account.instanceId) return account.label;
@@ -167,7 +167,7 @@ function UsageLimitsBannerBody({
                   size="sm"
                   variant="link"
                   className="self-start"
-                  onClick={() => void ensureLocalApi().shell.openExternal(externalUsage.url)}
+                  onClick={() => void openExternalOrToast(externalUsage.url)}
                 >
                   <T>Manage usage</T>
                 </Button>
