@@ -19,6 +19,7 @@ import {
   type IssueDetail,
   type IssueRef,
   type OrchestrationV2Subagent,
+  type ScopedThreadRef,
   type ThreadIssueLink,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
@@ -29,6 +30,7 @@ import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
@@ -37,7 +39,12 @@ import { openCommandPalette } from "~/commandPaletteBus";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
-import { DraftId, readComposerDraftPrompt, useComposerDraftStore } from "~/composerDraftStore";
+import {
+  DraftId,
+  readComposerDraftPrompt,
+  subscribeMovedComposerDrafts,
+  useComposerDraftStore,
+} from "~/composerDraftStore";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
@@ -1766,6 +1773,69 @@ it("/side sends the draft's attachments and context, and keeps them when it does
       "/side what is this?",
     ]),
   );
+});
+
+it("a side chat that does not start gets its message back unmixed with a moved draft", async () => {
+  const thread = threadWithHistory("side-moved-draft", 1);
+  const there = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const here = scopeThreadRef(
+    EnvironmentId.make("environment-moved-from"),
+    ThreadId.make("moving"),
+  );
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    holdCommand: (command) => command.type === "thread.fork",
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
+  await userEvent.click(editor);
+  await insertText("/side what is this?");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().map((command) => command.type)).toContain("thread.fork"),
+  );
+
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(here, "Half-written message");
+  const shell = Atom.make({
+    handoff: {
+      handoffId: "handoff",
+      environmentId: ENVIRONMENT_ID,
+      label: "There",
+      state: "departed" as const,
+      threadId: thread.id,
+    },
+  });
+  using cleanup = new DisposableStack();
+  cleanup.defer(
+    subscribeMovedComposerDrafts({
+      registry: appAtomRegistry,
+      threadRefsAtom: Atom.make<ReadonlyArray<ScopedThreadRef>>([here]),
+      threadShellAtom: () => shell,
+      catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }),
+    }),
+  );
+  await rejectPendingCommand("Side chats are paused.");
+
+  await vi.waitFor(() => expect(readComposerDraftPrompt(there)).toContain("/side"));
+  expect(readComposerDraftPrompt(there)).toBe("/side what is this?");
+  await expect.element(editor).toHaveTextContent("/side what is this?");
+  expect(readComposerDraftPrompt(here)).toBe("Half-written message");
+
+  // The moved draft follows once this composer is free.
+  store.clearComposerContent(there);
+  await expect.element(editor).toHaveTextContent("Half-written message");
 });
 
 it("/side in a thread pop-out starts nothing and keeps the draft", async () => {
