@@ -2765,7 +2765,7 @@
   "14c6474d167e703d": "Uppdateringen av {serverLabel} misslyckades",
   "42276d8ce4986860": "{serverLabel} uppdaterad",
   "6dc325bc8a355b3c": "Skrivbordsappen startades om med {version}.",
-  "9bbe83d7e15acf08": "Återansluten med t3@{version}.",
+  "e2c5a34f42e73cc5": "Återansluten med {app}@{version}.",
   "530f8d6d56cedc3b": "Urklipps-API:t är inte tillgängligt vid kopiering av uppdateringskommandot.",
   "d8e50e9835a12e8d": "Kunde inte kopiera uppdateringskommandot till urklipp.",
   "e5d0383ca6e9155b": "Update the {appName} desktop apps on {servers}? They will close and relaunch on those machines.",

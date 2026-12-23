@@ -2764,7 +2764,7 @@
   "14c6474d167e703d": "{serverLabel} 업데이트 실패",
   "42276d8ce4986860": "{serverLabel} 업데이트됨",
   "6dc325bc8a355b3c": "데스크톱 앱이 {version}(으)로 다시 실행되었습니다.",
-  "9bbe83d7e15acf08": "t3@{version}에 다시 연결되었습니다.",
+  "e2c5a34f42e73cc5": "{app}@{version}에 다시 연결되었습니다.",
   "530f8d6d56cedc3b": "업데이트 명령을 복사하는 중 클립보드 API를 사용할 수 없습니다.",
   "d8e50e9835a12e8d": "업데이트 명령을 클립보드에 복사하지 못했습니다.",
   "e5d0383ca6e9155b": "Update the {appName} desktop apps on {servers}? They will close and relaunch on those machines.",

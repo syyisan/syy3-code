@@ -2765,7 +2765,7 @@
   "14c6474d167e703d": "Не удалось обновить {serverLabel}",
   "42276d8ce4986860": "{serverLabel} обновлён",
   "6dc325bc8a355b3c": "Десктопное приложение перезапущено с версией {version}.",
-  "9bbe83d7e15acf08": "Переподключено к t3@{version}.",
+  "e2c5a34f42e73cc5": "Переподключено к {app}@{version}.",
   "530f8d6d56cedc3b": "API буфера обмена недоступен при копировании команды обновления.",
   "d8e50e9835a12e8d": "Не удалось скопировать команду обновления в буфер обмена.",
   "e5d0383ca6e9155b": "Update the {appName} desktop apps on {servers}? They will close and relaunch on those machines.",

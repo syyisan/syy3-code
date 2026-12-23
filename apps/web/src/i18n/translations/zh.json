@@ -2769,7 +2769,7 @@
   "14c6474d167e703d": "{serverLabel} 更新失败",
   "42276d8ce4986860": "{serverLabel} 已更新",
   "6dc325bc8a355b3c": "桌面应用已重新启动，版本为 {version}。",
-  "9bbe83d7e15acf08": "已重新连接到 t3@{version}。",
+  "e2c5a34f42e73cc5": "已重新连接到 {app}@{version}。",
   "530f8d6d56cedc3b": "复制更新命令时剪贴板 API 不可用。",
   "d8e50e9835a12e8d": "无法将更新命令复制到剪贴板。",
   "e5d0383ca6e9155b": "Update the {appName} desktop apps on {servers}? They will close and relaunch on those machines.",
