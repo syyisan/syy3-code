@@ -5,7 +5,7 @@ interface SettingsEnvironmentState {
   readonly serverConfig: object | null;
 }
 
-export function supportsSharedSettingsSync(environment: SettingsEnvironmentState): boolean {
+function supportsSharedSettingsSync(environment: SettingsEnvironmentState): boolean {
   return environment.connection.phase === "connected" && environment.serverConfig !== null;
 }
 
