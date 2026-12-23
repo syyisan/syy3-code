@@ -128,6 +128,7 @@ describe("V2 preview upgrade", () => {
         [167, "PendingMergeBackTransferIndex"],
         [168, "ProviderTurnUsageIndex"],
         [169, "WebhookTaskDueIndex"],
+        [170, "TaskFolderBaseBranch"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -299,6 +300,7 @@ describe("V2 preview upgrade", () => {
         [167, "PendingMergeBackTransferIndex"],
         [168, "ProviderTurnUsageIndex"],
         [169, "WebhookTaskDueIndex"],
+        [170, "TaskFolderBaseBranch"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

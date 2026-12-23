@@ -35,6 +35,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#312 巻き戻しと差分で元のファイルと履歴を保つ](upstream-ledger/312.md)
 - [#313 会話の保存・削除・移行で復元に必要な履歴を保つ](upstream-ledger/313.md)
 - [#314 作業ツリーの準備と再試行で作業を失わない](upstream-ledger/314.md)
+- [#315 新規スレッドと追加リポジトリの基準ブランチをそろえる](upstream-ledger/syy3-315.md)
 - [#318 保存した入力を復元して使い直せるようにする](upstream-ledger/syy3-318.md)
 - [#319 添付を含む入力を、編集中と送信のときに保つ](upstream-ledger/syy3-319.md)
 - [#320 キューと停止・割り込みを処理して次の入力へ進む](upstream-ledger/syy3-320.md)
@@ -65,6 +66,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#502 待っている Webhook の配信をタスクごとに探す索引](upstream-ledger/syy3-502.md)
 - [#504 送信に失敗したメッセージのコピーと、再接続中の送信](upstream-ledger/504.md)
 - [#506 「今すぐ送信」で動いた追加の依頼の待機](upstream-ledger/506.md)
+- [#516 期限切れのシステム CA・SSH の Include の循環・CLI の設定書き込みの競合](upstream-ledger/syy3-516.md)
 
 ## 台帳の書き方
 

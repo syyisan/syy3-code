@@ -1,8 +1,11 @@
 import {
+  type ChatAttachment,
   EventId,
   MessageId,
   type ThreadId,
   TurnItemId,
+  type OrchestrationMessageContext,
+  type OrchestrationV2Actor,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
@@ -14,6 +17,10 @@ export interface ImportedHistoryMessage {
   readonly role: "user" | "assistant" | "reasoning";
   readonly text: string;
   readonly createdAt: string;
+  /** Who wrote a user message; the user when absent. */
+  readonly createdBy?: OrchestrationV2Actor;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
+  readonly context?: OrchestrationMessageContext;
 }
 
 /**
@@ -31,6 +38,9 @@ export function importedMessageEvents(input: {
   const messageId = MessageId.make(`${input.threadId}:${suffix}`);
   const turnItemId = TurnItemId.make(`${input.prefix}:turn-item:${input.threadId}:${suffix}`);
   const at = DateTime.makeUnsafe(input.message.createdAt);
+  const createdBy = input.message.createdBy ?? "user";
+  const attachments = input.message.attachments ?? [];
+  const context = input.message.context === undefined ? {} : { context: input.message.context };
   const common = {
     id: turnItemId,
     threadId: input.threadId,
@@ -60,7 +70,7 @@ export function importedMessageEvents(input: {
     ];
   }
   const message: OrchestrationV2ConversationMessage = {
-    createdBy: input.message.role === "user" ? "user" : "agent",
+    createdBy: input.message.role === "user" ? createdBy : "agent",
     creationSource: "server",
     id: messageId,
     threadId: input.threadId,
@@ -68,7 +78,8 @@ export function importedMessageEvents(input: {
     nodeId: null,
     role: input.message.role,
     text: input.message.text,
-    attachments: [],
+    ...context,
+    attachments,
     streaming: false,
     createdAt: at,
     updatedAt: at,
@@ -77,19 +88,21 @@ export function importedMessageEvents(input: {
     input.message.role === "user"
       ? {
           ...common,
-          createdBy: "user",
+          createdBy,
           creationSource: "server",
           type: "user_message",
           messageId,
           inputIntent: "turn_start",
           text: input.message.text,
-          attachments: [],
+          ...context,
+          attachments,
         }
       : {
           ...common,
           type: "assistant_message",
           messageId,
           text: input.message.text,
+          ...(attachments.length === 0 ? {} : { attachments }),
           streaming: false,
         };
   return [

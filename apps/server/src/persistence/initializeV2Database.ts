@@ -47,7 +47,10 @@ try {
 `;
 
 // Legacy names have no PID; newer copies stay while their process is alive.
-const removeAbandonedCopies = Effect.fn("removeAbandonedCopies")(function* (directory: string) {
+export const removeAbandonedCopies = Effect.fn("removeAbandonedCopies")(function* (
+  directory: string,
+  prefix: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const entries = yield* fs.readDirectory(directory).pipe(
@@ -57,7 +60,8 @@ const removeAbandonedCopies = Effect.fn("removeAbandonedCopies")(function* (dire
     ),
   );
   for (const entry of entries) {
-    const copy = /^\.v2-import-(?:(\d+)-)?[A-Za-z0-9]{6}$/.exec(entry);
+    if (!entry.startsWith(prefix)) continue;
+    const copy = /^(?:(\d+)-)?[A-Za-z0-9]{6}$/.exec(entry.slice(prefix.length));
     if (copy === null || (copy[1] !== undefined && isProcessAlive(Number(copy[1])))) continue;
     yield* fs.remove(path.join(directory, entry), { recursive: true });
   }
@@ -71,7 +75,7 @@ export const initializeV2Database = Effect.fn("initializeV2Database")(function* 
   const path = yield* Path.Path;
   const directory = path.dirname(destinationPath);
   const sourcePath = path.join(directory, "state.sqlite");
-  yield* removeAbandonedCopies(directory).pipe(Effect.ignore({ log: true }));
+  yield* removeAbandonedCopies(directory, ".v2-import-").pipe(Effect.ignore({ log: true }));
   yield* Effect.gen(function* () {
     if (yield* fs.exists(destinationPath)) return;
     if (!(yield* fs.exists(sourcePath))) return;
