@@ -8532,7 +8532,6 @@
   "23f769dd2971059d": "Retry now",
   "0d67a123a8dd869d": "Copy diagnostics",
   "6d8afa770f773281": "Add direct route",
-  "90aadd4da681521f": "Turn on Network access to detect Tailscale.",
   "2ed13ae3a2e16654": "Start Tailscale to set up HTTPS access through MagicDNS.",
   "bfd23dab48cdc7a8": "Downloading update {version}",
   "aa3172300d041a08": "Update {version} downloaded",
