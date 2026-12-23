@@ -10,6 +10,7 @@ import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type ScheduledTask,
+  reportedScheduledRunStatus,
   type ThreadId,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -194,7 +195,7 @@ export function ThreadAutomationsPanel(props: {
                 className={cn(
                   "absolute -right-1 -top-1 size-1.5 rounded-full",
                   task.usageLimitDeferral === undefined
-                    ? STATUS_DOT_CLASS[task.lastRunStatus]
+                    ? STATUS_DOT_CLASS[reportedScheduledRunStatus(task)]
                     : "bg-warning",
                 )}
                 aria-hidden
