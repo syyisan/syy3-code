@@ -245,6 +245,8 @@ export interface FakeThread {
   readonly olderSettled?: true;
   /** Finished tasks outside the loaded history; only the family read returns them. */
   readonly settledDelegations?: ReadonlyArray<OrchestrationV2SettledDelegation>;
+  /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
+  readonly deleted?: true;
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -429,7 +431,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
       lastVisitedAt: AT,
-      deletedAt: null,
+      deletedAt: thread.deleted ? AT : null,
     },
     runs: [...thread.runs],
     attempts: [],
@@ -536,7 +538,9 @@ const handlers: Record<string, (input: never) => unknown> = {
             schemaVersion: 1,
             snapshotSequence: sequence,
             projects,
-            threads: threads.filter((thread) => !thread.olderSettled).map(shellOf),
+            threads: threads
+              .filter((thread) => !thread.olderSettled && !thread.deleted)
+              .map(shellOf),
             archivedThreads: [],
           },
         },

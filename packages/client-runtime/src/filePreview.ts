@@ -1,16 +1,45 @@
+import * as Effect from "effect/Effect";
 import { msg } from "gt-i18n";
 import { translatableError } from "./errors/translatable.ts";
 import { decodeFilePreviewText, FILE_TEXT_PREVIEW_MAX_BYTES } from "@t3tools/shared/filePreview";
 
+const RETRY_DELAY_MS = 2_000;
+
+/** Failures another download cannot change: the host refused the file, or its bytes are not text. */
+const finalErrors = new WeakSet<Error>();
+
+/** Runs `download` once more when it fails, after a wait: at once, the connection is still down. */
+export async function downloadWithRetry<T>(
+  download: (isRetry: boolean) => Promise<T>,
+  options: {
+    readonly signal: AbortSignal;
+    readonly canRetry?: (cause: unknown) => boolean;
+  },
+): Promise<T> {
+  const { signal, canRetry = () => true } = options;
+  try {
+    return await download(false);
+  } catch (cause) {
+    const isFinal = cause instanceof Error && finalErrors.has(cause);
+    if (signal.aborted || isFinal || !canRetry(cause)) throw cause;
+  }
+  await Effect.runPromise(Effect.sleep(RETRY_DELAY_MS), { signal });
+  return download(true);
+}
+
 /** Consume only a bounded prefix, even when a host ignores the requested HTTP range. */
 export async function readFilePreviewResponse(
-  response: Pick<Response, "ok" | "body">,
+  response: Pick<Response, "ok" | "body"> & Partial<Pick<Response, "status">>,
   signal: AbortSignal,
 ) {
   if (!response.ok) {
     // A streamed error body holds the connection open until GC otherwise.
     void response.body?.cancel().catch(() => undefined);
-    throw translatableError(msg("The file could not be loaded. Reconnect and try again."));
+    const error = translatableError(msg("The file could not be loaded. Reconnect and try again."));
+    // A 5xx is no refusal: a tunnel answers with one while its host is away.
+    if (response.status !== undefined && response.status >= 400 && response.status < 500)
+      finalErrors.add(error);
+    throw error;
   }
   if (signal.aborted) throw translatableError(msg("Preview cancelled."));
   const limit = FILE_TEXT_PREVIEW_MAX_BYTES + 1;
@@ -43,5 +72,10 @@ export async function readFilePreviewResponse(
     bytes.set(chunk, offset);
     offset += chunk.length;
   }
-  return decodeFilePreviewText(bytes);
+  try {
+    return decodeFilePreviewText(bytes);
+  } catch (cause) {
+    if (cause instanceof Error) finalErrors.add(cause);
+    throw cause;
+  }
 }

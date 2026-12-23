@@ -1,6 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import { m } from "~/i18n/messages";
 
@@ -44,7 +44,12 @@ async function readFont(src: string, signal: AbortSignal) {
   });
 }
 
-export default function FontViewer(props: { readonly src: string; readonly name: string }) {
+export default function FontViewer(props: {
+  readonly src: string;
+  readonly name: string;
+  readonly onLoad?: () => void;
+}) {
+  const handleLoad = useEffectEvent(() => props.onLoad?.());
   const gt = useGT();
   const { resolvedTheme } = useTheme();
   const [data, setData] = useState<string | null>(null);
@@ -58,7 +63,9 @@ export default function FontViewer(props: { readonly src: string; readonly name:
     }, 30_000);
     void readFont(props.src, controller.signal)
       .then((value) => {
-        if (!controller.signal.aborted) setData(value);
+        if (controller.signal.aborted) return;
+        setData(value);
+        handleLoad();
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted)
