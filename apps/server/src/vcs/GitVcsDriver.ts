@@ -534,7 +534,11 @@ export class GitVcsDriver extends Context.Service<
     readonly listRefs: (
       input: VcsListRefsInput,
     ) => Effect.Effect<VcsListRefsResult, GitCommandError>;
-    readonly pullCurrentBranch: (cwd: string) => Effect.Effect<VcsPullResult, GitCommandError>;
+    /** A pull nobody asked for turns `autostash` off, so it refuses rather than stashes edits. */
+    readonly pullCurrentBranch: (
+      cwd: string,
+      options?: { readonly autostash?: false },
+    ) => Effect.Effect<VcsPullResult, GitCommandError>;
     readonly createWorktree: (
       input: VcsCreateWorktreeInput,
       options?: CreateWorktreeOptions,

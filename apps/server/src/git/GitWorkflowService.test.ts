@@ -10,6 +10,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -85,6 +86,35 @@ const layerGitWorkflow = (platformLayer: Layer.Layer<never>) =>
     Layer.provideMerge(platformLayer),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
+
+/** A clone of `main` one commit behind its remote, which rewrote `tracked.txt`. */
+const makeBehindMain = Effect.fnUntraced(function* (cwd: string, remote: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const driver = yield* GitVcsDriver.GitVcsDriver;
+  const file = path.join(cwd, "tracked.txt");
+  const git = (...args: ReadonlyArray<string>) =>
+    driver
+      .execute({ operation: "test.git", cwd, args })
+      .pipe(Effect.map((result) => result.stdout.trim()));
+  yield* git("init", "-b", "main");
+  yield* git("config", "user.email", "t@t");
+  yield* git("config", "user.name", "t");
+  yield* git("config", "core.autocrlf", "false");
+  yield* git("init", "--bare", "-b", "main", remote);
+  yield* fileSystem.writeFileString(file, "one\n");
+  yield* fileSystem.writeFileString(path.join(cwd, "other.txt"), "other\n");
+  yield* git("add", ".");
+  yield* git("commit", "-m", "one");
+  const oldHead = yield* git("rev-parse", "HEAD");
+  yield* fileSystem.writeFileString(file, "two\n");
+  yield* git("commit", "-am", "two");
+  const remoteHead = yield* git("rev-parse", "HEAD");
+  yield* git("remote", "add", "origin", remote);
+  yield* git("push", "-u", "origin", "main");
+  yield* git("reset", "--hard", oldHead);
+  return { oldHead, remoteHead };
+});
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowService", (it) => {
   it.effect("finds a name among the refs of every namespace", () =>
@@ -390,6 +420,108 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
         ...before,
         ...(manual === "pulled" ? { head: remoteHead, main: remoteHead } : {}),
       });
+    }).pipe(Effect.scoped, Effect.provide(layerGitWorkflow(Layer.empty))),
+  );
+
+  it.effect.each([
+    { settings: { "merge.autoStash": "true" }, version: "the installed Git" },
+    {
+      settings: { "pull.rebase": "true", "rebase.autoStash": "true" },
+      version: "the installed Git",
+    },
+    { settings: { "branch.main.mergeOptions": "--autostash" }, version: "the installed Git" },
+    { settings: { "merge.autoStash": "true" }, version: "git version 2.26.0" },
+    {
+      settings: { "pull.rebase": "true", "rebase.autoStash": "true" },
+      version: "git version 2.26.0",
+    },
+  ])("autostash stays out of automatic pulls: $settings, $version", ({ settings, version }) => {
+    // Makes the edit just before Git starts the pull, after every check has passed.
+    let beforePull = Effect.void as Effect.Effect<void>;
+    const pulls: Array<ReadonlyArray<string>> = [];
+    const layerSpawner = Layer.effect(
+      ChildProcessSpawner.ChildProcessSpawner,
+      Effect.map(ChildProcessSpawner.ChildProcessSpawner, (delegate) =>
+        ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+          if (command.args.includes("pull")) {
+            pulls.push(command.args.map(String));
+            return beforePull.pipe(Effect.andThen(delegate.spawn(command)));
+          }
+          return command.args.includes("version") && version !== "the installed Git"
+            ? Effect.map(delegate.spawn(command), (handle) =>
+                ChildProcessSpawner.makeHandle({
+                  ...handle,
+                  stdout: Stream.encodeText(Stream.make(`${version}\n`)),
+                }),
+              )
+            : delegate.spawn(command);
+        }),
+      ),
+    ).pipe(Layer.provide(NodeServices.layer));
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const workflow = yield* GitWorkflowService.GitWorkflowService;
+      const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-pull-stash-" });
+      const cwd = path.join(parent, "repo");
+      const file = path.join(cwd, "tracked.txt");
+      const git = (...args: ReadonlyArray<string>) =>
+        driver
+          .execute({ operation: "test.git", cwd, args })
+          .pipe(Effect.map((result) => result.stdout.trim()));
+      yield* fileSystem.makeDirectory(cwd);
+      const { oldHead, remoteHead } = yield* makeBehindMain(cwd, path.join(parent, "remote.git"));
+      for (const [key, value] of Object.entries(settings)) yield* git("config", key, value);
+
+      const edit = fileSystem.writeFileString(file, "local work\n").pipe(Effect.orDie);
+      beforePull = edit;
+      const refused = yield* Effect.exit(workflow.autoPullDefaultBranch(cwd, "main"));
+      assert.equal(refused._tag, "Failure");
+      assert.equal(yield* git("rev-parse", "HEAD"), oldHead);
+      assert.equal(yield* fileSystem.readFileString(file), "local work\n");
+      assert.equal(yield* git("stash", "list"), "");
+      assert.equal(
+        pulls.some((args) => args.includes("--no-autostash")),
+        version === "the installed Git",
+      );
+
+      beforePull = Effect.void;
+      yield* git("checkout", "--", "tracked.txt");
+      const pulled = yield* workflow.autoPullDefaultBranch(cwd, "main");
+      assert.equal(typeof pulled === "string" ? pulled : pulled.status, "pulled");
+      assert.equal(yield* git("rev-parse", "HEAD"), remoteHead);
+    }).pipe(Effect.scoped, Effect.provide(layerGitWorkflow(layerSpawner)));
+  });
+
+  it.effect("a manual pull that conflicts with the changes Git stashed is not a success", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const workflow = yield* GitWorkflowService.GitWorkflowService;
+      const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-pull-stash-" });
+      const cwd = path.join(parent, "repo");
+      const git = (...args: ReadonlyArray<string>) =>
+        driver
+          .execute({ operation: "test.git", cwd, args })
+          .pipe(Effect.map((result) => result.stdout.trim()));
+      yield* fileSystem.makeDirectory(cwd);
+      yield* makeBehindMain(cwd, path.join(parent, "remote.git"));
+      yield* git("config", "merge.autoStash", "true");
+      const file = path.join(cwd, "tracked.txt");
+
+      yield* fileSystem.writeFileString(file, "local work\n");
+      const error = yield* Effect.flip(workflow.pullCurrentBranch(cwd));
+      assert.include(error.message, "conflict");
+      assert.notEqual(yield* git("stash", "list"), "");
+
+      // Without a conflict, the user's own setting still applies.
+      yield* git("reset", "--hard", "HEAD~1");
+      yield* fileSystem.writeFileString(path.join(cwd, "other.txt"), "local work\n");
+      assert.equal((yield* workflow.pullCurrentBranch(cwd)).status, "pulled");
+      assert.equal(yield* fileSystem.readFileString(path.join(cwd, "other.txt")), "local work\n");
     }).pipe(Effect.scoped, Effect.provide(layerGitWorkflow(Layer.empty))),
   );
 
