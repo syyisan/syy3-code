@@ -4469,6 +4469,68 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect("keeps a finished script finished when a reconnect replays its launch", () =>
+    Effect.gen(function* () {
+      const jobID = "cm_script";
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+        ...toolStart("call_script", "execute", { code: "work()" }),
+        toolSuccess("call_script", { jobID }),
+        event("session.inbox.enqueued", {
+          sessionID: SESSION,
+          inboxID: "msg_script",
+          item: {
+            type: "synthetic",
+            delivery: "steer",
+            payload: {
+              text: "Script done",
+              metadata: { source: "codemode", jobID, state: "completed" },
+            },
+          },
+        }),
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: "msg_script" }),
+        ...reconnected({ [SESSION]: { type: "running" } }, undefined, {
+          content: [
+            {
+              type: "tool",
+              id: "call_script",
+              name: "execute",
+              executed: false,
+              state: {
+                status: "completed",
+                input: { code: "work()" },
+                content: [{ type: "text", text: "Done" }],
+                metadata: { jobID },
+              },
+              time: { created: 2, ran: 2, completed: 2 },
+            },
+          ],
+        }),
+        ...openRequests([]),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((e) => e.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      const rosters = (yield* Fiber.join(events)).flatMap((e) =>
+        e.type === "provider_thread.updated"
+          ? [(e.providerThread.pendingBackgroundTasks ?? []).map((task) => task.taskId)]
+          : [],
+      );
+      // Listed once at launch, and not again when the reconnect reads the launch back.
+      assert.deepEqual(
+        rosters.filter((roster, index) => roster.join() !== (rosters[index - 1] ?? []).join()),
+        [[jobID], []],
+      );
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }),
+  );
+
   it.effect("retains a thread across failed script discovery on resume and reconnect", () =>
     Effect.gen(function* () {
       const query = { sessionID: SESSION, kind: "codemode", status: "running" };

@@ -352,6 +352,8 @@ interface ThreadState {
   publishedBackgroundWork?: boolean;
   sessionScopedBackground?: boolean;
   readonly scriptJobs: Set<string>;
+  /** A launch read after its script ended, as a reconnect reads it, must not list it again. */
+  readonly endedScripts: Set<string>;
   /** Present until a resume inventory succeeds. Reports received meanwhile outrank a stale list. */
   pendingScriptDiscovery?: Set<string>;
   readonly imageJobs: Map<
@@ -1004,6 +1006,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       sessionId,
       providerThread,
       scriptJobs: new Set(),
+      endedScripts: new Set(),
       imageJobs: new Map(),
       goalRevision: 0,
       goalFresh: false,
@@ -1522,10 +1525,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (tool.name === "execute" && status === "completed") {
         // A fast script can enqueue its result before the tool returns its job ID.
         const id = stringField(result?.metadata, "jobID");
-        if (
-          id !== undefined &&
-          ![...state.reports.values()].some((entry) => entry.childId === id)
-        ) {
+        if (id !== undefined && !state.endedScripts.has(id)) {
           state.scriptJobs.add(id);
           yield* syncRosterAncestors(state);
         }
@@ -2097,6 +2097,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (!state.scriptJobs.has(id)) return;
       yield* connection.cancelScript(id).pipe(Effect.timeout(INVENTORY_TIMEOUT));
       state.scriptJobs.delete(id);
+      state.endedScripts.add(id);
       state.pendingScriptDiscovery?.add(id);
       state.stoppedChildren.add(id);
       yield* syncRosterAncestors(state);
@@ -3355,6 +3356,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const id = stringField(payload.metadata, "jobID");
         if (id === undefined) return;
         state.scriptJobs.delete(id);
+        state.endedScripts.add(id);
         state.pendingScriptDiscovery?.add(id);
         state.reports.set(inboxId, {
           inboxId,
@@ -3981,7 +3983,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               }
             }
             for (const id of known) {
-              if (!running.has(id)) state.scriptJobs.delete(id);
+              if (running.has(id)) continue;
+              state.scriptJobs.delete(id);
+              state.endedScripts.add(id);
             }
           }
           yield* syncRosterAncestors(state);
