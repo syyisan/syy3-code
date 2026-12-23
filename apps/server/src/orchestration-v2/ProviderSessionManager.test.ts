@@ -1231,7 +1231,7 @@ function makePendingRuntimeRequestEvents(input: {
         driver: CODEX_DRIVER,
         turnItem,
       },
-    ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>;
+    ] as const satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>;
     return { events, providerEvents, requestId, nodeId };
   });
 }
@@ -2506,9 +2506,13 @@ it.effect.each([
     }),
 );
 
-it.effect(
-  "ProviderSessionManagerV2 keeps a session whose idle release waits while a second thread attaches",
-  () =>
+it.effect.each([
+  { activity: "a second thread attaches", opens: "second" },
+  { activity: "its own thread reopens it", opens: "first" },
+  { activity: "the provider reports another event", opens: null },
+])(
+  "ProviderSessionManagerV2 keeps a session whose idle release waits while $activity",
+  ({ opens }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const pause = {
@@ -2556,21 +2560,101 @@ it.effect(
         });
         const adapterEvents = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
         assert.isDefined(adapterEvents);
-        yield* Queue.offerAll(adapterEvents!, request.providerEvents);
+        const subscriber = yield* runtime.subscribeEvents!;
+        // Every event is activity, so the rows that open send only the one whose write pauses.
+        const [requestEvent, nodeEvent] = request.providerEvents;
+        yield* Queue.offer(adapterEvents!, requestEvent);
+        if (opens === null) {
+          yield* Queue.offer(adapterEvents!, {
+            ...nodeEvent,
+            node: { ...nodeEvent.node, runtimeRequestId: null },
+          });
+        }
         // The paused write holds the permit the idle release needs to remove the session.
         yield* Deferred.await(pause.paused);
         yield* TestClock.adjust("1 second");
-        const opening = yield* manager
-          .open({ threadId: second, providerSessionId, modelSelection, runtimePolicy })
-          .pipe(Effect.forkChild({ startImmediately: true }));
+        // Checking a workspace is real I/O the release could overtake. Without one, the fork returns
+        // once open has claimed the session and waits for the release.
+        const opening =
+          opens === null
+            ? null
+            : yield* manager
+                .open({
+                  threadId: opens === "first" ? first : second,
+                  providerSessionId,
+                  modelSelection,
+                  runtimePolicy: { ...runtimePolicy, cwd: null },
+                })
+                .pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.succeed(pause.resume, undefined);
 
-        assert.strictEqual(yield* Fiber.join(opening), runtime);
+        if (opening === null) yield* Stream.runHead(subscriber.events);
+        else assert.strictEqual(yield* Fiber.join(opening), runtime);
         assert.isTrue(yield* manager.isLive(providerSessionId));
         yield* TestClock.adjust("1 second");
         assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.include(yield* Ref.get(state), { openCount: 1, closeCount: 1 });
       }).pipe(
         Effect.provide(layerTest({ state, idleTimeoutMs: 1_000, flakyReleaseWrites: flaky })),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 opens a fresh session when the idle release wins before a second thread attaches",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const first = ThreadId.make("thread-provider-session-manager-release-attach-a");
+      const second = ThreadId.make("thread-provider-session-manager-release-attach-b");
+      const attaching = yield* Deferred.make<void>();
+      const attach = yield* Deferred.make<void>();
+      const released = yield* Deferred.make<void>();
+      const holdAttach = Deferred.succeed(attaching, undefined).pipe(
+        Effect.andThen(Deferred.await(attach)),
+      );
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: first, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: second, now }),
+          ],
+        });
+        const runtime = yield* manager.open({
+          threadId: first,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        // Held after open found the live session and before it attaches the thread.
+        const opening = yield* manager
+          .open({ threadId: second, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(attaching);
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.await(released);
+        yield* Deferred.succeed(attach, undefined);
+
+        const replacement = yield* Fiber.join(opening);
+        assert.notStrictEqual(replacement, runtime);
+        assert.strictEqual(
+          Option.getOrUndefined(yield* manager.get(providerSessionId)),
+          replacement,
+        );
+        assert.include(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      }).pipe(
+        Effect.provide(layerTest({ state, idleTimeoutMs: 1_000, releaseRecorded: released })),
+        Effect.provideService(AgentScope, {
+          ...AgentScope.defaultValue(),
+          clear: (id: string) => (id === second ? holdAttach : Effect.void),
+        }),
       );
     }),
 );

@@ -1929,32 +1929,44 @@ export const layerWithOptions = (
         options?: { readonly providerActivity?: boolean },
       ) {
         const key = sessionKey(providerSessionId);
-        const current = yield* Ref.get(sessions);
-        const entry = current.get(key);
+        const entry = (yield* Ref.get(sessions)).get(key);
         if (entry === undefined || entry.busyTurns.size > 0) {
           return;
         }
 
-        yield* cancelIdleFiber(entry.idleFiber);
-        const generation = entry.idleGeneration + 1;
-        const idleFiber = yield* Effect.sleep(Duration.millis(idleTimeoutFor(entry.runtime))).pipe(
-          Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
-          Effect.forkIn(layerScope),
-        );
-        yield* Ref.update(sessions, (latest) => {
-          const latestEntry = latest.get(key);
-          if (latestEntry === undefined || latestEntry.busyTurns.size > 0) {
-            return latest;
-          }
-          const updated = new Map(latest);
-          updated.set(key, {
-            ...latestEntry,
-            idleGeneration: generation,
-            idleFiber,
-            ...(options?.providerActivity === true ? { pinnedSinceMs: null } : {}),
+        const replaced = yield* Effect.gen(function* () {
+          let generation: number | undefined;
+          const idleFiber = yield* Effect.sleep(
+            Duration.millis(idleTimeoutFor(entry.runtime)),
+          ).pipe(
+            Effect.andThen(
+              Effect.suspend(() =>
+                generation === undefined
+                  ? Effect.void
+                  : releaseIfStillIdle({ providerSessionId, generation }),
+              ),
+            ),
+            Effect.forkIn(layerScope),
+          );
+          // Advance the generation before cancelling the previous timer: a release already waiting
+          // to remove the session defers the interrupt, and would then stop before closing it.
+          return yield* Ref.modify(sessions, (latest) => {
+            const latestEntry = latest.get(key);
+            if (latestEntry?.runtime !== entry.runtime || latestEntry.busyTurns.size > 0) {
+              return [idleFiber, latest] as const;
+            }
+            generation = latestEntry.idleGeneration + 1;
+            const updated = new Map(latest);
+            updated.set(key, {
+              ...latestEntry,
+              idleGeneration: generation,
+              idleFiber,
+              ...(options?.providerActivity === true ? { pinnedSinceMs: null } : {}),
+            });
+            return [latestEntry.idleFiber, updated] as const;
           });
-          return updated;
-        });
+        }).pipe(Effect.uninterruptible);
+        yield* cancelIdleFiber(replaced);
       });
 
       const scheduleIdleRelease = (providerSessionId: ProviderSessionId) =>
