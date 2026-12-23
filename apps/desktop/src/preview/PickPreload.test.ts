@@ -2,7 +2,11 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { PreviewAnnotationPayload } from "@t3tools/contracts";
 
-import { ELEMENT_PICKED_CHANNEL, START_PICK_CHANNEL } from "./GuestProtocol.ts";
+import {
+  CANCEL_PICK_CHANNEL,
+  ELEMENT_PICKED_CHANNEL,
+  START_PICK_CHANNEL,
+} from "./GuestProtocol.ts";
 import "./PickPreload.ts";
 
 const ipcListeners = vi.hoisted(() => new Map<string, Array<(...args: unknown[]) => void>>());
