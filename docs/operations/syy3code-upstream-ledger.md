@@ -79,6 +79,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#532 差分パネルの、一覧から漏れていた修正](upstream-ledger/532.md)
 - [#538 ファイルとプレビューの、一覧から漏れていた上流の変更](upstream-ledger/538.md)
 - [#557 終わったワークフローが、期限切れの合図や残った待ちで動かないようにする](upstream-ledger/syy3-557.md)
+- [#569 停止と合図が重なったときの再実行と、合図の無限の ttl](upstream-ledger/syy3-569.md)
 
 ## 台帳の書き方
 
