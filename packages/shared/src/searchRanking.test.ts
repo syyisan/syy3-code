@@ -55,5 +55,24 @@ describe("insertRankedSearchResult", () => {
     insertRankedSearchResult(ranked, { item: "c", score: 30, tieBreaker: "c" }, 2);
 
     expect(ranked.map((entry) => entry.item)).toEqual(["a", "b"]);
+    insertRankedSearchResult(ranked, { item: "b-better", score: 20, tieBreaker: "a" }, 2);
+
+    expect(ranked.map((entry) => entry.item)).toEqual(["a", "b-better"]);
+  });
+
+  it("keeps the same results as sorting every candidate and taking the first ones", () => {
+    const candidates = Array.from({ length: 200 }, (_, index) => ({
+      item: index,
+      score: (index * 37) % 11,
+      tieBreaker: String.fromCharCode(97 + ((index * 13) % 5)),
+    }));
+    const sorted = candidates.toSorted(
+      (left, right) => left.score - right.score || left.tieBreaker.localeCompare(right.tieBreaker),
+    );
+    for (const limit of [0, 1, 2, 7, 50, 200, 500]) {
+      const ranked: typeof candidates = [];
+      for (const candidate of candidates) insertRankedSearchResult(ranked, candidate, limit);
+      expect(ranked).toEqual(sorted.slice(0, limit));
+    }
   });
 });

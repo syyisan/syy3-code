@@ -1163,13 +1163,17 @@ const make = Effect.gen(function* () {
     const afterSequence = yield* orchestrator
       .getThreadEventSequence(input.threadId)
       .pipe(Effect.mapError(loadError));
-    const readRuns = getProjectThreadRecords(
-      input,
-      ["runs"],
-      input.runId === undefined
-        ? undefined
-        : { runIds: [input.runId], includeRestartContinuations: true },
-    ).pipe(Effect.map(({ runs }) => runs));
+    const readRunsWith = (runIds: ReadonlyArray<RunId> | undefined) =>
+      getProjectThreadRecords(
+        input,
+        ["runs"],
+        runIds === undefined ? undefined : { runIds, includeRestartContinuations: true },
+      ).pipe(Effect.map(({ runs }) => runs));
+    const messageRunId = (messageId: MessageId) =>
+      getProjectThreadRecords(input, ["messages"], { messageIds: [messageId] }).pipe(
+        Effect.map(({ messages }) => messages[0]?.runId),
+      );
+    const readRuns = readRunsWith(input.runId === undefined ? undefined : [input.runId]);
     const runs = yield* readRuns;
     const selectedRun =
       input.runId === undefined
@@ -1190,18 +1194,42 @@ const make = Effect.gen(function* () {
     const watchContinuation = (run: OrchestrationV2Run) => {
       Queue.offerUnsafe(continuations, run);
     };
+    // Stop discards an unread steer after its run ended, and a delivery effect settles without an
+    // event. Watched only while a steer blocks the wait, as turn items stream constantly.
+    const steerDeliveries = yield* Queue.sliding<{
+      readonly runId: RunId;
+      readonly afterSequence: number;
+    }>(1);
+    let watchedSteerRunId: RunId | undefined;
     // A restart cuts a run and continues it as a new run. Follow that chain,
     // so a cut run is not the answer while its continuation is pending.
     // Runs per matching event and is already covered by the waitForThread span.
+    let targetRunId = selectedRun.id;
+    // Work counts from the run that answers, so sends queued after it are left out.
+    let anchorRun = selectedRun;
     const outcome = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
-      const current = runs.find((candidate) => candidate.id === selectedRun.id);
-      if (current === undefined) {
+      const requestedId = input.runId ?? targetRunId;
+      const found = runs.find((candidate) => candidate.id === requestedId);
+      if (found === undefined) {
         return yield* new ThreadManagementRunNotFoundError({
           threadId: input.threadId,
-          runId: selectedRun.id,
+          runId: requestedId,
         });
       }
-      const run = latestRestartContinuation(runs, current);
+      let current = found;
+      let chain = runs;
+      if (input.runId !== undefined && found.status === "cancelled") {
+        // Send now cancels the queued run. Its message can move again if the turn
+        // declines it or ends without reading it, so follow the message on each read.
+        const movedTo = yield* messageRunId(found.userMessageId);
+        if (movedTo != null && movedTo !== found.id) {
+          chain = yield* readRunsWith([movedTo]);
+          current = chain.find((run) => run.id === movedTo) ?? found;
+        }
+        anchorRun = current;
+      }
+      targetRunId = current.id;
+      const run = latestRestartContinuation(chain, current);
       const pending =
         isTerminalRunStatus(run.status) && (yield* orchestrator.restartContinuationPending(run));
       if (pending) watchContinuation(run);
@@ -1214,6 +1242,24 @@ const make = Effect.gen(function* () {
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
     const delegatedWorkResult = Effect.gen(function* () {
+      // The turn can end before an unread steer is requeued. Check ownership last so
+      // a requeue committed during the delivery check cannot pass for a read steer.
+      if (input.runId !== undefined && anchorRun.userMessageId !== selectedRun.userMessageId) {
+        const messageId = selectedRun.userMessageId;
+        const afterSequence = yield* orchestrator
+          .getThreadEventSequence(input.threadId)
+          .pipe(Effect.mapError(loadError));
+        const unread = yield* orchestrator
+          .hasUnreadSteer(input.threadId, messageId)
+          .pipe(Effect.mapError(loadError));
+        if (unread && watchedSteerRunId !== anchorRun.id) {
+          watchedSteerRunId = anchorRun.id;
+          Queue.offerUnsafe(steerDeliveries, { runId: anchorRun.id, afterSequence });
+        }
+        if (unread || (yield* messageRunId(messageId)) !== anchorRun.id) {
+          return { resultRun: undefined, runs: [] };
+        }
+      }
       const all = yield* getProjectThreadRecords(
         input,
         ["runs", "messages", "subagents", "providerThreads"],
@@ -1224,7 +1270,7 @@ const make = Effect.gen(function* () {
       // counts when it continues a counted run or wakes for one. Notifications without a source
       // run still count when they start a run on their own.
       const laterRuns = all.runs
-        .filter((run) => input.runId !== undefined && run.ordinal > selectedRun.ordinal)
+        .filter((run) => input.runId !== undefined && run.ordinal > anchorRun.ordinal)
         .toSorted((a, b) => a.ordinal - b.ordinal);
       const laterMessages =
         laterRuns.length === 0
@@ -1341,10 +1387,15 @@ const make = Effect.gen(function* () {
         // pending for a run that is no longer the answer. Read again and follow the new run.
         snapshot = yield* readRuns;
         const seen = new Set(work?.runs.map((run) => run.id));
+        // Following a moved message, the answering run and its continuation are read by its own ID.
+        const chain =
+          input.runId === undefined || snapshot.some((run) => run.id === current.run.id)
+            ? snapshot
+            : yield* readRunsWith([current.run.id]);
         const latest =
-          work === undefined ? snapshot : (yield* getProjectThreadRecords(input, ["runs"])).runs;
+          work === undefined ? chain : (yield* getProjectThreadRecords(input, ["runs"])).runs;
         const continued =
-          latestRestartContinuation(snapshot, current.run).id !== current.run.id ||
+          latestRestartContinuation(chain, current.run).id !== current.run.id ||
           latest.some(
             (run) =>
               run.restartContinuationOfRunId !== undefined &&
@@ -1366,6 +1417,31 @@ const make = Effect.gen(function* () {
     const initial = yield* evaluate(runs);
     if (initial.settled) return settledResult(initial);
 
+    const steerDeliverySettled = Stream.fromQueue(steerDeliveries).pipe(
+      Stream.switchMap(({ runId, afterSequence }) => {
+        const messageId = selectedRun.userMessageId;
+        return Stream.merge(
+          Stream.fromEffect(
+            orchestrator.awaitActiveSteerDelivery(input.threadId, { messageId, runId }),
+          ),
+          orchestrator
+            .streamStoredEventsFrom({
+              threadId: input.threadId,
+              afterSequence,
+              eventType: "turn-item.updated",
+            })
+            .pipe(
+              Stream.mapError(loadError),
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "turn-item.updated" &&
+                  event.payload.type === "user_message" &&
+                  event.payload.messageId === messageId,
+              ),
+            ),
+        );
+      }),
+    );
     const wait = Stream.merge(
       Stream.mergeAll(
         (
@@ -1394,7 +1470,7 @@ const make = Effect.gen(function* () {
           (stored) =>
             untilDelegatedWorkSettled ||
             stored.event.type !== "run.updated" ||
-            stored.event.payload.id === selectedRun.id ||
+            stored.event.payload.id === targetRunId ||
             stored.event.payload.restartContinuationOfRunId !== undefined,
         ),
       ),
@@ -1402,6 +1478,7 @@ const make = Effect.gen(function* () {
         Stream.switchMap((run) => Stream.fromEffect(orchestrator.awaitRestartContinuation(run))),
       ),
     ).pipe(
+      Stream.merge(steerDeliverySettled),
       Stream.mapEffect(() => readRuns.pipe(Effect.flatMap(evaluate))),
       Stream.filter((current) => current.settled),
       Stream.runHead,
