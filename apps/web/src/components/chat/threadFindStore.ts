@@ -233,7 +233,7 @@ export function findForMessageMatch(
       (longest, token) => (token.length > longest.length ? token : longest),
       "",
     ) || query;
-  const ranges = findSearchTokenRanges(match.snippet, word);
+  const ranges = findSearchTokenRanges(match.snippet, word, true);
   // A whole word first, as search ranked it: "Café", not "Cafe" in "Cafeteria".
   const shown =
     ranges.find((range) => !/[\p{L}\p{N}]/u.test(match.snippet[range.end] ?? "")) ?? ranges[0];

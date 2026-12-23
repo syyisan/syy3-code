@@ -783,6 +783,15 @@ describe("findSearchTokenRanges", () => {
     ]);
   });
 
+  it("highlights touching hits as one run, and keeps them apart only when asked", () => {
+    const text = "שלוםעולם";
+    expect(findSearchTokenRanges(text, "שלום עולם")).toEqual([{ start: 0, end: 8 }]);
+    expect(findSearchTokenRanges(text, "שלום עולם", true)).toEqual([
+      { start: 0, end: 4 },
+      { start: 4, end: 8 },
+    ]);
+  });
+
   it("highlights a three-letter token only where it starts a word", () => {
     expect(findSearchTokenRanges("drafts, enableFTS", "fts")).toEqual([{ start: 14, end: 17 }]);
     expect(findSearchTokenRanges("Open handlers.ts", ".ts")).toEqual([{ start: 13, end: 16 }]);

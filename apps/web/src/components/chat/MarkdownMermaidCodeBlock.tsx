@@ -29,7 +29,8 @@ export function MarkdownMermaidCodeBlock({
   const searching = use(MarkdownFindContext);
   const revealSource = () => setShowCode(true);
   const sourceRevealRef = findRevealRef(revealSource);
-  const showDiagram = !showCode && !isStreaming && code.trim().length > 0;
+  const canShowDiagram = !isStreaming && code.trim().length > 0;
+  const showDiagram = canShowDiagram && !showCode;
   const toggleLabel = showCode ? gt("Show diagram") : gt("Show code");
   return (
     <MarkdownCodeBlock
@@ -41,7 +42,7 @@ export function MarkdownMermaidCodeBlock({
       canWrap={!showDiagram}
       diagram={showDiagram}
       viewToggle={
-        isStreaming ? null : (
+        canShowDiagram ? (
           <Tooltip>
             <TooltipTrigger
               render={
@@ -58,15 +59,15 @@ export function MarkdownMermaidCodeBlock({
             </TooltipTrigger>
             <TooltipPopup side="top">{toggleLabel}</TooltipPopup>
           </Tooltip>
-        )
+        ) : null
       }
     >
       {showDiagram ? (
         <RenderErrorBoundary resetKeys={[code, theme]} fallback={children}>
           <Suspense
             fallback={
-              <pre className="invisible" aria-hidden>
-                {code}
+              <pre data-thread-find-ignore>
+                <code>{code}</code>
               </pre>
             }
           >
