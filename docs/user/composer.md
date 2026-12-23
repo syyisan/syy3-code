@@ -219,6 +219,7 @@ The stash holds up to 100 prompts, and images take up most of its browser
 storage. When it is full, stashing leaves the composer as it is; restore or
 delete a stash to make room. Stashes are never discarded automatically.
 
+A stash that mentions a thread can only be restored where that thread can be read.
 Stashes containing uploaded files must be restored in their original environment.
 Those files are retained for 24 hours. After an upload expires, restore the prompt
 and use **Attach again** or remove the missing file before sending.

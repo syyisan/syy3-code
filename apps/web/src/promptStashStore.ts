@@ -159,7 +159,7 @@ function watchOtherTabEncoding(entryId: string): void {
 // write would destroy it. Throwing here keeps that write from happening.
 function setAsideUnreadableStorage(): void {
   const raw = baseStashStorage.getItem(PROMPT_STASH_STORAGE_KEY);
-  if (!raw || readStoredEntries()) return;
+  if (typeof raw !== "string" || raw === "" || readStoredEntries()) return;
   baseStashStorage.setItem(`${PROMPT_STASH_STORAGE_KEY}:unreadable:${Date.now()}`, raw);
 }
 
