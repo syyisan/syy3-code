@@ -7673,6 +7673,86 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
   );
 
+  it.effect("says once why a Fast request runs at standard speed", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      let turns = 0;
+      const turn = Effect.fnUntraced(function* (
+        frames: ReadonlyArray<SDKMessage>,
+        result: Record<string, unknown> = {},
+      ) {
+        turns += 1;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`fast-mode-${turns}`),
+            providerTurnOrdinal: turns,
+            text: "Go.",
+            attachments: [],
+            modelSelection: {
+              instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+              model: "claude-opus-5-5",
+              options: [{ id: "fastMode", value: true }],
+            },
+          }),
+        );
+        for (const frame of frames) yield* harness.offerAndWait(frame);
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            ...makeResultFrame({ uuid: `fast-result-${turns}`, result: "Hi." }),
+            ...result,
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+      });
+      let replies = 0;
+      // Real replies often leave the speed out.
+      const reply = (speed?: string) => {
+        replies += 1;
+        const frame = makeAssistantTextFrame({
+          uuid: `fast-reply-${replies}`,
+          text: "Hi.",
+          model: "claude-opus-5-5",
+        });
+        if (frame.type !== "assistant") throw new Error("Expected an assistant frame.");
+        return claudeSdkFrame({
+          ...frame,
+          message: { ...frame.message, usage: { ...frame.message.usage, speed } },
+        });
+      };
+      const refused = claudeSdkFrame({
+        type: "system",
+        subtype: "notification",
+        key: "fast-mode-overage-rejected",
+        text: "No credits",
+        uuid: "fast-refused",
+        session_id: WAKE_NATIVE_SESSION,
+      });
+      const cooldown = { fast_mode_state: "cooldown" };
+      const off = { fast_mode_state: "off", fast_mode_disabled_reason: "sdk_opt_in_required" };
+
+      yield* turn([refused, reply()]);
+      yield* turn([reply("standard")], cooldown);
+      yield* turn([reply("fast"), reply()], cooldown);
+      yield* turn([reply("fast"), reply()], off);
+      yield* turn([reply("fast")]);
+      assert.deepEqual(
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+            ? [event.turnItem.message]
+            : [],
+        ),
+        [
+          "No credits",
+          "Fast mode is cooling down after a rate limit. Claude is answering at standard speed.",
+          "Fast mode was not applied. Claude is answering at standard speed.",
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
+  );
+
   // regression: #15475 MCP title arriving after the tool starts must survive to completion
   it.effect.each([
     { isError: false, title: "Check weather" },
