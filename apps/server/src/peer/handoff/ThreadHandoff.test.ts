@@ -1085,58 +1085,82 @@ it.live("an older box that knows neither groups nor subagent branches still take
   movesSubagentWorkToOlderBox({ id: "group-login", name: "Login" }),
 );
 
-it.live("a move the box never received still arrives whole once its checkout is gone", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const { root, laptopRepo, boxRepo } = yield* makeRepos;
-      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-      let reachable = false;
-      const a = yield* makeLaptop(
-        laptopRepo,
-        turns,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        {
-          answerBefore: () =>
-            reachable
-              ? undefined
-              : new OrchestratorMcpFailure({ code: "orchestration_error", message: "Lost." }),
-        },
-      );
-      yield* linkTo(a.links, b, "full-access");
-      yield* seedThread(a, laptopRepo);
-      yield* leaveSubagentWork(a, laptopRepo, root);
-      yield* fileSystem.writeFileString(path.join(laptopRepo, "notes.md"), "# findings\n");
+it.live.each([
+  ["", false],
+  [" after the box dropped its first upload", true],
+] as const)(
+  "a move the box never received still arrives whole%s once its checkout is gone",
+  ([, retried]) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        let reachable = false;
+        const a = yield* makeLaptop(
+          laptopRepo,
+          turns,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            answerBefore: () =>
+              reachable
+                ? undefined
+                : new OrchestratorMcpFailure({ code: "orchestration_error", message: "Lost." }),
+          },
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedThread(a, laptopRepo);
+        yield* leaveSubagentWork(a, laptopRepo, root);
+        yield* fileSystem.writeFileString(path.join(laptopRepo, "notes.md"), "# findings\n");
 
-      yield* Effect.flip(a.handoff.start({ threadId, environmentId: box.environmentId }));
-      expect((yield* b.orchestrator.getShellSnapshot()).threads).toHaveLength(0);
-      yield* fileSystem.remove(laptopRepo, { recursive: true });
-      reachable = true;
-      yield* a.handoff.settle(threadId);
+        yield* Effect.flip(a.handoff.start({ threadId, environmentId: box.environmentId }));
+        expect((yield* b.orchestrator.getShellSnapshot()).threads).toHaveLength(0);
+        if (retried) {
+          const sentBundle = Effect.gen(function* () {
+            const handoff = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+            return handoff?.state === "departing" ? handoff.sentBundle : undefined;
+          });
+          const first = (yield* sentBundle)!.attachmentId;
+          yield* a.handoff.settle(threadId);
+          const uploads = (yield* fileSystem.readDirectory(b.attachmentsDir)).filter((file) =>
+            file.startsWith(first),
+          );
+          expect(uploads).not.toHaveLength(0);
+          for (const file of uploads) yield* fileSystem.remove(path.join(b.attachmentsDir, file));
+          expect((yield* sentBundle)!.attachmentId).not.toBe(first);
+          const shell = (yield* a.orchestrator.getShellSnapshot()).threads.find(
+            ({ id }) => id === threadId,
+          );
+          expect(shell?.handoff).toMatchObject({ state: "departing", confirmingImport: true });
+          expect(shell?.handoff).not.toHaveProperty("sentBundle");
+        }
+        yield* fileSystem.remove(laptopRepo, { recursive: true });
+        reachable = true;
+        yield* a.handoff.settle(threadId);
 
-      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
-      if (moved?.state !== "departed") return yield* Effect.die("the thread did not move");
-      const there = yield* idle(b.orchestrator, moved.threadId);
-      expect(
-        yield* fileSystem.readFileString(path.join(there.thread.worktreePath!, "notes.md")),
-      ).toBe("# findings\n");
-      expect(there.thread.movedSubagentBranches).toHaveLength(1);
-      const [arrived] = there.thread.movedSubagentBranches!;
-      expect((yield* git(boxRepo, ["show", `${arrived}:bisect.md`])).trim()).toBe(
-        "# first bad commit",
-      );
-      expect(there.messages.map((message) => message.text).join("\n")).toContain(
-        `here as the branch ${arrived}`,
-      );
-    }),
-  ).pipe(Effect.provide(layerTestHost)),
+        const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+        if (moved?.state !== "departed") return yield* Effect.die("the thread did not move");
+        const there = yield* idle(b.orchestrator, moved.threadId);
+        expect(
+          yield* fileSystem.readFileString(path.join(there.thread.worktreePath!, "notes.md")),
+        ).toBe("# findings\n");
+        expect(there.thread.movedSubagentBranches).toHaveLength(1);
+        const [arrived] = there.thread.movedSubagentBranches!;
+        expect((yield* git(boxRepo, ["show", `${arrived}:bisect.md`])).trim()).toBe(
+          "# first bad commit",
+        );
+        expect(there.messages.map((message) => message.text).join("\n")).toContain(
+          `here as the branch ${arrived}`,
+        );
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a move with Git LFS files to an older box says to update it", () =>

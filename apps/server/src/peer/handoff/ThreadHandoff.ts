@@ -827,6 +827,12 @@ const make = Effect.gen(function* () {
           Effect.tap(() => Effect.sync(() => recovering.set(threadId, handoff.handoffId))),
           Effect.uninterruptible,
         );
+      } else if (uploaded !== undefined) {
+        // A later retry may find the checkout gone, and must not name an upload dropped since.
+        yield* move(
+          { ...handoff, sentBundle: uploaded },
+          `replace-bundle:${uploaded.attachmentId}`,
+        ).pipe(Effect.uninterruptible);
       }
       yield* requireActive;
       let reply = yield* Effect.result(importThere);
