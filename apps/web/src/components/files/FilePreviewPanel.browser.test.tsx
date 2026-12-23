@@ -18,6 +18,7 @@ import {
 const state = vi.hoisted(() => ({
   file: null as ProjectReadFileResult | null,
   optimistic: null as ProjectReadFileResult | null,
+  unsaved: { replaces: [] as ReadonlyArray<string> | null, changedOnDisk: false },
   optimisticListeners: new Set<() => void>(),
   writeFile: vi.fn(),
   assetUrl: { _tag: "Loading" } as import("~/assets/assetUrls").AssetUrlState,
@@ -170,8 +171,8 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
       readError: null,
       isNotFile: false,
       isFile: true,
-      changedOnDisk: false,
-      isOverwriting: false,
+      changedOnDisk: state.unsaved.changedOnDisk,
+      isOverwriting: state.unsaved.replaces === null,
       refresh: vi.fn(),
     };
   },
@@ -180,9 +181,16 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
     state.optimistic && {
       saved: false,
       data: state.optimistic,
-      replaces: [],
-      changedOnDisk: false,
+      ...state.unsaved,
     },
+  updateUnsavedProjectFile: (_environmentId, _cwd, _relativePath, update) => {
+    Object.assign(state.unsaved, update);
+  },
+  clearProjectFileQueryData: () => {
+    state.optimistic = null;
+    state.unsaved = { replaces: [], changedOnDisk: false };
+    for (const listener of state.optimisticListeners) listener();
+  },
   setProjectFileQueryData: (
     _environmentId: EnvironmentId,
     _cwd: string,
@@ -208,6 +216,7 @@ function setup() {
   localStorage.setItem(keys[1]!, "true");
   state.file = null;
   state.optimistic = null;
+  state.unsaved = { replaces: [], changedOnDisk: false };
   useRightPanelStore.setState({ byThreadKey: {} });
   state.assetUrl = { _tag: "Loading" };
   state.assetResources = [];
@@ -579,6 +588,45 @@ describe("source file focus", () => {
       expect(JSON.stringify(state.writeFile.mock.calls)).toContain(JSON.stringify(edited.contents)),
     );
   });
+
+  it.each([
+    { choice: "Save", shown: "mine", written: ["mine"] },
+    { choice: "Load the file and drop my changes", shown: "from an agent", written: [] },
+  ])(
+    "asks which text to keep when the file changed on disk: $choice",
+    async ({ choice, shown, written }) => {
+      using _settings = setup();
+      await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+      const file = (contents: string) => ({
+        relativePath: "server.ts",
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+      });
+      state.file = file("from an agent");
+      state.optimistic = file("mine");
+      state.unsaved = { replaces: ["opened"], changedOnDisk: true };
+      const editor = () =>
+        [...document.querySelectorAll("*")]
+          .map((element) => element.shadowRoot?.querySelector<HTMLElement>("[data-content]"))
+          .find((content) => content != null);
+
+      await using screen = await render(filePreview("server.ts"));
+      await expect
+        .element(screen.getByText(/changed on disk while you were editing/))
+        .toBeVisible();
+      await vi.waitFor(() => expect(editor()?.textContent).toContain("mine"));
+      expect(state.writeFile).not.toHaveBeenCalled();
+
+      await userEvent.click(screen.getByRole("button", { name: choice, exact: true }));
+      await vi.waitFor(() => expect(editor()?.textContent).toContain(shown));
+      await vi.waitFor(() =>
+        expect(state.writeFile.mock.calls.map(([request]) => request.input)).toEqual(
+          written.map((contents) => ({ cwd: "/workspace", relativePath: "server.ts", contents })),
+        ),
+      );
+    },
+  );
 
   it("saves an edit and keeps its preview tab when another file is opened", async () => {
     using _settings = setup();

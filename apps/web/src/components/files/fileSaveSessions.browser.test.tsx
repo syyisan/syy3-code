@@ -165,7 +165,7 @@ describe("file save sessions in React", () => {
       disk.text = input.contents;
       return AsyncResult.success(undefined);
     });
-    await using _screen = await render(<EditorSurface />, { router: false });
+    await using screen = await render(<EditorSurface />, { router: false });
     using _timers = fakeTimers();
     edit("read, mine", "read");
     await vi.runAllTimersAsync();
@@ -173,6 +173,12 @@ describe("file save sessions in React", () => {
 
     disk.text = "from an agent";
     edit("read, mine, more", "read, mine");
+    // Closing the file saves at once, and the refused draft is there when it opens again.
+    await screen.rerender(<></>);
+    await vi.runAllTimersAsync();
+    expect(disk.text).toBe("from an agent");
+    expect(draft()).toMatchObject({ changedOnDisk: true, data: { contents: "read, mine, more" } });
+    await screen.rerender(<EditorSurface />);
     await vi.runAllTimersAsync();
     edit("read, mine, more, still", "read, mine, more");
     await vi.runAllTimersAsync();
