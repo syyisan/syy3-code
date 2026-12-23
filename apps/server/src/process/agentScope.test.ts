@@ -341,8 +341,8 @@ describe("AgentScope service", () => {
           held.resume();
           return {
             held,
-            exited: NodeEvents.once(agent, "exit"),
-            ended: NodeEvents.once(held, "end"),
+            exited: NodeEvents.EventEmitter.once(agent, "exit"),
+            ended: NodeEvents.EventEmitter.once(held, "end"),
           };
         };
 
@@ -352,7 +352,7 @@ describe("AgentScope service", () => {
         expect(running.held.readableEnded).toBe(false);
 
         killed.kill("SIGKILL");
-        yield* Effect.promise(() => NodeEvents.once(killed, "exit"));
+        yield* Effect.promise(() => NodeEvents.EventEmitter.once(killed, "exit"));
         yield* Effect.promise(() => running.ended);
       }),
     ),

@@ -65,6 +65,7 @@ const state = vi.hoisted(() => ({
   sessionLookupFails: false,
   taskFolder: null as object | null,
   taskFolderLookupFails: false,
+  projectHasOwnFiles: undefined as boolean | undefined,
   /** By checkout path; one that is absent is clean, and `null` cannot be read. */
   statuses: new Map<string, object | null>(),
 }));
@@ -135,7 +136,10 @@ vi.mock("../state/use-atom-query-runner", () => ({
           : family === "taskFolder"
             ? state.taskFolderLookupFails
               ? AsyncResult.failure(Cause.fail(new Error("Task folder lookup failed")))
-              : AsyncResult.success({ taskFolder: state.taskFolder })
+              : AsyncResult.success({
+                  taskFolder: state.taskFolder,
+                  projectHasOwnFiles: state.projectHasOwnFiles,
+                })
             : state.sessionLookupFails
               ? AsyncResult.failure(Cause.fail(new Error("Session lookup failed")))
               : AsyncResult.success({
@@ -381,6 +385,7 @@ beforeEach(() => {
   state.sessionLookupFails = false;
   state.taskFolder = null;
   state.taskFolderLookupFails = false;
+  state.projectHasOwnFiles = undefined;
   state.statuses = new Map();
   useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
   useDiffPanelStore.setState(useDiffPanelStore.getInitialState(), true);
@@ -614,6 +619,7 @@ describe("thread action permissions", () => {
     worktreePath?: string;
     taskFolder?: object;
     taskFolderLookupFails?: boolean;
+    projectHasOwnFiles?: boolean;
     statuses?: Record<string, object | null>;
     warnings: string[];
   }>([
@@ -662,10 +668,25 @@ describe("thread action permissions", () => {
       warnings: [],
     },
     {
-      name: "a task folder whose project is a plain folder",
+      name: "a task folder whose project is a plain folder the server did not describe",
       worktreePath: "/tasks/t/app",
       taskFolder: taskFolder("/tasks/t", "/", false),
       warnings: [UNCHECKED("project")],
+    },
+    {
+      name: "a task folder whose plain project folder has files of its own",
+      worktreePath: "/tasks/t/app",
+      taskFolder: taskFolder("/tasks/t", "/", false),
+      projectHasOwnFiles: true,
+      warnings: [UNCHECKED("project")],
+    },
+    {
+      name: "a task folder whose plain project folder has nothing of its own",
+      worktreePath: "/tasks/t/app",
+      taskFolder: taskFolder("/tasks/t", "/", false),
+      projectHasOwnFiles: false,
+      statuses: { "/tasks/t/app/one": dirty("a.ts") },
+      warnings: [LOST("one")],
     },
     {
       name: "one repository of a task folder, which is removed alone",
@@ -681,6 +702,7 @@ describe("thread action permissions", () => {
     seedWorktreeThread();
     state.threads[0]!.worktreePath = scenario.worktreePath ?? "/worktrees/thread";
     state.taskFolder = scenario.taskFolder ?? null;
+    state.projectHasOwnFiles = scenario.projectHasOwnFiles;
     state.taskFolderLookupFails = scenario.taskFolderLookupFails ?? false;
     state.statuses = new Map(Object.entries(scenario.statuses ?? {}));
     await expectWorktreeDelete("removed");
