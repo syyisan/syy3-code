@@ -80,7 +80,81 @@ const INLINE_PARENTS = new Set([
   "span",
   "sup",
   "sub",
+  // Inline raw HTML the chat keeps.
+  "b",
+  "i",
+  "s",
+  "strike",
+  "ins",
+  "kbd",
+  "q",
+  "samp",
+  "tt",
+  "var",
+  // Raw HTML blocks that hold one run of text, like a paragraph.
+  "summary",
+  "dt",
+  "dd",
+  // Inline raw HTML the chat unwraps to its text.
+  "u",
+  "mark",
+  "small",
+  "big",
+  "abbr",
+  "cite",
+  "dfn",
+  "font",
+  "time",
 ]);
+
+// Blocks stay apart even inside an element whose inline children run together, like paragraphs in a dd.
+const BLOCK_CHILDREN = new Set([
+  "p",
+  "div",
+  "pre",
+  "blockquote",
+  "ul",
+  "ol",
+  "dl",
+  "table",
+  "details",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+]);
+
+function isInlineImage(node: Nodes | undefined): boolean {
+  if (node?.type !== "element") return false;
+  if (node.tagName === "img") return true;
+  if (node.tagName !== "a") return false;
+  const children = node.children.filter(
+    (child) => child.type !== "text" || child.value.trim() !== "",
+  );
+  const child = children[0];
+  return children.length === 1 && child?.type === "element" && child.tagName === "img";
+}
+
+// Labels of neighbouring badge images get a space; an empty image neither adds nor breaks one.
+function inlineChildrenText(children: ReadonlyArray<Nodes>): string {
+  let text = "";
+  let afterLabeledImage = false;
+  for (const child of children) {
+    const value = markdownNodeText(child);
+    if (child.type === "element" && BLOCK_CHILDREN.has(child.tagName)) {
+      text += ` ${value} `;
+      afterLabeledImage = false;
+      continue;
+    }
+    const image = isInlineImage(child);
+    if (image && value === "") continue;
+    text += image && afterLabeledImage ? ` ${value}` : value;
+    afterLabeledImage = image;
+  }
+  return text;
+}
 
 function markdownNodeText(node: Nodes): string {
   if (node.type === "text") return node.value;
@@ -90,8 +164,10 @@ function markdownNodeText(node: Nodes): string {
     return node.properties.checked ? "[x]" : "[ ]";
   }
   if (node.type !== "element" && node.type !== "root") return "";
-  const separator = node.type === "element" && INLINE_PARENTS.has(node.tagName) ? "" : " ";
-  const text = node.children.map(markdownNodeText).join(separator);
+  const text =
+    node.type === "element" && INLINE_PARENTS.has(node.tagName)
+      ? inlineChildrenText(node.children)
+      : node.children.map(markdownNodeText).join(" ");
   // A thread autolink's only text is its URL.
   return node.type === "element" && node.tagName === "a" && parseThreadLinkHref(text) !== null
     ? "a thread"

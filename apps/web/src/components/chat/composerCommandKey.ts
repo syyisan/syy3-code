@@ -240,6 +240,13 @@ export function composerCommandKeyHandler(input: {
       sendShortcut,
       prompt: promptRef.current,
     });
+    if (
+      key === "Tab" &&
+      submissionIntent === null &&
+      (event.ctrlKey || event.metaKey || event.altKey)
+    ) {
+      return false;
+    }
     if (key === "Tab" && event.shiftKey && submissionIntent === null) {
       return applyListEdit(event, listOutdentForTab);
     }
@@ -271,12 +278,14 @@ export function composerCommandKeyHandler(input: {
     ) {
       const currentItems = composerMenuItemsRef.current;
       const selectedItem = activeComposerMenuItemRef.current ?? currentItems[0];
-      if (key === "ArrowDown" && currentItems.length > 0) {
-        nudgeComposerMenuHighlight("ArrowDown");
-        return true;
-      }
-      if (key === "ArrowUp" && currentItems.length > 0) {
-        nudgeComposerMenuHighlight("ArrowUp");
+      if (
+        (key === "ArrowDown" || key === "ArrowUp") &&
+        currentItems.length > 0 &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey
+      ) {
+        nudgeComposerMenuHighlight(key);
         return true;
       }
       if ((key === "Enter" || key === "Tab") && selectedItem) {

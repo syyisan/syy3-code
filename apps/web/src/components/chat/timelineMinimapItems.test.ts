@@ -99,4 +99,47 @@ describe("resolveTimelineMinimapPreview", () => {
     expect(preview?.userText).toBe("[x] Ship it [ ] Tell people");
     expect(preview?.assistantText).toBe("[x] Tests [ ] Docs");
   });
+
+  it("runs the text inside a details summary together, as the reply shows it", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText:
+        "<details>\n<summary>Test output (<code>vp test</code>)</summary>\n\nAll 12 tests passed.\n\n</details>",
+    });
+    expect(preview?.assistantText).toBe("Test output (vp test) All 12 tests passed.");
+  });
+
+  it("runs the text inside a definition list's terms and details together", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText:
+        "<dl>\n<dt><code>--force</code>:</dt>\n<dd>Skips the <b>check</b>.</dd>\n</dl>",
+    });
+    expect(preview?.assistantText).toBe("--force: Skips the check.");
+  });
+
+  it("keeps paragraphs inside a definition's details apart", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText: "<dl><dt>Term</dt><dd><p>One.</p><p>Two.</p></dd></dl>",
+    });
+    expect(preview?.assistantText).toBe("Term One. Two.");
+  });
+});
+
+it("keeps adjacent badge labels apart, linked or not", () => {
+  const preview = resolveTimelineMinimapPreview({
+    id: "turn-1",
+    rowIndex: 0,
+    userText: null,
+    assistantText:
+      "[![build](https://x/b.svg)](https://x/ci)[![coverage](https://x/c.svg)](https://x/cov)![](https://x/e.svg)![license](https://x/l.svg)",
+  });
+  expect(preview?.assistantText).toBe("build coverage license");
 });
