@@ -34,7 +34,7 @@ Encode the prompt for a URL. In JavaScript, use `encodeURIComponent`.
 
 On app.t3.codes, the link first asks where to open it: the desktop or mobile app, this browser
 when it is connected to a machine, or the download page. Select **Remember my choice** to skip
-this step next time.
+this step next time. To be asked again, clear **Remember my choice** on that page.
 
 - **No `repo`**: the draft opens without a project, on the machine you used last.
 - **`repo`**: the draft opens in your most recently used project for that repository. A fork
