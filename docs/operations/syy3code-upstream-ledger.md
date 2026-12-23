@@ -65,6 +65,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#339 入力欄の編集・候補・貼り付けの不具合を直す（区切り 7）](upstream-ledger/syy3-339-7.md)
 - [#340 会話の表示・スクロール・質問カードの不具合を直す](upstream-ledger/syy3-340.md)
 - [#341 各プロバイダーの会話の状態と、モデルの選択・利用量の表示を直す](upstream-ledger/syy3-341.md)
+- [#341 の区切り 3: ACP の接続と会話の結果を正しく反映する](upstream-ledger/syy3-341-3.md)
 - [#344 ワークフローの一覧のプレビューと質問待ちを軽く読む](upstream-ledger/syy3-344.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
 - [#362 レビュー専用のスレッドを PR のマージ後に片付ける](upstream-ledger/362.md)

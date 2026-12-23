@@ -1312,7 +1312,6 @@ describe("AcpAdapterV2", () => {
         flavor: {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
-          reportsPerTurnPromptUsage: true,
           enablePostSettleContinuation: true,
           makeRuntime: makeMockRuntime({
             childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
@@ -1777,7 +1776,10 @@ describe("AcpAdapterV2", () => {
               frame: {
                 kind: "response",
                 method: "session/prompt",
-                result: { stopReason: "cancelled" },
+                result: {
+                  stopReason: "cancelled",
+                  usage: { inputTokens: 400, outputTokens: 25, totalTokens: 425 },
+                },
               },
             },
             update({
@@ -1894,6 +1896,21 @@ describe("AcpAdapterV2", () => {
         ),
         "the continued turn's output lands before the steer response settles it",
       );
+      const completed = terminalEvents.find(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.deepEqual(
+        completed?.type === "provider_turn.updated" ? completed.providerTurn.turnTokenUsage : null,
+        {
+          usageScope: "main_agent",
+          usageStatus: "partial",
+          hasSubagents: false,
+          inputTokens: 400,
+          outputTokens: 25,
+        },
+        "only one of the turn's prompts reported usage",
+      );
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
@@ -1916,7 +1933,6 @@ describe("AcpAdapterV2", () => {
         flavor: {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
-          reportsPerTurnPromptUsage: true,
           preserveRuntimeOnSettledInterrupt: true,
           makeRuntime: makeMockRuntime({
             childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
@@ -2005,7 +2021,6 @@ describe("AcpAdapterV2", () => {
         flavor: {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
-          reportsPerTurnPromptUsage: true,
           terminateRuntimeProcessGroupOnInterrupt: true,
           makeRuntime: makeMockRuntime({
             childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
@@ -2113,10 +2128,11 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.live("keeps usage unavailable for undeclared agents even when they report usage", () =>
+  it.live("records the usage any agent reports and leaves a turn without it unavailable", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-usage-undeclared");
       const threadId = ThreadId.make("thread-acp-usage-undeclared");
+      let prompts = 0;
       const adapter = yield* makeAcpAdapterV2({
         instanceId,
         selfInvocation: yield* resolveSelfInvocation(),
@@ -2129,10 +2145,12 @@ describe("AcpAdapterV2", () => {
             wrapRuntime: (runtime) => ({
               ...runtime,
               prompt: () =>
-                Effect.succeed({
+                Effect.sync(() => ({
                   stopReason: "end_turn" as const,
-                  usage: { inputTokens: 60, outputTokens: 15, totalTokens: 75 },
-                }),
+                  ...(++prompts === 1
+                    ? { usage: { inputTokens: 60, outputTokens: 15, totalTokens: 75 } }
+                    : {}),
+                })),
             }),
           }),
         },
@@ -2169,13 +2187,19 @@ describe("AcpAdapterV2", () => {
           (event) =>
             event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
         );
-        // Usage semantics are unverified for an undeclared agent, so its
-        // counters are never trusted, on any turn.
         assert.deepEqual(
           completed?.type === "provider_turn.updated"
             ? completed.providerTurn.turnTokenUsage
             : null,
-          { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
+          ordinal === 1
+            ? {
+                usageScope: "main_agent",
+                usageStatus: "complete",
+                hasSubagents: false,
+                inputTokens: 60,
+                outputTokens: 15,
+              }
+            : { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
         );
       }
     }).pipe(Effect.provide(layerTest)),
@@ -3675,6 +3699,133 @@ describe("AcpAdapterV2", () => {
       assert.deepStrictEqual(reported, [
         { threadId, instanceId, changes: [{ id: "mode", from: "architect", to: "ask" }] },
       ]);
+      yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  // The agent declines a model change it must confirm and keeps reporting its own model.
+  it.live("reports a model the agent kept so a declined change is not replayed", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-acp-declined-" });
+      const statusPath = path.join(directory, "status.json");
+      const sessionId = "declined-model-session";
+      const configOptions = [
+        {
+          id: "model",
+          name: "Agent",
+          category: "model",
+          type: "select",
+          currentValue: "agent",
+          options: [
+            { value: "agent", name: "Current" },
+            { value: "beta", name: "Beta" },
+          ],
+        },
+      ];
+      const outbound = (method: string, params: unknown = "<any>") => ({
+        type: "expect_outbound" as const,
+        frame: { kind: "request", method, params },
+      });
+      const respond = (method: string, result: unknown) => ({
+        type: "emit_inbound" as const,
+        frame: { kind: "response", method, result },
+      });
+      const prompt = [
+        outbound("session/prompt"),
+        {
+          type: "emit_inbound" as const,
+          frame: {
+            kind: "notification",
+            method: "session/update",
+            params: { sessionId, update: { sessionUpdate: "config_option_update", configOptions } },
+          },
+        },
+        respond("session/prompt", { stopReason: "end_turn" }),
+      ];
+      const transcript = yield* decodeAcpReplayTranscript(
+        {
+          provider: ACP_TEST_DRIVER,
+          protocol: "acp.ndjson-jsonrpc",
+          version: "1",
+          scenario: "declined-model",
+          entries: [
+            outbound("initialize"),
+            respond("initialize", { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }),
+            outbound("session/new"),
+            respond("session/new", { sessionId, configOptions }),
+            ...prompt,
+            outbound("session/set_config_option", { sessionId, configId: "model", value: "beta" }),
+            respond("session/set_config_option", { configOptions }),
+            ...prompt,
+          ],
+        },
+        ACP_TEST_DRIVER,
+      );
+      const instanceId = ProviderInstanceId.make("acp-test-declined-model");
+      const threadId = ThreadId.make("thread-acp-declined-model");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: makeAcpReplayRuntime({
+            transcript,
+            statusPath,
+            fileSystem,
+            scriptPath: yield* path.fromFileUrl(
+              new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
+            ),
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+          }),
+        },
+        selfInvocation: yield* resolveSelfInvocation(),
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: directory,
+      });
+      const current = { instanceId, model: "agent" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-declined-model"),
+        modelSelection: current,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection: current,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const reported: Array<unknown> = [];
+      for (const [ordinal, model] of [
+        [1, "agent"],
+        [2, "beta"],
+      ] as const) {
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now,
+            ordinal,
+            modelSelection: { instanceId, model },
+          }),
+        );
+        yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              if (event.type === "thread_model_selection.updated") reported.push(event.modelChange);
+            }),
+          ),
+        );
+      }
+      assert.deepStrictEqual(reported, [{ from: "beta", to: "agent" }]);
       yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
@@ -5685,6 +5836,18 @@ describe("AcpAdapterV2", () => {
         ),
         { input: "cat probe.txt", output: "after\n" },
       );
+      assert.deepInclude(
+        items.flatMap((item) =>
+          item.type === "command_execution" ? [{ input: item.input, output: item.output }] : [],
+        ),
+        { input: "false", output: "boom: permission denied" },
+      );
+      assert.deepInclude(
+        items.flatMap((item) =>
+          item.type === "command_execution" ? [{ input: item.input, output: item.output }] : [],
+        ),
+        { input: "npm test", output: "compiled 3 files\nerror TS2304: Cannot find name 'x'\n" },
+      );
       assert.isTrue(
         items.some((item) => item.title === "Action required" && item.status === "waiting"),
       );
@@ -5747,6 +5910,13 @@ describe("AcpAdapterV2", () => {
           { fileName: "src/b.ts", line: 9, preview: "needle();" },
         ],
       });
+      assert.deepEqual(fileSearch("structured-search-single-file"), {
+        pattern: "name",
+        results: [
+          { fileName: "package.json", line: 2, preview: '  "name": "t3",' },
+          { fileName: "package.json", line: 3, preview: '  "version": "0.0.0",' },
+        ],
+      });
       assert.deepEqual(fileSearch("structured-search-query-no-output"), {
         pattern: "FIXME",
         results: undefined,
@@ -5799,6 +5969,7 @@ describe("AcpAdapterV2", () => {
       assert.deepEqual(webItem("grok-web-fetch", "completed")?.results, [
         { url: "https://t3.codes", snippet: "syy3code page" },
       ]);
+      assert.equal(webItem("grok-web-fetch", "completed")?.title, "Fetch: https://t3.codes");
       const completedCompaction = items.find(
         (item) =>
           item.type === "compaction" &&
