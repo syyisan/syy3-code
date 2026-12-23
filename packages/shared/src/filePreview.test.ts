@@ -244,6 +244,8 @@ describe("attachment preview classification", () => {
     ["go.mod", "audio/x-mod", "text"],
     ["go.sum", "", "text"],
     ["tracker.mod", "audio/x-mod", "audio"],
+    ["radio.pls", "audio/x-scpls", "text"],
+    ["radio.asx", "audio/x-ms-asx", "text"],
     ["Vagrantfile", "application/octet-stream", "text"],
     ["deploy.rake", "", "text"],
     ["t3code.gemspec", "application/octet-stream", "text"],
