@@ -524,6 +524,24 @@ describe("deriveMessagesTimelineRows", () => {
       expect(notice.entry.sourceActivityKind).toBe("runtime.warning");
       expect(workEntryDisplayLabel(notice.entry, undefined)).toBe(message);
       expect(workEntryDisplayIndicatesToolFailure(notice.entry)).toBe(false);
+      const [skipped] = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          {
+            ...source,
+            item: {
+              ...source.item,
+              skippedRepositories: [
+                { name: "copy", path: "/work/copy", detail: "Git reported {a broken} worktree." },
+                { name: "docs", path: "/work/docs", detail: "It has no commits." },
+              ],
+            } as typeof source.item,
+          },
+        ],
+        optimisticMessages: [],
+      });
+      expect(skipped?.kind === "work" && skipped.entry.label).toBe(
+        "This worktree was made without copy, docs. Git reported {a broken} worktree; It has no commits",
+      );
       const rows = deriveMessagesTimelineRows({
         timelineEntries: [
           {

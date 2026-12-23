@@ -188,6 +188,10 @@ export function getDesktopUpdateButtonTooltip(
     }
     return state.message ?? resolve(msg("Update failed"));
   }
+  const disabledReason = getDesktopUpdateDisabledReason(state, undefined, resolve);
+  if (disabledReason) {
+    return disabledReason;
+  }
   const buildChannel = desktopUpdateChannelOf(state.currentVersion);
   if (
     !state.usesSignedUpdateFeed &&
