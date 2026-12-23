@@ -1907,7 +1907,7 @@ function draftPromotionHarness() {
   };
 }
 
-it("takes an unsent draft along when its thread moves to another machine", () => {
+function movedDraftHarness() {
   resetComposerDraftStore();
   const here = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-moving"));
   const there = scopeThreadRef(EnvironmentId.make("environment-there"), ThreadId.make("moved"));
@@ -1921,24 +1921,46 @@ it("takes an unsent draft along when its thread moves to another machine", () =>
     },
   });
   onTestFinished(() => registry.dispose());
+  const threadShellAtom = vi.fn(() => shellAtom);
   onTestFinished(
     subscribeMovedComposerDrafts({
       registry,
       threadRefsAtom: Atom.make<ReadonlyArray<ScopedThreadRef>>([here]),
-      threadShellAtom: () => shellAtom,
+      threadShellAtom,
       catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }),
     }),
   );
-  const store = useComposerDraftStore.getState();
+  return {
+    here,
+    there,
+    store: useComposerDraftStore.getState(),
+    threadShellAtom,
+    depart: () =>
+      registry.set(shellAtom, {
+        handoff: { ...move, state: "departed", threadId: there.threadId },
+      }),
+  };
+}
+
+it("takes an unsent draft along when its thread moves to another machine", () => {
+  const { here, there, store, depart } = movedDraftHarness();
   store.setPrompt(here, "Half-written message");
   expect(store.getComposerDraft(here)?.prompt).toBe("Half-written message");
 
-  registry.set(shellAtom, {
-    handoff: { ...move, state: "departed", threadId: there.threadId },
-  });
+  depart();
 
   expect(store.getComposerDraft(there)?.prompt).toBe("Half-written message");
   expect(store.getComposerDraft(here)).toBeNull();
+});
+
+it("looks for moved threads only when a draft gains or loses content", () => {
+  const { here, store, threadShellAtom } = movedDraftHarness();
+  store.setPrompt(here, "H");
+  const lookups = threadShellAtom.mock.calls.length;
+  expect(lookups).toBeGreaterThan(0);
+  store.setPrompt(here, "Ha");
+  store.setPrompt(here, "Hal");
+  expect(threadShellAtom).toHaveBeenCalledTimes(lookups);
 });
 
 describe("composerDraftStore draft promotion", () => {

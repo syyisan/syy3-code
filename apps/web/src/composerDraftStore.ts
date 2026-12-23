@@ -4982,10 +4982,14 @@ export function subscribeMovedComposerDrafts(
     Object.entries(drafts).flatMap(([key, draft]) =>
       composerDraftHasUserContent(draft) ? [key] : [],
     );
-  const draftKeysAtom = Atom.make(draftKeysOf(composerDraftStore.getState().draftsByThreadKey));
-  const unsubscribeDrafts = composerDraftStore.subscribe((state) =>
-    input.registry.set(draftKeysAtom, draftKeysOf(state.draftsByThreadKey)),
-  );
+  let draftKeys = draftKeysOf(composerDraftStore.getState().draftsByThreadKey);
+  const draftKeysAtom = Atom.make(draftKeys);
+  const unsubscribeDrafts = composerDraftStore.subscribe((state) => {
+    const next = draftKeysOf(state.draftsByThreadKey);
+    if (Equal.equals(next, draftKeys)) return;
+    draftKeys = next;
+    input.registry.set(draftKeysAtom, next);
+  });
   const unsubscribeMoves = subscribeMovedThreadDrafts({
     ...input,
     draftKeysAtom,
