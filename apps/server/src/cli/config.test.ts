@@ -36,6 +36,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
 import { resolveServerConfig } from "./config.ts";
+import { persistLastPort } from "../serverRuntimeState.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
   deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
@@ -695,6 +696,33 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
 
       const error = yield* resolveLevels({ T3CODE_LOG_LEVEL: "bogus" }).pipe(Effect.flip);
       expect(String(error)).toContain("Invalid log level. Use one of:");
+    }),
+  );
+
+  it.effect("prefers the last port used while the default is taken", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-last-port-" })),
+      );
+      const { serverRuntimeStatePath } = yield* deriveServerPaths(baseDir, undefined);
+      yield* persistLastPort(serverRuntimeStatePath, 45_001);
+      const resolvePort = (taken: ReadonlyArray<number>) =>
+        resolveServerConfig({ ...minimalWebFlags(baseDir), port: Option.none() }, Option.none(), {
+          selectAutomaticPort: (preferred) =>
+            Effect.succeed(taken.includes(preferred) ? 50_123 : preferred),
+        }).pipe(
+          Effect.map((config) => config.port),
+          Effect.provide(
+            Layer.merge(
+              NetService.layer,
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            ),
+          ),
+        );
+
+      expect(yield* resolvePort([])).toBe(3773);
+      expect(yield* resolvePort([3773])).toBe(45_001);
+      expect(yield* resolvePort([3773, 45_001])).toBe(50_123);
     }),
   );
 
