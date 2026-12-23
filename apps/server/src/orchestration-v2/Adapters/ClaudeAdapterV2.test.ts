@@ -7928,6 +7928,77 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     );
   });
 
+  it.effect("keeps rejected and cancelled SendUserMessage calls out of the replies", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("send-user-message"),
+          providerTurnOrdinal: 1,
+          text: "Send me the report.",
+          attachments: [],
+        }),
+      );
+      const send = (id: string, message: string) =>
+        claudeSdkFrame({
+          type: "assistant",
+          parent_tool_use_id: null,
+          session_id: WAKE_NATIVE_SESSION,
+          uuid: `${id}-call`,
+          message: {
+            id: `${id}-message`,
+            role: "assistant",
+            type: "message",
+            model: "claude-opus-5-5",
+            stop_reason: "tool_use",
+            content: [{ type: "tool_use", id, name: "SendUserMessage", input: { message } }],
+          },
+        });
+      const result = (id: string, content: string, extra: object, frame: object = {}) =>
+        claudeSdkFrame({
+          type: "user",
+          parent_tool_use_id: null,
+          session_id: WAKE_NATIVE_SESSION,
+          uuid: `${id}-result`,
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: id, content, ...extra }],
+          },
+          ...frame,
+        });
+      for (const frame of [
+        send("sent", "**Report:** all checks passed."),
+        result("sent", "Message delivered.", {}),
+        send("rejected", "Not delivered"),
+        result("rejected", "File not found", { is_error: true }),
+        send("cancelled", "Never sent"),
+        result(
+          "cancelled",
+          "Cancelled",
+          {},
+          { tool_result_meta: [{ id: "cancelled", non_execution_kind: "cancelled" }] },
+        ),
+        makeAssistantTextFrame({ uuid: "send-reply", text: "The report is above." }),
+        makeResultFrame({ uuid: "send-result", result: "The report is above." }),
+      ]) {
+        yield* harness.offerAndWait(frame);
+      }
+      yield* Queue.take(harness.terminalReceipts);
+      const replies = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+          ? [event.turnItem.text]
+          : [],
+      );
+      assert.deepEqual(
+        [...new Set(replies)],
+        ["**Report:** all checks passed.", "The report is above."],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
+  );
+
   // regression: #15475 MCP title arriving after the tool starts must survive to completion
   it.effect.each([
     { isError: false, title: "Check weather" },
