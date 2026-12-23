@@ -212,6 +212,9 @@ your ignored files, such as `.env`, across. Files it cannot put back, including 
 repository was lost, stay in a `.t3-replaced-` folder beside the worktree. A notice in the thread
 names that folder. Copy what you still need into the worktree, then delete the folder yourself;
 syy3code never deletes it.
+On Windows, the folder cannot be replaced while a program uses it. syy3code stops the thread's idle
+agent for this, but not one that is still working. If the revert says the folder is in use, close
+terminals and apps open in it and try again.
 
 This removes the selected message and later conversation from the active thread
 and provider history. It does not undo external actions or separate provider
