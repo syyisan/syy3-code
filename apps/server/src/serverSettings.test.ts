@@ -41,6 +41,7 @@ import * as SchemaAST from "effect/SchemaAST";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import { updateSettingsFile } from "./cli/theme.ts";
 import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
@@ -317,6 +318,52 @@ it.effect("copies nothing out of a file it rejects and leaves as it is", () =>
     yield* Effect.flip(settings.updateSettings({ disabledSkills: ["review"] }));
     assert.equal(yield* fs.readFileString(config.settingsPath), raw);
     assert.deepEqual(yield* listUnsupportedSettings(config.settingsPath), []);
+  }).pipe(
+    Effect.provide(
+      layerServerSettingsWithSecrets().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.effect("keeps both changes when the CLI writes while this server saves", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.writeFileString(config.settingsPath, encodeUnknownJson({ environmentName: "Desk" }));
+    yield* settings.getSettings;
+
+    // The server saves after the CLI has read the file and before the CLI replaces it.
+    let saved = false;
+    const racingFs = FileSystem.FileSystem.of({
+      ...fs,
+      makeTempDirectory: (options) =>
+        Effect.suspend(() => {
+          if (saved) return fs.makeTempDirectory(options);
+          saved = true;
+          return settings
+            .updateSettings({ disabledSkills: ["review"] })
+            .pipe(Effect.orDie, Effect.andThen(fs.makeTempDirectory(options)));
+        }),
+    });
+    yield* updateSettingsFile(config.settingsPath, (current) => ({
+      ...current,
+      defaultTheme: "nord",
+    })).pipe(Effect.provideService(FileSystem.FileSystem, racingFs));
+
+    const stored = yield* decodeUnknownJson(yield* fs.readFileString(config.settingsPath));
+    assert.deepInclude(stored, { disabledSkills: ["review"], defaultTheme: "nord" });
+    // The server's save dropped what it cannot read, after copying it. The CLI leaves it dropped.
+    assert.notProperty(stored, "environmentName");
+    assert.deepEqual(
+      (yield* listUnsupportedSettings(config.settingsPath)).map((copy) => copy.settings),
+      [["environmentName"]],
+    );
+    const reloaded = yield* settings.updateSettings({});
+    assert.deepEqual(reloaded.disabledSkills, ["review"]);
+    assert.equal(reloaded.defaultTheme, "nord");
   }).pipe(
     Effect.provide(
       layerServerSettingsWithSecrets().pipe(
