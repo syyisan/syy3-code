@@ -90,15 +90,17 @@ const openCursorRunHarness = Effect.fnUntraced(function* (input: {
     readonly agentId: string;
     readonly runId: string;
     readonly emitDelta: (update: InteractionUpdate) => Effect.Effect<void>;
-  }) => Effect.Effect<CursorAgentSdk.CursorAgentSdkRun>;
+  }) => Effect.Effect<CursorAgentSdk.CursorAgentSdkRun, CursorAgentSdk.CursorAgentSdkRunnerError>;
+  readonly runtimeMode?: "auto" | "full-access";
 }) {
+  const runtimeMode = input.runtimeMode ?? "full-access";
   const agentId = "native-cursor-agent";
   const runId = "native-cursor-run";
   const instanceId = ProviderInstanceId.make("cursor");
   const threadId = ThreadId.make("cursor-run-harness-thread");
   const modelSelection = { instanceId, model: "composer-2.5" };
   const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-    runtimeMode: "full-access",
+    runtimeMode,
     interactionMode: "default",
     cwd: process.cwd(),
   });
@@ -163,7 +165,7 @@ const openCursorRunHarness = Effect.fnUntraced(function* (input: {
         title: "Cursor run harness",
         providerInstanceId: instanceId,
         modelSelection,
-        runtimeMode: "full-access",
+        runtimeMode,
         interactionMode: "default",
         branch: null,
         worktreePath: null,
@@ -3297,6 +3299,35 @@ describe("CursorAdapterV2", () => {
         Effect.provide(
           Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
         ),
+      ),
+  );
+
+  it.effect.each([
+    { platform: "linux", names: "Sandbox blocked on Ubuntu" },
+    { platform: "win32", names: "Cursor has no command sandbox on Windows" },
+  ] as const)(
+    "says the command sandbox is unavailable when the SDK rejects it on $platform",
+    ({ platform, names }) =>
+      Effect.gen(function* () {
+        const { thread } = yield* openCursorRunHarness({
+          runtimeMode: "auto",
+          onSend: () =>
+            Effect.fail(
+              new CursorAgentSdk.CursorAgentSdkRunnerError({
+                method: "run.start",
+                cause: new ConfigurationError(
+                  "Local SDK sandboxing was requested, but sandboxing is not supported in this environment. Disable local.sandboxOptions.enabled or remove ~/.cursor/sandbox.json to run without sandboxing.",
+                  { isRetryable: false },
+                ),
+              }),
+            ),
+        });
+        const error = yield* Effect.flip(thread.startTurn("hi"));
+        assert.include(makeProviderFailure({ cause: error }).message, names);
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provide(layerCursorTest),
       ),
   );
 
