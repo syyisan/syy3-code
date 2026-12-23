@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - Lists the upstream databases before any test runs.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -107,6 +110,15 @@ it.each([
   expect(result.status).toBe(status);
   if (result.status === "blocked") expect(result.reason).toContain("`syy3code update --yes`");
 });
+
+/** The empty databases that upstream T3 Code's releases, and its newest checked build, create. */
+const UPSTREAM_DATABASES = NodePath.join(
+  import.meta.dirname,
+  "../persistence/testkit/upstreamDatabases",
+);
+const upstreamVersions = NodeFS.readdirSync(UPSTREAM_DATABASES)
+  .filter((name) => name.endsWith(".sql"))
+  .map((name) => name.slice(0, -".sql".length));
 
 const makeDatabase = Effect.fn("makeDatabase")(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -263,6 +275,31 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         }),
       ).toMatchObject({ status: "blocked", reason: expect.stringContaining("rolled back") });
     }),
+  );
+
+  it.effect.each(upstreamVersions)(
+    "accepts the database T3 Code %s creates until it has a migration this build lacks",
+    (version) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const databasePath = path.join(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-preflight-" }),
+          "statev2.sqlite",
+        );
+        const db = new NodeSqlite.DatabaseSync(databasePath);
+        const schema = yield* fs.readFileString(path.join(UPSTREAM_DATABASES, `${version}.sql`));
+        db.exec(`BEGIN;${schema}COMMIT;`);
+        const preflight = () =>
+          runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
+        expect(preflight()).toMatchObject({ status: "ready" });
+
+        db.prepare(
+          "INSERT INTO effect_sql_migrations (migration_id, name) SELECT MAX(migration_id) + 1, ? FROM effect_sql_migrations",
+        ).run("UnregisteredUpstreamMigration");
+        db.close();
+        expect(preflight().status).toBe("blocked");
+      }),
   );
 
   it.effect("blocks a database with an unknown V2 migration at an id this build has none for", () =>

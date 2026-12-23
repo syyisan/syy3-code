@@ -298,6 +298,26 @@ const backupFiles = () =>
 const imported = (...names: ReadonlyArray<string>) =>
   NodePath.join(destination, "userdata", ...names);
 
+/** The empty databases that upstream T3 Code's releases, and its newest checked build, create. */
+const UPSTREAM_DATABASES = NodePath.join(
+  import.meta.dirname,
+  "../../../server/src/persistence/testkit/upstreamDatabases",
+);
+const upstreamVersions = NodeFS.readdirSync(UPSTREAM_DATABASES)
+  .filter((name) => name.endsWith(".sql"))
+  .map((name) => name.slice(0, -".sql".length));
+const UNREGISTERED = "UnregisteredUpstreamMigration";
+
+function writeUpstreamDatabase(file: string, version: string, unregistered = false) {
+  NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+  using db = new NodeSqlite.DatabaseSync(file);
+  db.exec(`BEGIN;${read(NodePath.join(UPSTREAM_DATABASES, `${version}.sql`))}COMMIT;`);
+  if (!unregistered) return;
+  db.prepare(
+    "INSERT INTO effect_sql_migrations (migration_id, name) SELECT MAX(migration_id) + 1, ? FROM effect_sql_migrations",
+  ).run(UNREGISTERED);
+}
+
 const query = (sql: string) => {
   const connection = database(imported("statev2.sqlite"));
   return connection
@@ -795,6 +815,52 @@ describe("DesktopHomeImport", () => {
       adoptableUpstreamHistory.map(([migration_id, name]) => ({ migration_id, name })),
     );
   });
+
+  it.each(upstreamVersions)("imports and keeps the database T3 Code %s creates", (version) => {
+    const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
+    writeUpstreamDatabase(sourceDb, version);
+    const before = sourceFiles();
+
+    const outcome = start();
+
+    expect(outcome).toMatchObject({ _tag: "Imported", skipped: [] });
+    expect(outcome).not.toHaveProperty("databaseIssue");
+    expect(sourceFiles()).toEqual(before);
+    const ledger = "SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id";
+    expect(query(ledger)).toEqual(
+      database(sourceDb)
+        .prepare(ledger)
+        .all()
+        .map((row) => ({ ...row })),
+    );
+    // The server adopts it on this launch, so a later one must not move it away before that.
+    expect(start()._tag).toBe("NotNeeded");
+    expect(backupFiles()).toEqual([]);
+  });
+
+  it.each(upstreamVersions)(
+    "leaves out, or moves aside, a T3 Code %s database with a migration this build lacks",
+    (version) => {
+      const sourceDb = NodePath.join(source, "userdata", "statev2.sqlite");
+      writeUpstreamDatabase(sourceDb, version, true);
+      const before = sourceFiles();
+
+      expect(start()).toMatchObject({ _tag: "Imported", databaseIssue: "incompatible" });
+      expect(NodeFS.existsSync(imported("statev2.sqlite"))).toBe(false);
+      expect(sourceFiles()).toEqual(before);
+
+      writeUpstreamDatabase(imported("statev2.sqlite"), version, true);
+      expect(start()).toMatchObject({ _tag: "Recovered", source });
+      expect(NodeFS.existsSync(imported("statev2.sqlite"))).toBe(false);
+      const backups = backupFiles();
+      expect(backups).toHaveLength(1);
+      expect(
+        database(imported(backups[0]!))
+          .prepare("SELECT name FROM effect_sql_migrations ORDER BY migration_id DESC LIMIT 1")
+          .get()?.name,
+      ).toBe(UNREGISTERED);
+    },
+  );
 
   it("leaves an incompatible database in place if quick_check detects corruption", () => {
     const file = imported("statev2.sqlite");
