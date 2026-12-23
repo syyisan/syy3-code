@@ -99,6 +99,30 @@ const isUnanswered = (cause: unknown) =>
   Cause.isTimeoutError(cause) ||
   (HttpClientError.isHttpClientError(cause) && cause.response === undefined);
 
+const STARTUP_POLL_INTERVAL = Duration.millis(100);
+const STARTUP_TIMEOUT = Duration.seconds(20);
+
+/**
+ * A starting server takes the ownership lock before it records where it listens, and a new
+ * home has no database yet. Waits for the record, or for the lock to be given up.
+ */
+export const awaitStartingServer = Effect.fn("RunningServer.awaitStartingServer")(function* (
+  serverRuntimeStatePath: string,
+) {
+  const starting = readLiveServerRuntimeState(serverRuntimeStatePath).pipe(
+    Effect.map(
+      (running) =>
+        Option.isNone(running) && ServerOwnership.isServerOwnershipHeld(serverRuntimeStatePath),
+    ),
+  );
+  if (!(yield* starting)) return;
+  yield* Effect.sleep(STARTUP_POLL_INTERVAL).pipe(
+    Effect.andThen(starting),
+    Effect.repeat({ while: (isStarting) => isStarting }),
+    Effect.timeoutOption(STARTUP_TIMEOUT),
+  );
+});
+
 /**
  * Makes a change through the running server, so the server applies it and its clients see it.
  * With no server, makes it locally while holding the ownership lock, so none starts midway.

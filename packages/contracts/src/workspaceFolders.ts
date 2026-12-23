@@ -99,6 +99,11 @@ export type WorkspaceTaskFolderInput = typeof WorkspaceTaskFolderInput.Type;
 export const WorkspaceTaskFolderResult = Schema.Struct({
   /** Null for a thread whose worktree is a single checkout. */
   taskFolder: Schema.NullOr(TaskFolder),
+  /**
+   * For a project folder that is not a repository: whether files exist only in this task folder.
+   * Absent when the server could not tell, and from older servers.
+   */
+  projectHasOwnFiles: Schema.optional(Schema.Boolean),
 });
 export type WorkspaceTaskFolderResult = typeof WorkspaceTaskFolderResult.Type;
 

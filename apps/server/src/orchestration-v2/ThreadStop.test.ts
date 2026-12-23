@@ -1868,6 +1868,190 @@ it.effect("Force stop succeeds when its target finishes before the interrupt", (
   }),
 );
 
+it.effect.each([
+  "Stop without a session",
+  "Force stop",
+  "subagent Stop",
+  "subagent Stop after its end",
+] as const)("%s closes the approval a stopped background subagent left waiting", (action) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:runless-approval");
+    yield* createWatchingThread(threadId, 30);
+    yield* send(threadId, "owner", "start_immediately");
+    yield* delegate(threadId, "runless-approval-fixture");
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    const run = before.runs[0]!;
+    const providerThreadId = run.providerThreadId!;
+    const providerTurnId = ProviderTurnId.make("provider-turn:runless-approval");
+    const now = yield* DateTime.now;
+    let sequence = 0;
+    const apply = (event: Omit<OrchestrationV2DomainEvent, "id" | "threadId" | "occurredAt">) =>
+      projections.apply({
+        ...event,
+        id: EventId.make(`event:runless-approval:${sequence++}`),
+        threadId,
+        occurredAt: now,
+      } as OrchestrationV2DomainEvent);
+    yield* apply({
+      type: "run.updated",
+      runId: run.id,
+      payload: { ...run, status: "running", startedAt: now },
+    });
+    yield* apply({
+      type: "run-attempt.updated",
+      payload: { ...before.attempts[0]!, status: "running", startedAt: now },
+    });
+    yield* apply({
+      type: "provider-turn.updated",
+      payload: {
+        id: providerTurnId,
+        providerThreadId,
+        nodeId: run.rootNodeId!,
+        runAttemptId: run.activeAttemptId!,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+    const subagentNode = before.nodes.find((node) => node.id === before.subagents[0]!.id)!;
+    const waiting = (name: string) => {
+      const requestId = RuntimeRequestId.make(`request:${name}`);
+      return {
+        subagentId: NodeId.make(`subagent:${name}`),
+        requestId,
+        nodeId: NodeId.make(`node:approval-${name}`),
+        itemId: TurnItemId.make(`turn-item:approval-${name}`),
+      };
+    };
+    const stopped = waiting("stopped");
+    const sibling = waiting("sibling");
+    for (const { subagentId, requestId, nodeId, itemId } of [stopped, sibling]) {
+      yield* apply({
+        type: "node.updated",
+        payload: { ...subagentNode, id: subagentId, runId: null, status: "running" },
+      });
+      yield* apply({
+        type: "subagent.updated",
+        payload: {
+          ...before.subagents[0]!,
+          id: subagentId,
+          runId: null,
+          origin: "provider_native",
+          driver: CLAUDE_PROVIDER,
+          childThreadId: null,
+          status: action === "subagent Stop after its end" ? "cancelled" : "running",
+          startedAt: now,
+        },
+      });
+      // Shaped like ClaudeAdapterV2's buildApprovalRequestArtifacts output for background work.
+      yield* apply({
+        type: "node.updated",
+        payload: {
+          ...subagentNode,
+          id: nodeId,
+          runId: null,
+          parentNodeId: subagentId,
+          kind: "approval_request",
+          status: "waiting",
+          countsForRun: false,
+          providerThreadId,
+          providerTurnId: null,
+          runtimeRequestId: requestId,
+          completedAt: null,
+        },
+      });
+      yield* apply({
+        type: "runtime-request.updated",
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: { driver: CLAUDE_PROVIDER, nativeId: requestId, strength: "strong" },
+          kind: "command",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session:runless-approval"),
+          },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      yield* apply({
+        type: "turn-item.updated",
+        payload: {
+          id: itemId,
+          threadId,
+          runId: null,
+          nodeId,
+          providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 500,
+          status: "waiting",
+          title: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          type: "approval_request",
+          requestId,
+          requestKind: "command",
+          prompt: "rm -rf build",
+        },
+      });
+    }
+    const states = Effect.map(
+      orchestrator.getThreadProjection(threadId),
+      (projection) => (request: typeof stopped) =>
+        [
+          projection.runtimeRequests.find((candidate) => candidate.id === request.requestId)
+            ?.status,
+          projection.nodes.find((candidate) => candidate.id === request.nodeId)?.status,
+          projection.turnItems.find((candidate) => candidate.id === request.itemId)?.status,
+        ].join(),
+    );
+    const open = "pending,waiting,waiting";
+    const closed = "cancelled,cancelled,cancelled";
+    assert.deepEqual([stopped, sibling].map(yield* states), [open, open]);
+
+    const settle = {
+      type: "thread.background-work.settle",
+      commandId: CommandId.make("runless-approval:settle"),
+      threadId,
+      providerThreadId,
+      providerTurnId,
+    } as const;
+    yield* orchestrator.dispatch(
+      action === "Stop without a session"
+        ? {
+            type: "run.interrupt",
+            commandId: CommandId.make("runless-approval:stop"),
+            threadId,
+            runId: run.id,
+          }
+        : action === "Force stop"
+          ? { ...settle, reason: "Force stopped by user" }
+          : {
+              ...settle,
+              subagent: {
+                id: stopped.subagentId,
+                stoppedAt: now,
+                outcome: { status: "cancelled", completedAt: now, result: "Stopped" },
+              },
+            },
+    );
+    assert.deepEqual([stopped, sibling].map(yield* states), [
+      closed,
+      action.startsWith("subagent Stop") ? open : closed,
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("an unanswered Stop is flagged until Force stop ends the run with its own reason", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

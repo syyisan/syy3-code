@@ -770,7 +770,8 @@ export function M3PluginSlotHost() {
           position: "fixed",
           bottom: 14,
           right: 16,
-          zIndex: 50,
+          // Under the floating preview (47 to 49), whose controls this corner would cover.
+          zIndex: 46,
           display: "flex",
           alignItems: "center",
           gap: 6,

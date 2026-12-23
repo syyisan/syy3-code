@@ -56,6 +56,7 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
+const WHOAMI = "D:\\WinNT\\System32\\whoami.exe";
 const SCHTASKS = "D:\\WinNT\\System32\\schtasks.exe";
 const TASKKILL = "D:\\WinNT\\System32\\taskkill.exe";
 const POWERSHELL = "D:\\WinNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
@@ -251,6 +252,7 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     preflightBlocked?: boolean;
     /** What `ps` lists; `null` makes it fail. */
     posixProcesses?: string | null;
+    whoami?: string;
     onPreflight?: Effect.Effect<void>;
   } = {
     failCommand: undefined,
@@ -336,40 +338,42 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
         stdout:
           input.command === "ps"
             ? (control.posixProcesses ?? "")
-            : input.command === POWERSHELL
-              ? JSON.stringify(control.processes ?? [])
-              : input.command === "busctl"
-                ? JSON.stringify({
-                    type: "as",
-                    data: [
-                      "/usr/lib/systemd/user",
-                      `${managerUnitDir}.control`,
-                      "/run/user/501/systemd/transient",
-                      managerUnitDir,
-                      "/etc/systemd/user",
-                    ],
-                  })
-                : input.args[0] === "__service-preflight"
+            : input.command === WHOAMI
+              ? (control.whoami ?? "")
+              : input.command === POWERSHELL
+                ? JSON.stringify(control.processes ?? [])
+                : input.command === "busctl"
                   ? JSON.stringify({
-                      version: "1.2.3",
-                      ...(control.preflightBlocked
-                        ? { status: "blocked", reason: "newer migrations" }
-                        : { status: "ready", launcherProtocol: SERVICE_LAUNCHER_PROTOCOL }),
+                      type: "as",
+                      data: [
+                        "/usr/lib/systemd/user",
+                        `${managerUnitDir}.control`,
+                        "/run/user/501/systemd/transient",
+                        managerUnitDir,
+                        "/etc/systemd/user",
+                      ],
                     })
-                  : input.args[0] === "--version"
-                    ? `t3 v${/versions[\\/]([^\\/]+)[\\/]/.exec(input.command)?.[1] ?? "1.2.3"}\n`
-                    : input.command === SCHTASKS && input.args.includes("/XML")
-                      ? control.task?.enabled === false
-                        ? disabledServiceTask(control.task.xml)
-                        : (control.task?.xml ?? "")
-                      : input.command === "loginctl" && input.args[0] === "show-user"
-                        ? `${control.linger ?? ""}\n`
-                        : input.args[1] === "is-enabled"
-                          ? control.enabled
-                            ? "enabled\n"
-                            : "disabled\n"
-                          : "",
-        stderr: "",
+                  : input.args[0] === "__service-preflight"
+                    ? JSON.stringify({
+                        version: "1.2.3",
+                        ...(control.preflightBlocked
+                          ? { status: "blocked", reason: "newer migrations" }
+                          : { status: "ready", launcherProtocol: SERVICE_LAUNCHER_PROTOCOL }),
+                      })
+                    : input.args[0] === "--version"
+                      ? `t3 v${/versions[\\/]([^\\/]+)[\\/]/.exec(input.command)?.[1] ?? "1.2.3"}\n`
+                      : input.command === SCHTASKS && input.args.includes("/XML")
+                        ? control.task?.enabled === false
+                          ? disabledServiceTask(control.task.xml)
+                          : (control.task?.xml ?? "")
+                        : input.command === "loginctl" && input.args[0] === "show-user"
+                          ? `${control.linger ?? ""}\n`
+                          : input.args[1] === "is-enabled"
+                            ? control.enabled
+                              ? "enabled\n"
+                              : "disabled\n"
+                            : "",
+        stderr: failed ? "ERROR: refused\r\n" : "",
         code: ChildProcessSpawner.ExitCode(
           taskMissing && input.args.includes("/HRESULT")
             ? 0x80070002
@@ -404,6 +408,7 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     hostExecPath = "/usr/bin/t3",
     underSudo = false,
     serviceInstallBinDir: string | null | undefined = installBinDir,
+    userDomain = "PC",
   ) =>
     Effect.gen(function* () {
       const paths = pinnedRuntimePaths(path, serviceBaseDir, cliVersion, platform);
@@ -437,7 +442,8 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
                 ...(xdgConfigHome === undefined ? {} : { XDG_CONFIG_HOME: xdgConfigHome }),
                 USERPROFILE: home,
                 LOCALAPPDATA: path.join(home, "AppData", "Local"),
-                USERDOMAIN: "PC",
+                USERDOMAIN: userDomain,
+                COMPUTERNAME: "PC",
                 windir: "D:\\WinNT",
                 USERNAME: "theo",
                 ...(installerPwd === undefined ? {} : { PWD: installerPwd }),
@@ -1021,8 +1027,13 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     "installs again after the service was uninstalled during a pending update on %s",
     (platform) =>
       Effect.gen(function* () {
-        const { service, fs, statePath } = yield* makeHarness(platform);
+        const { service, fs, statePath, baseDir } = yield* makeHarness(platform);
+        const backups = `${baseDir}/runtime/db-backup`;
         yield* service.install();
+        for (const copy of ["interrupted-update", "interrupted-update.staging", "another-update"]) {
+          yield* fs.makeDirectory(`${backups}/${copy}`, { recursive: true });
+          yield* fs.writeFileString(`${backups}/${copy}/database`, copy);
+        }
         yield* fs.writeFileString(
           statePath,
           JSON.stringify({
@@ -1046,6 +1057,15 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
           activeVersion: "1.2.3",
         });
         expect((yield* service.status).installed).toBe(true);
+        // Nothing is deleted before the installed version has started.
+        expect((yield* fs.readDirectory(backups)).toSorted()).toEqual([
+          "another-update",
+          "interrupted-update.staging.superseded",
+          "interrupted-update.superseded",
+        ]);
+        expect(yield* fs.readFileString(`${backups}/interrupted-update.superseded/database`)).toBe(
+          "interrupted-update",
+        );
       }),
   );
 
@@ -1152,6 +1172,9 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         },
       });
       yield* fs.writeFileString(statePath, pendingState);
+      const backup = `${baseDir}/runtime/db-backup/interrupted-update/database`;
+      yield* fs.makeDirectory(backup.slice(0, -"/database".length), { recursive: true });
+      yield* fs.writeFileString(backup, "copy");
       expect(yield* service.uninstall).toBe(true);
       yield* occupy(harness);
       commands.length = 0;
@@ -1163,6 +1186,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         recoveryCommand: expect.stringContaining("__service-launcher"),
       });
       expect(yield* fs.readFileString(statePath)).toBe(pendingState);
+      expect(yield* fs.readFileString(backup)).toBe("copy");
       expect(yield* fs.exists(`${baseDir}/runtime/.restart-pending`)).toBe(false);
       expect((yield* service.status).installed).toBe(false);
       expect(
@@ -1857,6 +1881,39 @@ process.disconnect();
       // launchd can take 90s to bootout; the runner's 60s default could let bootstrap race it.
       expect(timeouts.get("launchctl bootout --wait gui/501/com.syyisan.syy3code.service")).toEqual(
         Duration.seconds(120),
+      );
+    }),
+  );
+
+  it.effect.each([
+    { whoami: "pc\\theo\r\n", account: "PC\\theo", task: "syy3code-PC-theo" },
+    { whoami: "corp\\theo\r\n", account: "CORP\\theo", task: "syy3code-CORP-theo" },
+  ])("registers the task for $account when USERDOMAIN is not the computer", (expected) =>
+    Effect.gen(function* () {
+      const { makeService, fs, commands, control } = yield* makeHarness("win32");
+      control.whoami = expected.whoami;
+      const userDomain = expected.account.startsWith("PC") ? "WORKGROUP" : "CORP";
+      const service = yield* makeService(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        userDomain,
+      );
+      const plan = yield* service.install();
+      expect(decodeServiceUnit(yield* fs.readFile(plan.unitPath))).toContain(
+        `<UserId>${expected.account}</UserId>`,
+      );
+      const register = `${SCHTASKS} /Create /XML ${plan.unitPath} /TN ${expected.task} /F`;
+      expect(commands).toContain(register);
+
+      yield* service.uninstall;
+      control.failCommand = register;
+      expect((yield* service.install().pipe(Effect.flip)).message).toBe(
+        `Background setup failed while registering the scheduled task (exit code 1). The task is for the Windows account ${expected.account}. ERROR: refused`,
       );
     }),
   );

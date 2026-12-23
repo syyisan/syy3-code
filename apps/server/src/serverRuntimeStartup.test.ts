@@ -24,6 +24,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Duration from "effect/Duration";
 import * as TestClock from "effect/testing/TestClock";
+import { beforeEach, vi } from "vite-plus/test";
 
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -53,6 +54,23 @@ import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 
+const backupCleanup = vi.hoisted(() => ({
+  calls: [] as Array<ReadonlyArray<string>>,
+  called: undefined as (() => void) | undefined,
+}));
+vi.mock("./serviceLauncher.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./serviceLauncher.ts")>()),
+  discardSupersededBackups: async (...input: ReadonlyArray<string>) => {
+    backupCleanup.calls.push(input);
+    backupCleanup.called?.();
+    return [];
+  },
+}));
+beforeEach(() => {
+  backupCleanup.calls.length = 0;
+  backupCleanup.called = undefined;
+});
+
 it.effect.each([
   "disabled-codex",
   "disabled-default",
@@ -60,6 +78,7 @@ it.effect.each([
   "project-failure",
   "project-refused",
   "managed-service",
+  "managed-service-failed-update",
 ] as const)("keeps bootstrap launch failures separate from project failures: %s", (scenario) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -69,6 +88,12 @@ it.effect.each([
     );
     const events: ServerLifecycleStreamEvent[] = [];
     const plannedRestarts: Array<boolean | undefined> = [];
+    const managedService =
+      scenario === "managed-service" || scenario === "managed-service-failed-update";
+    const startupFails =
+      scenario === "project-failure" || scenario === "managed-service-failed-update";
+    const cleanedUp = yield* Deferred.make<void>();
+    backupCleanup.called = () => Deferred.doneUnsafe(cleanedUp, Effect.void);
     const recovery = {
       terminalizedRuns: 0,
       stoppedSessions: 0,
@@ -206,9 +231,14 @@ it.effect.each([
         },
       }),
       Layer.mock(ServiceLauncherClient.ServiceLauncherClient)({
-        managed: scenario === "managed-service",
+        managed: managedService,
         protocol: undefined,
-        prepareTrial: () => Effect.undefined,
+        prepareTrial: () =>
+          scenario === "managed-service-failed-update"
+            ? Effect.fail(
+                new ServiceLauncherClient.ServiceLauncherClientError({ operation: "timeout" }),
+              )
+            : Effect.undefined,
       }),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       Layer.mock(GitWorkflowService.GitWorkflowService)({}),
@@ -233,9 +263,10 @@ it.effect.each([
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       yield* startup.markHttpListening;
       const ready = yield* Effect.exit(startup.awaitCommandReady);
-      assert.equal(Exit.isSuccess(ready), scenario !== "project-failure");
+      assert.equal(Exit.isSuccess(ready), !startupFails);
+      if (scenario === "managed-service") yield* Deferred.await(cleanedUp);
       const welcome = events.find((event) => event.type === "welcome");
-      if (scenario === "project-failure") {
+      if (startupFails) {
         assert.isUndefined(welcome);
       } else {
         assert.isDefined(welcome);
@@ -252,7 +283,9 @@ it.effect.each([
       Effect.provideService(ServerActivation, Effect.never),
     );
     // A foreground server has no supervisor to start its replacement.
-    assert.deepEqual(plannedRestarts, [scenario === "managed-service"]);
+    assert.deepEqual(plannedRestarts, [managedService]);
+    // An interrupted update's database copy goes only after its service accepts work.
+    assert.equal(backupCleanup.calls.length, scenario === "managed-service" ? 1 : 0);
   }),
 );
 
