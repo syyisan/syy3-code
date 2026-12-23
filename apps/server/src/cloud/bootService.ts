@@ -1612,9 +1612,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
                 // The launcher finds a copy only through the record cleared above. The server this
                 // install starts deletes it once that server is up.
                 Effect.andThen(
-                  Effect.tryPromise(() =>
-                    supersedeDatabaseBackup(input.baseDir, pendingUpdate.id),
-                  ).pipe(
+                  Effect.tryPromise({
+                    try: () => supersedeDatabaseBackup(input.baseDir, pendingUpdate.id),
+                    catch: (cause) => new BootServiceInstallError({ cause }),
+                  }).pipe(
                     Effect.catch((cause) =>
                       Effect.logWarning(
                         "Could not mark the interrupted update's database copy for removal.",
