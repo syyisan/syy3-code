@@ -58,6 +58,7 @@ import {
   settleProviderInstall,
 } from "./CodexSetupSection.logic";
 import { APP_BASE_NAME } from "~/branding";
+import { openExternalOrToast } from "../../lib/openExternalOrToast";
 
 const noop = () => undefined;
 
@@ -786,7 +787,7 @@ function ManagedCodexSetup({
             <Button
               size="xs"
               variant="ghost-muted"
-              onClick={() => void ensureLocalApi().shell.openExternal(url)}
+              onClick={() => void openExternalOrToast(url, { signIn: true })}
             >
               <T>Try sign-in in your browser</T>
               <ExternalLinkIcon className="size-3.5" />
