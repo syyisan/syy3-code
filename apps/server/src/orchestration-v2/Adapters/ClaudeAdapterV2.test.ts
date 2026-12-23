@@ -20814,6 +20814,129 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   );
 
   it.effect.each([
+    { card: "an approval", run: "its run", toolName: "Bash", toolInput: { command: "echo probe" } },
+    {
+      card: "an approval",
+      run: "a user's run that starts first",
+      toolName: "Bash",
+      toolInput: { command: "echo probe" },
+    },
+    {
+      card: "a question",
+      run: "its run",
+      toolName: "AskUserQuestion",
+      toolInput: {
+        questions: [
+          {
+            header: "Target",
+            question: "Where should this deploy?",
+            options: [
+              { label: "Production", description: "Deploy to production." },
+              { label: "Staging", description: "Deploy to staging." },
+            ],
+            multiSelect: false,
+          },
+        ],
+      },
+    },
+  ])("a turn Claude started on its own asks for $card in $run", ({ run, toolName, toolInput }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const start = Effect.fnUntraced(function* (
+        ordinal: number,
+        text: string,
+        message?: { messageCreatedBy: "agent"; messageCreationSource: "provider" },
+      ) {
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`attempt-wake-ask-${ordinal}`),
+            text,
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: "/workspace",
+            }),
+            ...message,
+          }),
+        );
+      });
+      yield* start(1, "Start the build.");
+      yield* harness.offerAndWait(wakeTaskStarted);
+      yield* harness.offerAndWait(turnOneResult);
+      yield* harness.awaitTerminal(1);
+      const toolUseID = "toolu-wake-ask";
+      yield* harness.offerAndWait(wakeNotification);
+      yield* harness.offerAndWait(wakeTurnInit);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            id: "msg-wake-ask",
+            type: "message",
+            role: "assistant",
+            content: [{ type: "tool_use", id: toolUseID, name: toolName, input: toolInput }],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000791",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      // Claude asks before T3 opens the run.
+      const answer = yield* Effect.promise(() =>
+        harness.getOpenedOptions()!.canUseTool!(toolName, toolInput, {
+          signal: new AbortController().signal,
+          toolUseID,
+          requestId: "request-wake-ask",
+        }),
+      ).pipe(Effect.forkScoped);
+      yield* harness.awaitContinuation(1);
+      if (run === "its run") {
+        yield* start(2, "Background task completed.", {
+          messageCreatedBy: "agent",
+          messageCreationSource: "provider",
+        });
+      } else yield* start(2, "And the tests?");
+      const { runtimeRequest } = yield* Effect.raceFirst(
+        Queue.take(harness.runtimeRequestReceipts),
+        Fiber.join(answer).pipe(Effect.map((refused) => assert.fail(JSON.stringify(refused)))),
+      );
+      // T3 stores a turn's request only after it knows the turn.
+      const turnIndex = harness.events.findIndex(
+        (event) =>
+          event.type === "provider_turn.updated" &&
+          event.providerTurn.id === runtimeRequest.providerTurnId &&
+          event.providerTurn.ordinal === 2,
+      );
+      assert.isAtLeast(turnIndex, 0);
+      assert.isBelow(
+        turnIndex,
+        harness.events.findIndex((event) => event.type === "runtime_request.updated"),
+      );
+      yield* harness.runtime.respondToRuntimeRequest({
+        requestId: runtimeRequest.id,
+        ...(toolName === "Bash"
+          ? { decision: "accept" as const }
+          : { answers: { "Where should this deploy?": "Staging" } }),
+      });
+      assert.equal((yield* Fiber.join(answer))?.behavior, "allow");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
     { card: "an approval", toolName: "Bash", toolInput: { command: "echo probe" } },
     {
       card: "a question",
