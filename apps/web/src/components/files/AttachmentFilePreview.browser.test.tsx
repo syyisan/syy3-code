@@ -1379,6 +1379,29 @@ it("clears an Office metadata error when the same URL becomes previewable", asyn
   });
 });
 
+it("keeps the rendered toggle under the pointer when source view adds word wrap", async () => {
+  const file = new Blob(["# Notes"], { type: "text/markdown" });
+  await using screen = await render(
+    <AttachmentFilePreview
+      name="notes.md"
+      mimeType="text/markdown"
+      sizeBytes={file.size}
+      file={file}
+    />,
+  );
+  const toggle = () =>
+    screen.container.querySelector<HTMLButtonElement>('button[aria-label^="Show "]');
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('button[aria-label="Copy contents"]')).not.toBeNull(),
+  );
+  const renderedLeft = toggle()!.getBoundingClientRect().left;
+  await act(async () => toggle()!.click());
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('button[aria-label$="word wrap"]')).not.toBeNull(),
+  );
+  expect(toggle()!.getBoundingClientRect().left).toBe(renderedLeft);
+});
+
 describe("attachment HTML preview recovery", () => {
   const originalUrl = "data:text/html,original";
   const renewedUrl = "data:text/html,renewed";
@@ -1438,6 +1461,28 @@ describe("attachment HTML preview recovery", () => {
     await toggleMode(screen, "Show HTML source");
     expect(refresh).toHaveBeenCalledTimes(2);
     expect(attachmentFetches()).toEqual([renewedUrl, renewedUrl]);
+  });
+
+  it("shows the truncation notice and Copy only while the HTML source is on screen", async () => {
+    setup();
+    const file = new Blob(["<p>", "x".repeat(1024 * 1024 + 1)], { type: "text/html" });
+    await using screen = await render(
+      <AttachmentFilePreview
+        name="document.html"
+        mimeType="text/html"
+        sizeBytes={file.size}
+        file={file}
+      />,
+    );
+    const notice = () => screen.container.textContent?.includes("Preview limited to the first");
+    const copy = () => screen.container.querySelector('button[aria-label="Copy preview"]');
+    await toggleMode(screen, "Show HTML source");
+    await vi.waitFor(() => expect(notice()).toBe(true));
+    expect(copy()).not.toBeNull();
+
+    await toggleMode(screen, "Show rendered page");
+    expect(notice()).toBe(false);
+    expect(copy()).toBeNull();
   });
 
   it("does not fetch or mark an expired URL fresh when reauthorization is unavailable", async () => {

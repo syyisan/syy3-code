@@ -96,6 +96,10 @@ describe("project files queries", () => {
     expect(getUnsavedProjectFile(environmentId, "/repo", "convex.json")).toBeNull();
     reopened.dispose();
     drainRegistryTasks();
+    // The saved text covers a stale read for five minutes, then nothing holds it.
+    expect(appAtomRegistry.getNodes().has(optimisticFile)).toBe(true);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    drainRegistryTasks();
     expect(appAtomRegistry.getNodes().has(optimisticFile)).toBe(false);
   });
 
@@ -186,5 +190,10 @@ describe("project files queries", () => {
     expect(
       confirmProjectFileQueryData(environmentId, "/repo", "convex.json", '{"nodeVersion":"22"}'),
     ).toBe(true);
+    drainRegistryTasks();
+    // With no preview open, the saved overlay stays after its unsaved mount is released.
+    expect(getOptimisticProjectFileQueryData(environmentId, "/repo", "convex.json")?.contents).toBe(
+      '{"nodeVersion":"22"}',
+    );
   });
 });

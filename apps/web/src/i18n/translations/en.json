@@ -6018,6 +6018,7 @@
   "44cd752b50fa6673": "Database previews are limited to 100 tables.",
   "0d852e1031754606": "Text previews support files up to 256 MB.",
   "0ccd680aca408274": "This file contains binary data.",
+  "e7881b28c1acad7d": "This file is not UTF-8 text. Open it in another app to view its contents.",
   "db5f3d5a0ced90a7": "A line or record exceeds the 1 MB preview limit.",
   "271674459e9a4b71": "Text previews support up to 5 million rows.",
   "516b00f7ec06dfca": "The file download was incomplete. Close it and try again.",

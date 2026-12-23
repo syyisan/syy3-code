@@ -12,13 +12,16 @@ export const AudioPreviewUnmountContext = createContext<((audio: HTMLAudioElemen
   null,
 );
 
-/** Chromium has no AIFF demuxer, so a known audio extension does not make a file playable. */
+/**
+ * Chromium has no AIFF demuxer, so a known audio extension does not make a file playable.
+ * A declared alias the browser does not recognize (`audio/wave`) falls back to the extension.
+ */
 export function browserCanPlayAudio(file: { readonly name: string; readonly mimeType?: string }) {
   const mime = file.mimeType?.split(";", 1)[0]?.trim().toLowerCase();
-  const type = mime?.startsWith("audio/")
-    ? mime
-    : audioMimeTypeFromExtension(file.name.slice(file.name.lastIndexOf(".")));
-  return type == null || document.createElement("audio").canPlayType(type) !== "";
+  const audio = document.createElement("audio");
+  if (mime?.startsWith("audio/") && audio.canPlayType(mime) !== "") return true;
+  const type = audioMimeTypeFromExtension(file.name.slice(file.name.lastIndexOf(".")));
+  return type === null ? !mime?.startsWith("audio/") : audio.canPlayType(type) !== "";
 }
 
 type AudioPreviewProps = {
@@ -87,10 +90,11 @@ function AudioChip(props: AudioPreviewProps) {
   const gt = useGT();
   const audio = useRef<HTMLAudioElement | null>(null);
   const onUnmount = useContext(AudioPreviewUnmountContext);
-  const [loadedSource, setLoadedSource] = useState<string | null>(null);
-  const src = loadedSource ?? props.src;
-  const [playing, setPlaying] = useState(false);
-  const [ready, setReady] = useState(false);
+  const [playingSrc, setPlayingSrc] = useState<string | null>(null);
+  const playing = playingSrc !== null;
+  const src = playingSrc ?? props.src;
+  const [readySrc, setReadySrc] = useState<string | null>(null);
+  const ready = readySrc === src;
   const [duration, setDuration] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const audioRef = useStableCallback((element: HTMLAudioElement | null) => {
@@ -146,11 +150,14 @@ function AudioChip(props: AudioPreviewProps) {
           const element = audio.current;
           if (!element) return;
           if (!element.paused) element.pause();
-          else
+          else {
+            if (src) setPlayingSrc(src);
             void element.play().catch((error: unknown) => {
+              if (element.paused) setPlayingSrc(null);
               if (!(error instanceof DOMException && error.name === "AbortError"))
                 props.onError?.();
             });
+          }
         }}
       >
         {loading && props.src ? <Spinner aria-hidden /> : <Icon aria-hidden />}
@@ -192,27 +199,25 @@ function AudioChip(props: AudioPreviewProps) {
           src={src}
           aria-label={props.name}
           onLoadedMetadata={(event) => {
-            setLoadedSource(src);
-            setReady(true);
+            setReadySrc(src);
             const value = event.currentTarget.duration;
             setDuration(Number.isFinite(value) ? value : 0);
           }}
-          onLoadedData={() => setReady(true)}
-          onCanPlay={() => setReady(true)}
+          onLoadedData={() => setReadySrc(src)}
+          onCanPlay={() => setReadySrc(src)}
           onDurationChange={(event) => {
             const value = event.currentTarget.duration;
             setDuration(Number.isFinite(value) ? value : 0);
           }}
           onTimeUpdate={(event) => setElapsed(event.currentTarget.currentTime)}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
-          onEnded={() => setPlaying(false)}
+          onPlay={() => setPlayingSrc(src)}
+          onPause={() => setPlayingSrc(null)}
+          onEnded={() => setPlayingSrc(null)}
           onError={() => {
             if (src === props.src) props.onError?.();
             else {
-              setPlaying(false);
-              setReady(false);
-              setLoadedSource(null);
+              setPlayingSrc(null);
+              setReadySrc(null);
             }
           }}
         />

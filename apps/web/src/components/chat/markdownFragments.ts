@@ -1,7 +1,5 @@
 import type { MouseEvent as ReactMouseEvent } from "react";
 
-import { hastPlainTextDeep } from "./markdownHast.logic";
-
 const SANITIZED_FRAGMENT_PREFIX = "user-content-";
 
 function decodeMarkdownFragmentId(href: string): string {
@@ -65,6 +63,7 @@ export function handleMarkdownFragmentClick(
 type HeadingHastNode = {
   type?: string;
   tagName?: string;
+  value?: unknown;
   properties?: Record<string, unknown>;
   children?: HeadingHastNode[];
 };
@@ -75,6 +74,15 @@ export function githubHeadingSlug(text: string): string {
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
     .replace(/ /g, "-");
+}
+
+// Math counts as its TeX source, as on GitHub, not as the glyphs its SVG draws.
+function headingText(node: HeadingHastNode): string {
+  if (node.properties?.dataMarkdownMath !== undefined) {
+    return String(node.children?.[0]?.properties?.ariaLabel ?? "");
+  }
+  if (node.type === "text") return String(node.value ?? "");
+  return node.children?.map(headingText).join("") ?? "";
 }
 
 /**
@@ -93,7 +101,7 @@ export function rehypeHeadingIds() {
     const nextSuffix = new Map<string, number>();
     const visit = (node: HeadingHastNode) => {
       if (node.type === "element" && node.tagName && /^h[1-6]$/.test(node.tagName)) {
-        const slug = githubHeadingSlug(hastPlainTextDeep(node));
+        const slug = githubHeadingSlug(headingText(node));
         if (node.properties?.id === undefined && slug) {
           let count = nextSuffix.get(slug) ?? 0;
           let id = `${SANITIZED_FRAGMENT_PREFIX}${slug}`;

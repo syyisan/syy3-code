@@ -6017,6 +6017,7 @@
   "44cd752b50fa6673": "Les aperçus de bases de données sont limités à 100 tables.",
   "0d852e1031754606": "Les aperçus de texte prennent en charge les fichiers jusqu’à 256 Mo.",
   "0ccd680aca408274": "Ce fichier contient des données binaires.",
+  "e7881b28c1acad7d": "Ce fichier n’est pas du texte UTF-8. Ouvrez-le dans une autre application pour afficher son contenu.",
   "db5f3d5a0ced90a7": "Une ligne ou un enregistrement dépasse la limite d’aperçu de 1 Mo.",
   "271674459e9a4b71": "Les aperçus de texte prennent en charge jusqu’à 5 millions de lignes.",
   "516b00f7ec06dfca": "Le téléchargement du fichier est incomplet. Fermez-le et réessayez.",
