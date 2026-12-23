@@ -33,6 +33,7 @@ import {
   findPosixLauncher,
   generatedWindowsShimTarget,
   isVersionExecutable,
+  launcherOwnsVersionsDir,
   pinnedRuntimeVersionsDir,
   readPosixLauncherTarget,
   resolveLauncherPath,
@@ -315,6 +316,37 @@ export const findRecordedLaunchers = Effect.fn("cli.uninstall.find_recorded_laun
   return owned;
 });
 
+/**
+ * The `syy3code` launchers in the install bin dir and on PATH that point into this home's
+ * runtime/versions. Installs from before launchers were recorded left them unrecorded.
+ */
+const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launchers")(function* (
+  versionsDir: string,
+) {
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const environment = yield* HostProcess.Environment;
+  const home = yield* HostProcess.HomeDirectory;
+  const candidates = [
+    // Resolved as `syy3code install` resolves it.
+    path.resolve(environment["T3CODE_INSTALL_BIN_DIR"]?.trim() || path.join(home, ".local", "bin")),
+    // A relative PATH entry names a different folder in every working directory.
+    ...(environment["PATH"] ?? environment["Path"] ?? "")
+      .split(platform === "win32" ? ";" : ":")
+      .filter((directory) => path.isAbsolute(directory)),
+  ]
+    .map((directory) =>
+      path.join(directory, platform === "win32" ? `${APP_CLI_COMMAND}.cmd` : APP_CLI_COMMAND),
+    )
+    // A version's own entry on PATH goes with the runtime directory.
+    .filter((candidate) => !launcherOwnsVersionsDir(path, versionsDir, candidate));
+  const owned: Array<string> = [];
+  for (const launcher of new Set(candidates)) {
+    if (yield* ownsLauncher(launcher, versionsDir)) owned.push(launcher);
+  }
+  return owned;
+});
+
 // cmd.exe needs verbatim quoting and literal paths, with delayed expansion disabled. The shell
 // starts in System32 and runs ping from there, whatever directory `t3 uninstall` was run in.
 // Detached, it has no console, so ping would open a window of its own without headless conhost.
@@ -408,6 +440,7 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
       ...new Set([
         ...(launchedFrom === undefined ? [] : [launchedFrom]),
         ...(yield* findRecordedLaunchers(versionsDir)),
+        ...(yield* findUnrecordedLaunchers(versionsDir)),
       ]),
     ],
     desktopShims,
@@ -444,7 +477,7 @@ export const uninstallCommand = Command.make("uninstall", {
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig(flags, logLevel);
+      const config = yield* resolveCliAuthConfig(flags, logLevel, { leaveDirectories: true });
       return yield* runUninstall({
         baseDir: config.baseDir,
         complete: flags.all,
