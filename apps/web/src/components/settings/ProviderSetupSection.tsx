@@ -1,3 +1,4 @@
+import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import {
@@ -152,6 +153,7 @@ function ProviderSetupActions({
   const usesCustomBinary = Boolean(binaryPath?.trim());
   const installed =
     provider.installed || (!usesCustomBinary && installation?.installedVersion != null);
+  const checking = !installed && isProviderCheckPending(provider);
   const queryError = authQuery.error ?? installQuery.error;
   const actionsDisabled = pendingLabel !== null || queryError !== null;
   const installationStatusMessage =
@@ -170,17 +172,19 @@ function ProviderSetupActions({
           ? gt("Extracting {name}.", { name })
           : installation?.phase === "verifying"
             ? gt("Checking {name}.", { name })
-            : installed
-              ? gt("Installed.")
-              : usesCustomBinary
-                ? enabled
-                  ? gt("The configured {name} binary is unavailable.", { name })
-                  : gt("The configured {name} binary has not been checked.", { name })
-                : installation?.totalBytes
-                  ? gt("{size} MB download.", {
-                      size: Math.ceil(installation.totalBytes / 1_000_000),
-                    })
-                  : gt("Not installed.");
+            : checking
+              ? gt("Checking {name}.", { name })
+              : installed
+                ? gt("Installed.")
+                : usesCustomBinary
+                  ? enabled
+                    ? gt("The configured {name} binary is unavailable.", { name })
+                    : gt("The configured {name} binary has not been checked.", { name })
+                  : installation?.totalBytes
+                    ? gt("{size} MB download.", {
+                        size: Math.ceil(installation.totalBytes / 1_000_000),
+                      })
+                    : gt("Not installed.");
 
   async function runCommand<A, E>(
     label: string,
@@ -297,6 +301,7 @@ function ProviderSetupActions({
                     <T>Cancel installation</T>
                   </Button>
                 ) : !installActive &&
+                  !checking &&
                   provider.setup?.canInstall &&
                   !usesCustomBinary &&
                   (managedRuntime ||
