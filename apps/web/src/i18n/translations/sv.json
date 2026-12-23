@@ -13851,5 +13851,21 @@
   "cbb1dea26e476497": "model context protocol verktyg lägg till ta bort stdio http kommando url rubriker hemligheter agent",
   "48a4b48971d65728": "Den inklistrade bilden har inte kopierats klart. Klistra in igen om en stund.",
   "359def75ca302c76": "Vissa inställningar på {environment} stöds inte",
-  "c8d2cfcd9423e495": "{appName} har inte de här inställningarna och tar bort dem från settings.json när den sparar: {settings}. De kopierades till {path}, som kan innehålla lösenord eller nycklar."
+  "c8d2cfcd9423e495": "{appName} har inte de här inställningarna och tar bort dem från settings.json när den sparar: {settings}. De kopierades till {path}, som kan innehålla lösenord eller nycklar.",
+  "990008fccfd01da6": "Nekad · {label}",
+  "2a752fa761816415": "Stoppad · {label}",
+  "acdacaf2f15240b8": "Misslyckades · {label}",
+  "48bff7e5d85ee322": "Nekad · {path}",
+  "70f13c677bd67d9d": "Stoppad · {path}",
+  "58bd6f314963d810": "Kunde inte skapa {label}",
+  "64eea67d15aa8fe3": "Kunde inte redigera {label}",
+  "cf0bb0642cb074ff": "Skapar {label}",
+  "3339b4d38e7e190f": "Skapade {label}",
+  "5dd8b4ec09a2a182": "Redigerade {label}",
+  "f3de0e2fedbaace6": "Det gick inte att läsa in den här tråden",
+  "a3f488b311b42bbf": "Åtgärder för markering",
+  "1ff41c0f37644b86": "Fråga i sidochatt",
+  "015a485547489ae6": "Inga meddelanden än",
+  "e521f1f15ac6c263": "Avbruten",
+  "3327191bffdb36d5": "Stoppades innan agenten bekräftade att den läst detta. Meddelandet kanske inte levererades."
 }

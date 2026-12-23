@@ -13843,5 +13843,21 @@
   "cbb1dea26e476497": "model context protocol outils ajouter supprimer stdio http commande url en-têtes secrets agent",
   "48a4b48971d65728": "L’image collée n’a pas fini d’être copiée. Collez-la à nouveau dans un instant.",
   "359def75ca302c76": "Certains réglages de {environment} ne sont pas pris en charge",
-  "c8d2cfcd9423e495": "{appName} ne dispose pas de ces réglages et les retire de settings.json à l’enregistrement : {settings}. Ils ont été copiés dans {path}, qui peut contenir des mots de passe ou des clés."
+  "c8d2cfcd9423e495": "{appName} ne dispose pas de ces réglages et les retire de settings.json à l’enregistrement : {settings}. Ils ont été copiés dans {path}, qui peut contenir des mots de passe ou des clés.",
+  "990008fccfd01da6": "Refusé · {label}",
+  "2a752fa761816415": "Arrêté · {label}",
+  "acdacaf2f15240b8": "Échec · {label}",
+  "48bff7e5d85ee322": "Refusé · {path}",
+  "70f13c677bd67d9d": "Arrêté · {path}",
+  "58bd6f314963d810": "Échec de la création de {label}",
+  "64eea67d15aa8fe3": "Échec de la modification de {label}",
+  "cf0bb0642cb074ff": "Création de {label}",
+  "3339b4d38e7e190f": "Fichier créé · {label}",
+  "5dd8b4ec09a2a182": "Fichier modifié · {label}",
+  "f3de0e2fedbaace6": "Impossible de charger ce fil",
+  "a3f488b311b42bbf": "Actions sur la sélection",
+  "1ff41c0f37644b86": "Demander en discussion annexe",
+  "015a485547489ae6": "Pas encore de messages",
+  "e521f1f15ac6c263": "Annulée",
+  "3327191bffdb36d5": "Arrêté avant que l’agent ne confirme la lecture. Le message n’a peut-être pas été remis."
 }
