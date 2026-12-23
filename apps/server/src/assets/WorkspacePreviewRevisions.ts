@@ -60,9 +60,14 @@ const make = Effect.gen(function* () {
     );
 
   const record = (state: DocumentState, relativePath: string, revision: string | null) => {
+    if (state.overflowed) return;
     if (!state.files.has(relativePath)) {
-      if (state.files.size >= MAX_TRACKED_FILES_PER_DOCUMENT) state.overflowed = true;
-      else state.files.set(relativePath, revision);
+      if (state.files.size >= MAX_TRACKED_FILES_PER_DOCUMENT) {
+        state.overflowed = true;
+        state.files.clear();
+      } else {
+        state.files.set(relativePath, revision);
+      }
       return;
     }
     if (state.files.get(relativePath) === revision) return;
@@ -88,8 +93,10 @@ const make = Effect.gen(function* () {
         break;
       }
     }
+    if (state.overflowed) return undefined;
     return yield* state.comparing.withPermits(1)(
       Effect.gen(function* () {
+        if (state.overflowed) return undefined;
         const entryPath = path.normalize(document.entryRelativePath);
         const relativePaths = [...new Set([entryPath, ...state.files.keys()])];
         const revisions = yield* Effect.forEach(
@@ -111,11 +118,12 @@ const make = Effect.gen(function* () {
   ) {
     // A document nobody minted here gets a new revision on its next mint, which reloads it.
     const state = documents.get(documentKey(document));
-    if (state === undefined) return;
+    if (state === undefined || state.overflowed) return;
     yield* state.comparing.withPermits(1)(
-      Effect.map(readRevision(document, relativePath), (revision) =>
-        record(state, relativePath, revision),
-      ),
+      Effect.gen(function* () {
+        if (state.overflowed) return;
+        record(state, relativePath, yield* readRevision(document, relativePath));
+      }),
     );
   });
 

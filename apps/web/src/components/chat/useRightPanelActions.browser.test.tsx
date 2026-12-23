@@ -77,3 +77,38 @@ it("opens Diff from the shortcut only when there is a diff to show", async () =>
   await press();
   expect(isOpen()).toBe(true);
 });
+
+it.each([
+  ["/work/project", "src/main.ts", "/work/project/src/main.ts"],
+  ["C:\\work\\project", "src/main.ts", "C:\\work\\project\\src\\main.ts"],
+])("copies a file tab's full path under %s without the Clipboard API", async (cwd, path, full) => {
+  const copied: string[] = [];
+  using _clipboard = vi.spyOn(navigator, "clipboard", "get").mockReturnValue(undefined as never);
+  using _execCommand = vi.spyOn(document, "execCommand").mockImplementation(() => {
+    copied.push((document.activeElement as HTMLTextAreaElement).value);
+    return true;
+  });
+  const current: { actions: Actions | null } = { actions: null };
+
+  function Probe() {
+    const actions = useRightPanelActions({
+      activeThreadRef: threadRef,
+      activePreviewState: { sessions: {} },
+      deviceState: {},
+      embedded: true,
+      gitCwd: null,
+      activeProjectCwd: cwd,
+    } as unknown as Parameters<typeof useRightPanelActions>[0]);
+    return (
+      <div
+        ref={() => {
+          current.actions = actions;
+        }}
+      />
+    );
+  }
+
+  await using _screen = await render(<Probe />, { router: false });
+  await act(async () => current.actions!.copyRightPanelFilePathStable(path));
+  expect(copied).toEqual([full]);
+});

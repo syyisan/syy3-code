@@ -234,13 +234,15 @@ export interface ProviderUpdateRun {
   >;
 }
 
+export type ProviderUpdateRunOutcome =
+  | { readonly status: "interrupted" }
+  | { readonly status: "updated"; readonly message: string | null }
+  | { readonly status: "failed"; readonly line: string };
+
 export function getProviderUpdateRunOutcome(
   run: ProviderUpdateRun,
   resolve: MessageResolver = m,
-):
-  | { readonly status: "interrupted" }
-  | { readonly status: "updated"; readonly message: string | null }
-  | { readonly status: "failed"; readonly line: string } {
+): ProviderUpdateRunOutcome {
   if (isAtomCommandInterrupted(run.result)) return { status: "interrupted" };
   const label = `${run.machineLabel} · ${PROVIDER_DISPLAY_NAMES[run.driver] ?? run.driver}`;
   if (run.result._tag === "Failure") {

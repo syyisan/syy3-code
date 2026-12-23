@@ -1,5 +1,9 @@
 import { csvPreviewDelimiter, parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import {
+  createLegacyTextEncodingDetector,
+  type LegacyTextEncoding,
+} from "@t3tools/shared/filePreview";
+import {
   LARGE_TEXT_MAX_BYTES,
   LARGE_TEXT_MAX_ROWS,
   LARGE_TEXT_MAX_COLUMNS,
@@ -16,6 +20,11 @@ let size = 0;
 let delimiter: "," | ";" | "\t" | null = null;
 let complete = false;
 let columns = 1;
+// Row and field boundary bytes (\n, \r, \t, ",", ";", '"') never occur inside a GB18030 or
+// CP949 character (trail bytes are 0x30-0x39 or 0x40-0xFE), so each page decodes alone.
+let encoding: "utf-8" | LegacyTextEncoding = "utf-8";
+// Sent or asked for so far; they are sent again when more bytes change the encoding.
+const wantedPages = new Set<number>();
 function reply(value: TextPreviewResult) {
   self.postMessage(value, { transfer: [] });
 }
@@ -26,7 +35,7 @@ function set(index: number, value: number) {
   offsets[index >>> 16] ??= new Uint32Array(65536);
   offsets[index >>> 16]![index & 65535] = value;
 }
-async function read(start: number, end: number) {
+async function read(start: number, end: number, as = encoding) {
   let low = 0;
   let high = chunks.length;
   while (low + 1 < high) {
@@ -40,13 +49,21 @@ async function read(start: number, end: number) {
     if (part.start >= end) break;
     parts.push(part.blob.slice(Math.max(0, start - part.start), end - part.start));
   }
-  return new TextDecoder("utf-8", { fatal: true }).decode(await new Blob(parts).arrayBuffer());
+  const bytes = await new Blob(parts).arrayBuffer();
+  try {
+    return new TextDecoder(as, { fatal: true, ignoreBOM: start > 0 }).decode(bytes);
+  } catch {
+    throw new PreviewError({ code: "text-not-utf8" });
+  }
 }
 async function page(index: number) {
   const start = index * PREVIEW_PAGE_ROWS;
   const end = Math.min(entries - 1, start + PREVIEW_PAGE_ROWS);
   if (start >= end) return;
-  const text = await read(at(start), at(end));
+  wantedPages.add(index);
+  const as = encoding;
+  const text = await read(at(start), at(end), as);
+  if (as !== encoding) return page(index);
   const rows = delimiter
     ? parseDelimitedPreview(text, delimiter, {
         maxRows: PREVIEW_PAGE_ROWS,
@@ -71,8 +88,8 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
             headers: { Range: `bytes=0-${LARGE_TEXT_MAX_BYTES}` },
             cache: "no-store",
           });
+  if (!response.ok) void response.body?.cancel().catch(() => undefined);
   if (response.status === 416 && response.headers.get("content-range") === "bytes */0") {
-    await response.body?.cancel();
     response = new Response(new Blob([]));
   }
   if (!response.ok || !response.body) throw new PreviewError({ code: "file-load-failed" });
@@ -80,7 +97,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
     response.headers.get("content-range")?.split("/")[1] ?? response.headers.get("content-length"),
   );
   if (total > LARGE_TEXT_MAX_BYTES) {
-    await response.body.cancel();
+    void response.body.cancel().catch(() => undefined);
     throw new PreviewError({ code: "text-too-large" });
   }
   const reader = response.body.getReader();
@@ -89,6 +106,26 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
   let cr = false;
   let rowColumns = 1;
   let first = false;
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  let legacy: ReturnType<typeof createLegacyTextEncodingDetector> | undefined;
+  const checkEncoding = async (value?: Uint8Array) => {
+    if (legacy) {
+      if (value) legacy.push(value);
+    } else {
+      try {
+        utf8.decode(value, { stream: value !== undefined });
+        return;
+      } catch {
+        legacy = createLegacyTextEncodingDetector();
+        for (const chunk of chunks) legacy.push(new Uint8Array(await chunk.blob.arrayBuffer()));
+      }
+    }
+    const next = legacy.encoding();
+    if (next === encoding) return;
+    encoding = next;
+    for (const index of wantedPages) await page(index);
+  };
+  let bom = 0;
   try {
     let prefix: Uint8Array<ArrayBuffer> | undefined;
     if (delimiter === ",") {
@@ -112,21 +149,26 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
       delimiter = csvPreviewDelimiter(new TextDecoder().decode(prefix));
     }
     while (true) {
-      const { value, done } = prefix ? { value: prefix, done: false } : await reader.read();
+      const next = prefix ? { value: prefix, done: false as const } : await reader.read();
       prefix = undefined;
-      if (done) break;
+      if (next.done) break;
+      const value = next.value;
       if (size + value.length > LARGE_TEXT_MAX_BYTES)
         throw new PreviewError({ code: "text-too-large" });
       chunks.push({ start: size, blob: new Blob([value]) });
+      await checkEncoding(value);
       for (let i = 0; i < value.length; i++) {
         const byte = value[i]!;
         const pos = size + i;
-        if (
-          (pos === 0 && byte === 239) ||
-          (pos === 1 && byte === 187) ||
-          (pos === 2 && byte === 191)
-        )
+        if (pos === bom && byte === [239, 187, 191][pos]) {
+          bom++;
           continue;
+        }
+        // EF or EF BB without the rest of the UTF-8 BOM is the start of the first field's text.
+        if (bom > 0 && bom < 3) {
+          bom = 3;
+          fieldStart = false;
+        }
         if (byte === 0) throw new PreviewError({ code: "text-binary" });
         if (pos - at(entries - 1) > 1024 * 1024)
           throw new PreviewError({ code: "text-line-too-long" });
@@ -176,6 +218,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
         first = true;
       }
     }
+    await checkEncoding();
     if (total > 0 && size !== total) throw new PreviewError({ code: "text-download-incomplete" });
     if (size > at(entries - 1)) {
       if (entries > LARGE_TEXT_MAX_ROWS) throw new PreviewError({ code: "text-too-many-rows" });
@@ -186,7 +229,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
     reply({ type: "meta", count: entries - 1, columns, complete, sizeBytes: size });
     await page(0);
   } finally {
-    await reader.cancel();
+    void reader.cancel().catch(() => undefined);
   }
 }
 self.addEventListener("message", (event: MessageEvent<TextPreviewRequest>) => {

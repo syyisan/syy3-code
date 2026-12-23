@@ -119,6 +119,33 @@ it.effect.each([
   }),
 );
 
+it.effect("retries a failed lookup instead of caching the failure", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const { service } = yield* makeService(() => {
+      calls += 1;
+      return calls === 1
+        ? new Response("unavailable", { status: 503 })
+        : new Response(manifest("1.2.0"));
+    });
+    const first = yield* service.get({ spec: "latest" }).pipe(Effect.result);
+    expect(Result.isFailure(first)).toBe(true);
+    expect(yield* service.get({ spec: "latest" })).toEqual({ version: "1.2.0" });
+    expect(calls).toBe(2);
+  }),
+);
+
+it.effect("asks each track once when an exact lookup cannot be answered", () =>
+  Effect.gen(function* () {
+    const { service, urls } = yield* makeService(
+      () => new Response("unavailable", { status: 503 }),
+    );
+    const found = yield* service.get({ spec: "1.2.0" }).pipe(Effect.result);
+    expect(Result.isFailure(found)).toBe(true);
+    expect(urls).toHaveLength(2);
+  }),
+);
+
 it.effect("gives up on a feed that stalls", () =>
   Effect.gen(function* () {
     const { service } = yield* makeService(() => new Response(new ReadableStream()));
