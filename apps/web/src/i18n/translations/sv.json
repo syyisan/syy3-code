@@ -13844,5 +13844,7 @@
   "421e06dd252c6ea0": "Ange värdet för {names} igen. En sparad hemlighet behålls bara under samma namn när sensitive och valueRedacted är oförändrade.",
   "293fe7c9a789337a": "Ändringar gäller när en agents nästa session startar.",
   "cbb1dea26e476497": "model context protocol verktyg lägg till ta bort stdio http kommando url rubriker hemligheter agent",
-  "48a4b48971d65728": "Den inklistrade bilden har inte kopierats klart. Klistra in igen om en stund."
+  "48a4b48971d65728": "Den inklistrade bilden har inte kopierats klart. Klistra in igen om en stund.",
+  "359def75ca302c76": "Vissa inställningar på {environment} stöds inte",
+  "c8d2cfcd9423e495": "{appName} har inte de här inställningarna och tar bort dem från settings.json när den sparar: {settings}. De kopierades till {path}, som kan innehålla lösenord eller nycklar."
 }

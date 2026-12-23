@@ -13855,5 +13855,7 @@
   "421e06dd252c6ea0": "请重新输入 {names} 的值。只有名称相同且 sensitive 和 valueRedacted 保持不变时，才会保留已保存的机密。",
   "293fe7c9a789337a": "更改会在智能体的下一个会话开始时生效。",
   "cbb1dea26e476497": "model context protocol mcp 工具 添加 删除 stdio http 命令 url 标头 机密 智能体",
-  "48a4b48971d65728": "粘贴的图片尚未复制完成。请稍后再粘贴一次。"
+  "48a4b48971d65728": "粘贴的图片尚未复制完成。请稍后再粘贴一次。",
+  "359def75ca302c76": "{environment} 上的部分设置不受支持",
+  "c8d2cfcd9423e495": "{appName} 没有这些设置，保存时会将其从 settings.json 中移除：{settings}。它们已复制到 {path}，该文件可能包含密码或密钥。"
 }
