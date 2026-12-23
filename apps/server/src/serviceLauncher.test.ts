@@ -30,6 +30,8 @@ import {
   readServiceState,
   registerServiceTask,
   serviceLauncherIsRunning,
+  restoreMarkerPath,
+  serviceHomeInUse,
   serviceLauncherIsServing,
   serviceLauncherLockPath,
   stateDirOwned,
@@ -1755,6 +1757,84 @@ if (context.update?.status === "pending") {
       assert.equal((yield* HostProcess.Environment).T3CODE_TEST_SERVICE_TOKEN, "inherited");
       assert.equal(yield* fs.readFileString(envPath), "T3CODE_TEST_SERVICE_TOKEN=changed\n");
     }),
+  );
+
+  // Windows cannot hold a child at SIGTERM; its launcher holds one lock for its whole life.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "counts as running from the trial until its rollback is done",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-home-in-use-" });
+        const statePath = path.join(root, "runtime", "service-state.json");
+        const databasePath = path.join(root, "userdata", "statev2.sqlite");
+        yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
+        yield* fs.writeFileString(databasePath, "before trial");
+        const childSource = `
+const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
+setInterval(() => {}, 1_000);
+if (context.update?.status === "pending") {
+  process.on("SIGTERM", () => process.send({ type: "test-stopping" }));
+  process.on("message", () => process.exit(0));
+  process.send({ type: "prepared", updateId: "wrong-update" });
+}
+`;
+        for (const version of ["1.0.0", "1.1.0"]) {
+          yield* writeFakeRuntime(
+            fs,
+            path,
+            path.join(root, "runtime", "versions", version),
+            childSource,
+          );
+        }
+        const pending = {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.0.0",
+          update: {
+            id: "update-1",
+            fromVersion: "1.0.0",
+            targetVersion: "1.1.0",
+            dbPath: databasePath,
+            status: "pending",
+          },
+        } as const;
+        yield* Effect.promise(() => writeServiceState(statePath, pending));
+        const inUse = Effect.promise(() => serviceHomeInUse(root));
+        assert.isFalse(yield* inUse);
+        const stopping = Promise.withResolvers<void>();
+        const restarted = Promise.withResolvers<void>();
+        let trial: (typeof spawnedChildren)[number] | undefined;
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            spawnHook.current = (child) => {
+              if (trial !== undefined) return restarted.resolve();
+              trial = child;
+              child.on("message", (message) => {
+                if (JSON.stringify(message).includes("test-stopping")) stopping.resolve();
+              });
+            };
+          }),
+          () =>
+            Effect.sync(() => {
+              spawnHook.current = undefined;
+            }),
+        );
+        const launcher = new Launcher(root, pending);
+        const running = launcher.run();
+        yield* Effect.promise(() => stopping.promise);
+
+        // The server is stopping and the restore has not written its marker yet.
+        assert.isFalse(yield* fs.exists(restoreMarkerPath(root, "update-1")));
+        assert.isTrue(yield* inUse);
+
+        trial?.send({ type: "test-release" });
+        yield* Effect.promise(() => restarted.promise);
+        assert.isTrue(yield* inUse);
+        yield* Effect.promise(() => launcher.stop("SIGTERM"));
+        yield* Effect.promise(() => running);
+        assert.isFalse(yield* inUse);
+      }),
   );
 
   it.effect("preserves live files when an interrupted restore lacks the main backup", () =>

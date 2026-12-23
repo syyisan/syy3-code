@@ -1361,6 +1361,35 @@ const servingLockPath = (baseDir: string) =>
 export const serviceLauncherIsServing = (baseDir: string): Promise<boolean> =>
   serviceLauncherIsRunning(servingLockPath(baseDir)).catch(() => false);
 
+/**
+ * Whether a launcher or server holds a lock on this home. A lock that cannot be checked counts as
+ * held. Off Windows a launcher waiting for disk space or for another server holds none.
+ */
+export async function serviceHomeInUse(baseDir: string): Promise<boolean> {
+  try {
+    for (const lockPath of [
+      serviceLauncherLockPath(baseDir),
+      servingLockPath(baseDir),
+      NodePath.join(baseDir, "userdata", "server-owner.sqlite"),
+    ]) {
+      const missing = await NodeFSP.stat(lockPath).then(
+        () => false,
+        (cause: NodeJS.ErrnoException) => {
+          if (cause.code === "ENOENT") return true;
+          throw cause;
+        },
+      );
+      if (missing) continue;
+      const lock = await tryAcquireSqliteLock(lockPath);
+      if (lock === undefined) return true;
+      lock.close();
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /** Resolves once no launcher holds the lock; the caller bounds the wait through `signal`. */
 export async function waitForServiceLauncherExit(
   lockPath: string,

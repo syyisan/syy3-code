@@ -14,6 +14,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
+import type * as Scope from "effect/Scope";
 import { CliError } from "effect/cli";
 import { HttpClient } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -247,6 +249,9 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     processes?: ReadonlyArray<object>;
     /** The staged runtime reports that it cannot run on the database. */
     preflightBlocked?: boolean;
+    /** What `ps` lists; `null` makes it fail. */
+    posixProcesses?: string | null;
+    onPreflight?: Effect.Effect<void>;
   } = {
     failCommand: undefined,
     linger: "yes",
@@ -324,46 +329,52 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
       ) {
         yield* fs.writeFileString(statePath, control.stateAfterStop);
       }
+      if (input.args[0] === "__service-preflight" && control.onPreflight !== undefined) {
+        yield* control.onPreflight;
+      }
       return {
         stdout:
-          input.command === POWERSHELL
-            ? JSON.stringify(control.processes ?? [])
-            : input.command === "busctl"
-              ? JSON.stringify({
-                  type: "as",
-                  data: [
-                    "/usr/lib/systemd/user",
-                    `${managerUnitDir}.control`,
-                    "/run/user/501/systemd/transient",
-                    managerUnitDir,
-                    "/etc/systemd/user",
-                  ],
-                })
-              : input.args[0] === "__service-preflight"
+          input.command === "ps"
+            ? (control.posixProcesses ?? "")
+            : input.command === POWERSHELL
+              ? JSON.stringify(control.processes ?? [])
+              : input.command === "busctl"
                 ? JSON.stringify({
-                    version: "1.2.3",
-                    ...(control.preflightBlocked
-                      ? { status: "blocked", reason: "newer migrations" }
-                      : { status: "ready", launcherProtocol: SERVICE_LAUNCHER_PROTOCOL }),
+                    type: "as",
+                    data: [
+                      "/usr/lib/systemd/user",
+                      `${managerUnitDir}.control`,
+                      "/run/user/501/systemd/transient",
+                      managerUnitDir,
+                      "/etc/systemd/user",
+                    ],
                   })
-                : input.args[0] === "--version"
-                  ? `t3 v${/versions[\\/]([^\\/]+)[\\/]/.exec(input.command)?.[1] ?? "1.2.3"}\n`
-                  : input.command === SCHTASKS && input.args.includes("/XML")
-                    ? control.task?.enabled === false
-                      ? disabledServiceTask(control.task.xml)
-                      : (control.task?.xml ?? "")
-                    : input.command === "loginctl" && input.args[0] === "show-user"
-                      ? `${control.linger ?? ""}\n`
-                      : input.args[1] === "is-enabled"
-                        ? control.enabled
-                          ? "enabled\n"
-                          : "disabled\n"
-                        : "",
+                : input.args[0] === "__service-preflight"
+                  ? JSON.stringify({
+                      version: "1.2.3",
+                      ...(control.preflightBlocked
+                        ? { status: "blocked", reason: "newer migrations" }
+                        : { status: "ready", launcherProtocol: SERVICE_LAUNCHER_PROTOCOL }),
+                    })
+                  : input.args[0] === "--version"
+                    ? `t3 v${/versions[\\/]([^\\/]+)[\\/]/.exec(input.command)?.[1] ?? "1.2.3"}\n`
+                    : input.command === SCHTASKS && input.args.includes("/XML")
+                      ? control.task?.enabled === false
+                        ? disabledServiceTask(control.task.xml)
+                        : (control.task?.xml ?? "")
+                      : input.command === "loginctl" && input.args[0] === "show-user"
+                        ? `${control.linger ?? ""}\n`
+                        : input.args[1] === "is-enabled"
+                          ? control.enabled
+                            ? "enabled\n"
+                            : "disabled\n"
+                          : "",
         stderr: "",
         code: ChildProcessSpawner.ExitCode(
           taskMissing && input.args.includes("/HRESULT")
             ? 0x80070002
             : failed ||
+                (input.command === "ps" && control.posixProcesses === null) ||
                 taskMissing ||
                 unitOutsideManager ||
                 ((command === "systemctl --user show-environment" || input.command === "busctl") &&
@@ -580,7 +591,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  it.effect("reports pinned runtime install progress to the caller", () =>
+  posixOnly("reports pinned runtime install progress to the caller", () =>
     Effect.gen(function* () {
       const { service } = yield* makeHarness();
       const stages: Array<string> = [];
@@ -1006,7 +1017,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
-  it.effect.each(["linux", "darwin"] as const)(
+  it.effect.each([...onPosixHost(["linux"] as const), "darwin" as const])(
     "installs again after the service was uninstalled during a pending update on %s",
     (platform) =>
       Effect.gen(function* () {
@@ -1038,7 +1049,156 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
-  it.effect("keeps an interrupted rollback for the old launcher after uninstall on linux", () =>
+  const launcherLine = (baseDir: string) =>
+    `/sbin/init\n${baseDir}/runtime/versions/1.2.3/t3 __service-launcher\n`;
+  type PendingHarness = Effect.Success<ReturnType<typeof makeHarness>>;
+  const holdLock = Effect.fn("test.hold_lock")(function* (
+    { fs, baseDir }: PendingHarness,
+    ...segments: ReadonlyArray<string>
+  ) {
+    const path = yield* Path.Path;
+    const lockPath = path.join(baseDir, ...segments);
+    yield* fs.makeDirectory(path.dirname(lockPath), { recursive: true });
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const db = new NodeSqlite.DatabaseSync(lockPath);
+        db.exec("BEGIN EXCLUSIVE");
+        return db;
+      }),
+      (db) => Effect.sync(() => db.close()),
+    );
+  });
+  const occupied: ReadonlyArray<{
+    readonly name: string;
+    /** Windows launchers hold a lock for their whole life, so only POSIX lists processes. */
+    readonly posixOnly?: boolean;
+    readonly occupy: (
+      harness: PendingHarness,
+    ) => Effect.Effect<
+      void,
+      PlatformError.PlatformError,
+      Path.Path | Scope.Scope | FileSystem.FileSystem
+    >;
+  }> = [
+    {
+      name: "a launcher runs a trial or restores the database",
+      occupy: (harness) => holdLock(harness, "runtime", "service-serving.lock"),
+    },
+    {
+      name: "a server outlived its launcher",
+      occupy: (harness) => holdLock(harness, "userdata", "server-owner.sqlite"),
+    },
+    {
+      name: "a lock cannot be read",
+      occupy: ({ fs, baseDir }) =>
+        fs.makeDirectory(`${baseDir}/runtime/service-serving.lock`, { recursive: true }),
+    },
+    {
+      name: "a launcher waits without any lock",
+      posixOnly: true,
+      occupy: ({ control, baseDir }) =>
+        Effect.sync(() => {
+          control.posixProcesses = launcherLine(baseDir);
+        }),
+    },
+    {
+      name: "processes cannot be listed",
+      posixOnly: true,
+      occupy: ({ control }) =>
+        Effect.sync(() => {
+          control.posixProcesses = null;
+        }),
+    },
+    {
+      name: "a launcher starts while the install checks the database",
+      posixOnly: true,
+      occupy: ({ control, baseDir }) =>
+        Effect.sync(() => {
+          control.onPreflight = Effect.sync(() => {
+            control.posixProcesses = launcherLine(baseDir);
+          });
+        }),
+    },
+    {
+      name: "a launcher that started during the install was killed mid-restore",
+      occupy: ({ control, baseDir, fs }) =>
+        Effect.sync(() => {
+          const marker = restoreMarkerPath(baseDir, "interrupted-update");
+          control.onPreflight = fs
+            .makeDirectory(marker.slice(0, -"/.restore-pending".length), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(marker, "")), Effect.orDie);
+        }),
+    },
+  ];
+  it.effect.each([
+    ...onPosixHost(occupied.map((state) => ({ ...state, platform: "linux" as const }))),
+    ...occupied
+      .filter((state) => state.posixOnly !== true)
+      .map((state) => ({ ...state, platform: "win32" as const })),
+  ])("keeps the pending update after uninstall on $platform while $name", ({ occupy, platform }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness(platform);
+      const { service, fs, statePath, commands, baseDir } = harness;
+      yield* service.install();
+      const pendingState = JSON.stringify({
+        protocol: SERVICE_LAUNCHER_PROTOCOL,
+        activeVersion: "1.2.3",
+        update: {
+          id: "interrupted-update",
+          fromVersion: "1.2.3",
+          targetVersion: "1.2.4",
+          dbPath: "/state.sqlite",
+          status: "pending",
+        },
+      });
+      yield* fs.writeFileString(statePath, pendingState);
+      expect(yield* service.uninstall).toBe(true);
+      yield* occupy(harness);
+      commands.length = 0;
+
+      const error = yield* service.install().pipe(Effect.flip);
+
+      expect(error).toMatchObject({
+        _tag: "BootServiceUpdatePendingError",
+        recoveryCommand: expect.stringContaining("__service-launcher"),
+      });
+      expect(yield* fs.readFileString(statePath)).toBe(pendingState);
+      expect(yield* fs.exists(`${baseDir}/runtime/.restart-pending`)).toBe(false);
+      expect((yield* service.status).installed).toBe(false);
+      expect(
+        commands.filter((command) => /\b(?:restart|enable) |\/(?:Run|ENABLE)\b/.test(command)),
+      ).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  posixOnly("installs over a pending update while another home's launcher runs", () =>
+    Effect.gen(function* () {
+      const { service, fs, statePath, control } = yield* makeHarness();
+      yield* service.install();
+      yield* fs.writeFileString(
+        statePath,
+        JSON.stringify({
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.2.3",
+          update: {
+            id: "interrupted-update",
+            fromVersion: "1.2.3",
+            targetVersion: "1.2.4",
+            dbPath: "/state.sqlite",
+            status: "pending",
+          },
+        }),
+      );
+      yield* service.uninstall;
+      control.posixProcesses = launcherLine("/home/other/.t3");
+
+      yield* service.install();
+
+      expect(parseServiceState(yield* fs.readFileString(statePath))?.update).toBeUndefined();
+    }),
+  );
+
+  posixOnly("keeps an interrupted rollback for the old launcher after uninstall on linux", () =>
     Effect.gen(function* () {
       const { service, fs, baseDir, statePath } = yield* makeHarness();
       const path = yield* Path.Path;
