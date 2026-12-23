@@ -6768,9 +6768,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ["symbolic-ref", "--quiet", "HEAD"],
           true,
         ).pipe(Effect.map(branchNameFromHeadRef)),
-        runGitStdout("GitVcsDriver.pullCurrentBranch.currentSha", cwd, ["rev-parse", "HEAD"]).pipe(
-          Effect.map((stdout) => stdout.trim()),
-        ),
+        // With no commit yet, `rev-parse HEAD` fails and prints "HEAD". Only an unborn
+        // branch may fail here.
+        runGitStdout(
+          "GitVcsDriver.pullCurrentBranch.currentSha",
+          cwd,
+          ["rev-parse", "HEAD"],
+          beforeSha === "HEAD",
+        ).pipe(Effect.map((stdout) => stdout.trim())),
       ]);
       // A full fetch can fail on an unrelated branch's lock. Keep that fetch as the
       // default, but retry only the configured upstream before any checkout movement.

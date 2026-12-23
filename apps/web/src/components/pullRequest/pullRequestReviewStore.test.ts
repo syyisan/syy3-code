@@ -149,6 +149,154 @@ describe("pull request review drafts", () => {
     }
   });
 
+  describe("with another tab saving to the same storage", () => {
+    const key = "t3code:pull-request-review-drafts:v1";
+    const twoTabs = async () => {
+      const shared = createMemoryStorage();
+      const failing = { reads: false, writes: false };
+      vi.stubGlobal("localStorage", {
+        ...shared,
+        getItem: (name: string) => {
+          if (failing.reads) throw new Error("SecurityError");
+          return shared.getItem(name);
+        },
+        setItem: (name: string, value: string) => {
+          if (failing.writes) throw new Error("QuotaExceededError");
+          shared.setItem(name, value);
+        },
+      });
+      const openTab = async () => {
+        const target = new EventTarget();
+        vi.stubGlobal("window", target);
+        vi.resetModules();
+        const { usePullRequestReviewStore: store } = await import("./pullRequestReviewStore");
+        return {
+          store,
+          hearsSave: () =>
+            target.dispatchEvent(Object.assign(new Event("storage"), { key, newValue: null })),
+          drafts: () => {
+            const { drafts, summaries, commentBodies } = store.getState();
+            return { drafts, summaries, commentBodies };
+          },
+        };
+      };
+      return {
+        failing,
+        thisTab: await openTab(),
+        otherTab: await openTab(),
+        saved: () => (JSON.parse(String(shared.getItem(key))) as { state: unknown }).state,
+        [Symbol.dispose]: () => {
+          vi.unstubAllGlobals();
+          vi.resetModules();
+        },
+      };
+    };
+
+    it("keeps this tab's unsaved drafts and the other tab's saves once storage has room again", async () => {
+      using tabs = await twoTabs();
+      const { failing, thisTab, otherTab } = tabs;
+      thisTab.store.getState().addComment("review-a", comment("submitted-here"));
+      thisTab.store.getState().addComment("review-a", comment("removed-there"));
+      thisTab.store.getState().setSummary("review-a", "Before");
+      thisTab.store.getState().setSummary("review-b", "Posted there");
+      thisTab.store.getState().setCommentBody("review-a", "Posted here");
+      thisTab.store.getState().setCommentBody("review-b", "Shortened here");
+      otherTab.hearsSave();
+
+      failing.writes = true;
+      thisTab.store.getState().removeComment("review-a", "submitted-here");
+      thisTab.store.getState().addComment("review-a", comment("added-here"));
+      thisTab.store.getState().setSummary("review-a", "Edited here");
+      thisTab.store.getState().clearCommentBody("review-a", "Posted here");
+      thisTab.store.getState().setCommentBody("review-b", "Short");
+      failing.writes = false;
+
+      otherTab.store.getState().removeComment("review-a", "removed-there");
+      otherTab.store.getState().addComment("review-a", comment("added-there"));
+      otherTab.store.getState().clearSummary("review-b", "Posted there");
+      otherTab.store.getState().setCommentBody("review-c", "Typed there");
+      thisTab.hearsSave();
+
+      const merged = {
+        drafts: { "review-a": [comment("added-there"), comment("added-here")] },
+        summaries: { "review-a": "Edited here" },
+        commentBodies: { "review-b": "Short", "review-c": "Typed there" },
+      };
+      expect(thisTab.drafts()).toEqual(merged);
+
+      thisTab.store.getState().setCommentBody("review-d", "Typed here");
+      const all = {
+        ...merged,
+        commentBodies: { ...merged.commentBodies, "review-d": "Typed here" },
+      };
+      expect(tabs.saved()).toEqual(all);
+      expect(thisTab.drafts()).toEqual(all);
+
+      // Later saves from the other tab replace this tab's copy again.
+      otherTab.hearsSave();
+      otherTab.store.getState().setSummary("review-a", "Edited there");
+      thisTab.hearsSave();
+      expect(thisTab.store.getState().summaries["review-a"]).toBe("Edited there");
+    });
+
+    it("merges a save whose storage event has not arrived yet", async () => {
+      using tabs = await twoTabs();
+      const { thisTab, otherTab } = tabs;
+      otherTab.store.getState().setSummary("review-b", "Summary B");
+      thisTab.store.getState().setSummary("review-a", "Summary A");
+
+      const both = { "review-a": "Summary A", "review-b": "Summary B" };
+      expect(tabs.saved()).toMatchObject({ summaries: both });
+      expect(thisTab.store.getState().summaries).toEqual(both);
+    });
+
+    it("keeps both texts when both tabs changed one draft", async () => {
+      using tabs = await twoTabs();
+      const { failing, thisTab, otherTab } = tabs;
+      const summary = () => thisTab.store.getState().summaries["review-a"];
+      const typeThere = (text: string) => {
+        otherTab.store.getState().setSummary("review-a", text);
+        thisTab.hearsSave();
+      };
+      failing.writes = true;
+      thisTab.store.getState().setSummary("review-a", "Here");
+      failing.writes = false;
+
+      typeThere("T");
+      expect(summary()).toBe("T\n\nHere");
+      typeThere("There");
+      expect(summary()).toBe("There\n\nHere");
+
+      // Posting the draft in the other tab removes only that tab's text.
+      otherTab.store.getState().clearSummary("review-a", "There");
+      thisTab.hearsSave();
+      expect(summary()).toBe("Here");
+    });
+
+    it("keeps drafts on screen and in storage while storage cannot be read", async () => {
+      using tabs = await twoTabs();
+      const { failing, thisTab, otherTab } = tabs;
+      thisTab.store.getState().setSummary("review-a", "Summary A");
+      otherTab.hearsSave();
+      otherTab.store.getState().setSummary("review-b", "Summary B");
+
+      failing.reads = true;
+      thisTab.hearsSave();
+      thisTab.store.getState().setCommentBody("review-a", "Comment A");
+      expect(thisTab.drafts()).toMatchObject({
+        summaries: { "review-a": "Summary A" },
+        commentBodies: { "review-a": "Comment A" },
+      });
+
+      failing.reads = false;
+      thisTab.store.getState().setCommentBody("review-a", "Comment A!");
+      expect(tabs.saved()).toMatchObject({
+        summaries: { "review-a": "Summary A", "review-b": "Summary B" },
+        commentBodies: { "review-a": "Comment A!" },
+      });
+    });
+  });
+
   const storageKey = "t3code:pull-request-review-drafts:v1";
   const unknownComment = { ...comment("unknown"), position: { kind: "added", newLine: null } };
   const partlyRestorable = JSON.stringify({

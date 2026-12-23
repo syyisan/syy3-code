@@ -78,9 +78,10 @@ import { composerDraftContentChanged } from "./composerSend.logic";
 import {
   attachmentContextIdsForRecord,
   discardQueuedEditDraft,
+  isQueuedEditWaiting,
   isQueuedFileAttachment,
   prepareQueuedEditAttachments,
-  recoverQueuedMessageEdit,
+  settleQueuedMessageEdit,
 } from "./queuedMessageEdit";
 import type { EditQueuedRunRequest } from "./QueuedRunsControl";
 import type { QueuedMessageStashMove } from "./useComposerStash";
@@ -402,44 +403,53 @@ export function useQueuedRunEdit(input: {
               get(environmentThreadDetails.quietThreadAtom(threadRef))?.projection.runs ?? null,
           ),
         }),
-        // The run started or was cancelled from another client. A changed
-        // edit moves into the thread's own draft when that draft is empty;
-        // otherwise it is dropped. Edits outlive navigation, so the toast is
-        // unscoped and names the thread: the user may be anywhere by now.
+        // The run started or was cancelled from another client. A changed edit moves into the
+        // thread's own draft when that is empty, after any send in flight; otherwise it is dropped.
+        // The user may be anywhere by now, so the toast is unscoped and names the thread.
         onRunLeftQueue: (_, edit) => {
-          const recovery = recoverQueuedMessageEdit({
-            editTarget: queuedRunEditDraftId(routeThreadRef, edit.runId),
-            threadTarget: threadDraftTarget,
-            originalText: edit.originalText,
-            ...(edit.originalModelSelection
-              ? { originalModelSelection: edit.originalModelSelection }
-              : {}),
-            originalReplyTo: reply ?? null,
-            removedExistingAttachment:
-              edit.existingAttachments.length < edit.originalAttachments.length,
-            existingAttachmentContextIds: (edit.context?.records ?? []).flatMap((record) =>
-              (record.kind === "image" || record.kind === "file") && "attachmentId" in record
-                ? [record.contextId]
-                : [],
-            ),
-          });
-          if (recovery === "clean") return;
-          const title = appAtomRegistry.get(
-            environmentThreadShells.threadShellAtom(threadRef),
-          )?.title;
-          toastManager.add(
-            stackedThreadToast({
-              type: recovery === "kept" ? "info" : "warning",
-              title: m(msg("Queued message is no longer queued")),
-              description:
-                title === undefined
-                  ? recovery === "kept"
-                    ? m(msg("Your unsaved edit was kept in the composer."))
-                    : m(msg("Your unsaved edit was discarded."))
-                  : recovery === "kept"
-                    ? m(msg("Your unsaved edit in “{title}” was kept in the composer.", { title }))
-                    : m(msg("Your unsaved edit in “{title}” was discarded.", { title })),
-            }),
+          settleQueuedMessageEdit(
+            {
+              editTarget: queuedRunEditDraftId(routeThreadRef, edit.runId),
+              threadTarget: threadDraftTarget,
+              originalText: edit.originalText,
+              ...(edit.originalModelSelection
+                ? { originalModelSelection: edit.originalModelSelection }
+                : {}),
+              originalReplyTo: reply ?? null,
+              removedExistingAttachment:
+                edit.existingAttachments.length < edit.originalAttachments.length,
+              existingAttachmentContextIds: (edit.context?.records ?? []).flatMap((record) =>
+                (record.kind === "image" || record.kind === "file") && "attachmentId" in record
+                  ? [record.contextId]
+                  : [],
+              ),
+              // A saved edit can already have been waiting for the thread draft before a reload.
+              waitForThreadDraft: resume,
+            },
+            (recovery) => {
+              if (recovery === "clean") return;
+              const title = appAtomRegistry.get(
+                environmentThreadShells.threadShellAtom(threadRef),
+              )?.title;
+              toastManager.add(
+                stackedThreadToast({
+                  type: recovery === "kept" ? "info" : "warning",
+                  title: m(msg("Queued message is no longer queued")),
+                  description:
+                    title === undefined
+                      ? recovery === "kept"
+                        ? m(msg("Your unsaved edit was kept in the composer."))
+                        : m(msg("Your unsaved edit was discarded."))
+                      : recovery === "kept"
+                        ? m(
+                            msg("Your unsaved edit in “{title}” was kept in the composer.", {
+                              title,
+                            }),
+                          )
+                        : m(msg("Your unsaved edit in “{title}” was discarded.", { title })),
+                }),
+              );
+            },
           );
         },
       },
@@ -460,7 +470,9 @@ export function useQueuedRunEdit(input: {
           (run) =>
             composerDraftHasUserContent(
               store.draftsByThreadKey[queuedRunEditDraftId(routeThreadRef, run.id)],
-            ) && findMessage(run) !== undefined,
+            ) &&
+            !isQueuedEditWaiting(queuedRunEditDraftId(routeThreadRef, run.id)) &&
+            findMessage(run) !== undefined,
         )
       : undefined,
   );
