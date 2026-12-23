@@ -203,9 +203,12 @@ const REPLACE_REFUSED = new Set([
 ]);
 
 /** Changes with every write to the file and with every file put in its place. */
-async function fileVersion(filePath: string): Promise<string | null> {
+async function fileVersion(filePath: string, platform: NodeJS.Platform): Promise<string | null> {
   const stat = await NodeFSP.lstat(filePath, { bigint: true }).catch(() => null);
-  return stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  if (stat === null) return null;
+  const version = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+  // On Windows the desktop app moves ctime just by opening the file to write, as each save does.
+  return platform === "win32" ? version : `${version}:${stat.ctimeNs}`;
 }
 
 /**
@@ -253,9 +256,10 @@ async function saveFile(
   filePath: string,
   contents: string,
   expectedVersion: string | null,
+  platform: NodeJS.Platform,
 ): Promise<boolean> {
   const isExpected = async () =>
-    expectedVersion === null || (await fileVersion(filePath)) === expectedVersion;
+    expectedVersion === null || (await fileVersion(filePath, platform)) === expectedVersion;
   const staged = await stageReplacement(filePath, contents);
   try {
     if (!(await isExpected())) return false;
@@ -822,6 +826,7 @@ export const make = Effect.gen(function* () {
     target: { readonly relativePath: string; readonly realTargetPath: string },
   ) {
     const realTargetPath = target.realTargetPath;
+    const platform = yield* HostProcess.Platform;
     const replacesFile = yield* fileSystem
       .exists(realTargetPath)
       .pipe(Effect.orElseSucceed(() => false));
@@ -829,7 +834,7 @@ export const make = Effect.gen(function* () {
     const expectedVersion =
       input.ifRevisions === undefined
         ? null
-        : yield* Effect.promise(() => fileVersion(realTargetPath));
+        : yield* Effect.promise(() => fileVersion(realTargetPath, platform));
     // readFile decodes the BOM away, so an editor save would otherwise drop it from the file.
     const keepsBom =
       replacesFile &&
@@ -878,7 +883,7 @@ export const make = Effect.gen(function* () {
       ),
     );
     const saved = yield* Effect.tryPromise({
-      try: () => saveFile(realTargetPath, contents, expectedVersion),
+      try: () => saveFile(realTargetPath, contents, expectedVersion, platform),
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,

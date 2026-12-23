@@ -18,9 +18,13 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as DatabaseMigrationProgress from "../persistence/DatabaseMigrationProgress.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import { SERVICE_LOG_MAX_BYTES } from "../serviceLauncher.ts";
+import { BOOT_SERVICE_PLIST_FILE } from "./bootService.ts";
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
+  SERVICE_UNIT_ENV,
   type ServiceLauncherChildMessage,
   type ServiceLauncherParentMessage,
 } from "./serviceProtocol.ts";
@@ -67,7 +71,7 @@ const makeClient = (host: FakeLauncherProcess, currentVersion: string) =>
   ServiceLauncherClient.make({ currentVersion }).pipe(
     Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, host),
     Effect.provideService(HostProcess.Environment, host.env),
-    Effect.provide(NodeServices.layer),
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
   );
 
 // regression: #34502 a remote update never replaces the launcher, so an installed one stays protocol 3
@@ -683,5 +687,40 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
 
       assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(exe("2.0.0")));
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+  );
+});
+
+// regression: upstream issue `37705`: a protocol-3 launcher predates the 10 MiB cap on the log launchd appends to
+it.layer(NodeServices.layer)("legacy launcher log", (it) => {
+  it.effect("caps the log a launchd unit appends to, and only for a server the unit started", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-legacy-log-" });
+      const log = path.join(root, "logs/boot-service.log");
+      const plist = path.join(root, "Library/LaunchAgents", BOOT_SERVICE_PLIST_FILE);
+      yield* fs.makeDirectory(path.dirname(log), { recursive: true });
+      yield* fs.makeDirectory(path.dirname(plist), { recursive: true });
+      yield* fs.writeFileString(
+        plist,
+        `<plist><dict>\n<key>StandardOutPath</key>\n<string>${log}</string>\n</dict></plist>\n`,
+      );
+      const oversized = "x".repeat(SERVICE_LOG_MAX_BYTES + 1);
+      yield* fs.writeFileString(log, oversized);
+      const cap = (environment: Record<string, string>) =>
+        ServiceLauncherClient.capLegacyLauncherLog().pipe(
+          Effect.provideService(HostProcess.Environment, environment),
+          Effect.provideService(HostProcess.HomeDirectory, root),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provide(ProcessRunner.layer),
+        );
+
+      yield* cap({});
+      assert.equal((yield* fs.stat(log)).size, BigInt(oversized.length));
+
+      yield* cap({ [SERVICE_UNIT_ENV]: BOOT_SERVICE_PLIST_FILE });
+      assert.equal((yield* fs.stat(log)).size, 0n);
+      assert.equal(yield* fs.readFileString(`${log}.1`), oversized);
+    }),
   );
 });

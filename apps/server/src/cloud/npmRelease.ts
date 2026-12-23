@@ -10,6 +10,7 @@ import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient } from "effect/http";
@@ -50,10 +51,9 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
     return version;
   });
   // By manifest, not spec, so an alias and an exact lookup share one request and its minute.
-  const manifests = yield* Cache.make({
+  const manifests = yield* Cache.makeWith(readManifest, {
     capacity: 4,
-    timeToLive: Duration.minutes(1),
-    lookup: readManifest,
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(1) : Duration.zero),
   });
   /** The feed has no per-version files: only a version a track announces is known. A match
    * answers at once; both tracks are waited for only to tell unpublished from unknown. */
@@ -63,12 +63,16 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
       channel: "latest" | "nightly",
     ) => Effect.Effect<string | null, ServerNpmReleaseError>,
   ) {
-    const lookups = [readTrack("latest"), readTrack("nightly")] as const;
+    // The manifest cache drops failures, so this call keeps its own results.
+    const lookups = yield* Effect.all([
+      Effect.cached(readTrack("latest")),
+      Effect.cached(readTrack("nightly")),
+    ]);
     return yield* Effect.raceAll(
       lookups.map(Effect.filterOrFail((version) => version === spec)),
     ).pipe(
       Effect.as({ version: spec }),
-      // Both have settled and are cached: a failed read makes this fail, otherwise it is null.
+      // Both have settled: a failed read makes this fail, otherwise it is null.
       Effect.catch(() => Effect.all(lookups).pipe(Effect.as(null))),
     );
   });

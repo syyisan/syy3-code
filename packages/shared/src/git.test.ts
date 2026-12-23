@@ -12,6 +12,7 @@ import {
   normalizeGitRemoteUrl,
   parseOriginUrlFromGitConfig,
   parseGitRemoteRepository,
+  refSearchMatches,
   resolveAutoFeatureBranchName,
   sanitizeFeatureBranchName,
   WORKTREE_BRANCH_PREFIX,
@@ -177,6 +178,13 @@ describe("isBareGitConfig", () => {
     }
     expect(isBareGitConfig("[core]\nbare = 2\nbare = 0\n")).toBe(false);
     expect(isBareGitConfig("[core]\nbare = false\nbare = -2\n")).toBe(true);
+    expect(isBareGitConfig('[core]\nbare = " 1"\n')).toBe(true);
+    expect(isBareGitConfig('[core]\nbare = "1 "\n')).toBe(false);
+  });
+
+  it("keeps reading past U+2028 and U+2029 inside comments", () => {
+    expect(isBareGitConfig("[core] # note\u2028more\nbare = true\n")).toBe(true);
+    expect(isBareGitConfig("[core]\nbare # note\u2029more\n")).toBe(true);
   });
 
   it("reads continued bare values after comments and at end of input", () => {
@@ -230,6 +238,62 @@ describe("parseOriginUrlFromGitConfig", () => {
     }
   });
 
+  it("forgets only the remote whose URL list Git resets", () => {
+    const config = [
+      '[remote "origin"]',
+      "url = https://example.com/acme/old.git",
+      '[remote "upstream"]',
+      "url = https://example.com/acme/upstream.git",
+      '[remote "origin"]',
+      "url =",
+    ].join("\n");
+    expect(parseOriginUrlFromGitConfig(config)).toBe("https://example.com/acme/upstream.git");
+    const moved = [
+      config,
+      "url = https://example.com/acme/new.git",
+      "url = https://example.com/acme/mirror.git",
+    ].join("\n");
+    expect(parseOriginUrlFromGitConfig(moved)).toBe("https://example.com/acme/new.git");
+    expect(parseOriginUrlFromGitConfig(`${moved}\nurl = " " # keep`)).toBe(
+      "https://example.com/acme/new.git",
+    );
+    expect(parseOriginUrlFromGitConfig(`${moved}\nurl = "" # clear`)).toBe(
+      "https://example.com/acme/upstream.git",
+    );
+  });
+
+  it("decodes the escapes Git writes into config values", () => {
+    const config = '[remote "origin"]\n\turl = "/srv/a\\tb\\nc\\bd\\\\e\\"f.git"';
+    expect(parseOriginUrlFromGitConfig(config)).toBe('/srv/a\tb\nc\bd\\e"f.git');
+  });
+
+  it("handles whitespace around quotes as Git does", () => {
+    for (const [value, expected] of [
+      ['" /srv/a b "', " /srv/a b "],
+      ['"" /srv/y', "/srv/y"],
+      ['/srv/z ""', "/srv/z "],
+      ["/srv/a\tb", "/srv/a b"],
+      ['/srv/a   "" b', "/srv/a    b"],
+      ['"\\t/srv/t" # note', "\t/srv/t"],
+      ["/srv/q   # note", "/srv/q"],
+    ]) {
+      const config = `[remote "origin"]\n\turl = ${value}`;
+      expect(parseOriginUrlFromGitConfig(config), value).toBe(expected);
+    }
+  });
+
+  it("reads no origin from a whitespace-only first URL", () => {
+    for (const value of ['" "', '"\\t"']) {
+      const config = `[remote "origin"]\n\turl = ${value}\n\turl = https://github.com/example/second.git`;
+      expect(parseOriginUrlFromGitConfig(config), value).toBeNull();
+    }
+  });
+
+  it("reads a remote header that follows a UTF-8 BOM", () => {
+    const config = '\uFEFF[remote "origin"]\n\turl = https://github.com/acme/repo.git';
+    expect(parseOriginUrlFromGitConfig(config)).toBe("https://github.com/acme/repo.git");
+  });
+
   it("accepts legacy dotted headers, header comments, and line continuations", () => {
     expect(parseOriginUrlFromGitConfig("[remote.origin]\n\turl = git@github.com:a/b.git\n")).toBe(
       "git@github.com:a/b.git",
@@ -249,7 +313,27 @@ describe("parseOriginUrlFromGitConfig", () => {
       parseOriginUrlFromGitConfig(
         '[remote "origin"]\n\turl = https://github.com/acme/\\\n\t\trepo.git\n',
       ),
-    ).toBe("https://github.com/acme/\t\trepo.git");
+    ).toBe("https://github.com/acme/  repo.git");
+  });
+
+  it.each(["\u2028", "\u2029"])(
+    "preserves Unicode line separators in remote urls: %j",
+    (separator) => {
+      const url = `ssh://git@forge.example/org/first${separator}last.git${separator}`;
+      for (const gap of ["\n", "\r\n", " "]) {
+        expect(parseOriginUrlFromGitConfig(`[remote "origin"]${gap}url = ${url}\n`)).toBe(url);
+        expect(parseOriginUrlFromGitConfig(`[remote "origin"]${gap}url = "${url}"\n`)).toBe(url);
+      }
+    },
+  );
+
+  // A quadratic trim blocks for tens of seconds here, well past the test timeout.
+  it("trims long whitespace runs in linear time", () => {
+    const url = "ssh://git@forge.example/org/repo.git";
+    const padding = " ".repeat(200_000);
+    expect(
+      parseOriginUrlFromGitConfig(`[remote "origin"]\nurl = ${padding}${url}${padding}\n`),
+    ).toBe(url);
   });
 
   it("reads settings on the remote header line", () => {
@@ -267,14 +351,25 @@ describe("parseOriginUrlFromGitConfig", () => {
     ).toBe("git@github.com:a/b.git");
   });
 
-  it("falls back to the first remote when there is no origin", () => {
-    const config = [
-      '[remote "upstream"]',
-      "\turl = https://github.com/acme/repo.git",
-      '[remote "fork"]',
-      "\turl = https://github.com/me/repo.git",
-    ].join("\n");
-    expect(parseOriginUrlFromGitConfig(config)).toBe("https://github.com/acme/repo.git");
+  it.each(["upstream", String.raw`team\"mirror`])(
+    "falls back to the first remote when there is no origin: %s",
+    (remoteName) => {
+      const config = [
+        `[remote "${remoteName}"]`,
+        "\turl = https://github.com/acme/repo.git",
+        '[remote "fork"]',
+        "\turl = https://github.com/me/repo.git",
+      ].join("\n");
+      expect(parseOriginUrlFromGitConfig(config)).toBe("https://github.com/acme/repo.git");
+    },
+  );
+});
+
+describe("refSearchMatches", () => {
+  it("matches composed and decomposed accents and keeps literal matches", () => {
+    expect(refSearchMatches("fix/cafe\u0301", "CAF\u00c9")).toBe(true);
+    expect(refSearchMatches("fix/caf\u00e9", "cafe\u0301")).toBe(true);
+    expect(refSearchMatches("fix/caf\u00e9\u0327", "caf\u00e9")).toBe(true);
   });
 });
 

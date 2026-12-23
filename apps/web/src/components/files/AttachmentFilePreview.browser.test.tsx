@@ -2,7 +2,7 @@ import DocumentPages, { sanitizeDocumentHtml } from "./DocumentPages";
 import { act, fakeTimers, render, stubGlobal, type Screen } from "../../../test/render";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 // Prepare the real worker before tests; Vite's worker transform adds a large inline source map.
@@ -1379,6 +1379,29 @@ it("clears an Office metadata error when the same URL becomes previewable", asyn
   });
 });
 
+it("keeps the rendered toggle under the pointer when source view adds word wrap", async () => {
+  const file = new Blob(["# Notes"], { type: "text/markdown" });
+  await using screen = await render(
+    <AttachmentFilePreview
+      name="notes.md"
+      mimeType="text/markdown"
+      sizeBytes={file.size}
+      file={file}
+    />,
+  );
+  const toggle = () =>
+    screen.container.querySelector<HTMLButtonElement>('button[aria-label^="Show "]');
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('button[aria-label="Copy contents"]')).not.toBeNull(),
+  );
+  const renderedLeft = toggle()!.getBoundingClientRect().left;
+  await act(async () => toggle()!.click());
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('button[aria-label$="word wrap"]')).not.toBeNull(),
+  );
+  expect(toggle()!.getBoundingClientRect().left).toBe(renderedLeft);
+});
+
 describe("attachment HTML preview recovery", () => {
   const originalUrl = "data:text/html,original";
   const renewedUrl = "data:text/html,renewed";
@@ -1438,6 +1461,28 @@ describe("attachment HTML preview recovery", () => {
     await toggleMode(screen, "Show HTML source");
     expect(refresh).toHaveBeenCalledTimes(2);
     expect(attachmentFetches()).toEqual([renewedUrl, renewedUrl]);
+  });
+
+  it("shows the truncation notice and Copy only while the HTML source is on screen", async () => {
+    setup();
+    const file = new Blob(["<p>", "x".repeat(1024 * 1024 + 1)], { type: "text/html" });
+    await using screen = await render(
+      <AttachmentFilePreview
+        name="document.html"
+        mimeType="text/html"
+        sizeBytes={file.size}
+        file={file}
+      />,
+    );
+    const notice = () => screen.container.textContent?.includes("Preview limited to the first");
+    const copy = () => screen.container.querySelector('button[aria-label="Copy preview"]');
+    await toggleMode(screen, "Show HTML source");
+    await vi.waitFor(() => expect(notice()).toBe(true));
+    expect(copy()).not.toBeNull();
+
+    await toggleMode(screen, "Show rendered page");
+    expect(notice()).toBe(false);
+    expect(copy()).toBeNull();
   });
 
   it("does not fetch or mark an expired URL fresh when reauthorization is unavailable", async () => {
@@ -1521,6 +1566,40 @@ describe("document output sanitization", () => {
     expect(html).not.toContain("https://");
   });
 });
+
+it("cancels a sent video's pending download when its preview closes", async () => {
+  const session = cdp();
+  const paused = vi.fn<(event: { networkId?: string }) => void>();
+  const failed = vi.fn();
+  session.on("Fetch.requestPaused", paused);
+  session.on("Network.loadingFailed", failed);
+  await session.send("Network.enable");
+  refresh.mockReset().mockResolvedValue("/pending-attachment.mp4");
+  try {
+    await session.send("Fetch.enable", { patterns: [{ urlPattern: "*/pending-attachment.mp4" }] });
+    await using screen = await render(
+      <AttachmentFilePreview
+        name="clip.mp4"
+        mimeType="video/mp4"
+        sizeBytes={1_000_000}
+        asset={{ environmentId: EnvironmentId.make("test"), attachmentId: "clip" }}
+      />,
+    );
+    await vi.waitFor(() => expect(paused).toHaveBeenCalledTimes(1));
+    const requestId = paused.mock.calls[0]![0].networkId;
+    expect(requestId).toBeDefined();
+    await screen.unmount();
+    await vi.waitFor(() =>
+      expect(failed).toHaveBeenCalledWith(expect.objectContaining({ requestId, canceled: true })),
+    );
+  } finally {
+    session.off("Fetch.requestPaused", paused);
+    session.off("Network.loadingFailed", failed);
+    await session.send("Fetch.disable");
+    await session.send("Network.disable");
+  }
+});
+
 it("keeps an attachment URL when the parent passes a fresh asset object for the same attachment", async () => {
   const url = URL.createObjectURL(new Blob(["%PDF-1.4"], { type: "application/pdf" }));
   refresh.mockReset().mockResolvedValue(url);

@@ -24,9 +24,12 @@ import * as Schema from "effect/Schema";
 import { CLI_RELEASE_BASE_URL_ENV } from "@t3tools/shared/cliRelease";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { runStagedServicePreflight } from "./servicePreflight.ts";
 import { acquireServiceSelectionLock } from "./serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 import {
+  restoreMarkerPath,
+  serviceHomeInUse,
   serviceLauncherIsRunning,
   serviceLauncherLockPath,
   serviceTaskName,
@@ -39,6 +42,7 @@ import {
   pinnedRuntimePaths,
   pinnedRuntimeVersionsDir,
   PinnedRuntimeInstallError,
+  type PinnedRuntimeProgress,
 } from "./pinnedRuntime.ts";
 import {
   SERVICE_LAUNCHER_PROTOCOL,
@@ -622,6 +626,8 @@ function launcherConsoleHostsOf(
   );
 }
 
+const POSIX_LAUNCHER_COMMAND = /^(.+)\/runtime\/versions\/[^/]+\/t3 __service-launcher$/;
+
 const decodeSystemdUnitPaths = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.String) })),
 );
@@ -830,6 +836,7 @@ export class BootService extends Context.Service<
     readonly install: (options?: {
       readonly allowDowngrade?: boolean;
       readonly start?: boolean;
+      readonly onProgress?: (progress: PinnedRuntimeProgress) => void;
     }) => Effect.Effect<BootServicePlan, BootServiceError>;
     /**
      * Only when the unit serves this base dir: the unit name is per user, so
@@ -1156,6 +1163,25 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       ? Effect.undefined
       : Effect.map(isThisHome(installedBaseDir), (same) => (same ? undefined : installedBaseDir));
   };
+  // Locks miss a POSIX launcher that waits for disk space or for another server, and it may still
+  // restore the database when it wakes. Its process is visible throughout. Any doubt counts as running.
+  const launcherMayRun = Effect.fn("cloud.boot_service.launcher_may_run")(function* () {
+    if (yield* Effect.promise(() => serviceHomeInUse(input.baseDir))) return true;
+    if (platform === "win32") return false;
+    const listed = yield* runner
+      .run({
+        command: "ps",
+        args: ["-A", "-ww", "-o", "args="],
+        timeout: Duration.seconds(5),
+        maxOutputBytes: 64 * 1024 * 1024,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(listed) || listed.value.code !== 0) return true;
+    const homes = listed.value.stdout
+      .split("\n")
+      .flatMap((line) => POSIX_LAUNCHER_COMMAND.exec(line.trim())?.[1] ?? []);
+    return (yield* Effect.forEach(new Set(homes), isThisHome)).includes(true);
+  });
   const writeDurably = (filePath: string, contents: string | Uint8Array) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1376,6 +1402,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const install = Effect.fn("cloud.boot_service.install")(function* (options?: {
     readonly allowDowngrade?: boolean;
     readonly start?: boolean;
+    readonly onProgress?: (progress: PinnedRuntimeProgress) => void;
   }) {
     let manager = yield* requireManager;
     if (manager.kind === "systemd" && systemdUnsafeValue(plan)) {
@@ -1413,6 +1440,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     }
 
     yield* ensurePinnedRuntimeInstalled({
+      ...(options?.onProgress === undefined ? {} : { onProgress: options.onProgress }),
       baseDir: input.baseDir,
       version: input.cliVersion,
       fs,
@@ -1512,14 +1540,75 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
         unitPath,
         Effect.gen(function* () {
           const currentlyInstalled = yield* fs.exists(unitPath);
+          const writeSelectedState = writeDurably(
+            statePath,
+            // @effect-diagnostics-next-line globalJsonInEffect:off - fixed launcher-owned document.
+            `${JSON.stringify(
+              {
+                protocol: SERVICE_LAUNCHER_PROTOCOL,
+                activeVersion: input.cliVersion,
+              } satisfies ServiceState,
+              null,
+              2,
+            )}\n`,
+          );
           const previousStateText = yield* fs.readFileString(statePath).pipe(Effect.option);
           if (Option.isSome(previousStateText)) {
             const installedVersion = serviceStateActiveVersion(previousStateText.value);
-            if (serviceStateHasPendingUpdate(previousStateText.value)) {
-              return yield* new BootServiceUpdatePendingError(
-                !currentlyInstalled && installedVersion !== undefined
-                  ? { recoveryCommand: foregroundLauncherCommand(installedVersion) }
-                  : {},
+            // Uninstall keeps the state file, so without a unit nothing can finish the update. An
+            // interrupted rollback is the exception: only the old launcher restores the snapshot.
+            // syy3code: install has no preflight of its own, so ask this version whether it can run
+            // on the database a stopped trial may have migrated, and that nothing is still on it.
+            const update = parseServiceState(previousStateText.value)?.update;
+            const pendingUpdate = serviceStateHasPendingUpdate(previousStateText.value)
+              ? update?.status === "pending"
+                ? update
+                : null
+              : undefined;
+            const refusePending = new BootServiceUpdatePendingError(
+              !currentlyInstalled && installedVersion !== undefined
+                ? { recoveryCommand: foregroundLauncherCommand(installedVersion) }
+                : {},
+            );
+            const rollbackMayRun = (updateId: string) =>
+              Effect.flatMap(launcherMayRun(), (running) =>
+                running
+                  ? Effect.succeed(true)
+                  : fs.exists(restoreMarkerPath(input.baseDir, updateId)),
+              );
+            if (
+              pendingUpdate !== undefined &&
+              (currentlyInstalled ||
+                pendingUpdate === null ||
+                (yield* rollbackMayRun(pendingUpdate.id)) ||
+                !(yield* runStagedServicePreflight({
+                  runner,
+                  runtime: pinnedRuntimePaths(path, input.baseDir, input.cliVersion, platform),
+                  targetVersion: input.cliVersion,
+                  databasePath: pendingUpdate.dbPath,
+                }).pipe(
+                  Effect.as(true),
+                  Effect.tapError((cause) =>
+                    Effect.logWarning("Could not clear the interrupted update.", cause),
+                  ),
+                  Effect.orElseSucceed(() => false),
+                )))
+            ) {
+              return yield* refusePending;
+            }
+            // A launcher that starts from here on reads the cleared record. One that read the old
+            // record is still running, or left the marker, so look again before starting anything.
+            if (pendingUpdate !== undefined && pendingUpdate !== null) {
+              yield* writeSelectedState.pipe(
+                Effect.andThen(rollbackMayRun(pendingUpdate.id)),
+                Effect.tap((mayRun) =>
+                  mayRun ? writeDurably(statePath, previousStateText.value) : Effect.void,
+                ),
+                Effect.filterOrFail(
+                  (mayRun) => !mayRun,
+                  () => refusePending,
+                ),
+                Effect.uninterruptible,
               );
             }
             // Read the final version after stopping the launcher; a remote update may finish after the status check.
@@ -1542,18 +1631,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           // Files can match the new version even when activation fails; keep that install retryable.
           yield* fs.writeFileString(restartPendingPath, `${input.cliVersion}\n`, { mode: 0o600 });
           const plan = planForUnit(currentlyInstalled ? yield* readUnit() : "");
-          yield* writeDurably(
-            statePath,
-            // @effect-diagnostics-next-line globalJsonInEffect:off - fixed launcher-owned document.
-            `${JSON.stringify(
-              {
-                protocol: SERVICE_LAUNCHER_PROTOCOL,
-                activeVersion: input.cliVersion,
-              } satisfies ServiceState,
-              null,
-              2,
-            )}\n`,
-          );
+          yield* writeSelectedState;
           if (
             (!start || handoff !== undefined) &&
             (currentlyInstalled || Option.isSome(previousStateText))

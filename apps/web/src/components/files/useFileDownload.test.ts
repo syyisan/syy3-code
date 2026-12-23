@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
     value: { relativeUrl: "/api/assets/t/a.zip" },
   })),
   download: vi.fn(async () => {}),
+  toasts: { add: vi.fn((toast: { id?: string }) => toast.id ?? "progress"), close: vi.fn() },
 }));
 
 vi.mock("gt-react", async (importOriginal) => ({
@@ -23,6 +24,8 @@ vi.mock(import("~/state/session"), async (original) => ({
 }));
 vi.mock("~/state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => state.createUrl }));
 vi.mock("../media/mediaContent", () => ({ downloadMedia: state.download }));
+
+vi.mock("../ui/toast", () => ({ toastManager: state.toasts }));
 
 const environmentId = EnvironmentId.make("env");
 
@@ -45,4 +48,34 @@ it("saves the host file through an attachment asset URL, and only with file acce
   });
   state.canRead = false;
   expect(useFileDownload(environmentId)).toBeNull();
+});
+
+it.each([
+  { name: "a quick save shows nothing", waitMs: 299, fails: false, shown: [], closed: 0 },
+  { name: "a quick failure shows only the error", waitMs: 299, fails: true, shown: [undefined] },
+  { name: "a slow save closes its progress", waitMs: 300, fails: false, shown: [], closed: 1 },
+  { name: "a slow failure replaces its progress", waitMs: 300, fails: true, shown: ["progress"] },
+])("$name", async ({ waitMs, fails, shown, closed = 0 }) => {
+  vi.useFakeTimers();
+  using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+  state.canRead = true;
+  state.toasts.add.mockClear();
+  state.toasts.close.mockClear();
+  const transfer = Promise.withResolvers<void>();
+  state.download.mockImplementationOnce(() => transfer.promise);
+
+  useFileDownload(environmentId)!("/repo", "a.zip");
+  await vi.advanceTimersByTimeAsync(waitMs);
+  const progress = waitMs >= 300 ? [expect.objectContaining({ type: "loading" })] : [];
+  expect(state.toasts.add.mock.calls.map(([toast]) => toast)).toEqual(progress);
+
+  if (fails) transfer.reject(new Error("offline"));
+  else transfer.resolve();
+  // Far past the delay: a settled download must not show its progress late.
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(state.toasts.add.mock.calls.map(([toast]) => toast)).toEqual([
+    ...progress,
+    ...shown.map((id) => expect.objectContaining({ id, type: "error", description: "offline" })),
+  ]);
+  expect(state.toasts.close.mock.calls).toEqual(closed ? [["progress"]] : []);
 });
