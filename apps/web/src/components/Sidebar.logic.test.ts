@@ -434,6 +434,18 @@ describe("resolveSidebarRowStatus", () => {
       expect(resolveThreadStatusPill({ thread: stopped })).toBeNull();
     }
   });
+
+  it("does not show a scheduled check that said nothing as an unseen completion", () => {
+    const completed = {
+      ...failed,
+      runtime: { ...failedRuntime, status: "completed" as const, lastError: null },
+      latestRun: { ...makeLatestRun(), status: "completed" as const },
+      lastVisitedAt: "2026-03-09T10:01:00.000Z",
+    };
+    const source = { latestRunQuiet: true, pendingRuntimeRequest: null };
+    expect(hasUnseenCompletion(completed)).toBe(true);
+    expect(hasUnseenCompletion({ ...completed, source })).toBe(false);
+  });
 });
 
 describe("searchSidebarThreads", () => {

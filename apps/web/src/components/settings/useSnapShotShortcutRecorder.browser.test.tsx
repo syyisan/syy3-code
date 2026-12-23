@@ -40,8 +40,7 @@ function setup() {
 }
 async function renderRecorder(props: Parameters<typeof Recorder>[0] = {}) {
   const screen = await render(<Recorder {...props} />);
-  const button = () =>
-    screen.container.querySelector<HTMLButtonElement>("[data-keybinding-capture]")!;
+  const button = () => screen.container.querySelector("button")!;
   // aria-pressed mirrors the hook's recording state, which flips once suppression resolves.
   const expectRecording = (recording: boolean) =>
     expect.element(screen.getByRole("button")).toHaveAttribute("aria-pressed", String(recording));
@@ -56,7 +55,10 @@ async function renderRecorder(props: Parameters<typeof Recorder>[0] = {}) {
   };
 }
 
-it("ignores late suppression acknowledgements after cancellation", async () => {
+it.each([
+  ["blur", (button: HTMLButtonElement) => act(async () => button.blur())],
+  ["a second click", (button: HTMLButtonElement) => userEvent.click(button)],
+])("ignores late suppression acknowledgements after cancellation by %s", async (_, cancel) => {
   setup();
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
   const pending = deferred<void>();
@@ -64,7 +66,7 @@ it("ignores late suppression acknowledgements after cancellation", async () => {
   await using screen = await renderRecorder();
   const { button } = screen;
   await userEvent.click(button());
-  await act(async () => button().blur());
+  await cancel(button());
   await act(async () => pending.resolve());
   await screen.expectRecording(false);
   expect(suppress).toHaveBeenLastCalledWith(false);

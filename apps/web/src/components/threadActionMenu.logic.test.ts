@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
+import {
+  buildThreadActionMenuItems,
+  canMarkLatestRunUnread,
+  type ThreadActionMenuState,
+} from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
   canOperate: true,
@@ -89,5 +93,13 @@ describe("buildThreadActionMenuItems", () => {
   it("disables only rename where no inline title editor exists", () => {
     const items = buildThreadActionMenuItems({ ...baseState, canRename: false });
     expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(["rename"]);
+  });
+});
+
+describe("canMarkLatestRunUnread", () => {
+  it("refuses a scheduled check that said nothing", () => {
+    const run = { status: "completed", completedAt: "2026-08-07T15:00:00Z" };
+    expect(canMarkLatestRunUnread(run, { latestRunQuiet: false })).toBe(true);
+    expect(canMarkLatestRunUnread(run, { latestRunQuiet: true })).toBe(false);
   });
 });

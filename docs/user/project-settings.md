@@ -112,6 +112,11 @@ An archived thread refuses messages, so a task that posts into one stays on and 
 each run until you unarchive the thread or pick another destination. To set a task's thread
 aside without breaking it, settle the thread; see [Settle or archive](thread-sidebar.md#settle-or-archive).
 
+A run that succeeds without a reply, such as a check that found nothing, moves its thread to
+Settled without a completion alert. The thread stays if, for example, it is pinned, snoozed, has
+auto-settle turned off, or waits on you or on other work. If that changes later, the
+earlier check does not settle it. A reply, a failure, or a question works as usual.
+
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Webhook tasks only run when their URL is called, so they can't be run
 immediately.

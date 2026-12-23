@@ -92,6 +92,11 @@ const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =
       : [event.threadId],
   );
 
+type EffectCancellation = Omit<
+  Parameters<EffectOutbox.EffectOutboxV2Shape["cancelUnsettled"]>[0],
+  "threadId"
+>;
+
 export interface EventSinkV2Shape {
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
   readonly consumeProviderEvents: <A extends { readonly type: string }, E, R, E2, R2>(
@@ -156,6 +161,7 @@ export interface EventSinkV2Shape {
     readonly unchangedQueuedRuns?: ReadonlyArray<OrchestrationV2Run>;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects?: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
+    readonly cancelUnsettledEffects?: EffectCancellation;
   }) => Effect.Effect<
     {
       readonly committed: boolean;
@@ -220,11 +226,7 @@ export interface EventSinkV2Shape {
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly usageLimitContinuationOfRunId?: RunId;
-    readonly cancelUnsettledEffects?: {
-      readonly threadIds?: ReadonlyArray<ThreadId>;
-      readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
-      readonly reason: string;
-    };
+    readonly cancelUnsettledEffects?: EffectCancellation;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
   }) => Effect.Effect<
@@ -249,6 +251,8 @@ export interface EventSinkV2Shape {
     readonly commandType: string;
     readonly acceptedAt: DateTime.Utc;
     readonly event: UnsequencedProjectEvent;
+    /** Runs before a new command commits, outside the transaction; a failure commits nothing. */
+    readonly beforeCommit?: Effect.Effect<void, unknown>;
   }) => Effect.Effect<
     { readonly receipt: CommandReceiptStore.ProjectCommandReceiptV2; readonly committed: boolean },
     EventSinkV2Error
@@ -548,6 +552,11 @@ const layerBase: Layer.Layer<
       return committed;
     });
 
+    const cancelUnsettledEffects = (threadId: ThreadId, cancellation?: EffectCancellation) =>
+      cancellation === undefined
+        ? Effect.succeed([])
+        : effectOutbox.cancelUnsettled({ threadId, ...cancellation });
+
     const writeIfRunCurrentEffect = Effect.fn("orchestrationV2.EventSink.writeIfRunCurrent")(
       function* (input: Parameters<EventSinkV2Shape["writeIfRunCurrent"]>[0]) {
         yield* Effect.annotateCurrentSpan({
@@ -630,12 +639,19 @@ const layerBase: Layer.Layer<
               events: normalized,
             });
             yield* applyStoredEvents(storedEvents);
+            const cancelledEffectIds = yield* cancelUnsettledEffects(
+              input.threadId,
+              input.cancelUnsettledEffects,
+            );
             yield* effectOutbox.enqueue(input.effects ?? []);
-            return { committed: true as const, storedEvents };
+            return { committed: true as const, storedEvents, cancelledEffectIds };
           }),
           (result) =>
             Effect.gen(function* () {
               if (!result.committed) return;
+              if (result.cancelledEffectIds.length > 0) {
+                yield* effectOutbox.signalCancellations(result.cancelledEffectIds);
+              }
               if (input.effects !== undefined && input.effects.length > 0) {
                 yield* effectOutbox.notifyAvailable(input.effects.length);
               }
@@ -859,14 +875,17 @@ const layerBase: Layer.Layer<
           }
 
           // Planning does not lock the source. Once deletion commits, maintenance can remove its
-          // checkpoints, so neither a new fork nor a merge-back may bring that history back.
+          // checkpoints, so neither a new fork nor a merge-back may bring back history no live
+          // fork shows.
           if (input.commandType === "thread.fork" || input.commandType === "thread.merge_back") {
             for (const event of input.events) {
               let sourceId: ThreadId;
+              let forkedRunId: RunId | undefined;
               if (input.commandType === "thread.fork") {
                 if (event.type !== "thread.created" || event.payload.forkedFrom?.type !== "run")
                   continue;
                 sourceId = event.payload.forkedFrom.threadId;
+                forkedRunId = event.payload.forkedFrom.runId;
               } else {
                 if (
                   event.type !== "context-transfer.created" ||
@@ -879,7 +898,11 @@ const layerBase: Layer.Layer<
                 SELECT 1 FROM orchestration_v2_projection_threads
                 WHERE thread_id = ${sourceId} AND deleted_at IS NULL
               `;
-              if (source.length === 0) {
+              if (
+                source.length === 0 &&
+                (forkedRunId === undefined ||
+                  !(yield* projectionStore.isRunShownByLiveFork(sourceId, forkedRunId)))
+              ) {
                 const receipt: CommandReceiptStore.CommandReceiptV2 = {
                   commandId: input.commandId,
                   threadId: input.threadId,
@@ -925,13 +948,10 @@ const layerBase: Layer.Layer<
             );
           }
           yield* applyStoredEvents(storedEvents);
-          const cancelledEffectIds =
-            input.cancelUnsettledEffects === undefined
-              ? []
-              : yield* effectOutbox.cancelUnsettled({
-                  threadId: input.threadId,
-                  ...input.cancelUnsettledEffects,
-                });
+          const cancelledEffectIds = yield* cancelUnsettledEffects(
+            input.threadId,
+            input.cancelUnsettledEffects,
+          );
           yield* effectOutbox.enqueue(input.effects);
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
@@ -992,44 +1012,67 @@ const layerBase: Layer.Layer<
       );
     });
 
+    const usedByThreadCommand = (commandId: CommandId) =>
+      Effect.fail(`Command ${commandId} was already used by a thread command.` as const);
     const existingProjectReceipt = (commandId: CommandId) =>
       commandReceipts.getProjectByCommandId(commandId).pipe(
         Effect.flatMap(
           Option.match({
-            onNone: () =>
-              Effect.fail(`Command ${commandId} was already used by a thread command.` as const),
+            onNone: () => usedByThreadCommand(commandId),
             onSome: Effect.succeed,
           }),
         ),
       );
 
+    const commitProjectEvent = Effect.fnUntraced(function* (
+      input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0],
+    ) {
+      const result = yield* commitThenPublish(
+        [],
+        Effect.gen(function* () {
+          const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
+            commandId: input.commandId,
+            projectId: input.projectId,
+            commandType: input.commandType,
+            acceptedAt: input.acceptedAt,
+            resultSequence: 0,
+            status: "accepted",
+            error: null,
+          };
+          if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
+            return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
+          }
+          const event = yield* eventStore.appendProjectEvent(input.event);
+          yield* projectStore.apply(event);
+          const receipt = { ...reserved, resultSequence: event.sequence };
+          yield* commandReceipts.upsert(receipt);
+          return { receipt, event };
+        }),
+        (result) =>
+          result.event === undefined ? Effect.void : eventStore.publishCommitted([result.event]),
+      );
+      return { receipt: result.receipt, committed: result.event !== undefined };
+    });
+
+    // Project locks don't serialize one command id sent for two projects, so without this both
+    // could run beforeCommit and the one that loses the receipt would still have written.
+    const beforeCommitLane = yield* Semaphore.make(1);
+
     const commitProjectCommandEffect = Effect.fn("orchestrationV2.EventSink.commitProjectCommand")(
       function* (input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0]) {
-        const result = yield* commitThenPublish(
-          [],
+        const { beforeCommit } = input;
+        if (beforeCommit === undefined) return yield* commitProjectEvent(input);
+        return yield* beforeCommitLane.withPermit(
           Effect.gen(function* () {
-            const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
-              commandId: input.commandId,
-              projectId: input.projectId,
-              commandType: input.commandType,
-              acceptedAt: input.acceptedAt,
-              resultSequence: 0,
-              status: "accepted",
-              error: null,
-            };
-            if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
-              return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
+            const existing = yield* commandReceipts.getProjectByCommandId(input.commandId);
+            if (Option.isSome(existing)) return { receipt: existing.value, committed: false };
+            if (Option.isSome(yield* commandReceipts.getByCommandId(input.commandId))) {
+              return yield* usedByThreadCommand(input.commandId);
             }
-            const event = yield* eventStore.appendProjectEvent(input.event);
-            yield* projectStore.apply(event);
-            const receipt = { ...reserved, resultSequence: event.sequence };
-            yield* commandReceipts.upsert(receipt);
-            return { receipt, event };
+            yield* beforeCommit;
+            return yield* commitProjectEvent(input);
           }),
-          (result) =>
-            result.event === undefined ? Effect.void : eventStore.publishCommitted([result.event]),
         );
-        return { receipt: result.receipt, committed: result.event !== undefined };
       },
     );
 

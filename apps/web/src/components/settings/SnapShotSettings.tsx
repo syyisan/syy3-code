@@ -245,6 +245,7 @@ export function SnapShotSettings() {
 
   const {
     recording,
+    hint: recordingHint,
     stopRecording,
     input: shortcutInput,
   } = useSnapShotShortcutRecorder({
@@ -267,7 +268,7 @@ export function SnapShotSettings() {
   });
 
   const shortcutStatus = recording
-    ? gt("Press your shortcut. Esc cancels.")
+    ? (recordingHint ?? gt("Press your shortcut. Esc cancels."))
     : candidateConflict
       ? gt('{appName} already uses this for "{command}".', {
           appName: APP_BASE_NAME,
@@ -435,7 +436,13 @@ export function SnapShotSettings() {
                     ? gt("Choose a window to capture from any app.")
                     : gt("Capture the window you're using without switching apps.")
                 }
-                status={managedShortcut ? undefined : shortcutStatus}
+                status={
+                  managedShortcut ? undefined : (
+                    <span role="status" className={shortcutStatus ? undefined : "sr-only"}>
+                      {shortcutStatus}
+                    </span>
+                  )
+                }
                 control={
                   managedShortcut ? (
                     <Button

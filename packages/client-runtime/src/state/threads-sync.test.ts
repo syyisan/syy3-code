@@ -2883,6 +2883,73 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
+  it.effect(
+    "reopening a saved thread advances its warm cursor without rewriting the transcript",
+    () =>
+      Effect.gen(function* () {
+        const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+          snapshot: undefined,
+          owner: undefined,
+        };
+        const visit = (
+          sequence: number,
+          lastVisitedAt: DateTime.Utc,
+        ): OrchestrationV2ThreadStreamItem => ({
+          kind: "event",
+          sequence,
+          event: {
+            id: EventId.make(`open-${sequence}`),
+            type: "thread.visit-recorded",
+            threadId: THREAD_ID,
+            occurredAt: v2Now,
+            payload: { lastVisitedAt, opens: { openedAt: sequence, score: 1, picks: [] } },
+          },
+        });
+        const open = (sequence: number, lastVisitedAt: DateTime.Utc) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const harness = yield* makeHarness({ cached: BASE_PROJECTION, resumeCache });
+              yield* Queue.offer(harness.inputs, visit(sequence, lastVisitedAt));
+              yield* awaitThreadState(harness.observed, (state) => state.sequence === sequence);
+              yield* TestClock.adjust("500 millis");
+              return harness.savedThreads;
+            }),
+          );
+
+        const first = yield* open(8, v2Now);
+        expect(yield* Ref.get(first)).toHaveLength(1);
+        const reopened = yield* open(9, DateTime.makeUnsafe(v2Now.epochMilliseconds));
+        expect(yield* Ref.get(reopened)).toHaveLength(0);
+        expect(resumeCache.snapshot?.sequence).toBe(9);
+        expect(Option.getOrThrow(resumeCache.snapshot!.state.data).thread.opens?.openedAt).toBe(9);
+        const read = yield* open(10, DateTime.add(v2Now, { seconds: 1 }));
+        expect(yield* Ref.get(read)).toMatchObject([{ snapshotSequence: 10 }]);
+      }),
+  );
+
+  it.effect("rewrites an open thread's cache at most every two minutes", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* Queue.offer(harness.inputs, snapshot(BASE_PROJECTION));
+      yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+      yield* TestClock.adjust("500 millis");
+      expect(yield* Ref.get(harness.savedThreads)).toHaveLength(1);
+
+      yield* Queue.offer(harness.inputs, titleUpdated("Settled later"));
+      yield* awaitThreadState(
+        harness.observed,
+        (value) => Option.isSome(value.data) && value.data.value.thread.title === "Settled later",
+      );
+      yield* TestClock.adjust("119 seconds");
+      expect(yield* Ref.get(harness.savedThreads)).toHaveLength(1);
+
+      yield* TestClock.adjust("1 second");
+      const saved = yield* Ref.get(harness.savedThreads);
+      expect(saved).toHaveLength(2);
+      expect(saved[1]?.projection.thread.title).toBe("Settled later");
+    }),
+  );
+
   it.effect("caches a running thread once when its view closes, not on each update", () =>
     Effect.gen(function* () {
       const scope = yield* Scope.make();
@@ -2965,6 +3032,73 @@ describe("EnvironmentThreads", () => {
       expect(Option.isNone(recovered.error)).toBe(true);
       expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
     }),
+  );
+
+  it.effect(
+    "a client that missed updates while offline converges with one that stayed online",
+    () =>
+      Effect.gen(function* () {
+        const log: Array<Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>> = [];
+        const append = (item: OrchestrationV2ThreadStreamItem) => {
+          if (item.kind === "event") log.push(item);
+          return item;
+        };
+        const online = yield* makeHarness({ cached: PROJECTION_WITH_QUESTION });
+        const offline: Effect.Success<ReturnType<typeof makeHarness>> = yield* makeHarness({
+          cached: PROJECTION_WITH_QUESTION,
+          // The server replays what this client missed after its cursor, then live updates.
+          streamFor: (subscription) =>
+            subscription === 1
+              ? undefined
+              : Stream.unwrap(
+                  Ref.get(offline.lastSubscribeAfterSequence).pipe(
+                    Effect.map((after = 0) =>
+                      Stream.concat(
+                        Stream.fromIterable([
+                          ...log.filter((item) => item.sequence > after),
+                          synchronized(),
+                        ]),
+                        Stream.fromQueue(offline.inputs).pipe(
+                          Stream.filter((input) => "kind" in input),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+        });
+        const reached = (harness: typeof online, sequence: number) =>
+          awaitThreadState(
+            harness.observed,
+            (state) => state.sequence === sequence && state.status === "live",
+          );
+
+        const shared = append(titleUpdated("Renamed in tab one", 8));
+        yield* Queue.offer(online.inputs, shared);
+        yield* Queue.offer(offline.inputs, shared);
+        yield* reached(online, 8);
+        yield* reached(offline, 8);
+
+        yield* SubscriptionRef.set(offline.supervisorSession, Option.none());
+        yield* Queue.offer(online.inputs, append(questionResolved(9)));
+        yield* Queue.offer(online.inputs, append(titleUpdated("Renamed while offline", 10)));
+        yield* reached(online, 10);
+        expect((yield* Ref.get(offline.latest)).sequence).toBe(8);
+
+        yield* offline.replaceSession;
+        const resumed = yield* reached(offline, 10);
+        expect(yield* Ref.get(offline.lastSubscribeAfterSequence)).toBe(8);
+        expect(resumed.data).toEqual((yield* Ref.get(online.latest)).data);
+
+        const last = append(titleUpdated("Renamed after reconnecting", 11));
+        yield* Queue.offer(online.inputs, last);
+        yield* Queue.offer(offline.inputs, last);
+        const [first, second] = [yield* reached(online, 11), yield* reached(offline, 11)];
+        expect(second.data).toEqual(first.data);
+        expect(Option.getOrThrow(second.data)).toMatchObject({
+          thread: { title: "Renamed after reconnecting" },
+          runtimeRequests: [{ status: "resolved" }],
+        });
+      }),
   );
 
   it.effect(
