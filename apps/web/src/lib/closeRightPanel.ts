@@ -1,6 +1,7 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 
+import { closeThreadDevTools } from "../browser/desktopTabLifetime";
 import {
   floatPanelSurfaceOnClose,
   panelSurfaceMiniPlayerSource,
@@ -12,8 +13,8 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { deviceEnvironment } from "../state/device";
 
 /**
- * Closes the thread's panel, floating the browser or device that `activeSurface` shows when
- * Auto-show floating preview is on.
+ * Closes the thread's panel and its tabs' DevTools, floating the browser or device that
+ * `activeSurface` shows when Auto-show floating preview is on.
  */
 export function closeRightPanel(
   threadRef: ScopedThreadRef,
@@ -30,6 +31,7 @@ export function closeRightPanel(
       deviceState: AsyncResult.getOrElse(deviceState, () => null),
     });
   }
+  closeThreadDevTools(threadRef);
   const panels = useRightPanelStore.getState();
   panels.setMaximized(threadRef, false);
   panels.close(threadRef);
