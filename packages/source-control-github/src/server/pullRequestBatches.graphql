@@ -36,6 +36,12 @@ query PullRequestSummary($owner: String!, $name: String!, $number: Int!, $stacks
           }
         }
       }
+      latestOpinionatedReviews(first: 20) {
+        nodes {
+          state
+          isMinimized
+        }
+      }
       commits(last: 1) {
         nodes {
           commit {
