@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type {
   ApplicationStoredEvent,
   OrchestrationV2ShellSnapshot,
@@ -14,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -22,6 +24,7 @@ import {
   coalesceShellApplicationEvents,
   composeShellStreamWithEnrichment,
   dedupeShellEnrichment,
+  loadSubscriberShellSnapshot,
   omitIdleSubagentShells,
   omitOlderSettledShells,
   shellStreamItemFromEnrichmentRefresh,
@@ -353,6 +356,54 @@ describe("omitOlderSettledShells", () => {
     expect(result.olderSettled.counts).toEqual([]);
     expect(result.threads.map((thread) => thread.id)).toContain("delegated");
   });
+
+  it.effect("trims older settled workflow steps without counting them as Settled rows", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Hidden from thread lists: neither counted nor among the 25 newest.
+      const step = (id: string, settledDaysAgo: number) =>
+        row(id, settledDaysAgo, {
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: ThreadId.make(id),
+            workflowStep: true,
+          },
+        });
+      // "late-step" is newer than the 25th listed thread, but not among the 25 newest settled.
+      const steps = [step("new-step", 0), step("late-step", 2.35), step("old-step", 30)];
+      const all = [...newest, ...steps, row("old", 30)];
+      const { snapshot } = yield* loadSubscriberShellSnapshot({
+        sql,
+        listShellIndex: Effect.succeed(
+          all.map((thread) => ({
+            ...thread,
+            pinnedAt: null,
+            snoozedUntil: null,
+            mayBeLive: false,
+            hasRemoteTasks: false,
+          })),
+        ),
+        readThreads: (threadIds) =>
+          Effect.succeed(
+            Effect.succeed({
+              schemaVersion: 1,
+              snapshotSequence: 0,
+              threads: all.filter((thread) => threadIds?.includes(thread.id) ?? true),
+              archivedThreads: [],
+            }),
+          ),
+        listProjects: Effect.succeed([]),
+        latestSequence: Effect.succeed(0),
+        options: { omitIdleSubagents: true, omitOlderSettled: true },
+      });
+      expect(snapshot.threads.map((thread) => thread.id)).toEqual([
+        ...newest.map((thread) => thread.id),
+        "new-step",
+      ]);
+      expect(snapshot.olderSettled?.counts).toEqual([{ projectId: "project-a", count: 1 }]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 describe("shellStreamItemsFromInitialSnapshot", () => {

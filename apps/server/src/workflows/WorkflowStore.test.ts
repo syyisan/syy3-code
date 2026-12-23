@@ -403,6 +403,21 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
         valueJson: '"yes"',
         expiresAt: "2999-01-01T00:00:00.000Z",
       });
+      // A wait on a channel takes the oldest signal, sent to the channel or straight to the wait.
+      yield* store.mailPut({
+        signalId: "later",
+        address: { runId: "r1", wait: "go" },
+        valueJson: '"no"',
+        expiresAt: "2999-01-01T00:00:00.000Z",
+      });
+      const oldest = yield* store.mailNext([
+        { runId: "r1", wait: "go" },
+        { workflow: "gate", channel: "ready" },
+      ]);
+      assert.deepStrictEqual(
+        [oldest?.signalId, oldest?.address],
+        ["s1", { workflow: "gate", channel: "ready" }],
+      );
       const woke = { expired: false, value: "yes" };
       assert.equal(yield* store.mailDeliver("s1", "r1", "go", woke), "delivered");
       // The second wait finds the signal gone and stays open for the next one.
@@ -511,7 +526,13 @@ it.effect("tells the milestone hub of each run and question transition once", ()
         idempotencyKey: "child",
         parent: { runId: "r1", wait: "child" },
       });
-      yield* store.runEnded("r1", "cancelled", "stopped by a person", null);
+      // A fresh hub after restart has no memory of the earlier resolution events.
+      const afterRestart = yield* Effect.gen(function* () {
+        const restarted = yield* WorkflowStore.make;
+        const freshHub = yield* MilestoneHub.MilestoneHub;
+        yield* restarted.runEnded("r1", "cancelled", "stopped by a person", null);
+        return (yield* freshHub.recent()).events;
+      }).pipe(Effect.provide(Layer.fresh(MilestoneHub.layer)));
       yield* store.runEnded("r1", "completed", null, null);
 
       assert.notInclude(
@@ -520,7 +541,7 @@ it.effect("tells the milestone hub of each run and question transition once", ()
       );
       const { events } = yield* hub.recent({ filter: { includeSubagentChildren: true } });
       assert.deepStrictEqual(
-        events.map((event): unknown => {
+        [...events, ...afterRestart].map((event): unknown => {
           const { id: _id, occurredAt: _at, ...rest } = event;
           return rest;
         }),

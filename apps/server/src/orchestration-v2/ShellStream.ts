@@ -198,27 +198,32 @@ interface ShellTrimFacts {
 
 const NEWEST_SETTLED_KEPT = 25;
 
+/** With fewer than 25 settled, the oldest one is the cut, so nothing is older. */
+function newestSettledCutMs(rows: ReadonlyArray<ShellTrimRow>): number | undefined {
+  const settledTimes = rows
+    .flatMap((row) =>
+      isListedThreadLineage(row.lineage) &&
+      row.settledOverride === "settled" &&
+      row.settledAt !== null
+        ? [DateTime.toEpochMillis(row.settledAt)]
+        : [],
+    )
+    .sort((left, right) => right - left);
+  return settledTimes[NEWEST_SETTLED_KEPT - 1] ?? settledTimes.at(-1);
+}
+
 function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const subagentParentIds = new Set<string>();
   const subagentThreadIds = new Set<string>();
   const remoteTaskParentIds = new Set<string>();
-  const settledTimes: Array<number> = [];
   for (const row of rows) {
     if (row.hasRemoteTasks === true) remoteTaskParentIds.add(row.id);
     if (row.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(row.id);
       if (row.lineage.parentThreadId) subagentParentIds.add(row.lineage.parentThreadId);
-    } else if (
-      isListedThreadLineage(row.lineage) &&
-      row.settledOverride === "settled" &&
-      row.settledAt !== null
-    ) {
-      settledTimes.push(DateTime.toEpochMillis(row.settledAt));
     }
   }
-  settledTimes.sort((left, right) => right - left);
-  // With fewer than 25, the oldest one is the cut, so nothing is older.
-  const olderSettledBeforeMs = settledTimes[NEWEST_SETTLED_KEPT - 1] ?? settledTimes.at(-1);
+  const olderSettledBeforeMs = newestSettledCutMs(rows);
   const counts = new Map<ProjectId, number>();
   if (olderSettledBeforeMs !== undefined) {
     for (const row of rows) {
@@ -388,14 +393,24 @@ function shellSubscriberThreadIds(
   ]);
   const keptSubagentIds = new Set(subagents.map((entry) => entry.id));
   const beforeMs = facts.olderSettledBeforeMs;
+  // Settled steps are trimmed too, but by a cut that counts them: many can settle after the 25th
+  // newest listed thread, and every one of them would be sent.
+  const asListed = (entry: ActiveShellIndexEntry): ActiveShellIndexEntry =>
+    entry.lineage.workflowStep === true
+      ? { ...entry, lineage: { ...entry.lineage, workflowStep: false } }
+      : entry;
+  const stepBeforeMs = newestSettledCutMs(index.map(asListed));
+  const isOlderSettled = (entry: ActiveShellIndexEntry) => {
+    const cutMs = entry.lineage.workflowStep === true ? stepBeforeMs : beforeMs;
+    return cutMs !== undefined && isOlderSettledThreadShell(asListed(entry), cutMs);
+  };
   return index.flatMap((entry) =>
     entry.lineage.relationshipToParent === "subagent"
       ? keptSubagentIds.has(entry.id)
         ? [entry.id]
         : []
       : !options.omitOlderSettled ||
-          beforeMs === undefined ||
-          !isOlderSettledThreadShell(entry, beforeMs) ||
+          !isOlderSettled(entry) ||
           entry.pinnedAt != null ||
           entry.snoozedUntil != null ||
           entry.mayBeLive ||

@@ -7,7 +7,7 @@ import * as Context from "effect/Context";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
-import { isWildcardHost, listensOnLoopback, normalizeHostname } from "./hostClassification.ts";
+import { isWildcardHost, listensOnLoopback } from "./hostClassification.ts";
 import * as HostProcess from "./HostProcess.ts";
 
 const WILDCARD_PORT_ATTEMPTS = 8;
@@ -25,6 +25,13 @@ const isErrnoExceptionWithCode = (
   Predicate.isObject(cause) &&
   Predicate.hasProperty(cause, "code") &&
   Predicate.isString(cause.code);
+
+// Node resolves a bracketed literal like "[::1]" through DNS and fails, so unwrap it before binding.
+/** @public */
+export const unwrapBracketedIpv6Host = (host: string): string => {
+  const inner = /^\s*\[(.*)\]\s*$/u.exec(host)?.[1];
+  return inner !== undefined && NodeNet.isIPv6(inner) ? inner : host;
+};
 
 const closeServer = (server: NodeNet.Server) => {
   try {
@@ -50,8 +57,9 @@ export class NetService extends Context.Service<NetService, NetServiceShape>()(
 
 /** @public */
 export const make = () => {
-  const canListenOnHost = (port: number, host: string): Effect.Effect<boolean> =>
+  const canListenOnHost = (port: number, rawHost: string): Effect.Effect<boolean> =>
     Effect.callback<boolean>((resume) => {
+      const host = unwrapBracketedIpv6Host(rawHost);
       const server = NodeNet.createServer();
       let settled = false;
 
@@ -88,8 +96,9 @@ export const make = () => {
       });
     });
 
-  const hasListenerOnHost = (port: number, host: string): Effect.Effect<boolean> =>
+  const hasListenerOnHost = (port: number, rawHost: string): Effect.Effect<boolean> =>
     Effect.callback<boolean>((resume) => {
+      const host = unwrapBracketedIpv6Host(rawHost);
       const socket = NodeNet.createConnection({ host, port });
       let settled = false;
 
@@ -173,8 +182,9 @@ export const make = () => {
     return true;
   });
 
-  const reserveLoopbackPort = (host = "127.0.0.1"): Effect.Effect<number, NetError> =>
+  const reserveLoopbackPort = (rawHost = "127.0.0.1"): Effect.Effect<number, NetError> =>
     Effect.callback<number, NetError>((resume) => {
+      const host = unwrapBracketedIpv6Host(rawHost);
       const probe = NodeNet.createServer();
       let settled = false;
 
@@ -211,8 +221,7 @@ export const make = () => {
     hasListenerOnHost,
     reserveLoopbackPort,
     findAvailablePort: Effect.fn("Net.findAvailablePort")(function* (preferred, rawHost) {
-      // Node resolves a bracketed IPv6 literal like "[::1]" through DNS and fails.
-      const host = rawHost === undefined ? undefined : normalizeHostname(rawHost);
+      const host = rawHost === undefined ? undefined : unwrapBracketedIpv6Host(rawHost);
       const wildcardHost =
         host !== undefined && (host === "" || isWildcardHost(host)) ? host : undefined;
       if (

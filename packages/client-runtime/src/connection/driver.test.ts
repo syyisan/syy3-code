@@ -1,14 +1,17 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import { TestClock } from "effect/testing";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as RpcSession from "../rpc/session.ts";
-import type { ConnectionCatalogEntry } from "./catalog.ts";
+import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
 import * as ConnectionDriver from "./driver.ts";
 import {
   BearerConnectionTarget,
@@ -108,6 +111,76 @@ describe("ConnectionDriver", () => {
       expect(error).toBe(refused);
     }),
   );
+
+  describe("a LAN route saved above a tailnet route", () => {
+    const environment = { environmentId: EnvironmentId.make("environment-1"), label: "Host" };
+    const route = (connectionId: string, address: string) => ({
+      target: new BearerConnectionTarget({ ...environment, connectionId }),
+      profile: Option.some(
+        new BearerConnectionProfile({
+          ...environment,
+          connectionId,
+          httpBaseUrl: `http://${address}:3773`,
+          wsBaseUrl: `ws://${address}:3773`,
+        }),
+      ),
+    });
+    const lan = route("lan", "192.168.1.60");
+    const tailnet = route("tailnet", "100.101.102.60");
+    const relay = { target: new RelayConnectionTarget(environment), profile: Option.none() };
+
+    it.effect.each([
+      {
+        name: "waits only briefly for a silent LAN once the tailnet answered",
+        lanAnswersMs: 2_500,
+        lanCheck: "silent",
+        tailnetCheck: "answered",
+        connected: tailnet,
+        atMs: 200,
+      },
+      {
+        name: "still prefers a LAN that answers just behind the tailnet",
+        lanAnswersMs: 160,
+        lanCheck: "answered",
+        tailnetCheck: "answered",
+        connected: lan,
+        atMs: 160,
+      },
+      {
+        name: "keeps the full head start while no farther direct route answered",
+        lanAnswersMs: 450,
+        lanCheck: "answered",
+        tailnetCheck: "silent",
+        connected: lan,
+        atMs: 450,
+      },
+    ] as const)("$name", ({ lanAnswersMs, lanCheck, tailnetCheck, connected, atMs }) =>
+      Effect.gen(function* () {
+        const connecting = yield* ConnectionDriver.connectOverRoutes(
+          { ...lan, enabled: true, alternateRoutes: [tailnet, relay] },
+          (candidate) => {
+            if (candidate.target === relay.target) return Effect.succeed("unchecked" as const);
+            return candidate.target === lan.target
+              ? Effect.sleep(lanAnswersMs).pipe(Effect.as(lanCheck))
+              : Effect.sleep(100).pipe(Effect.as(tailnetCheck));
+          },
+          (candidate) =>
+            Clock.currentTimeMillis.pipe(
+              Effect.map((connectedAtMs) => ({
+                prepared: { target: candidate.target } as PreparedConnection,
+                session: { connectedAtMs } as unknown as RpcSession.RpcSession,
+              })),
+            ),
+        ).pipe(Effect.scoped, Effect.forkChild);
+
+        yield* TestClock.adjust(3_000);
+        const lease = yield* Fiber.join(connecting);
+
+        expect(lease.prepared.target).toBe(connected.target);
+        expect(lease.session).toEqual({ connectedAtMs: atMs });
+      }),
+    );
+  });
 
   describe("publish-only relay", () => {
     const environment = { environmentId: EnvironmentId.make("environment-1"), label: "Host" };

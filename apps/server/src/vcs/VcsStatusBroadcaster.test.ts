@@ -2201,6 +2201,52 @@ describe("VcsStatusBroadcaster", () => {
     },
   );
 
+  it.effect("publishes the divergence a failed automatic pull left behind", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: { ...baseLocalStatus, isDefaultRef: true },
+      currentRemoteStatus: { ...remoteStatusWithPr, aheadCount: 0, behindCount: 5 },
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      autoPullDefaultBranch: () =>
+        Effect.suspend(() => {
+          // The pull moved the checkout, then a later Git read failed.
+          state.currentDivergence = { aheadCount: 0, behindCount: 0 };
+          return Effect.fail(
+            new GitCommandError({
+              operation: "test.pull",
+              command: "pull",
+              cwd: "/repo",
+              detail: "Pull failed.",
+            }),
+          );
+        }),
+      fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+    };
+
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+
+      const status = yield* broadcaster.refreshStatus("/repo");
+
+      assert.equal(status.behindCount, 0);
+      assert.deepStrictEqual(status.pr, remoteStatusWithPr.pr);
+      assert.equal((yield* broadcaster.getStatus({ cwd: "/repo" })).behindCount, 0);
+      assert.equal(state.remoteStatusCalls, 1);
+    }).pipe(
+      Effect.provide(
+        layerTestFor(state).pipe(
+          Layer.provide(
+            Layer.succeed(VcsStatusBroadcaster.VcsAutoPullPolicy, {
+              isEnabled: () => Effect.succeed(true),
+            }),
+          ),
+        ),
+      ),
+    );
+  });
+
   it.effect("recovers a discarded branch lookup on the next turn-end refresh", () => {
     const state: Parameters<typeof layerTestFor>[0] = {
       currentLocalStatus: baseLocalStatus,

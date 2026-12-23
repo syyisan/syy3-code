@@ -126,6 +126,7 @@ const FETCH_REMOTE_LOW_SPEED_BYTES_PER_SECOND = "1000";
 const FETCH_REMOTE_LOW_SPEED_SECONDS = "30";
 const WORKTREE_INDEX_REFRESH_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const DRIVE_INDEX_REFRESH_WAIT = Duration.seconds(3);
+const DRIVE_INDEX_REFRESH_RETRY_INTERVAL = Duration.minutes(15);
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const REF_SNAPSHOT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
@@ -1386,9 +1387,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const serviceScope = yield* Effect.scope;
   // Keyed by worktree path: a refresh writes beside the index, so removal stops it first.
   const indexRefreshes = yield* FiberMap.make<string>();
-  // Drive-mount index path -> its stamp when a refresh failed. Retrying the same index would
-  // re-read the whole checkout on every poll.
-  const failedDriveRefreshes = new Map<string, string>();
+  // Drive-mount index path -> its stamp when a refresh failed. Retrying the same index on every
+  // poll would re-read the whole checkout each time, but the failure can also be transient.
+  const failedDriveRefreshes = new Map<
+    string,
+    { readonly stamp: string; readonly retryAt: number }
+  >();
   const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
   // WSL Git reading an index Git for Windows wrote on a drive mount sees every inode, owner and
   // ctime differ and re-reads every file, which can outlast a status poll.
@@ -1931,26 +1935,28 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     },
   );
 
-  const makeRepositoryLock = () => {
+  const makeRepositoryLock = (lockKey: (paths: GitRepositoryPaths) => string) => {
     const locks = new Map<string, Semaphore.Semaphore>();
     return <A, E>(cwd: string, effect: Effect.Effect<A, E>) =>
       resolveRepositoryPaths(cwd).pipe(
         Effect.orElseSucceed(() => null),
         Effect.flatMap((repositoryPaths) => {
           if (repositoryPaths === null) return effect;
-          let lock = locks.get(repositoryPaths.gitCommonDir);
+          const key = lockKey(repositoryPaths);
+          let lock = locks.get(key);
           if (lock === undefined) {
             lock = Semaphore.makeUnsafe(1);
-            locks.set(repositoryPaths.gitCommonDir, lock);
+            locks.set(key, lock);
           }
           return lock.withPermit(effect);
         }),
       );
   };
-  const withSharedConfigLock = makeRepositoryLock();
+  const withSharedConfigLock = makeRepositoryLock((paths) => paths.gitCommonDir);
   // Pulls from one checkout share FETCH_HEAD, so concurrent ones (several projects in
-  // subfolders of one repository) fail with "Cannot fast-forward to multiple branches".
-  const withPullLock = makeRepositoryLock();
+  // subfolders of one repository) fail with "Cannot fast-forward to multiple branches". Each
+  // worktree has its own FETCH_HEAD, and a waiting pull keeps turns from starting in its checkout.
+  const withPullLock = makeRepositoryLock((paths) => paths.worktreeRoot ?? paths.gitCommonDir);
   // Concurrent creations for one branch would both pass Git's check that no worktree has it,
   // and would pick the same folder, which the loser's failed checkout then deletes.
   const worktreeCreationLocks = yield* KeyedLock.make<string>();
@@ -2815,7 +2821,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               ? Effect.void
               : Deferred.await(finished).pipe(
                   Effect.flatMap((succeeded) =>
-                    succeeded ? Effect.void : fetch.pipe(statusFetchProcesses.withPermits(1)),
+                    succeeded
+                      ? Effect.void
+                      : Effect.suspend(() => {
+                          state.phase = "running";
+                          return fetch;
+                        }).pipe(statusFetchProcesses.withPermits(1)),
                   ),
                 ),
           ),
@@ -4794,14 +4805,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     // git-lfs's clean filter copies each file into <lfs.storage>/tmp while hashing it and strands
     // that copy when killed. Give the scan storage that is removed with it; tmp_objdir- lets gc
-    // collect it if the server dies first.
+    // collect it if the server dies first. git-lfs creates the directory itself, so a read that
+    // runs no such filter writes nothing.
     const privateLfs = repositoryPaths
-      ? fileSystem
-          .makeTempDirectory({
-            directory: path.join(repositoryPaths.gitCommonDir, "objects"),
-            prefix: "tmp_objdir-t3-status-",
-          })
-          .pipe(Effect.orElseSucceed(() => undefined))
+      ? Effect.gen(function* () {
+          const objects = path.join(repositoryPaths.gitCommonDir, "objects");
+          yield* fileSystem.access(objects, { writable: true });
+          return path.join(objects, `tmp_objdir-t3-status-${yield* random.uuidV4()}`);
+        }).pipe(Effect.orElseSucceed(() => undefined))
       : Effect.undefined;
     const withPrivateLfs = <A, E, R>(
       use: (env: NodeJS.ProcessEnv | undefined) => Effect.Effect<A, E, R>,
@@ -4834,7 +4845,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
       if (yield* isRefreshed) return true;
       const stamp = yield* currentStamp;
-      if (stamp === undefined || failedDriveRefreshes.get(indexFile) === stamp) return false;
+      if (stamp === undefined) return false;
+      const failed = failedDriveRefreshes.get(indexFile);
+      if (failed?.stamp === stamp && (yield* Clock.currentTimeMillis) < failed.retryAt) {
+        return false;
+      }
       const key = path.resolve(repositoryPaths?.worktreeRoot ?? cwd);
       yield* FiberMap.run(
         indexRefreshes,
@@ -4843,9 +4858,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           saveIndexRefresh(cwd, indexFile, env, WORKTREE_INDEX_REFRESH_TIMEOUT_MS),
         ).pipe(
           Effect.andThen(isRefreshed),
-          Effect.map((refreshed) => {
-            if (refreshed) failedDriveRefreshes.delete(indexFile);
-            else failedDriveRefreshes.set(indexFile, stamp);
+          Effect.zip(Clock.currentTimeMillis),
+          Effect.map(([refreshed, now]) => {
+            failedDriveRefreshes.delete(indexFile);
+            if (refreshed) return;
+            failedDriveRefreshes.set(indexFile, {
+              stamp,
+              retryAt: now + Duration.toMillis(DRIVE_INDEX_REFRESH_RETRY_INTERVAL),
+            });
+            if (failedDriveRefreshes.size > STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
+              const oldestKey = failedDriveRefreshes.keys().next().value;
+              if (oldestKey !== undefined) failedDriveRefreshes.delete(oldestKey);
+            }
           }),
         ),
         { onlyIfMissing: true },
@@ -6694,7 +6718,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             return true;
           }),
         );
-        if (!claimed) yield* Fiber.await(pending.fiber);
+        // A fetch claimed by a pull in another worktree ends only with that pull. The two may race
+        // for a tracking ref, which the retry below recovers from.
+        if (!claimed && pending.state.phase === "running") yield* Fiber.await(pending.fiber);
       }
     }
     const beforeSha = yield* runGitStdout(

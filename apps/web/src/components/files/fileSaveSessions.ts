@@ -31,6 +31,7 @@ import {
   getProjectFileQueryAtom,
   getUnsavedProjectFile,
   isAnyFileChangedOnDisk,
+  restoreUnsavedProjectFiles,
   updateUnsavedProjectFile,
 } from "./projectFilesQueryState";
 
@@ -317,10 +318,14 @@ export function dropFileDraft(target: FileSaveTarget): void {
   clearProjectFileQueryData(target.environmentId, target.cwd, target.relativePath);
 }
 
-// A reload drops a draft that waits for the person's choice. Not on desktop, where a prevented
-// unload keeps the window open without a word.
-if (typeof window !== "undefined" && window.desktopBridge === undefined) {
-  window.addEventListener?.("beforeunload", (event) => {
-    if (isAnyFileChangedOnDisk()) event.preventDefault();
-  });
+if (typeof window !== "undefined") {
+  if (window.desktopBridge !== undefined) {
+    // A prevented unload keeps a desktop window open without a word, so its drafts are stored instead.
+    restoreUnsavedProjectFiles();
+  } else {
+    // A reload drops a draft that waits for the person's choice.
+    window.addEventListener?.("beforeunload", (event) => {
+      if (isAnyFileChangedOnDisk()) event.preventDefault();
+    });
+  }
 }
