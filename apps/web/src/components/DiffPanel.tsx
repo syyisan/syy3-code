@@ -563,19 +563,39 @@ export default function DiffPanel({
   const branchDiffPreview = useEnvironmentQuery(branchDiffPreviewAtom, messages);
   const workerPoolReady = useDiffWorkerPoolReady(useDiffWorkerPool());
   const branchDiffPreviewIsPending = useEnvironmentQueryRefresh(branchDiffPreviewAtom).isPending;
-  const branchCommitsQuery = useEnvironmentQuery(
+  const commitListInput =
     visible && isGitRepo && canReadFiles && activeThread && gitCwd
-      ? reviewEnvironment.branchCommits({
+      ? {
           environmentId: activeThread.environmentId,
           input: {
             cwd: gitCwd,
             ...(rememberedBaseRef ? { baseRef: rememberedBaseRef } : {}),
           },
+        }
+      : null;
+  // The list's query is keyed by folder and base only, so a checkout or commit has to refetch it.
+  const commitListStatus = useEnvironmentQuery(
+    commitListInput
+      ? vcsEnvironment.status({
+          environmentId: commitListInput.environmentId,
+          input: { cwd: commitListInput.input.cwd },
         })
+      : null,
+  ).data;
+  const branchCommitsQuery = useEnvironmentQuery(
+    commitListInput
+      ? revisionedQuery(
+          reviewEnvironment.branchCommits(commitListInput),
+          null,
+          commitListStatus
+            ? { detail: JSON.stringify([commitListStatus.refName, commitListStatus.headSha]) }
+            : {},
+        )
       : null,
     messages,
   );
-  const branchCommits = openCommitMenu ?? branchCommitsQuery.data;
+  // An empty list has no row to misclick, so a newer one may replace it while the menu is open.
+  const branchCommits = openCommitMenu?.commits.length ? openCommitMenu : branchCommitsQuery.data;
   const activeThreadRefreshKey = panelThreadRef
     ? `${panelThreadRef.environmentId}:${panelThreadRef.threadId}`
     : null;
@@ -638,7 +658,10 @@ export default function DiffPanel({
     void openExternalOrToast(url, { open: () => openLink(url, { event }) });
   };
   const refreshPreviewQuery = branchDiffPreview.refresh;
-  const refreshDiffFromUserAction = refreshPreviewQuery;
+  const refreshDiffFromUserAction = () => {
+    refreshPreviewQuery();
+    branchCommitsQuery.refresh();
+  };
 
   const threadFolderName = activeProject?.title ?? gt("Project folder");
   const preview = branchDiffPreview.data;
