@@ -5394,7 +5394,13 @@ it.live(
 
       yield* Effect.gen(function* () {
         const taskFolders = yield* TaskFolders.TaskFolders;
+        const setupEntered = yield* Deferred.make<void>();
+        let holdSetup = false;
         const harness = makeHarness({
+          runSetup: () =>
+            holdSetup
+              ? Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.succeed({ status: "no-script" as const }),
           taskFolders: Layer.succeed(TaskFolders.TaskFolders, taskFolders),
         });
         yield* Effect.gen(function* () {
@@ -5403,29 +5409,55 @@ it.live(
             projectId,
             parentWorktreePath: null,
           });
-          const launched = yield* launches.launch({
-            ...launchInput({
-              command: "launch:child-broken",
-              thread: "thread:child-broken",
-              message: "Start",
-              workspace: {
-                type: "worktree",
-                baseRef: "HEAD",
-                // As delegate_task passes them for a parent at the project root.
-                ...(childRepositories === undefined
-                  ? {}
-                  : { repositories: childRepositories, discoveredOptional: true }),
-              },
-            }),
-            createdBy: "agent",
-            creationSource: "mcp",
-          });
+          const launchChild = (name: string) =>
+            launches.launch({
+              ...launchInput({
+                command: `launch:${name}`,
+                thread: `thread:${name}`,
+                message: "Start",
+                workspace: {
+                  type: "worktree",
+                  baseRef: "HEAD",
+                  // As delegate_task passes them for a parent at the project root.
+                  ...(childRepositories === undefined
+                    ? {}
+                    : { repositories: childRepositories, discoveredOptional: true }),
+                },
+              }),
+              createdBy: "agent",
+              creationSource: "mcp",
+            });
+          const launched = yield* launchChild("child-broken");
           const settled = yield* preparationSettled(launched.threadId);
           assert.equal(settled.runs[0]?.status, "starting");
           const worktreePath = settled.thread.worktreePath;
           assert(worktreePath !== null);
           const createdFolder = yield* taskFolders.find(worktreePath);
           assert.lengthOf(createdFolder?.repositories ?? [], count - 1);
+          // Read back from the database, so it outlives the setup card and a restart.
+          const notice = settled.turnItems.find((item) => item.type === "system_notice");
+          assert(notice?.type === "system_notice");
+          assert.equal(notice.runId, settled.runs[0]?.id);
+          assert.include(notice.message, "Continued without it.");
+          assert.deepEqual(
+            notice.skippedRepositories?.map(({ name, path }) => ({ name, path })),
+            [{ name: "repo9", path: repositories.at(-1) }],
+          );
+          assert.include(notice.skippedRepositories?.[0]?.detail, "repo9 worktree");
+
+          // A cancel removes the worktree, and the next one may hold the repository.
+          holdSetup = true;
+          const cancelled = yield* launchChild("child-broken-cancelled");
+          yield* Deferred.await(setupEntered);
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          assert.isTrue(yield* tracker.cancel(cancelled.threadId));
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const { thread, turnItems } = yield* threads.getThreadProjection(cancelled.threadId);
+          assert.isNull(thread.worktreePath);
+          const notices = turnItems.filter((item) => item.type === "system_notice");
+          assert.lengthOf(notices, 1);
+          assert.isUndefined(notices[0]?.skippedRepositories);
+          assert.include(notices[0]?.message, "its worktree was removed");
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.provide(layerTaskFolders));
     }).pipe(

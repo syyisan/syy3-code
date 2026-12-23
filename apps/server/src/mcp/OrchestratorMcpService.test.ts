@@ -117,8 +117,11 @@ describe("OrchestratorMcpService", () => {
           },
         ],
       } as unknown as OrchestrationV2ThreadProjection;
+      const skippedRepositories = [
+        { name: "copy", path: "/work/copy", detail: "Could not create the copy worktree" },
+      ];
       const childProjection = {
-        thread: { id: childThreadId, title: "Child" },
+        thread: { id: childThreadId, title: "Child", worktreePath: "/worktrees/child" },
         runs: [
           {
             id: childRunId,
@@ -154,7 +157,7 @@ describe("OrchestratorMcpService", () => {
             updatedAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
           },
         ],
-        turnItems: [],
+        turnItems: [{ type: "system_notice", runId: childRunId, skippedRepositories }],
         subagents: [],
         providerThreads: [],
         providerTurns: [],
@@ -240,6 +243,7 @@ describe("OrchestratorMcpService", () => {
         assert.equal(pending.workState, "waiting_for_children");
         assert.isNull(pending.summary);
         assert.isNull(pending.resultContextTransferId);
+        assert.deepEqual(pending.skippedRepositories, skippedRepositories);
         assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
         hasNestedWork = false;
         const error = yield* service.taskStatus(scope, taskId).pipe(Effect.flip);
@@ -254,6 +258,7 @@ describe("OrchestratorMcpService", () => {
         assert.equal(result.latestTerminalRunId, childRunId);
         assert.equal(result.latestTerminalStatus, "completed");
         assert.equal(result.resultContextTransferId, resultTransferId);
+        assert.deepEqual(result.skippedRepositories, skippedRepositories);
         const commandIds = yield* Ref.get(acknowledgementCommandIds);
         assert.equal(commandIds.length, 2);
         assert.notEqual(commandIds[0], commandIds[1]);
@@ -513,6 +518,7 @@ describe("OrchestratorMcpService", () => {
         const started = yield* service.taskStatus(scope, taskId);
         assert.equal(started.status, "running");
         assert.equal(started.workState, "working");
+        assert.notProperty(started, "skippedRepositories");
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );
@@ -993,6 +999,7 @@ describe("OrchestratorMcpService", () => {
         providerThreads: [],
         providerTurns: [],
         runtimeRequests: [],
+        turnItems: [],
       } as unknown as OrchestrationV2ThreadProjection;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -1095,6 +1102,7 @@ describe("OrchestratorMcpService", () => {
         providerThreads: [],
         providerTurns: [],
         runtimeRequests: [],
+        turnItems: [],
       } as unknown as OrchestrationV2ThreadProjection;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -1281,6 +1289,7 @@ describe("OrchestratorMcpService", () => {
         providerThreads: [],
         providerTurns: [],
         runtimeRequests: [],
+        turnItems: [],
       } as unknown as OrchestrationV2ThreadProjection;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -1410,6 +1419,7 @@ describe("OrchestratorMcpService", () => {
             providerThreads: [],
             providerTurns: [],
             runtimeRequests: [],
+            turnItems: [],
           },
         ],
         [
@@ -1422,6 +1432,7 @@ describe("OrchestratorMcpService", () => {
             subagents: [],
             providerThreads: [],
             runtimeRequests: [],
+            turnItems: [],
           },
         ],
         [
@@ -1435,6 +1446,7 @@ describe("OrchestratorMcpService", () => {
             providerThreads: [],
             providerTurns: [],
             runtimeRequests: [],
+            turnItems: [],
           },
         ],
       ]) as unknown as ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection>;
