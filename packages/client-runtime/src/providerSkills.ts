@@ -14,6 +14,11 @@ import { deadlineStore } from "./clock.ts";
 import { getProviderClient } from "./providerClients.ts";
 import { type AtomCommand, runAtomCommand } from "./state/runtime.ts";
 
+/** Built-in provider skills can have a virtual path, such as `builtin://name`, with no file to open. */
+export function providerSkillHasFile(skill: Pick<ServerProviderSkill, "path">): boolean {
+  return !/^[a-z][a-z\d+.-]*:\/\//i.test(skill.path);
+}
+
 export type ProviderSkillSourceKind = "app" | "repo" | "project" | "personal" | "system" | "other";
 
 function normalizePathSeparators(pathValue: string): string {

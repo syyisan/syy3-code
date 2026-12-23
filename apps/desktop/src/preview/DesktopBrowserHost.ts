@@ -122,6 +122,7 @@ interface AttachedTab {
   readonly key: DesktopBrowserTabKey;
   readonly debuggee: DesktopBrowserTabDebugger;
   relay: CdpRelayConnection | null;
+  navigation: number;
   screenshotTurn: object | null;
   /** Each keeps the guest painting while whoever queued it still waits, and focused while `held`. */
   readonly waitingScreenshots: Array<{
@@ -167,6 +168,10 @@ interface AttachedTab {
     params: unknown,
     sessionId: string,
   ) => void;
+  readonly onNavigationStarted: (event: {
+    readonly isMainFrame: boolean;
+    readonly isSameDocument: boolean;
+  }) => void;
   readonly onNewDocument: () => void;
   /** Stops waiting for the first page; set until the tab is announced. */
   stopWaiting: (() => void) | null;
@@ -518,12 +523,30 @@ export const make = Effect.gen(function* () {
     // person's at this window, so relayed input waits until they finish.
     const annotated = (method: string) =>
       method.startsWith("Input.") && tab.debuggee.annotating?.() === true;
-    const send = async (method: string, params: Record<string, unknown>, sessionId?: string) => {
-      // Asked again at each dispatch: an annotation can start while the input waits its turn.
-      const refuseAnnotated = () => {
+    const send = async (
+      method: string,
+      params: Record<string, unknown>,
+      sessionId?: string,
+      owner?: string,
+    ) => {
+      const navigation = tab.navigation;
+      // A press can wait for host composition while the document or the requesting session
+      // changes. Its release still belongs to the delivered press, so only presses check the page.
+      const press = params["type"] === "mousePressed" || params["type"] === "touchStart";
+      const checkInput = () => {
         if (annotated(method)) throw new Error(ANNOTATING_MESSAGE);
+        if (
+          method.startsWith("Input.") &&
+          (tab.relay !== relay ||
+            (press && tab.navigation !== navigation) ||
+            (owner !== undefined && detachedOwners.has(owner)))
+        ) {
+          throw new Error(
+            "The preview changed before it took this input. Check the page before retrying.",
+          );
+        }
       };
-      refuseAnnotated();
+      checkInput();
       const result = await sendPageCommand(
         webContents,
         debuggee,
@@ -531,7 +554,7 @@ export const make = Effect.gen(function* () {
         params,
         sessionId,
         routeMouse,
-        refuseAnnotated,
+        checkInput,
         routeKeys,
       );
       if (method === "Network.clearBrowserCookies") await cookiesCleared?.();
@@ -575,7 +598,7 @@ export const make = Effect.gen(function* () {
             const sendUnlessStale = () =>
               stale()
                 ? Promise.reject(new Error("The page this screenshot was for has moved on."))
-                : send(method, params, sessionId);
+                : send(method, params, sessionId, owner);
             const run = () =>
               current === undefined || stale()
                 ? sendUnlessStale()
@@ -716,6 +739,7 @@ export const make = Effect.gen(function* () {
     tab.relay = null;
     tab.downloadCompletions.clear();
     tab.debuggee.debugger.off("message", tab.onMessage);
+    tab.debuggee.webContents.off("did-start-navigation", tab.onNavigationStarted);
     tab.debuggee.webContents.off("did-navigate", tab.onNewDocument);
     // Input routed to a frame would wait for a detach event the tab no longer hears.
     const listeners = [...tab.frameDetachListeners.values()].flatMap((set) => [...set]);
@@ -735,6 +759,7 @@ export const make = Effect.gen(function* () {
       key,
       debuggee,
       relay: null,
+      navigation: 0,
       screenshotTurn: null,
       waitingScreenshots: [],
       downloadDirectory: null,
@@ -773,18 +798,24 @@ export const make = Effect.gen(function* () {
         trackFrameSession(tab, method, params);
         tab.relay?.event(method, params, sessionId);
       },
+      onNavigationStarted: (event) => {
+        if (event.isMainFrame && !event.isSameDocument) tab.navigation++;
+      },
       // A screenshot pending when the page loads a new document, a reload included, can
       // stay unanswered. A crashed page lands here once it reloads, well after its renderer died.
       onNewDocument: () => {
         // Before the next screenshot starts, so its own holds survive.
         tab.capturing.clear();
         dropFocusHolds(tab);
+        // A press taken after the navigation started still aimed at the document it replaced.
+        tab.navigation++;
         if (tab.screenshotTurn !== null) nextScreenshot(tab);
       },
       stopWaiting: null,
     };
     tabs.set(id, tab);
     debuggee.debugger.on("message", tab.onMessage);
+    debuggee.webContents.on("did-start-navigation", tab.onNavigationStarted);
     debuggee.webContents.on("did-navigate", tab.onNewDocument);
     const announce = () => {
       emit({ type: "attached", ...key });

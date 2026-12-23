@@ -364,7 +364,7 @@ describe("PreviewView", () => {
     // A failed copy is reported on its own; the attach result stays.
     await userEvent.click(page.getByRole("button", { name: "Copy path" }));
     await expect.element(page.getByText("Unable to copy recording path")).toBeVisible();
-    await expect.element(page.getByText("Clipboard write denied.")).toBeVisible();
+    await expect.element(page.getByText("Failed to copy text to the clipboard.")).toBeVisible();
     await expect
       .element(page.getByText("The chat isn't ready to accept input right now."))
       .toBeVisible();
