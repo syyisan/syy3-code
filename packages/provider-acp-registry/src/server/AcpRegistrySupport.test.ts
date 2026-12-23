@@ -1074,6 +1074,74 @@ describe("AcpRegistrySupport", () => {
     );
   });
 
+  it.effect.each(["fails", "is interrupted"] as const)(
+    "lets every agent start after the startup prune %s",
+    (outcome) => {
+      const agent = makeAgent({ npx: { package: "@example/acp@1.2.3" } });
+      return Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cacheDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-acp-registry-prune-permits-",
+        });
+        const toolchain = yield* makeFakeNpmToolchain(cacheDir);
+        const makeCatalog = (isToolsDirShared: Effect.Effect<boolean>) =>
+          AcpRegistrySupport.makeAcpRegistryCatalog({
+            cacheDir,
+            toolsDir: `${cacheDir}/tools`,
+            registryUrl,
+            isToolsDirShared,
+          }).pipe(Effect.provideService(HostProcess.Environment, toolchain.environment));
+        yield* (yield* makeCatalog(Effect.succeed(false))).resolve(
+          settings(),
+          "/workspace",
+          toolchain.environment,
+        );
+        // Agents on either side, so the prune stops with this agent's permit still held.
+        const [receiptFile] = yield* fileSystem
+          .readDirectory(cacheDir, { recursive: true })
+          .pipe(
+            Effect.map((entries) =>
+              entries.filter((entry) => /package-installs.+json$/.test(entry)),
+            ),
+          );
+        const receiptPath = `${cacheDir}/${receiptFile}`;
+        const receipt = yield* fileSystem.readFileString(receiptPath);
+        for (const other of ["aaa-agent", "zzz-agent"]) {
+          yield* fileSystem.writeFileString(
+            receiptPath.replace(/example-agent(?=[^\\/]*$)/, other),
+            receipt.replace('"agentId":"example-agent"', `"agentId":"${other}"`),
+          );
+        }
+        const superseded = `${cacheDir}/tools/example-agent/0.9.0/npm`;
+        yield* fileSystem.makeDirectory(superseded, { recursive: true });
+
+        const pruning = yield* Deferred.make<void>();
+        const server = yield* Scope.make();
+        const catalog = yield* makeCatalog(
+          Deferred.succeed(pruning, undefined).pipe(
+            Effect.andThen(outcome === "fails" ? Effect.die("prune failed") : Effect.never),
+          ),
+        ).pipe(Scope.provide(server));
+        yield* Deferred.await(pruning);
+        if (outcome === "is interrupted") yield* Scope.close(server, Exit.void);
+
+        const resolved = yield* catalog
+          .resolve(settings(), "/workspace", toolchain.environment)
+          .pipe(Effect.timeoutOption("10 seconds"), TestClock.withLive);
+        expect(resolved._tag).toBe("Some");
+        expect(yield* fileSystem.exists(superseded)).toBe(true);
+        yield* Scope.close(server, Exit.void);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerResolver((request) =>
+            Effect.succeed(HttpClientResponse.fromWeb(request, new Response(makeRegistry(agent)))),
+          ),
+        ),
+      );
+    },
+  );
+
   it.effect("launches the managed uv command over a PATH command named after the agent", () => {
     const agent = makeAgent({
       uvx: { package: "fast-agent-acp==0.10.1", args: ["--acp"] },

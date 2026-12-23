@@ -709,6 +709,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
   | HttpClient.HttpClient
   | Path.Path
   | ProviderHost.ProviderHost
+  | Scope.Scope
 > {
   const random = yield* SecureRandom.SecureRandom;
   const digester = yield* Digest.Digest;
@@ -1605,15 +1606,26 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
   // A previous run may have upgraded without pruning. Holding each agent's install permit before
   // forking keeps sessions off the installs being pruned.
   const npmAgentIds = Array.from((yield* readNpmReceiptVersions).keys());
-  for (const agentId of npmAgentIds) yield* installPermit(agentId).take(1);
-  yield* Effect.forkDetach(
-    Effect.forEach(
-      npmAgentIds,
-      (agentId) =>
-        pruneNpmInstalls(agentId).pipe(Effect.ensuring(installPermit(agentId).release(1))),
-      { discard: true },
-    ),
+  const heldPermits = new Set<string>();
+  const releasePermit = (agentId: string) =>
+    Effect.suspend(() =>
+      heldPermits.delete(agentId) ? installPermit(agentId).release(1) : Effect.void,
+    );
+  const releaseHeldPermits = Effect.suspend(() =>
+    Effect.forEach([...heldPermits], releasePermit, { discard: true }),
   );
+  // Covers a prune interrupted before it started.
+  yield* Effect.addFinalizer(() => releaseHeldPermits);
+  for (const agentId of npmAgentIds) {
+    yield* installPermit(agentId)
+      .take(1)
+      .pipe(Effect.andThen(Effect.sync(() => heldPermits.add(agentId))), Effect.uninterruptible);
+  }
+  yield* Effect.forEach(
+    npmAgentIds,
+    (agentId) => pruneNpmInstalls(agentId).pipe(Effect.ensuring(releasePermit(agentId))),
+    { discard: true },
+  ).pipe(Effect.ensuring(releaseHeldPermits), Effect.forkScoped);
 
   const ensureGlobalPackage = Effect.fn("AcpRegistryCatalog.ensureGlobalPackage")(function* (
     agent: AcpRegistryAgent,
