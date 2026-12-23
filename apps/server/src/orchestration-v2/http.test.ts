@@ -549,6 +549,16 @@ it.effect("reports active runs, workflows, and pending scheduled tasks over HTTP
   }),
 );
 
+const decodeHistoryStart = Schema.decodeUnknownSync(
+  Schema.Struct({ historyCursor: Schema.String }),
+);
+const decodeHistoryPage = Schema.decodeUnknownSync(
+  Schema.Struct({
+    items: Schema.Array(Schema.Struct({ sourceItemId: Schema.String })),
+    hasMoreHistory: Schema.Boolean,
+  }),
+);
+
 it.effect("throughStart returns the first page of the thread apart from the loaded rows", () =>
   Effect.gen(function* () {
     const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
@@ -577,10 +587,11 @@ it.effect("throughStart returns the first page of the thread apart from the load
           }),
         ).then((response) => response.json()),
       );
-    const { historyCursor } = yield* read("bounded");
-    expect(historyCursor).toEqual(expect.any(String));
-    const page = yield* read(
-      `history?cursor=${encodeURIComponent(historyCursor)}&deferWork=1&detach=1&throughStart=1`,
+    const { historyCursor } = decodeHistoryStart(yield* read("bounded"));
+    const page = decodeHistoryPage(
+      yield* read(
+        `history?cursor=${encodeURIComponent(historyCursor)}&deferWork=1&detach=1&throughStart=1`,
+      ),
     );
     expect(page.items[0]?.sourceItemId).toBe("item-0");
     expect(page.hasMoreHistory).toBe(false);
