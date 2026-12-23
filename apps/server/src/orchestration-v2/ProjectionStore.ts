@@ -11159,7 +11159,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           -- and pending background work. Each source is one list for the whole read, found
           -- through its partial index, so finished threads cost no lookups.
           (
-            t.thread_id IN (${liveRunThreadIds})
+            t.thread_id IN (
+              SELECT r.thread_id FROM orchestration_v2_projection_runs r
+              WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+            )
             OR t.thread_id IN (
               SELECT request.thread_id FROM orchestration_v2_projection_runtime_requests request
               WHERE request.status = 'pending'
@@ -11175,7 +11178,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT link_request.thread_id FROM orchestration_v2_projection_turn_items link_request
               WHERE link_request.type = 'link_request' AND link_request.status = 'waiting'
             )
-            OR t.thread_id IN (${runlessWorkThreadIds})
+            -- A provider-native subagent's live runless root turn, as runlessWorkShellColumn reads it.
+            OR t.thread_id IN (
+              SELECT n.thread_id FROM orchestration_v2_projection_nodes n ${LIVE_NODES_INDEX}
+              WHERE n.status IN ('pending', 'starting', 'running', 'waiting')
+                AND n.kind = 'root_turn' AND n.run_id IS NULL
+            )
             OR t.thread_id IN (
               SELECT provider_thread.thread_id
               FROM orchestration_v2_projection_provider_threads provider_thread
