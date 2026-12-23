@@ -143,6 +143,7 @@ const create = Effect.fnUntraced(function* (
   branch: string,
   repositories?: ReadonlyArray<{ readonly path: string }>,
   baseBranch?: string,
+  startFromOrigin = false,
 ) {
   const taskFolders = yield* TaskFolders.TaskFolders;
   const plan = yield* taskFolders.plan({ projectId, repositories });
@@ -152,7 +153,7 @@ const create = Effect.fnUntraced(function* (
     branch,
     projectStart: { refName: "main", baseRefName: "main" },
     baseBranch,
-    startFromOrigin: false,
+    startFromOrigin,
     projectCommands: "permitted",
   });
 });
@@ -245,6 +246,36 @@ it.live("lays a plain wrapper out as links around its repositories' worktrees", 
 
 const byName = (left: { readonly name: string }, right: { readonly name: string }) =>
   left.name.localeCompare(right.name);
+
+it.live("treats a plain wrapper with a partial .git directory as a plain wrapper", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const a = yield* repository("shop/a");
+      const b = yield* repository("shop/b");
+      // Some tools leave only `.git/info/exclude` behind; Git does not see a repository here.
+      yield* fileSystem.makeDirectory(path.join(shop, ".git", "info"), { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(shop, ".git", "info", "exclude"),
+        "# tool-managed exclusions\n",
+      );
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(a, b);
+
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const plan = yield* taskFolders.plan({ projectId });
+      assert.isFalse(plan?.projectIsRepository);
+
+      const { taskFolder } = yield* create("feature");
+      assert.isFalse(taskFolder.projectIsWorktree);
+      assert.deepEqual(taskFolder.repositories.map((repository) => repository.name).toSorted(), [
+        "a",
+        "b",
+      ]);
+    }),
+  ),
+);
 
 it.live("keeps a Git project and its sibling repository side by side", () =>
   withState((state) =>
@@ -675,7 +706,7 @@ it.live("adopts the checkouts a project's own layout command makes, and runs its
   ),
 );
 
-it.live("adopts and restores layout worktrees with relative gitdir backlinks", (ctx) =>
+it.live("adopts and restores symlinked layout worktrees with relative Git paths", (ctx) =>
   withState((state) =>
     Effect.gen(function* () {
       const { fileSystem, path, tmp, run, repository } = yield* fixture;
@@ -688,9 +719,16 @@ it.live("adopts and restores layout worktrees with relative gitdir backlinks", (
       const project = yield* repository("project");
       yield* run(project, "config", "worktree.useRelativePaths", "true");
       yield* run(project, "branch", "feature");
+      const checkout = path.join(tmp, "wt");
       yield* fileSystem.writeFileString(
         path.join(project, "layout.cjs"),
-        'require("node:child_process").execFileSync("git", ["worktree", "add", "-q", process.env.T3_WORKTREE_PROJECT_PATH, process.env.T3_WORKTREE_BRANCH]);',
+        `const { execFileSync } = require("node:child_process");
+const { rmdirSync, symlinkSync } = require("node:fs");
+const { T3_WORKTREE_PROJECT_PATH: folder, T3_WORKTREE_BRANCH: branch } = process.env;
+const checkout = ${JSON.stringify(checkout)};
+execFileSync("git", ["worktree", "add", "-q", checkout, branch]);
+rmdirSync(folder);
+symlinkSync(checkout, folder, process.platform === "win32" ? "junction" : "dir");`,
       );
       yield* fileSystem.writeFileString(
         path.join(project, "t3.json"),
@@ -705,8 +743,15 @@ it.live("adopts and restores layout worktrees with relative gitdir backlinks", (
       const backlink = (yield* fileSystem.readFileString(path.join(adminDir, "gitdir"))).trim();
       assert.isFalse(path.isAbsolute(backlink));
 
-      yield* run(project, "worktree", "remove", taskFolder.projectPath);
-      yield* (yield* TaskFolders.TaskFolders).restore({
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const { kept } = yield* taskFolders.remove({
+        root: taskFolder.root,
+        force: false,
+        forget: false,
+        projectCommands: "permitted",
+      });
+      assert.deepEqual(kept, []);
+      yield* taskFolders.restore({
         taskFolder,
         branch: "feature",
         projectCommands: "permitted",
@@ -1129,6 +1174,75 @@ it.live("adopts a layout command's worktree in a reftable repository", (ctx) =>
   ),
 );
 
+it.live("starts a repository added later from the thread's base branch", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const web = yield* repository("shop/web");
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(web, api);
+      yield* run(api, "switch", "-c", "release");
+      yield* run(api, "commit", "--allow-empty", "-m", "release work");
+      yield* run(api, "switch", "main");
+      const { taskFolder, branch } = yield* create("feature", [{ path: web }], "release");
+      state.thread = { worktreePath: taskFolder.projectPath, branch };
+
+      yield* (yield* TaskFolders.TaskFolders).addRepository({ threadId, repositoryPath: api });
+
+      const checkout = path.join(taskFolder.root, "api");
+      assert.equal(yield* run(checkout, "branch", "--show-current"), branch);
+      assert.equal(yield* run(checkout, "log", "-1", "--format=%s"), "release work");
+    }),
+  ),
+);
+
+it.live(
+  "keeps the base branch through a rename, and uses the default one where none is stored",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { path, tmp, run, repository } = yield* fixture;
+        const web = yield* repository("shop/web");
+        const api = yield* repository("shop/api");
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(web, api);
+        yield* run(api, "switch", "-c", "release");
+        yield* run(api, "commit", "--allow-empty", "-m", "release work");
+        yield* run(api, "switch", "main");
+        const folders = yield* TaskFolders.TaskFolders;
+        const store = yield* TaskFolderStore.TaskFolderStore;
+        const addApi = Effect.fnUntraced(function* (root: string) {
+          yield* folders.addRepository({ threadId, repositoryPath: api });
+          return yield* run(path.join(root, "api"), "log", "-1", "--format=%D %s");
+        });
+
+        const renamed = yield* create("temporary", [{ path: web }], "origin/release");
+        const { branch } = yield* folders.renameBranch({
+          root: renamed.taskFolder.root,
+          oldBranch: renamed.branch,
+          newBranch: "fix-login",
+        });
+        state.thread = { worktreePath: renamed.taskFolder.projectPath, branch };
+        assert.equal(
+          yield* addApi(renamed.taskFolder.root),
+          "HEAD -> fix-login, release release work",
+        );
+        assert.equal(
+          (yield* store.findContaining(renamed.taskFolder.root))?.baseBranch,
+          "origin/release",
+        );
+
+        // As a folder recorded before the base branch was.
+        const older = yield* create("older", [{ path: web }], "release");
+        const { baseBranch: _, ...record } = older.taskFolder;
+        yield* store.put(record);
+        state.thread = { worktreePath: older.taskFolder.projectPath, branch: older.branch };
+        assert.match(yield* addApi(older.taskFolder.root), /initial$/);
+      }),
+    ),
+);
+
 it.live("starts each repository from the base branch where it has one", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -1138,6 +1252,7 @@ it.live("starts each repository from the base branch where it has one", () =>
       yield* run(api, "checkout", "-b", "release");
       yield* run(api, "commit", "--allow-empty", "-m", "release work");
       yield* run(api, "checkout", "main");
+      yield* run(api, "tag", "release", "main");
       state.workspaceRoot = path.join(tmp, "shop");
       state.trackedFolders = tracked(api, web);
 
@@ -1146,7 +1261,7 @@ it.live("starts each repository from the base branch where it has one", () =>
       const head = (cwd: string, ref: string) => run(cwd, "rev-parse", ref);
       assert.equal(
         yield* head(path.join(taskFolder.root, "api"), "HEAD"),
-        yield* head(api, "release"),
+        yield* head(api, "refs/heads/release"),
       );
       assert.equal(
         yield* head(path.join(taskFolder.root, "web"), "HEAD"),
@@ -1159,7 +1274,7 @@ it.live("starts each repository from the base branch where it has one", () =>
       );
       assert.equal(
         yield* head(path.join(requested!.worktree.path, "api"), "HEAD"),
-        yield* head(api, "release"),
+        yield* head(api, "refs/heads/release"),
       );
 
       // `HEAD` is what a client sends for no base: the local default branch, unpushed work and
@@ -1174,6 +1289,88 @@ it.live("starts each repository from the base branch where it has one", () =>
         yield* head(path.join(unset.taskFolder.root, "web"), "HEAD"),
         yield* head(web, "main"),
       );
+
+      // Only the remote has published. A local branch named origin/published tracks main.
+      yield* run(web, "push", "origin", "HEAD:refs/heads/published");
+      yield* run(web, "branch", "--track", "origin/published", "refs/remotes/origin/main");
+      for (const fresh of [false, true]) {
+        const result = yield* create(
+          fresh ? "fresh" : "cached",
+          [{ path: web }],
+          "published",
+          fresh,
+        );
+        assert.equal(
+          yield* head(path.join(result.taskFolder.root, "web"), "HEAD"),
+          yield* head(web, "refs/remotes/origin/published"),
+        );
+      }
+    }),
+  ),
+);
+
+it.live.each([{ baseBranch: "main" }, { baseBranch: "HEAD" }])(
+  "starts a layout command's repository from its default branch, base=$baseBranch",
+  ({ baseBranch }) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, run, repository } = yield* fixture;
+        const api = yield* repository("shop/api");
+        yield* run(api, "switch", "-c", "dev");
+        yield* run(api, "commit", "--allow-empty", "-m", "dev work");
+        const shop = path.join(tmp, "shop");
+        yield* fileSystem.writeFileString(
+          path.join(shop, "t3.json"),
+          JSON.stringify({
+            worktreeLayout: {
+              create: inSh(
+                'git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api" "${T3_WORKTREE_BASE:-main}"',
+              ),
+            },
+          }),
+        );
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(api);
+        yield* approveLayoutCommands;
+
+        const { taskFolder } = yield* create("feature", undefined, baseBranch);
+
+        const checkout = path.join(taskFolder.projectPath, "api");
+        assert.equal(yield* run(checkout, "log", "-1", "--format=%s"), "initial");
+      }),
+    ),
+);
+
+it.live("gives parallel renames in shared repositories distinct branch names", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(yield* repository("shop/api"), yield* repository("shop/web"));
+      const folders = yield* TaskFolders.TaskFolders;
+      const launches = [yield* create("temp-a"), yield* create("temp-b")];
+      const results = yield* Effect.forEach(
+        launches,
+        ({ taskFolder, branch }) =>
+          folders
+            .renameBranch({ root: taskFolder.root, oldBranch: branch, newBranch: "fix-login" })
+            .pipe(Effect.result),
+        { concurrency: 2 },
+      );
+      const names = yield* Effect.forEach(launches, ({ taskFolder }) =>
+        Effect.forEach(taskFolder.repositories, ({ worktreePath }) =>
+          run(worktreePath, "branch", "--show-current"),
+        ),
+      );
+      for (const branch of ["fix-login", "fix-login-2"]) {
+        assert.lengthOf(
+          names.filter((pair) => pair.every((name) => name === branch)),
+          1,
+        );
+      }
+      for (const result of results) {
+        yield* Effect.fromResult(result);
+      }
     }),
   ),
 );
@@ -1184,7 +1381,7 @@ it.live("gives every repository one branch name when one of them already has it"
       const { path, tmp, run, repository } = yield* fixture;
       const api = yield* repository("shop/api");
       const web = yield* repository("shop/web");
-      yield* run(web, "branch", "feature");
+      yield* run(web, "branch", "Feature");
       state.workspaceRoot = path.join(tmp, "shop");
       state.trackedFolders = tracked(api, web);
 
@@ -1210,6 +1407,17 @@ it.live("gives every repository one branch name when one of them already has it"
       });
       assert.equal(renamed.branch, "feature-2");
       yield* run(api, "branch", "fix-login");
+      // Earlier runs left the first 50 names taken across the two repositories.
+      yield* (yield* GitVcsDriver.GitVcsDriver).execute({
+        operation: "task-folders-test",
+        cwd: web,
+        args: ["update-ref", "--stdin"],
+        stdin: Array.from(
+          { length: 49 },
+          (_, index) => `create refs/heads/fix-login-${index + 2} HEAD\n`,
+        ).join(""),
+      });
+      yield* run(api, "branch", "Fix-Login-51/child");
       assert.deepEqual(
         yield* (yield* TaskFolders.TaskFolders).renameBranch({
           root: taskFolder.root,
@@ -1217,13 +1425,39 @@ it.live("gives every repository one branch name when one of them already has it"
           newBranch: "fix-login",
         }),
         {
-          branch: "fix-login-2",
+          branch: "fix-login-52",
           checkouts: taskFolder.repositories.map((entry) => entry.worktreePath),
         },
       );
+      for (const checkout of taskFolder.repositories) {
+        assert.equal(yield* run(checkout.worktreePath, "branch", "--show-current"), "fix-login-52");
+      }
+    }),
+  ),
+);
+
+it.live("flattens a branch name whose parent path is a branch in one repository", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      yield* run(web, "branch", "Dev");
+      yield* run(web, "branch", "feat");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(api, web);
+
+      const { taskFolder, branch } = yield* create("dev/abcd1234");
+      assert.equal(branch, "dev-abcd1234");
+      const renamed = yield* (yield* TaskFolders.TaskFolders).renameBranch({
+        root: taskFolder.root,
+        oldBranch: branch,
+        newBranch: "Feat/add-search",
+      });
+      assert.equal(renamed.branch, "Feat-add-search");
       assert.equal(
         yield* run(path.join(taskFolder.root, "web"), "symbolic-ref", "--short", "HEAD"),
-        "fix-login-2",
+        "Feat-add-search",
       );
     }),
   ),

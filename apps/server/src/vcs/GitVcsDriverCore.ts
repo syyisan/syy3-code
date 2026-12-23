@@ -2028,19 +2028,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
     const desiredBranch = blockedByParent ? segments.join("-") : requestedBranch;
     if (!blockedNames.has(desiredBranch.toLowerCase())) return desiredBranch;
-    for (let suffix = 1; suffix <= 100; suffix += 1) {
+    // Recurring tasks reuse one name on every run, so no fixed cap; a free suffix exists within
+    // `blockedNames.size + 1` tries.
+    for (let suffix = 1; ; suffix += 1) {
       const candidate = `${desiredBranch}-${suffix}`;
       if (!blockedNames.has(candidate.toLowerCase())) return candidate;
     }
-
-    return yield* new GitCommandError({
-      ...gitCommandContext({
-        operation: "GitVcsDriver.renameBranch",
-        cwd,
-        args: ["branch", "-m", "--", desiredBranch],
-      }),
-      detail: `Could not find an available branch name for '${desiredBranch}'.`,
-    });
   });
 
   const parseCurrentUpstreamRef = (line: string, spec: string) => {
@@ -7602,6 +7595,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     ).pipe(retryWhileConfigLocked);
   });
 
+  // Git refuses, or resolves to nothing, a name that a branch and a tag share.
+  const qualifyBranchName = Effect.fnUntraced(function* (cwd: string, refName: string) {
+    return !refName.startsWith("refs/") && (yield* branchExists(cwd, refName))
+      ? `refs/heads/${refName}`
+      : refName;
+  });
+
   // `git branch` writes a remote start point's upstream itself and fails outright if the
   // config is locked, so tracking is recorded afterwards by a write that retries.
   const createBranchAt = Effect.fn("createBranchAt")(function* (
@@ -7610,7 +7610,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     fallbackErrorDetail: string,
   ) {
     // `git branch` does not read a lone - as the previous checkout.
-    const startPoint = input.startPoint === "-" ? "@{-1}" : input.startPoint;
+    const startPoint =
+      input.startPoint === "-" ? "@{-1}" : yield* qualifyBranchName(input.cwd, input.startPoint);
     yield* executeGitWithStableDiagnostics(
       operation,
       input.cwd,
@@ -7666,7 +7667,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const result = yield* executeGit(
       "GitVcsDriver.resolveBranchName.resolveRef",
       cwd,
-      ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", refName],
+      [
+        "rev-parse",
+        "--symbolic-full-name",
+        "--verify",
+        "--end-of-options",
+        yield* qualifyBranchName(cwd, refName),
+      ],
       { allowNonZeroExit: true },
     );
     if (result.exitCode !== 0) {
@@ -9368,17 +9375,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const fetchRemoteBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteBranch"] = Effect.fn(
     "fetchRemoteBranch",
   )(function* (input) {
+    const targetRef = `refs/remotes/${input.remoteName}/${input.remoteBranch}`;
     yield* runGit("GitVcsDriver.fetchRemoteBranch.fetch", input.cwd, [
       "fetch",
       "--quiet",
       "--no-tags",
       "--",
       input.remoteName,
-      `+refs/heads/${input.remoteBranch}:refs/remotes/${input.remoteName}/${input.remoteBranch}`,
+      `+refs/heads/${input.remoteBranch}:${targetRef}`,
     ]);
 
     const localBranchAlreadyExists = yield* branchExists(input.cwd, input.localBranch);
-    const targetRef = `${input.remoteName}/${input.remoteBranch}`;
     if (!localBranchAlreadyExists) {
       return yield* createBranchAt(
         "GitVcsDriver.fetchRemoteBranch.materialize",
