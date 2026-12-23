@@ -1,6 +1,7 @@
 import type { LineAnnotation, SelectedLineRange } from "@pierre/diffs";
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
+import { fileReviewCommentMatches, type ReviewCommentContext } from "~/reviewCommentContext";
 
 export interface FileCommentAnnotationEntry {
   id: string;
@@ -8,6 +9,8 @@ export interface FileCommentAnnotationEntry {
   startLine: number;
   endLine: number;
   text: string;
+  /** Read back from the composer draft rather than written in this view. */
+  restored?: true;
 }
 
 export interface FileCommentAnnotationGroup {
@@ -82,16 +85,51 @@ export function moveDraftsIntoFile(
     return entries.length > 0 ? [{ ...annotation, metadata: { entries } }] : [];
   });
   if (moved.length === 0) return result;
-  const last = result.findIndex((annotation) => annotation.lineNumber === lineCount);
-  if (last < 0) return [...result, { lineNumber: lineCount, metadata: { entries: moved } }];
-  return result.map((annotation, index) =>
-    index === last
-      ? {
-          ...annotation,
-          metadata: { entries: [...annotation.metadata.entries, ...moved] },
-        }
+  return addAnnotationEntries(result, lineCount, moved);
+}
+
+export function addAnnotationEntries(
+  annotations: ReadonlyArray<FileCommentLineAnnotation>,
+  lineNumber: number,
+  added: ReadonlyArray<FileCommentAnnotationEntry>,
+): FileCommentLineAnnotation[] {
+  if (!annotations.some((annotation) => annotation.lineNumber === lineNumber)) {
+    return [...annotations, { lineNumber, metadata: { entries: [...added] } }];
+  }
+  return annotations.map((annotation) =>
+    annotation.lineNumber === lineNumber
+      ? { ...annotation, metadata: { entries: [...annotation.metadata.entries, ...added] } }
       : annotation,
   );
+}
+
+/**
+ * The composer draft's comments on this file. Quotes have no text and are never shown inline.
+ * A comment whose code moved or changed is left out: once annotated, the next edit would replace
+ * the code it quotes with whatever is on its lines now.
+ */
+export function restoreFileCommentAnnotations(
+  reviewComments: ReadonlyArray<ReviewCommentContext>,
+  relativePath: string,
+  contents: string,
+): FileCommentLineAnnotation[] {
+  let annotations: FileCommentLineAnnotation[] = [];
+  for (const comment of reviewComments) {
+    if (comment.sectionId !== `file:${relativePath}` || comment.text.length === 0) continue;
+    if (!fileReviewCommentMatches(comment, contents)) continue;
+    const endLine = comment.endIndex + 1;
+    annotations = addAnnotationEntries(annotations, endLine, [
+      {
+        id: comment.id,
+        kind: "comment",
+        startLine: comment.startIndex + 1,
+        endLine,
+        text: comment.text,
+        restored: true,
+      },
+    ]);
+  }
+  return annotations;
 }
 
 /** Drafts and the comments still in the prompt; sent or removed ones are not shown or re-added. */

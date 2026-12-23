@@ -97,6 +97,7 @@ import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import {
   buildFileReviewComment,
+  fileReviewCommentMatches,
   isCutFileReviewComment,
   type ReviewCommentContext,
 } from "~/reviewCommentContext";
@@ -125,6 +126,7 @@ import { ChunkedMarkdown } from "./ChunkedMarkdown";
 import { PreviewPositionKey } from "./previewPosition";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 import {
+  addAnnotationEntries,
   type FileCommentAnnotationEntry,
   type FileCommentAnnotationGroup,
   type FileCommentLineAnnotation,
@@ -135,6 +137,7 @@ import {
   normalizeFileCommentRange,
   remapFileCommentAnnotations,
   promptFileCommentEntries,
+  restoreFileCommentAnnotations,
 } from "./fileCommentAnnotations";
 import {
   clearFileCommentDraft,
@@ -1120,14 +1123,16 @@ function EditableFileSurface({
   const addFileExcerpt = useAddFileExcerpt(composerDraftTarget);
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const removeReviewComment = useComposerDraftStore((store) => store.removeReviewComment);
-  const promptCommentIds = new Set(
-    useComposerDraftStore(
-      (store) =>
-        store.getComposerDraft(composerDraftTarget)?.reviewComments ?? EMPTY_REVIEW_COMMENTS,
-    ).map((comment) => comment.id),
+  const reviewComments = useComposerDraftStore(
+    (store) => store.getComposerDraft(composerDraftTarget)?.reviewComments ?? EMPTY_REVIEW_COMMENTS,
   );
+  const promptCommentIds = new Set(reviewComments.map((comment) => comment.id));
   const [lineAnnotations, setLineAnnotations] = useState<FileCommentLineAnnotation[]>(() =>
-    restoreFileCommentDraft(commentDraftKey, fileLineCount(contents)),
+    restoreFileCommentDraft(commentDraftKey, fileLineCount(contents)).reduce(
+      (annotations, draft) =>
+        addAnnotationEntries(annotations, draft.lineNumber, draft.metadata.entries),
+      restoreFileCommentAnnotations(reviewComments, relativePath, contents),
+    ),
   );
   const [selectionOverride, setSelectionOverride] = useState<FileSelectionOverride | null>(null);
   const selectedRange =
@@ -1157,8 +1162,27 @@ function EditableFileSurface({
     // A reload from disk can remove the line a comment draft sits on; the draft would stay
     // hidden yet keep line selection and the comment button off for the whole file.
     const lineCount = fileLineCount(contents);
-    if (lineAnnotations.some((annotation) => annotation.lineNumber > lineCount)) {
-      setLineAnnotations(moveDraftsIntoFile(lineAnnotations, lineCount));
+    // The view can open on cached contents, so restored comments are checked again here.
+    const isStale = (entry: FileCommentAnnotationEntry) => {
+      if (!entry.restored) return false;
+      const comment = reviewComments.find((candidate) => candidate.id === entry.id);
+      return !comment || !fileReviewCommentMatches(comment, contents);
+    };
+    if (
+      lineAnnotations.some(
+        (annotation) =>
+          annotation.lineNumber > lineCount || annotation.metadata.entries.some(isStale),
+      )
+    ) {
+      setLineAnnotations(
+        moveDraftsIntoFile(
+          lineAnnotations.flatMap((annotation) => {
+            const entries = annotation.metadata.entries.filter((entry) => !isStale(entry));
+            return entries.length > 0 ? [{ ...annotation, metadata: { entries } }] : [];
+          }),
+          lineCount,
+        ),
+      );
     }
   }
   const { ready: editable, onPostRender: onEditablePostRender } =

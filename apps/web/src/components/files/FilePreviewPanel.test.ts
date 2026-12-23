@@ -10,7 +10,12 @@ import { ProjectReadFileError } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { promptFileCommentEntries, remapFileCommentAnnotations } from "./fileCommentAnnotations";
+import { buildFileReviewComment } from "~/reviewCommentContext";
+import {
+  promptFileCommentEntries,
+  remapFileCommentAnnotations,
+  restoreFileCommentAnnotations,
+} from "./fileCommentAnnotations";
 import { resolveEditorSelectedLineRange } from "./FileSelectionToolbar";
 import {
   filePreviewReadErrorMessage,
@@ -34,6 +39,65 @@ describe("file preview read errors", () => {
 });
 
 describe("file comment annotations", () => {
+  it("restores this file's comments under their last line, without quotes", () => {
+    const comment = (id: string, filePath: string, startLine: number, text: string) =>
+      buildFileReviewComment({ id, filePath, startLine, endLine: 3, text, contents: "a\nb\nc\n" });
+
+    expect(
+      restoreFileCommentAnnotations(
+        [
+          comment("range", "a.ts", 1, "First"),
+          comment("quote", "a.ts", 3, ""),
+          comment("other-file", "b.ts", 3, "Elsewhere"),
+          { ...comment("diff", "a.ts", 3, "In a diff"), sectionId: "turn:1" },
+          comment("single", "a.ts", 3, "Second"),
+          { ...comment("changed", "a.ts", 3, "Code changed"), diff: "old" },
+        ],
+        "a.ts",
+        "a\nb\nc\n",
+      ),
+    ).toEqual([
+      {
+        lineNumber: 3,
+        metadata: {
+          entries: [
+            {
+              id: "range",
+              kind: "comment",
+              startLine: 1,
+              endLine: 3,
+              text: "First",
+              restored: true,
+            },
+            {
+              id: "single",
+              kind: "comment",
+              startLine: 3,
+              endLine: 3,
+              text: "Second",
+              restored: true,
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("restores a comment whose quote was cut while its lines still start with the quoted code", () => {
+    const contents = ["a", "b", "c"].map((letter) => letter.repeat(15_000)).join("\n");
+    const comment = buildFileReviewComment({
+      id: "cut",
+      filePath: "a.ts",
+      startLine: 1,
+      endLine: 3,
+      text: "Too long",
+      contents,
+    });
+    expect(comment.endIndex).toBe(1);
+    expect(restoreFileCommentAnnotations([comment], "a.ts", contents)).toHaveLength(1);
+    expect(restoreFileCommentAnnotations([comment], "a.ts", `x${contents}`)).toHaveLength(0);
+  });
+
   it("keeps an annotation range attached when Pierre remaps its anchor line", () => {
     expect(
       remapFileCommentAnnotations([
