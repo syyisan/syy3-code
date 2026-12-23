@@ -53,6 +53,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#332 接続し直しても正しい環境と権限で作業を続ける](upstream-ledger/syy3-332.md)
 - [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
 - [#335 大きな差分を開き直してもスレッドが落ちないようにする](upstream-ledger/335.md)
+- [#344 ワークフローの一覧のプレビューと質問待ちを軽く読む](upstream-ledger/syy3-344.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
 - [#362 レビュー専用のスレッドを PR のマージ後に片付ける](upstream-ledger/362.md)
 - [#369 T3 Code v0.1.17 までの DB の引き取り](upstream-ledger/syy3-369.md)
@@ -78,6 +79,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#528 再起動で切れたターンの続きを、後の依頼より先に処理する](upstream-ledger/syy3-528.md)
 - [#532 差分パネルの、一覧から漏れていた修正](upstream-ledger/532.md)
 - [#538 ファイルとプレビューの、一覧から漏れていた上流の変更](upstream-ledger/538.md)
+- [#557 終わったワークフローが、期限切れの合図や残った待ちで動かないようにする](upstream-ledger/syy3-557.md)
 
 ## 台帳の書き方
 
