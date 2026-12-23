@@ -19,7 +19,7 @@ import { msg } from "gt-react";
 import { m } from "../i18n/messages";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useRemoveClonedProject } from "../hooks/useRemoveClonedProject";
-import { useEnvironments } from "../state/environments";
+import { useEnvironmentIdentities } from "../state/environments";
 import {
   isProjectCloneToastSilenced,
   silenceProjectCloneToasts,
@@ -32,12 +32,9 @@ import { toastManager } from "./ui/toast";
 import { stackedThreadToast } from "./ui/toastHelpers";
 
 export function ProjectCloneToastCoordinator() {
-  const { environments } = useEnvironments();
-  return environments.map((environment) => (
-    <EnvironmentCloneToasts
-      key={environment.environmentId}
-      environmentId={environment.environmentId}
-    />
+  const environments = useEnvironmentIdentities();
+  return environments.map(({ environmentId }) => (
+    <EnvironmentCloneToasts key={environmentId} environmentId={environmentId} />
   ));
 }
 
@@ -82,6 +79,7 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
   });
   const removeClonedProject = useRemoveClonedProject();
   const toasts = useRef(new Map<ProjectId, TrackedToast>());
+  const liveClones = useRef<ReadonlySet<ProjectId>>(new Set());
 
   const isViewingProjectDraft = (projectId: ProjectId) => {
     if (!routeDraftId) return false;
@@ -96,6 +94,7 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens, updates and closes imperative toastManager toasts to match the current project clones
   useEffect(() => {
     const seen = new Set<ProjectId>();
+    liveClones.current = seen;
     for (const clone of clones) {
       seen.add(clone.projectId);
       const key = renderKey(clone);
@@ -143,8 +142,11 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
           // Updates to a closing toast are ignored, even before it has been removed.
           onClose: () => {
             const current = toasts.current.get(clone.projectId);
-            if (current?.toastId === toastId) {
+            if (current?.toastId !== toastId) return;
+            if (liveClones.current.has(clone.projectId)) {
               toasts.current.set(clone.projectId, { ...current, closed: true });
+            } else {
+              toasts.current.delete(clone.projectId);
             }
           },
         });
@@ -180,6 +182,7 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
           actionProps: {
             children: m(msg("Open project")),
             onClick: () => {
+              silenceProjectCloneToasts(ref);
               closeToast();
               openProject(clone.projectId);
             },
@@ -223,6 +226,8 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
 
     for (const [projectId, tracked] of toasts.current) {
       if (seen.has(projectId)) continue;
+      // A finished clone's toast can outlive its snapshot; Open project and onClose still need its entry.
+      if (tracked.phase === "done" && !tracked.closed) continue;
       if (tracked.phase !== "done") toastManager.close(tracked.toastId);
       toasts.current.delete(projectId);
     }

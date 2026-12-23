@@ -1297,14 +1297,24 @@ const make = Effect.gen(function* () {
       const laterRuns = all.runs
         .filter((run) => input.runId !== undefined && run.ordinal > anchorRun.ordinal)
         .toSorted((a, b) => a.ordinal - b.ordinal);
-      const laterMessages =
-        laterRuns.length === 0
+      const readRunIds =
+        laterRuns.length === 0 ? [] : [anchorRun, ...laterRuns].map((run) => run.id);
+      const ownMessages =
+        readRunIds.length === 0
           ? []
           : (yield* getProjectThreadRecords(input, ["messages"], {
               messageRoles: ["user"],
-              messageRunIds: laterRuns.map((run) => run.id),
+              messageRunIds: readRunIds,
             })).messages;
-      const messagesByRun = Map.groupBy(laterMessages, (message) => message.runId);
+      const messagesByRun = Map.groupBy(ownMessages, (message) => message.runId);
+      const wakeSources = (own: typeof ownMessages) =>
+        own.flatMap((message) => {
+          if (message.delegatedCompletion !== undefined) {
+            return [message.delegatedCompletion.parentRunId];
+          }
+          const sourceRunId = message.notification?.sourceRunId;
+          return sourceRunId === undefined ? [] : [sourceRunId];
+        });
       const runsById = new Map(all.runs.map((run) => [run.id, run]));
       const dropped = new Set<RunId>();
       const carriesKeptWork = (run: OrchestrationV2Run) =>
@@ -1334,13 +1344,7 @@ const make = Effect.gen(function* () {
           continue;
         }
         const own = messagesByRun.get(run.id) ?? [];
-        const wakes = own.flatMap((message) => {
-          if (message.delegatedCompletion !== undefined) {
-            return [message.delegatedCompletion.parentRunId];
-          }
-          const sourceRunId = message.notification?.sourceRunId;
-          return sourceRunId === undefined ? [] : [sourceRunId];
-        });
+        const wakes = wakeSources(own);
         if (wakes.some((parentRunId) => !dropped.has(parentRunId))) continue;
         if (wakes.length > 0 || own.some((message) => message.notification === undefined))
           dropped.add(run.id);
@@ -1356,15 +1360,29 @@ const make = Effect.gen(function* () {
           pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter((task) => kept(task.runId)),
         })),
       };
+      const messagesOf = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+        if (readRunIds.includes(run.id)) return messagesByRun.get(run.id) ?? [];
+        return (yield* getProjectThreadRecords(input, ["messages"], {
+          messageRoles: ["user"],
+          messageRunIds: [run.id],
+        })).messages;
+      });
+      // The run whose work this one continues or wakes for, or itself when it names none.
+      const originOf = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+        const seen = new Set<RunId>();
+        let origin = run;
+        while (!seen.has(origin.id)) {
+          seen.add(origin.id);
+          const sourceId =
+            origin.restartContinuationOfRunId ?? wakeSources(yield* messagesOf(origin))[0];
+          const source = sourceId === undefined ? undefined : runsById.get(sourceId);
+          if (source === undefined) break;
+          origin = source;
+        }
+        return origin.id;
+      });
       const isWake = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
-        // A named wait already read the messages of every run that can be a wake.
-        const own =
-          input.runId === undefined
-            ? (yield* getProjectThreadRecords(input, ["messages"], {
-                messageRoles: ["user"],
-                messageRunIds: [run.id],
-              })).messages
-            : (messagesByRun.get(run.id) ?? []);
+        const own = yield* messagesOf(run);
         // A message steered into the wake asks something of it.
         return own.length > 0 && own.every((message) => message.notification !== undefined);
       });
@@ -1383,7 +1401,22 @@ const make = Effect.gen(function* () {
       const reportingRun = Effect.fnUntraced(function* (last: OrchestrationV2Run) {
         if (last.status !== "completed" || !(yield* isWake(last)) || (yield* hasReport(last)))
           return last;
-        for (const earlier of delegatedTaskReportRuns(records, last)) {
+        // When the named run is itself such a wake, the report is in a run before it.
+        const candidates = {
+          runs: all.runs.filter(
+            (run) =>
+              kept(run.id) || (run.ordinal < anchorRun.ordinal && runRanAfter(anchorRun, run)),
+          ),
+          messages: all.messages,
+        };
+        let anchorOrigin: RunId | undefined;
+        for (const earlier of delegatedTaskReportRuns(candidates, last)) {
+          if (!kept(earlier.id)) {
+            // A wake that names its source never answers with another send's reply.
+            anchorOrigin ??= yield* originOf(anchorRun);
+            if (anchorOrigin !== anchorRun.id && (yield* originOf(earlier)) !== anchorOrigin)
+              continue;
+          }
           if (yield* hasReport(earlier)) return earlier;
           if (!(yield* isWake(earlier))) break;
         }

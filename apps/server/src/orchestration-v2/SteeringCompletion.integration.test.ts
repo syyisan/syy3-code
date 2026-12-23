@@ -22,6 +22,7 @@ import {
   ThreadId,
   TurnItemId,
   type ModelSelection,
+  type OrchestrationV2Command,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2LinkedSender,
@@ -1741,6 +1742,178 @@ it.effect.each(declinedSteerTimings)(
         assert.equal(started.length, 2);
         assert.equal(started[1]?.message.messageId, messageId);
         assert.equal(started[1]?.runId, queued?.id);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect.each([
+  "fails",
+  "is force-stopped",
+  "is stopped",
+  "is stopped and the next send is already queued",
+  "is interrupted by the provider",
+] as const)(
+  "a steer the provider never answers does not block the next send once its run %s",
+  (ending) =>
+    Effect.gen(function* () {
+      const steerReached = yield* Deferred.make<void>();
+      const stopsNormally = ending.startsWith("is stopped");
+      const queuesNext = ending === "is stopped and the next send is already queued";
+      const { events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        `steering-unanswered-${ending.replaceAll(" ", "-")}`,
+        false,
+        true,
+        stopsNormally ? Effect.void : Effect.never,
+        true,
+        undefined,
+        () => Deferred.succeed(steerReached, undefined).pipe(Effect.andThen(Effect.never)),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        const send = (
+          id: string,
+          dispatchMode: Extract<
+            OrchestrationV2Command,
+            { readonly type: "message.dispatch" }
+          >["dispatchMode"],
+        ) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(id),
+            threadId,
+            messageId: MessageId.make(`message:${id}`),
+            text: id,
+            attachments: [],
+            dispatchMode,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        yield* send("steer", { type: "steer_active", targetRunId: first.runId });
+        yield* worker.drain().pipe(Effect.forkScoped);
+        yield* Deferred.await(steerReached);
+
+        const settled = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === first.runId &&
+              ["failed", "interrupted"].includes(event.payload.status),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const turn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
+        if (ending === "fails" || ending === "is interrupted by the provider") {
+          const failed = ending === "fails";
+          if (!failed) {
+            const steer = (yield* orchestrator.getThreadProjection(threadId)).turnItems.find(
+              (item) =>
+                item.type === "user_message" && item.messageId === MessageId.make("message:steer"),
+            )!;
+            yield* Queue.offer(events, {
+              type: "turn_item.updated",
+              driver,
+              turnItem: { ...steer, status: "pending", startedAt: null, completedAt: null },
+            });
+          }
+          yield* Queue.offer(events, {
+            type: "provider_turn.updated",
+            driver,
+            providerTurn: {
+              ...turn,
+              status: failed ? "failed" : "interrupted",
+              completedAt: yield* DateTime.now,
+            },
+          });
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: turn.providerThreadId,
+            providerTurnId: turn.id,
+            runOrdinal: first.runOrdinal,
+            ...(failed
+              ? {
+                  status: "failed" as const,
+                  failure: {
+                    class: "provider_error" as const,
+                    code: null,
+                    retryable: null,
+                    message: "Provider disconnected.",
+                  },
+                  failureItemOrdinal: 100,
+                }
+              : { status: "interrupted" as const, failure: null }),
+            threadDisposition: "reusable",
+          });
+        } else {
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop"),
+            threadId,
+            runId: first.runId,
+            holdQueue: true,
+          });
+          if (queuesNext) yield* send("next", { type: "queue_after_active" });
+          if (stopsNormally) {
+            // The interrupt overtakes the steer that still holds the first drain.
+            yield* worker.runOnce();
+          } else {
+            yield* orchestrator.dispatch({
+              type: "thread.background-work.settle",
+              commandId: CommandId.make("stop:settled"),
+              threadId,
+              providerThreadId: turn.providerThreadId,
+              providerTurnId: turn.id,
+            });
+          }
+        }
+        yield* Fiber.join(settled);
+        assert.deepEqual(
+          (yield* outbox.listByCommandId(CommandId.make("steer"))).map((effect) => [
+            effect.request.type,
+            effect.status,
+          ]),
+          [["provider-turn.steer", "cancelled"]],
+        );
+        // The hung interrupt of the force stop still holds this harness's worker.
+        if (ending === "is force-stopped") return;
+        const nextRunning = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "provider-turn.updated" &&
+              event.payload.status === "running" &&
+              event.payload.id !== turn.id,
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        // Without a Stop, a steer reported unread is still owed to the agent and runs next itself.
+        const requeuesSteer = ending === "is interrupted by the provider";
+        if (!requeuesSteer && !queuesNext) yield* send("next", { type: "start_immediately" });
+        yield* worker.drain();
+        if (requeuesSteer || queuesNext) {
+          yield* orchestrator.resumeQueuedRuns;
+          yield* worker.drain();
+        }
+        yield* Fiber.join(nextRunning);
+        assert.deepEqual(
+          started.map((turn) => turn.message.messageId),
+          [
+            MessageId.make("message:first"),
+            MessageId.make(requeuesSteer ? "message:steer" : "message:next"),
+          ],
+        );
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.isTrue(
+          after.checkpoints.some((checkpoint) => checkpoint.runId === first.runId),
+          "the ended run lost its checkpoint",
+        );
       }).pipe(Effect.provide(layer));
     }),
 );

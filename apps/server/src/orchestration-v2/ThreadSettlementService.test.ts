@@ -12,6 +12,7 @@ import {
   RuntimeRequestId,
   RunId,
   type OrchestrationV2Run,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type OrchestrationProjectShell,
@@ -1419,6 +1420,120 @@ describe("ThreadSettlementServiceV2 worker", () => {
           expect(yield* Ref.get(fixture.summaryCalls)).toEqual([]);
         }).pipe(Effect.provide(fixture.layer));
       }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("settles a quiet scheduled check when it completes, not when it is found later", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const now = DateTime.makeUnsafe(NOW);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const earlier = appThread("earlier-check", null);
+      const quiet = appThread("quiet-check", null);
+      const reported = appThread("reported-check", null);
+      const marker = appThread("marker", "settled");
+      for (const thread of [earlier, quiet, reported, marker]) {
+        yield* store.apply({
+          type: "thread.created",
+          id: EventId.make(`created:${thread.id}`),
+          threadId: thread.id,
+          occurredAt: thread.createdAt,
+          payload: thread,
+        });
+      }
+      const run = (
+        thread: OrchestrationV2AppThread,
+        status: "running" | "completed",
+      ): OrchestrationV2Run => ({
+        id: RunId.make(`run:${thread.id}`),
+        threadId: thread.id,
+        ordinal: 1,
+        providerInstanceId: thread.providerInstanceId,
+        modelSelection: thread.modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make(`message:${thread.id}`),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: status === "completed" ? now : null,
+        checkpointId: null,
+        contextHandoffId: null,
+      });
+      for (const [thread, status, reply] of [
+        [earlier, "completed", ""],
+        [quiet, "running", ""],
+        [reported, "running", "Host is offline."],
+      ] as const) {
+        const payload = run(thread, status);
+        yield* store.apply({
+          type: "run.created",
+          id: EventId.make(`created:${payload.id}`),
+          threadId: thread.id,
+          occurredAt: now,
+          payload,
+        });
+        for (const [id, role, text] of [
+          [payload.userMessageId, "user", "Report outages only."],
+          [MessageId.make(`reply:${thread.id}`), "assistant", reply],
+        ] as const) {
+          yield* store.apply({
+            type: "message.updated",
+            id: EventId.make(`event:${id}`),
+            threadId: thread.id,
+            occurredAt: now,
+            payload: {
+              createdBy: "agent",
+              creationSource: "server",
+              id,
+              threadId: thread.id,
+              runId: payload.id,
+              nodeId: null,
+              role,
+              text,
+              attachments: [],
+              streaming: false,
+              ...(role === "user" ? { scheduledTaskId: ScheduledTaskId.make("task:check") } : {}),
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+        }
+      }
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        projections: store,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          sidebarAutoSettleAfterDays: null,
+          sidebarAutoSettleOnMerge: false,
+        },
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* service.drain;
+        expect(yield* Ref.get(fixture.commands)).toEqual([]);
+        for (const thread of [reported, quiet]) {
+          const finished: OrchestrationV2DomainEvent = {
+            type: "run.updated",
+            id: EventId.make(`completed:${thread.id}`),
+            threadId: thread.id,
+            occurredAt: now,
+            payload: run(thread, "completed"),
+          };
+          yield* store.apply(finished);
+          yield* fixture.publishEvent(finished);
+        }
+        // Cleanup of the following event marks delivery of the run events before draining.
+        yield* fixture.publishEvent(settledEvent(marker));
+        expect(yield* Queue.take(fixture.closedIdle)).toEqual({ threadId: marker.id });
+        yield* service.drain;
+        expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+          quiet.id,
+        ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(projectionStoreSql)),
   );
 
   it.effect("settles a finished subagent whose pinned parent never settles", () =>

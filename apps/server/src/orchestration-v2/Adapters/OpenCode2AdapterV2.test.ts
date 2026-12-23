@@ -4262,6 +4262,360 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  const steerId = `msg_t3_steer_${SESSION}:message:opencode2-adapter:steer`;
+  const steerPrompt: ReadonlyArray<ProviderReplayEntry> = [
+    out("session.prompt", { sessionID: SESSION, delivery: "steer" }),
+    replyData("session.prompt", {
+      id: steerId,
+      sessionID: SESSION,
+      time: { created: 2 },
+      type: "user",
+      payload: { text: "follow up" },
+      delivery: "steer",
+    }),
+  ];
+  const steerInput = Effect.fnUntraced(function* (thread: OrchestrationV2ProviderThread) {
+    const input = turnInput(thread);
+    return {
+      threadId,
+      runId: input.runId,
+      providerThread: thread,
+      providerTurnId: yield* providerTurnId,
+      message: {
+        ...input.message,
+        messageId: MessageId.make("message:opencode2-adapter:steer"),
+        text: "follow up",
+      },
+    };
+  });
+  const toolStart = (id: string, name: string, input: Record<string, unknown>) => {
+    const tool = { sessionID: SESSION, assistantMessageID: "msg_assistant", id };
+    return [
+      event("session.tool.input.started", { ...tool, name }),
+      event("session.tool.called", { ...tool, input, executed: false }),
+    ];
+  };
+  const toolProgress = (id: string, metadata: Record<string, unknown>) =>
+    event("session.tool.progress", {
+      sessionID: SESSION,
+      assistantMessageID: "msg_assistant",
+      id,
+      metadata,
+    });
+  const toolSuccess = (id: string, metadata: Record<string, unknown> = {}) =>
+    event(
+      "session.tool.success",
+      {
+        sessionID: SESSION,
+        assistantMessageID: "msg_assistant",
+        id,
+        content: [{ type: "text", text: "Done" }],
+        metadata,
+        executed: false,
+      },
+      undefined,
+      2,
+    );
+
+  it.effect("keeps a steer accepted when moving a Code Mode script fails", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+        ...toolStart("call_script", "execute", { code: "work()" }),
+        toolProgress("call_script", { background: true }),
+        event("session.text.ended", {
+          sessionID: SESSION,
+          assistantMessageID: "msg_assistant",
+          ordinal: 0,
+          text: "Working",
+        }),
+        ...steerPrompt,
+        out("session.background", { sessionID: SESSION }),
+        reply("session.background", {
+          status: 500,
+          body: { _tag: "UnknownError", message: "Move failed" },
+        }),
+        toolSuccess("call_script"),
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: steerId }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const working = yield* Deferred.make<void>();
+      const terminal = yield* runtime.events.pipe(
+        Stream.tap((e) =>
+          e.type === "turn_item.updated" &&
+          e.turnItem.type === "assistant_message" &&
+          e.turnItem.text === "Working"
+            ? Deferred.succeed(working, undefined)
+            : Effect.void,
+        ),
+        Stream.filter((e) => e.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      yield* Deferred.await(working);
+      yield* runtime.steerTurn(yield* steerInput(thread));
+      assert.deepInclude(Option.getOrThrow(yield* Fiber.join(terminal)), { status: "completed" });
+    }),
+  );
+
+  it.effect("moves a command to the background when it starts with a steer still unread", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+        ...steerPrompt,
+        ...toolStart("call_shell", "shell", { command: "sleep 90" }),
+        toolProgress("call_shell", { shellID: "sh_1" }),
+        out("session.background", { sessionID: SESSION }),
+        reply("session.background", null),
+        toolSuccess("call_shell"),
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: steerId }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      yield* runtime.steerTurn(yield* steerInput(thread));
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
+
+  it.effect.each(["report", "stop"] as const)(
+    "keeps a background script without a shell alive after its turn until %s",
+    (end) =>
+      Effect.gen(function* () {
+        const jobID = "cm_script";
+        const gate = makeProviderReplayGate(["script-result"]);
+        const offered =
+          yield* Deferred.make<ProviderContinuationRequests.ProviderContinuationRequest>();
+        const { runtime, thread } = yield* resumed(
+          [
+            out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+            promptAccepted,
+            event("session.execution.started", { sessionID: SESSION }),
+            ...toolStart("call_script", "execute", { code: "work()" }),
+            toolSuccess("call_script", { jobID }),
+            event("session.execution.succeeded", { sessionID: SESSION }),
+            ...(end === "stop"
+              ? [out("job.cancel", { id: jobID }), reply("job.cancel", null)]
+              : [
+                  event(
+                    "session.inbox.enqueued",
+                    {
+                      sessionID: SESSION,
+                      inboxID: "msg_script",
+                      item: {
+                        type: "synthetic",
+                        delivery: "steer",
+                        payload: {
+                          text: "Script done",
+                          metadata: { source: "codemode", jobID, state: "completed" },
+                        },
+                      },
+                    },
+                    "script-result",
+                  ),
+                  event("session.execution.started", { sessionID: SESSION }),
+                  event("session.inbox.delivered", { sessionID: SESSION, inboxID: "msg_script" }),
+                  event("session.text.ended", {
+                    sessionID: SESSION,
+                    assistantMessageID: "msg_reply",
+                    ordinal: 0,
+                    text: "All done",
+                  }),
+                  event("session.execution.succeeded", { sessionID: SESSION }),
+                ]),
+          ],
+          { replayGate: gate },
+        ).pipe(
+          Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
+            offer: (request) => Deferred.succeed(offered, request).pipe(Effect.asVoid),
+            take: Effect.never,
+          }),
+        );
+        const rosters: Array<ReadonlyArray<string>> = [];
+        const terminal = yield* runtime.events.pipe(
+          Stream.tap((e) =>
+            Effect.sync(() => {
+              if (e.type === "provider_thread.updated")
+                rosters.push((e.providerThread.pendingBackgroundTasks ?? []).map((t) => t.taskId));
+            }),
+          ),
+          Stream.filter((e) => e.type === "turn.terminal"),
+          Stream.runHead,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(turnInput(thread));
+        yield* Fiber.join(terminal);
+        assert.deepEqual(rosters.at(-1), [jobID]);
+        yield* runtime.unloadThread!({ providerThread: thread });
+        assert.isTrue(yield* runtime.hasPendingBackgroundWorkForThread!(thread));
+        if (end === "stop")
+          yield* runtime.interruptTurn({
+            providerThread: thread,
+            providerTurnId: yield* providerTurnId,
+            requestRuntimeRestart: true,
+          });
+        else {
+          const replied = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+          gate.release("script-result");
+          yield* runtime.startTurn(continuationTurn(thread, yield* Deferred.await(offered)));
+          assert.equal((yield* Fiber.join(replied))?.status, "completed");
+        }
+        assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      }),
+  );
+
+  it.effect("keeps a finished script finished when a reconnect replays its launch", () =>
+    Effect.gen(function* () {
+      const jobID = "cm_script";
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+        ...toolStart("call_script", "execute", { code: "work()" }),
+        toolSuccess("call_script", { jobID }),
+        event("session.inbox.enqueued", {
+          sessionID: SESSION,
+          inboxID: "msg_script",
+          item: {
+            type: "synthetic",
+            delivery: "steer",
+            payload: {
+              text: "Script done",
+              metadata: { source: "codemode", jobID, state: "completed" },
+            },
+          },
+        }),
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: "msg_script" }),
+        ...reconnected({ [SESSION]: { type: "running" } }, undefined, {
+          content: [
+            {
+              type: "tool",
+              id: "call_script",
+              name: "execute",
+              executed: false,
+              state: {
+                status: "completed",
+                input: { code: "work()" },
+                content: [{ type: "text", text: "Done" }],
+                metadata: { jobID },
+              },
+              time: { created: 2, ran: 2, completed: 2 },
+            },
+          ],
+        }),
+        ...openRequests([]),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((e) => e.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      const rosters = (yield* Fiber.join(events)).flatMap((e) =>
+        e.type === "provider_thread.updated"
+          ? [(e.providerThread.pendingBackgroundTasks ?? []).map((task) => task.taskId)]
+          : [],
+      );
+      // Listed once at launch, and not again when the reconnect reads the launch back.
+      assert.deepEqual(
+        rosters.filter((roster, index) => roster.join() !== (rosters[index - 1] ?? []).join()),
+        [[jobID], []],
+      );
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }),
+  );
+
+  it.effect("retains a thread across failed script discovery on resume and reconnect", () =>
+    Effect.gen(function* () {
+      const query = { sessionID: SESSION, kind: "codemode", status: "running" };
+      const unavailable = [
+        out("job.list", query),
+        reply("job.list", { status: 503, body: {} }),
+      ] as const;
+      const job = { kind: "codemode", sessionID: SESSION, status: "running" };
+      const gate = makeProviderReplayGate(["disconnect"]);
+      const inventory = [
+        out("rpc.call", "<any>"),
+        reply("rpc.call", { output: null }),
+        out("job.list", { kind: "shell" }),
+        replyData("job.list", []),
+      ];
+      const runtime = yield* openCode2ReplayRuntime(
+        [
+          ...opening,
+          out("session.get", { sessionID: SESSION }),
+          replyData("session.get", sessionInfo()),
+          ...noOpenRequests,
+          ...inventory,
+          ...unavailable,
+          ...unavailable,
+          out("session.get", { sessionID: SESSION }),
+          replyData("session.get", sessionInfo()),
+          out("job.list", query),
+          replyData("job.list", [
+            { ...job, id: "cm_done" },
+            { ...job, id: "cm_running" },
+            { ...job, id: "cm_other", sessionID: "ses_other" },
+          ]),
+          event(
+            "session.inbox.delivered",
+            { sessionID: SESSION, inboxID: "msg_prior" },
+            "disconnect",
+          ),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...inventory,
+          out("session.active"),
+          replyData("session.active", {}),
+          ...unavailable,
+          out("job.list", query),
+          replyData("job.list", [{ ...job, id: "cm_running" }]),
+          out("job.cancel", { id: "cm_running" }),
+          reply("job.cancel", null),
+        ],
+        { version: "2.3.1", replayGate: gate },
+      );
+      const resume = (resumedThread: OrchestrationV2ProviderThread) =>
+        runtime.resumeThread({
+          providerThread: resumedThread,
+          threadId,
+          modelSelection: bigPickle,
+          runtimePolicy: policy(),
+        });
+      const thread = yield* resume(providerThread(yield* DateTime.now));
+      yield* runtime.unloadThread!({ providerThread: thread });
+      assert.isTrue(yield* runtime.hasPendingBackgroundWorkForThread!(thread));
+      const found = yield* resume(thread);
+      assert.deepEqual(
+        found.pendingBackgroundTasks?.map((task) => task.taskId),
+        ["cm_done", "cm_running"],
+      );
+      yield* runtime.unloadThread!({ providerThread: found });
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      const reconciled = yield* runtime.events.pipe(
+        Stream.filter(
+          (e) =>
+            e.type === "provider_thread.updated" &&
+            e.sessionScoped === true &&
+            e.providerThread.pendingBackgroundTasks?.length === 1 &&
+            e.providerThread.pendingBackgroundTasks[0]?.taskId === "cm_running",
+        ),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      gate.release("disconnect");
+      yield* Fiber.join(reconciled);
+      yield* runtime.stopTask!({ providerThread: found, taskId: "cm_running" });
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }),
+  );
+
   it.effect("sends a $skill named in a message that steers the running turn", () =>
     Effect.gen(function* () {
       const prompts: Array<unknown> = [];

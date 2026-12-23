@@ -1,3 +1,5 @@
+import * as NodeZlib from "node:zlib";
+
 import * as Mime from "effect/http/Mime";
 import { EnvironmentHttpApi } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
@@ -24,8 +26,10 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { pipe } from "effect/Function";
 import {
+  HttpBody,
   HttpEffect,
   HttpMiddleware,
+  HttpPlatform,
   HttpRouter,
   HttpServerResponse,
   HttpServerRequest,
@@ -279,9 +283,78 @@ export const layerApiBodyLimit = HttpRouter.middleware(
   Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(API_MAX_BODY_BYTES)),
 ).layer;
 
-export const layerHttpCompression = HttpRouter.middleware(HttpMiddleware.compression(), {
-  global: true,
+// Node's async zlib runs on the libuv threadpool, which a pending macOS privacy prompt can
+// wedge with blocked fs calls. Small in-memory bodies (the environment descriptor's 1 s
+// fallback, API JSON) compress synchronously so they still answer; larger ones stay async.
+const SYNC_COMPRESSION_MAX_BYTES = 64 * 1024;
+
+const compressSync = (
+  data: Uint8Array,
+  algorithm: HttpPlatform.CompressionAlgorithm,
+  level: number | undefined,
+): Uint8Array => {
+  switch (algorithm) {
+    case "gzip":
+      return NodeZlib.gzipSync(data, { level });
+    case "deflate":
+      return NodeZlib.deflateSync(data, { level });
+    case "br":
+      return NodeZlib.brotliCompressSync(data, {
+        params: {
+          ...(level === undefined ? {} : { [NodeZlib.constants.BROTLI_PARAM_QUALITY]: level }),
+          [NodeZlib.constants.BROTLI_PARAM_SIZE_HINT]: data.byteLength,
+        },
+      });
+    case "zstd":
+      return NodeZlib.zstdCompressSync(
+        data,
+        level === undefined
+          ? undefined
+          : { params: { [NodeZlib.constants.ZSTD_c_compressionLevel]: level } },
+      );
+  }
+};
+
+const withSyncCompression = (compression: HttpPlatform.Compression): HttpPlatform.Compression => ({
+  algorithms: compression.algorithms,
+  compressResponse(response, algorithm, options) {
+    const body = response.body;
+    if (body._tag !== "Uint8Array" || body.body.byteLength > SYNC_COMPRESSION_MAX_BYTES) {
+      return compression.compressResponse(response, algorithm, options);
+    }
+    const compressed = compressSync(body.body, algorithm, options?.level);
+    const vary = response.headers.vary;
+    const varyHasEncoding = vary?.toLowerCase().includes("accept-encoding") === true;
+    const etag = response.headers.etag;
+    return Effect.succeed(
+      HttpServerResponse.setHeaders(
+        HttpServerResponse.setBody(
+          response,
+          HttpBody.uint8Array(compressed, response.headers["content-type"] ?? body.contentType),
+        ),
+        {
+          "content-length": String(compressed.byteLength),
+          "content-encoding": algorithm,
+          vary: varyHasEncoding ? vary : vary ? `${vary}, Accept-Encoding` : "Accept-Encoding",
+          ...(etag !== undefined && !etag.startsWith("W/") ? { etag: `W/${etag}` } : {}),
+        },
+      ),
+    );
+  },
 });
+
+const compressionMiddleware = HttpMiddleware.compression();
+
+export const layerHttpCompression = HttpRouter.middleware(
+  (httpApp) =>
+    compressionMiddleware(httpApp).pipe(
+      Effect.updateService(HttpPlatform.HttpPlatform, (platform) => ({
+        ...platform,
+        compression: withSyncCompression(platform.compression),
+      })),
+    ),
+  { global: true },
+);
 
 function withVaryOrigin(
   response: HttpServerResponse.HttpServerResponse,
@@ -589,6 +662,17 @@ const streamStaticFile = (file: FileSystem.File, size: bigint) =>
     }),
   );
 
+function matchesIfNoneMatch(ifNoneMatch: string, etag: string | undefined): boolean {
+  if (ifNoneMatch.trim() === "*") return true;
+  if (etag === undefined) return false;
+  const target = etag.replace(/^W\//i, "");
+  // An opaque tag may hold commas, so the header is not split on them.
+  for (const [, tag] of ifNoneMatch.matchAll(/(?:^|,)[ \t]*(?:W\/)?("[^"]*")[ \t]*(?=,|$)/gi)) {
+    if (tag === target) return true;
+  }
+  return false;
+}
+
 // The app can approve agents and start threads in one click, so no other site may frame it.
 const SPA_FRAME_HEADERS = {
   "Content-Security-Policy": "frame-ancestors 'none'",
@@ -706,13 +790,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const ifModifiedSince = request.headers["if-modified-since"];
     const unchanged =
       ifNoneMatch !== undefined
-        ? ifNoneMatch.split(",").some((value) => {
-            const candidate = value.trim();
-            return (
-              candidate === "*" ||
-              (etag !== undefined && candidate.replace(/^W\//i, "") === etag.slice(2))
-            );
-          })
+        ? matchesIfNoneMatch(ifNoneMatch, etag)
         : ifModifiedSince !== undefined &&
           lastModified !== undefined &&
           Date.parse(lastModified) <= Date.parse(ifModifiedSince);
