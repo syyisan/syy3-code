@@ -225,9 +225,10 @@ const messagePayloads = (home: Homes) =>
   payloads(home, "orchestration_v2_projection_messages", "thread_id, message_id");
 
 /** Every file under a folder with its content, times and mode. */
-const contents = (directory: string) =>
+const contents = (directory: string, except?: string) =>
   Object.fromEntries(
     NodeFS.readdirSync(directory, { recursive: true, encoding: "utf8" })
+      .filter((name) => name !== except)
       .toSorted()
       .map((name) => {
         const path = NodePath.join(directory, name);
@@ -555,11 +556,8 @@ it.layer(layer)("syy3code import-history", (it) => {
       message("thread:live", 1, "user", "Only in the log");
       yield* holdServerOwnershipLock(NodePath.join(home.userdata, "server-runtime.json"));
       assert.isAbove(NodeFS.statSync(`${home.database}-wal`).size, 0);
-      const files = () => {
-        // Any reader of a live database takes a slot in this shared index.
-        const { "statev2.sqlite-shm": _shared, ...rest } = contents(home.userdata);
-        return rest;
-      };
+      // Any reader of a live database takes a slot in its shared index.
+      const files = () => contents(home.userdata, "statev2.sqlite-shm");
       const before = files();
       assert.include(yield* run(home, "--yes"), "Imported 1 thread, 1 message");
       assert.equal(messagePayloads(home)[0]!.text, "Only in the log");
