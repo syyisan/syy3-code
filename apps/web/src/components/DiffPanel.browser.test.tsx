@@ -458,6 +458,86 @@ it.each([
   context.registry.set(status, dirty(0));
   await vi.waitFor(() => expect(reads).toBeGreaterThan(readsBeforeCommit));
 });
+const commitList = (...subjects: string[]): ReviewBranchCommitsResult => ({
+  commits: subjects.map((subject, index) => ({
+    sha: `${index}`.repeat(40),
+    subject,
+    committedAt: "2026-10-30T00:00:00.000Z",
+  })),
+  truncated: false,
+});
+
+const renderPanel = (context: ReturnType<typeof setup>) =>
+  render(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>,
+  );
+
+async function openCommitsMenu() {
+  await userEvent.click(page.getByRole("button", { name: /^Diff scope:/ }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Commits" }));
+}
+
+it("lists the new branch's commits after a checkout", async () => {
+  using context = setup("origin/orphan");
+  let commits = commitList("Commit on dev");
+  state.commits = Atom.readable(() => AsyncResult.success(commits));
+  await using _screen = await renderPanel(context);
+  const status = state.status as Atom.Writable<AsyncResult.AsyncResult<VcsStatusResult, Error>>;
+  commits = commitList("Commit on topic");
+  await act(() =>
+    context.registry.set(
+      status,
+      AsyncResult.success({
+        ...AsyncResult.getOrThrow(context.registry.get(status)),
+        refName: "topic",
+      }),
+    ),
+  );
+  await openCommitsMenu();
+  await expect.element(page.getByText("Commit on topic")).toBeVisible();
+  await expect.element(page.getByText("Commit on dev")).not.toBeInTheDocument();
+});
+
+it.each([
+  { opened: [], shown: "Arrived later", hidden: "No commits on this branch." },
+  { opened: ["Listed first"], shown: "Listed first", hidden: "Arrived later" },
+])("shows $shown when a newer list arrives over $opened", async ({ opened, shown, hidden }) => {
+  using context = setup("origin/orphan");
+  const commits = Atom.make<AsyncResult.AsyncResult<ReviewBranchCommitsResult, Error>>(
+    AsyncResult.success(commitList(...opened)),
+  );
+  state.commits = commits;
+  await using _screen = await renderPanel(context);
+  await openCommitsMenu();
+  await expect
+    .element(page.getByText(opened[0] ?? "No commits on this branch.", { exact: true }))
+    .toBeVisible();
+  await act(() => context.registry.set(commits, AsyncResult.success(commitList("Arrived later"))));
+  await expect.element(page.getByText(shown, { exact: true })).toBeVisible();
+  await expect.element(page.getByText(hidden, { exact: true })).not.toBeInTheDocument();
+});
+
+it("rereads the commit list with Refresh diff", async () => {
+  using context = setup(null);
+  let reads = 0;
+  state.commits = Atom.readable(() => {
+    reads += 1;
+    return AsyncResult.success(commitList("Commit on dev"));
+  });
+  await using _screen = await renderPanel(context);
+  await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+  const readsBefore = reads;
+  await userEvent.click(page.getByRole("button", { name: "Refresh diff" }));
+  await vi.waitFor(() => expect(reads).toBeGreaterThan(readsBefore));
+});
+
 it.each([false, true])(
   "expands an unloaded file on the first click with default collapse %s",
   async (collapsed) => {
