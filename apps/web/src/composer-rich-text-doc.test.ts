@@ -680,7 +680,7 @@ describe("composer rich text document model", () => {
     [
       "~~a~~~~b~~\n> q\nx\n> q\nabcde",
       "~~a~~~~b~~\n> q\nx\n> q\na".length,
-      "~~a~~~~b~~\n> q\nx\n> q\na".length,
+      "~~a~~~~b~~\n> q\n\nx\n> q\n\na".length,
     ],
     ["a\n---\n", "a".length, "a".length],
   ])("restores a caret in the glued draft %j on the same character", (value, caret, settled) => {
