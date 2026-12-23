@@ -41,6 +41,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#322 失敗・停止したターンの結果と状態をそろえる](upstream-ledger/syy3-322.md)
 - [#323 プロバイダーの再開で別のセッションを干渉させない](upstream-ledger/syy3-323.md)
 - [#324 サブエージェントの起動・停止・完了を親に反映する](upstream-ledger/syy3-324.md)
+- [#325 予約タスクを予定どおり一度だけ起動する](upstream-ledger/syy3-325.md)
 - [#327 Webhook のフィルター・埋め込み・重複判定の食い違いと、設定の保存](upstream-ledger/syy3-327.md)
 - [#328 選択した変更のステージとコミット](upstream-ledger/328.md)
 - [#334 会話検索で長い入力を扱っても止まらないようにする](upstream-ledger/334.md)
