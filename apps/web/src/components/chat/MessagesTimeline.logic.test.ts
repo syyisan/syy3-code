@@ -3967,6 +3967,51 @@ describe("v2 run and attempt history", () => {
   );
 });
 
+it("puts a stopped reply's footer below the interrupt line, which sits among the work rows", () => {
+  const runId = RunId.make("stopped");
+  const at = (second: number) => `2026-01-01T00:00:0${second}Z`;
+  const rows = deriveMessagesTimelineRows({
+    timelineEntries: [
+      {
+        id: "command",
+        kind: "work",
+        createdAt: at(1),
+        entry: { id: "command", createdAt: at(1), runId, label: "Ran command", tone: "tool" },
+      },
+      {
+        id: "reply",
+        kind: "message",
+        createdAt: at(2),
+        message: {
+          id: "reply" as never,
+          role: "assistant",
+          text: "Partial reply",
+          runId,
+          createdAt: at(2),
+          updatedAt: at(2),
+          streaming: false,
+        },
+      },
+      {
+        id: "interrupt",
+        kind: "event",
+        createdAt: at(3),
+        projectedItem: {
+          visibility: "local",
+          item: { id: "interrupt", runId, type: "run_interrupt_result", status: "interrupted" },
+        } as never,
+      },
+    ],
+    latestRun: { runId, status: "interrupted", startedAt: at(0), completedAt: at(3) },
+    isWorking: false,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  });
+
+  expect(rows.map((row) => row.kind)).toEqual(["work", "message", "event", "assistant-meta"]);
+  expect(rows[1]).toMatchObject({ showAssistantMeta: false, assistantMetaBelow: true });
+});
+
 it.each([
   [undefined, ["first"]],
   [["first"], ["second"]],
