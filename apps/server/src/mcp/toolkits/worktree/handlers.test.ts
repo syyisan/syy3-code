@@ -79,6 +79,9 @@ const handoffFrom = <A, E>(
     >;
     readonly writeLayout: Effect.Effect<void>;
     readonly layoutRan: Effect.Effect<boolean>;
+    /** A post-checkout hook, which Git starts in each worktree it adds, and whether it ran. */
+    readonly writeHook: Effect.Effect<void>;
+    readonly hookRan: Effect.Effect<boolean>;
     readonly setupScriptRuns: ReadonlyArray<string>;
   }) => Effect.Effect<A, E, HandoffServices>,
   managedPolicy?: ManagedPolicySummary,
@@ -203,6 +206,7 @@ const handoffFrom = <A, E>(
     }
     state.workspaceRoot = project;
     const marker = path.join(tmp, "ran");
+    const hookMarker = path.join(tmp, "hook-ran");
 
     const toolkit = yield* WorktreeToolkit.pipe(
       Effect.provide(McpToolAccess.HandlersLayer.layer(WorktreeHandlers.layer)),
@@ -230,6 +234,14 @@ const handoffFrom = <A, E>(
         )
         .pipe(Effect.orDie),
       layoutRan: fileSystem.exists(marker).pipe(Effect.orDie),
+      writeHook: fileSystem
+        .writeFileString(
+          path.join(project, ".git", "hooks", "post-checkout"),
+          `#!/bin/sh\ntouch "${hookMarker.replaceAll("\\", "/")}"\n`,
+          { mode: 0o755 },
+        )
+        .pipe(Effect.orDie),
+      hookRan: fileSystem.exists(hookMarker).pipe(Effect.orDie),
       setupScriptRuns,
     });
   }).pipe(Effect.provide(dependencies), Effect.scoped);
@@ -264,6 +276,24 @@ it.live.each(belowFullAccess)(
         assert.deepEqual(result.setupScript, { status: "skipped" });
         assert.include(result.note, "Project setup scripts do not run");
         assert.deepEqual(setupScriptRuns, []);
+      }),
+    ),
+);
+
+it.live.each([
+  ...belowFullAccess.map((modes) => ({ ...modes, runs: false })),
+  { runtimeMode: "full-access" as const, interactionMode: "default" as const, runs: true },
+])(
+  "t3_worktree_handoff from a $runtimeMode/$interactionMode thread starts the repository's hooks: $runs",
+  ({ runs, ...modes }) =>
+    handoffFrom(modes, ({ handoff, writeHook, hookRan }) =>
+      Effect.gen(function* () {
+        yield* writeHook;
+
+        const result = yield* handoff;
+
+        assert.isString(result.worktreePath, result.message);
+        assert.equal(yield* hookRan, runs);
       }),
     ),
 );
