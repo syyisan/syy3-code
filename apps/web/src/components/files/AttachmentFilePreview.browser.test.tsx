@@ -2154,6 +2154,54 @@ it("copies the whole CSV after Select All, also when the browser refuses the asy
   }
 });
 
+it("copies every row of the selected ODS sheet after Select All, including rows not on screen", async () => {
+  const cell = (type: string, value: string) =>
+    `<table:table-row><table:table-cell office:value-type="${type}"><text:p>${value}</text:p></table:table-cell></table:table-row>`;
+  const shipments = Array.from({ length: 147 }, (_, i) => `Shipment ${i + 1}`);
+  const bytes = await new JSZip()
+    .file(
+      "content.xml",
+      `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Shipments">${shipments.map((name) => cell("string", name)).join("")}${cell("float", "-12.50")}${cell("string", "+3")}${cell("string", "Final shipment")}</table:table><table:table table:name="Returns">${cell("string", "Returned crate")}</table:table></office:spreadsheet></office:body></office:document-content>`,
+    )
+    .generateAsync({ type: "arraybuffer" });
+  const src = URL.createObjectURL(new Blob([bytes]));
+  try {
+    await using screen = await render(
+      <div style={{ display: "flex", height: 400, width: 600 }}>
+        <OfficeFilePreview name="shipments.ods" src={src} kind="ods" sizeBytes={bytes.byteLength} />
+      </div>,
+    );
+    const copySheet = async (firstCell: string) => {
+      const target = screen.getByRole("cell", { name: firstCell, exact: true });
+      await expect.element(target).toBeVisible();
+      await userEvent.click(target);
+      await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
+      const event = new ClipboardEvent("copy", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: new DataTransfer(),
+      });
+      target.element().dispatchEvent(event);
+      return event.clipboardData!.getData("text/plain").split(/\r?\n/);
+    };
+    await vi.waitFor(async () =>
+      // The signed number stays a number; text that a spreadsheet would run as a formula is quoted.
+      expect(await copySheet("Shipment 1")).toEqual([
+        ...shipments,
+        "-12.50",
+        "'+3",
+        "Final shipment",
+      ]),
+    );
+    await screen.getByRole("button", { name: "Next sheet", exact: true }).click();
+    await vi.waitFor(async () =>
+      expect(await copySheet("Returned crate")).toEqual(["Returned crate"]),
+    );
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+});
+
 it.each([
   ["one.csv", "text/csv", "name\nAda\n", "1 row · 1 column ·"],
   ["two.csv", "text/csv", "name,count\nAda,1\nGrace,2\n", "2 rows · 2 columns ·"],
