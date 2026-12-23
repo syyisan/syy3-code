@@ -427,6 +427,10 @@
       "types": "./src/testing/longTempDir.ts",
       "import": "./src/testing/longTempDir.ts"
     },
+    "./testing/tempDirectory": {
+      "types": "./src/testing/tempDirectory.ts",
+      "import": "./src/testing/tempDirectory.ts"
+    },
     "./testing/windowsSh": {
       "types": "./src/testing/windowsSh.ts",
       "import": "./src/testing/windowsSh.ts"
