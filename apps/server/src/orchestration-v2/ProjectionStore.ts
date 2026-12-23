@@ -7147,26 +7147,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     )(
       function* (threadId, runIds) {
         if (runIds?.length === 0) return [];
+        // Even a payload's size costs a table read, so the covering index of migration 192 picks a
+        // few runs' rows before any is measured.
         const rows = yield* sql<{
           readonly rowid: number;
           readonly turn_item_id: string;
           readonly type: string;
           readonly eligible: number;
-          readonly bytes: number;
         }>`
           SELECT rowid, turn_item_id, type,
-            type IN ${sql.literal(HANDOFF_HISTORY_ITEM_TYPES_LIST)} AS eligible,
-            octet_length(payload_json) AS bytes
+            type IN ${sql.literal(HANDOFF_HISTORY_ITEM_TYPES_LIST)} AS eligible
           FROM orchestration_v2_projection_turn_items
-          WHERE thread_id = ${threadId}
+            ${runIds === undefined ? sql`` : sql`INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx`}
+          WHERE thread_id = ${threadId} AND inline_work_output >= 0
             ${yield* knownTurnItemsOnly(threadId)}
             ${runIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, runIds)}
-          ORDER BY ${runIds === undefined ? sql`ordinal` : sql`+ordinal`} ASC, turn_item_id ASC
+          ORDER BY ordinal ASC, turn_item_id ASC
         `;
         const past = toolRowsPastHandoff(rows);
+        const wanted = rows.filter((row) => row.eligible === 1 && !past.has(row));
+        const sizes =
+          wanted.length === 0
+            ? []
+            : yield* sql<{ readonly rowid: number; readonly bytes: number }>`
+                SELECT rowid, octet_length(payload_json) AS bytes
+                FROM orchestration_v2_projection_turn_items
+                WHERE rowid IN (SELECT value FROM json_each(${encodeRowIdList(wanted.map((row) => row.rowid))}))
+              `;
+        const bytes = new Map(sizes.map((row) => [row.rowid, row.bytes]));
         const read: OrchestrationV2TurnItem[] = [];
         yield* visitPayloadPages(
-          rows.filter((row) => row.eligible === 1 && !past.has(row)),
+          wanted.map(({ rowid }) => ({ rowid, bytes: bytes.get(rowid) ?? 0 })),
           (payload) =>
             decodeTurnItemPayload(payload).pipe(
               Effect.map((item) => {

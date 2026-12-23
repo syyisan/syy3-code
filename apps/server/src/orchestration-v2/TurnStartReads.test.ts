@@ -890,7 +890,22 @@ it.effect("reads only the switch history that a handoff can carry", () =>
     yield* putItem("imported", 301, null, answer("imported"));
     yield* putItem("other", 302, RunId.make("run:switch-history:other"), answer("other"));
 
-    const history = yield* store.getProviderSwitchHistory(threadId, runIds);
+    const statements: Array<string> = [];
+    const history = yield* store.getProviderSwitchHistory(threadId, runIds).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        statements.push(statement.compile()[0]);
+        return Effect.succeed(statement);
+      }),
+    );
+    // Rows are picked on the index alone: measuring them here would read a long thread's pages.
+    const query = statements.find((statement) => statement.includes("AS eligible"));
+    assert.isDefined(query);
+    const sql = yield* SqlClient.SqlClient;
+    const plan = yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`);
+    assert.include(
+      plan.map((row) => row.detail).join("\n"),
+      "COVERING INDEX orchestration_v2_projection_turn_items_fold_run_idx (run_id=?)",
+    );
     assert.deepEqual(
       history.map((item) => item.id),
       ["first", "thought", ...commands, "last"].map((id) => TurnItemId.make(id)),

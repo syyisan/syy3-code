@@ -28,7 +28,7 @@ it.effect("adds the step's message to an existing database, and runs again witho
     assert.deepEqual(yield* messages, [{ name: "write", message_id: null }]);
 
     yield* sql`UPDATE workflow_steps SET message_id = 'message:step'`;
-    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 191`;
+    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 191`;
     yield* runMigrations();
     assert.deepEqual(yield* messages, [{ name: "write", message_id: "message:step" }]);
     assert.isFalse(yield* hasPendingMigrations());
