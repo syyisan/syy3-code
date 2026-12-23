@@ -61,6 +61,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
 - [#451 更新が保留の間の単独のサーバーの起動](upstream-ledger/451.md)
 - [#464 内容検索が git の設定に左右される不具合](upstream-ledger/464.md)
+- [#502 待っている Webhook の配信をタスクごとに探す索引](upstream-ledger/syy3-502.md)
 - [#504 送信に失敗したメッセージのコピーと、再接続中の送信](upstream-ledger/504.md)
 - [#506 「今すぐ送信」で動いた追加の依頼の待機](upstream-ledger/506.md)
 
@@ -98,6 +99,25 @@ bash scripts/find-upstream-picks.sh 28592454d7 origin/main
 第 2 引数を省くと `HEAD` を調べる。結果はタブ区切りで、手動移植の `ported from upstream` も検索する。最初に取り込んだマージのメッセージから PR 番号が分かる場合は表示する。複数コミットにまたがる移植の全体は、台帳の PR 番号から確認する。
 
 履歴をまとめる前の取り込みは、このリポジトリのコミットからは分からない（上の `git cherry` と `git log --grep` にも出ない）。[upstream-watch-baselines.json](../../.github/scripts/upstream-watch-baselines.json) の `imported` を見る。スクリプトは、履歴に記録がなく `imported` にある SHA を標準エラーに表示する。
+
+## 上流の DB の変化を調べる
+
+T3 Code の DB を引き取れる状態が続いているかを、定例調査のたびに調べる。DB もネットワークも使わず、取得済みのコミットだけを読む。
+
+```sh
+git fetch --no-tags https://github.com/pingdotgg/t3code.git main
+node scripts/check-upstream-database.ts FETCH_HEAD
+```
+
+終了コードは、変化なしが 0、変化ありが 2、確かめられなかったときが 1。報告するのは、登録していない migration、番号・名前・中身（呼び出すコードと、使うモジュールの読み込み時に動くコードを含む）が変わった migration、フォークにないイベントと turn item の種類。`@t3tools/contracts` の中の変更は、migration の中身の比較には含めない。
+
+基準は、テスト用の DB（`apps/server/src/persistence/testkit/upstreamDatabases/`）のうちいちばん新しいものを作った上流のコミットで、ほかに更新する値はない。migration を登録したのに DB を作り直していないときは「基準が古い」と報告する。
+
+変化があったら、次の順で対応する。DB を作り直すと基準が進み、報告された変化は確認済みになるので、**先に内容を確かめる**。
+
+1. 報告された変化が、引き取った DB で問題ないかを確かめる。migration は `packages/shared/src/databaseMigrationHistory.ts` に登録するか、取り込む。
+2. 確かめたことを[台帳](upstream-ledger/syy3-369.md)に書く。
+3. 台帳の「テスト用の DB」の手順で、変化を含む nightly の DB に作り直す。
 
 ## Upstream watch の基準
 

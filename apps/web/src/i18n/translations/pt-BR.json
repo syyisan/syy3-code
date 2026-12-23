@@ -5765,6 +5765,7 @@
   "f0d79aa56f06663f": "Este arquivo é grande demais para ser mostrado por inteiro. As contagens incluem todas as alterações.",
   "ec9e0be8ec693302": "Recolher todas as pastas",
   "b791dd86f7991cc0": "Expandir todas as pastas",
+  "7c35ad81da49dfdc": "Esta linha é longa demais para leitores de tela. Desative a quebra de linha para lê-la.",
   "7fdde2b893ba1b9d": "Removido",
   "e58ce271d835b447": "Adicionado",
   "07b9970b662ab70d": "Mostrar o código Mermaid",
@@ -13834,5 +13835,7 @@
   "421e06dd252c6ea0": "Insira novamente o valor de {names}. Um segredo salvo só é mantido com o mesmo nome e sem alterar sensitive e valueRedacted.",
   "293fe7c9a789337a": "As alterações valem quando a próxima sessão de um agente começar.",
   "cbb1dea26e476497": "model context protocol ferramentas adicionar remover stdio http comando url cabeçalhos segredos agente",
-  "48a4b48971d65728": "A imagem colada ainda não terminou de ser copiada. Cole novamente em instantes."
+  "48a4b48971d65728": "A imagem colada ainda não terminou de ser copiada. Cole novamente em instantes.",
+  "359def75ca302c76": "Algumas configurações em {environment} não são compatíveis",
+  "c8d2cfcd9423e495": "O {appName} não tem estas configurações e as remove do settings.json ao salvar: {settings}. Elas foram copiadas para {path}, que pode conter senhas ou chaves."
 }

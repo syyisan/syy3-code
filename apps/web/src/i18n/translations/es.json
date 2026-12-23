@@ -5765,6 +5765,7 @@
   "f0d79aa56f06663f": "Este archivo es demasiado grande para mostrarlo completo. Los recuentos incluyen todos los cambios.",
   "ec9e0be8ec693302": "Contraer todas las carpetas",
   "b791dd86f7991cc0": "Expandir todas las carpetas",
+  "7c35ad81da49dfdc": "Esta línea es demasiado larga para los lectores de pantalla. Desactiva el ajuste de línea para leerla.",
   "7fdde2b893ba1b9d": "Eliminado",
   "e58ce271d835b447": "Añadido",
   "07b9970b662ab70d": "Mostrar el código fuente de Mermaid",
@@ -13830,5 +13831,7 @@
   "421e06dd252c6ea0": "Vuelve a introducir el valor de {names}. Un secreto guardado solo se conserva con el mismo nombre y sin cambiar sensitive ni valueRedacted.",
   "293fe7c9a789337a": "Los cambios se aplican cuando empieza la siguiente sesión de un agente.",
   "cbb1dea26e476497": "model context protocol herramientas añadir quitar stdio http comando url encabezados secretos agente",
-  "48a4b48971d65728": "La imagen pegada aún no ha terminado de copiarse. Vuelve a pegarla en un momento."
+  "48a4b48971d65728": "La imagen pegada aún no ha terminado de copiarse. Vuelve a pegarla en un momento.",
+  "359def75ca302c76": "Algunos ajustes de {environment} no son compatibles",
+  "c8d2cfcd9423e495": "{appName} no tiene estos ajustes y los elimina de settings.json al guardar: {settings}. Se copiaron en {path}, que puede contener contraseñas o claves."
 }
