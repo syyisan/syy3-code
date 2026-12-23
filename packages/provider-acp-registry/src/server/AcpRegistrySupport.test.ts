@@ -1860,7 +1860,7 @@ describe("AcpRegistrySupport", () => {
     );
   });
 
-  it.effect("filters runner recipes that the environment cannot prepare", () => {
+  it.effect("lists runner recipes the environment cannot prepare yet", () => {
     const runnerAgent = makeAgent({ npx: { package: "@example/acp@1.2.3" } });
     const binaryAgent = {
       ...makeAgent({
@@ -1883,7 +1883,7 @@ describe("AcpRegistrySupport", () => {
       });
       const result = yield* resolver.search({ query: "" });
 
-      expect(result.agents.map((agent) => agent.id)).toEqual(["binary-agent"]);
+      expect(result.agents.map((agent) => agent.id)).toEqual(["binary-agent", "example-agent"]);
     }).pipe(
       Effect.scoped,
       Effect.provide(
