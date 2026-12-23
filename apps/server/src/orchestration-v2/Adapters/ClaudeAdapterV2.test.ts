@@ -12113,6 +12113,46 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     },
     {
       status: 429,
+      cooldown: "short retry after",
+      seconds: 256,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later. (retry after 4m16s)",
+    },
+    {
+      status: 429,
+      cooldown: "short retry after without duration",
+      seconds: 0,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later. (retry after unknown)",
+    },
+    {
+      status: 429,
+      cooldown: "retry after last error",
+      seconds: 7706,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (retry after 2h8m26s)",
+    },
+    {
+      status: 429,
+      cooldown: "retry before last error",
+      seconds: 60,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down via provider anthropic (retry after 1m) (last error: rate_limit_error (retry after 1h))",
+    },
+    {
+      status: 429,
+      cooldown: "nested retry",
+      seconds: 0,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (last error: rate_limit_error (retry after 1h))",
+    },
+    {
+      status: 429,
       cooldown: "untyped rejection",
       seconds: 8777,
       proxy: true,

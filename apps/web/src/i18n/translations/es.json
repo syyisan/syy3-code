@@ -4590,6 +4590,7 @@
   "393308c663f983cb": "Carga del equipo",
   "9429f8ff8866edac": "CPU",
   "42a02a4b27828027": "No disponible",
+  "7a4d9975f30cad56": "{amount} (parcial)",
   "09d64bd5fdc06a60": "{count, plural, one {{count} CPU} other {{count} CPU}}",
   "79a21371b8db96da": "El trabajo espera una CPU libre o el disco, así que los agentes van lentos.",
   "c51c980459a069c6": "Memoria",
@@ -13181,9 +13182,8 @@
   "31fd849033990734": "No hay proveedores",
   "0d4d01729dabc81e": "{count, plural, one {{count} proveedor} other {{count} proveedores}}",
   "19ace67a44293eba": "Uso",
-  "26f2732fd6317056": [
-    "La estimación de API excluye",
-    " ",
+  "dc3338a346b7a2c4": [
+    "La estimación de API excluye ",
     {
       "i": 1,
       "k": "_gt_value_1",
@@ -13253,11 +13253,13 @@
       "v": "v"
     }
   ],
-  "218d7bca77da345b": "{target} asigna este modelo. Quítalo de \"Aplicar a\" o borra antes su asignación.",
   "60ccdf9bdb7c3149": "Asígnalo a un modelo distinto.",
   "3155a2bd93dd97d9": "{field} es obligatorio en {target}.",
+  "b593badc69eec512": "Las asignaciones de modelos no pueden formar un ciclo.",
   "757c752842c88658": "Usa números no negativos para los precios.",
+  "fa7e310b41b066d1": "{field} es obligatoria.",
   "a308e844f2e82778": "Las asignaciones de modelos no pueden formar un ciclo en {target}.",
+  "916626c26e96e80c": "{count, plural, =1 {{target} asigna este modelo. Quítalo de \"Aplicar a\" o borra antes su asignación.} other {{target} asignan este modelo. Quítalos de \"Aplicar a\" o borra antes sus asignaciones.}}",
   "b6be43c36bab124c": "Actualiza el servidor para asignar modelos",
   "1eee306da7eb0382": "No se pudo guardar. Inténtalo de nuevo.",
   "435dd01dc4455e95": "Tokens procesados por hora y proveedor",

@@ -1,6 +1,6 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 
-import { resolveModelAliases, UsageAggregator } from "./usageAggregation.ts";
+import { makeUsageDayFormatter, resolveModelAliases, UsageAggregator } from "./usageAggregation.ts";
 import { createOverrideRateTable, type RateTable } from "./usagePricing.ts";
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
 
@@ -254,13 +254,22 @@ describe("UsageAggregator", () => {
     ]);
   });
 
-  it("counts tokens but not cost for a model with no rate", () => {
+  it("keeps reported costs separate from cache savings coverage without a model rate", () => {
     const result = aggregate([record({ model: "kimi-k3" })]);
 
     expect(result.buckets[0]?.costUsd).toBe(0);
     expect(result.buckets[0]?.costSource).toBe("unpriced");
     expect(result.buckets[0]?.unpricedRecords).toBe(1);
     expect(result.buckets[0]?.totals.outputTokens).toBe(50);
+
+    const reported = record({ model: "kimi-k3", reportedCostUsd: 2 });
+    const rows = [reported, { ...reported, rateModel: "claude-fable-5" }];
+    expect(aggregate(rows).buckets[0]).toMatchObject({
+      costUsd: 4,
+      unpricedRecords: 0,
+      pricedCachedInputTokens: 1000,
+      cacheSavingsUsd: expect.closeTo(0.009),
+    });
   });
 
   it("prefers a reported cost over the rate table", () => {
@@ -332,5 +341,26 @@ describe("resolveModelAliases", () => {
       ["shared", "example-model"],
       ["validAfterLoops", "example-model"],
     ]);
+  });
+});
+
+describe("makeUsageDayFormatter", () => {
+  it("reuses Intl results across a non-UTC day", () => {
+    const dayStart = Date.UTC(2026, 9, 14);
+    const timestamps = Array.from({ length: 96 }, (_, i) => dayStart + i * 15 * 60 * 1000 + 1000);
+    const toDay = makeUsageDayFormatter("America/New_York");
+    using format = vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts");
+    const labels = timestamps.map(toDay);
+    expect(new Set(labels)).toEqual(new Set(["2026-10-13", "2026-10-14"]));
+    expect(format.mock.calls.length).toBeGreaterThan(0);
+    expect(format.mock.calls.length).toBeLessThanOrEqual(8);
+  });
+
+  it("keeps exact labels when a clock rollback crosses back over midnight", () => {
+    // St. John's fell back from 00:01 to 23:01 on 2010-11-07, re-entering November 6.
+    const toDay = makeUsageDayFormatter("America/St_Johns");
+    expect(toDay(Date.parse("2010-11-07T02:35:00Z"))).toBe("2010-11-06");
+    expect(toDay(Date.parse("2010-11-07T02:00:00Z"))).toBe("2010-11-06");
+    expect(toDay(Date.parse("2010-11-07T02:30:30Z"))).toBe("2010-11-07");
   });
 });

@@ -4591,6 +4591,7 @@
   "393308c663f983cb": "Charge de la machine",
   "9429f8ff8866edac": "Processeur",
   "42a02a4b27828027": "Indisponible",
+  "7a4d9975f30cad56": "{amount} (partiel)",
   "09d64bd5fdc06a60": "{count, plural, one {{count} processeur} other {{count} processeurs}}",
   "79a21371b8db96da": "Le travail attend un processeur libre ou le disque, les agents sont donc lents.",
   "c51c980459a069c6": "Mémoire",
@@ -13185,9 +13186,8 @@
   "31fd849033990734": "Aucun fournisseur",
   "0d4d01729dabc81e": "{count, plural, one {{count} fournisseur} other {{count} fournisseurs}}",
   "19ace67a44293eba": "Utilisation",
-  "26f2732fd6317056": [
-    "L’estimation API exclut",
-    " ",
+  "dc3338a346b7a2c4": [
+    "L’estimation API exclut ",
     {
       "i": 1,
       "k": "_gt_value_1",
@@ -13257,11 +13257,13 @@
       "v": "v"
     }
   ],
-  "218d7bca77da345b": "{target} fait correspondre ce modèle. Retirez-le de « Appliquer à » ou effacez d’abord sa correspondance.",
   "60ccdf9bdb7c3149": "Faites correspondre à un autre modèle.",
   "3155a2bd93dd97d9": "{field} est requis sur {target}.",
+  "b593badc69eec512": "Les correspondances de modèles ne peuvent pas former de cycle.",
   "757c752842c88658": "Utilisez des nombres positifs ou nuls pour les prix.",
+  "fa7e310b41b066d1": "{field} est requise.",
   "a308e844f2e82778": "Les correspondances de modèles ne peuvent pas former de cycle sur {target}.",
+  "916626c26e96e80c": "{count, plural, =1 {{target} fait correspondre ce modèle. Retirez-le de « Appliquer à » ou effacez d’abord sa correspondance.} other {{target} font correspondre ce modèle. Retirez-les de « Appliquer à » ou effacez d’abord leurs correspondances.}}",
   "b6be43c36bab124c": "Mettez à jour le serveur pour faire correspondre des modèles",
   "1eee306da7eb0382": "Impossible d’enregistrer. Réessayez.",
   "435dd01dc4455e95": "Tokens traités par heure et par fournisseur",

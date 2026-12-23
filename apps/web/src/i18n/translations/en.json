@@ -4592,6 +4592,7 @@
   "393308c663f983cb": "Machine load",
   "9429f8ff8866edac": "CPU",
   "42a02a4b27828027": "Unavailable",
+  "7a4d9975f30cad56": "{amount} (partial)",
   "09d64bd5fdc06a60": "{count, plural, one {{count} CPU} other {{count} CPUs}}",
   "79a21371b8db96da": "Work waits for a free CPU or for the disk, so agents run slowly.",
   "c51c980459a069c6": "Memory",
@@ -13196,9 +13197,8 @@
   "31fd849033990734": "No providers",
   "0d4d01729dabc81e": "{count, plural, one {{count} providers} other {{count} providers}}",
   "19ace67a44293eba": "Usage",
-  "26f2732fd6317056": [
-    "API estimate excludes",
-    " ",
+  "dc3338a346b7a2c4": [
+    "API estimate excludes ",
     {
       "i": 1,
       "k": "_gt_value_1",
@@ -13268,11 +13268,13 @@
       "v": "v"
     }
   ],
-  "218d7bca77da345b": "{target} maps this model. Remove it from \"Apply to\" or clear its mapping first.",
   "60ccdf9bdb7c3149": "Map to a different model.",
   "3155a2bd93dd97d9": "{field} is required on {target}.",
+  "b593badc69eec512": "Model mappings cannot form a cycle.",
   "757c752842c88658": "Use non-negative numbers for prices.",
+  "fa7e310b41b066d1": "{field} is required.",
   "a308e844f2e82778": "Model mappings cannot form a cycle on {target}.",
+  "916626c26e96e80c": "{count, plural, =1 {{target} maps this model. Remove it from \"Apply to\" or clear its mapping first.} other {{target} map this model. Remove them from \"Apply to\" or clear their mappings first.}}",
   "b6be43c36bab124c": "Update server to map models",
   "1eee306da7eb0382": "Could not save. Try again.",
   "435dd01dc4455e95": "Hourly processed tokens by provider",
