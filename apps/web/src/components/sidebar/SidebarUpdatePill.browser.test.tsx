@@ -237,4 +237,45 @@ describe("SidebarUpdatePill update everything", () => {
     await expect.element(row.getByRole("cell", { name: label, exact: true })).toBeVisible();
     await expect.element(row.getByRole("cell", { name: "Claude", exact: true })).toBeVisible();
   });
+
+  it("still surfaces the update button for remote or provider updates when desktop updates are disabled", async () => {
+    const disabled: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      enabled: false,
+      status: "disabled",
+      availableVersion: null,
+      message: "Automatic updates on Linux require the AppImage or the .deb package.",
+    };
+    const checkForUpdate = vi.fn(async () => ({ checked: false, state: disabled }));
+    using _bridge = stubGlobal("desktopBridge", { checkForUpdate });
+    setup(disabled, { hasUpdates: true });
+    await using screen = await render(<SidebarUpdatePill />);
+
+    const button = screen.getByRole("button", { name: "Update everything" });
+    await expect.element(button).toBeVisible();
+    await userEvent.click(button);
+
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    expect(checkForUpdate).not.toHaveBeenCalled();
+  });
+
+  it("hides the button when desktop updates are disabled and nothing else needs updating", async () => {
+    setup({ ...nightlyUpdate([]), enabled: false, status: "disabled", availableVersion: null });
+    await using screen = await render(<SidebarUpdatePill />);
+    await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("keeps the button only for a failed check when there is nothing to update", async () => {
+    const upToDate: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      status: "up-to-date",
+      availableVersion: null,
+    };
+    setup(upToDate);
+    await using screen = await render(<SidebarUpdatePill />);
+    await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
+
+    await publish({ ...upToDate, status: "error", errorContext: "check", message: "offline" });
+    await expect.element(screen.getByRole("button", { name: /Check for updates/ })).toBeVisible();
+  });
 });

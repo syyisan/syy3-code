@@ -428,6 +428,25 @@ describe("DesktopSettings", () => {
     ),
   );
 
+  it.effect("saves a chosen Nightly track on an rc build so the final release keeps it", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* settings.setUpdateChannel("latest");
+        yield* settings.setUpdateChannel("nightly");
+
+        const persisted = yield* decodeDesktopSettingsPatch(
+          yield* fileSystem.readFileString(environment.desktopSettingsPath),
+        );
+        assert.equal(persisted.updateChannel, "nightly");
+        assert.isTrue(persisted.updateChannelConfiguredByUser);
+      }),
+      { appVersion: "1.2.1-rc.8" },
+    ),
+  );
+
   it.effect("persists wsl backend toggle and normalizes invalid distro names", () =>
     withSettings(
       Effect.gen(function* () {

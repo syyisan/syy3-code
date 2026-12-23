@@ -18,6 +18,7 @@ import {
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ProviderThreadNativeMetadata,
+  type OrchestrationV2SkippedRepository,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadLaunchInput,
   type ProviderDriverKind,
@@ -455,6 +456,69 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  const recordSkippedRepositories = Effect.fn("ThreadLaunchService.recordSkippedRepositories")(
+    function* (input: {
+      readonly commandId: CommandId;
+      readonly threadId: ThreadId;
+      readonly runId: RunId | null;
+      readonly repositories: ReadonlyArray<OrchestrationV2SkippedRepository>;
+      /** The worktree is gone, so a retry makes another one that may hold every repository. */
+      readonly worktreeRemoved?: boolean;
+    }) {
+      const { repositories, runId, threadId } = input;
+      const detail = TaskFolders.leftOutRepositoriesDetail(repositories);
+      if (detail === undefined) return;
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: yield* ids.allocate.event({ threadId }),
+            type: "turn-item.updated",
+            threadId,
+            ...(runId === null ? {} : { runId }),
+            occurredAt: now,
+            payload: {
+              id:
+                runId === null
+                  ? TurnItemId.make(`turn-item:${input.commandId}:skipped-repositories`)
+                  : ids.derive.runSignalTurnItem({ runId, signal: "skipped-repositories" }),
+              threadId,
+              runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "completed",
+              title: "Repositories left out",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "system_notice",
+              ...(input.worktreeRemoved
+                ? {
+                    level: "info",
+                    message: `Setup was cancelled and its worktree was removed. ${detail}`,
+                  }
+                : {
+                    message: detail,
+                    skippedRepositories: repositories.map(({ name, path, detail }) => ({
+                      name,
+                      path,
+                      detail,
+                    })),
+                  }),
+            },
+          },
+        ],
+      });
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not record the repositories a worktree went without", { cause }),
+    ),
+  );
+
   const recordWorktreeKept = Effect.fn("ThreadLaunchService.recordWorktreeKept")(
     function* (input: {
       readonly commandId: CommandId;
@@ -748,6 +812,8 @@ const make = Effect.gen(function* () {
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
     let launchRepositories: ReadonlySet<string> | undefined;
+    // Repositories the project only contains that could not get their worktree.
+    let skippedRepositories: ReadonlyArray<OrchestrationV2SkippedRepository> = [];
     let setupTerminalId: string | null = null;
     let workspaceRecorded = false;
     let workspaceReleased = false;
@@ -963,8 +1029,6 @@ const make = Effect.gen(function* () {
           }
         }
         yield* setupTracker.stageStatus(threadId, "checkout", "running");
-        // Set when a repository the project only contains could not get its worktree.
-        let leftOutDetail: string | undefined;
         let submoduleProgressReportedAt = Number.NEGATIVE_INFINITY;
         const progress: GitVcsDriver.CreateWorktreeProgress = {
           onWorktreeClaimed: (path) =>
@@ -1064,9 +1128,7 @@ const make = Effect.gen(function* () {
                     if (created.existingBranchIn?.size) {
                       launchRepositories = launchRepositories.difference(created.existingBranchIn);
                     }
-                    leftOutDetail = TaskFolders.leftOutRepositoriesDetail(
-                      created.skippedRepositories,
-                    );
+                    skippedRepositories = created.skippedRepositories;
                     return {
                       path: created.taskFolder.projectPath,
                       refName: created.branch,
@@ -1088,6 +1150,7 @@ const make = Effect.gen(function* () {
               : stage,
           ),
         }));
+        const leftOutDetail = TaskFolders.leftOutRepositoriesDetail(skippedRepositories);
         yield* leftOutDetail === undefined
           ? setupTracker.stageStatus(threadId, "checkout", "done")
           : setupTracker.stageStatus(threadId, "checkout", "warning", leftOutDetail);
@@ -1108,6 +1171,15 @@ const make = Effect.gen(function* () {
             Effect.tap(() =>
               Effect.sync(() => {
                 workspaceRecorded = true;
+              }),
+            ),
+            // Together with the binding: a retry reuses the worktree and never learns what it lacks.
+            Effect.andThen(
+              recordSkippedRepositories({
+                commandId: input.commandId,
+                threadId,
+                runId,
+                repositories: skippedRepositories,
               }),
             ),
             Effect.uninterruptible,
@@ -1453,6 +1525,14 @@ const make = Effect.gen(function* () {
                   branch: null,
                 })
                 .pipe(Effect.ignore);
+              if (workspaceRecorded)
+                yield* recordSkippedRepositories({
+                  commandId: input.commandId,
+                  threadId,
+                  runId,
+                  repositories: skippedRepositories,
+                  worktreeRemoved: true,
+                });
             }).pipe(
               // An in-flight repository add must record its checkout before removal reads the folder.
               (cleanup) =>

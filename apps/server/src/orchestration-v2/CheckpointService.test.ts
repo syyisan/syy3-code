@@ -24,8 +24,10 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import type * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -278,15 +280,11 @@ it.effect(
 
 it.effect.each([
   { label: "a reused checkpoint", source: 2, copy: true, calls: ["copy"] },
-  {
-    label: "a copy in a shared checkout",
-    source: 2,
-    copy: true,
-    shared: true,
-    calls: ["copy", "snapshot"],
-  },
   { label: "a declined copy", source: 2, copy: false, calls: ["copy", "snapshot"] },
   { label: "a copy slower than its budget", source: 2, calls: ["copy", "snapshot"] },
+  // The message waits for this, so a thread's folder is saved at most once, for rewind.
+  { label: "a copy in a thread", source: 2, copy: true, thread: true, calls: ["copy"] },
+  { label: "one snapshot in a thread", thread: true, calls: ["snapshot"] },
 ])("baselines a turn after steered queued messages with $label", (row) =>
   Effect.gen(function* () {
     const scope: OrchestrationV2CheckpointScope = {
@@ -329,8 +327,8 @@ it.effect.each([
         .captureBaseline({
           scope,
           ordinalWithinScope: 4,
-          sourceOrdinalWithinScope: row.source,
-          ...(row.shared
+          ...(row.source === undefined ? {} : { sourceOrdinalWithinScope: row.source }),
+          ...(row.thread
             ? { thread: { projectId: ProjectId.make("project:queue-gap"), worktreePath: null } }
             : {}),
         })
@@ -928,6 +926,154 @@ const layerRealGit = CheckpointService.layer.pipe(
   ),
   Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+);
+
+interface RewindFolder {
+  readonly fs: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly cwd: string;
+  readonly git: (args: ReadonlyArray<string>) => Effect.Effect<string>;
+  readonly write: (file: string, contents: string) => Effect.Effect<void>;
+}
+
+it.effect.each<{
+  readonly label: string;
+  /** What the user has in the folder when they send the message. */
+  readonly user: (
+    folder: RewindFolder,
+  ) => Effect.Effect<unknown, PlatformError.PlatformError, Scope.Scope>;
+  /** What the agent does the moment the message reaches it. */
+  readonly agent: (folder: RewindFolder) => Effect.Effect<unknown, PlatformError.PlatformError>;
+  readonly kept: Readonly<Record<string, string>>;
+}>([
+  {
+    label: "an agent that writes at once",
+    user: ({ write }) =>
+      Effect.andThen(write("file.txt", "my edit\n"), write("notes/new.txt", "my notes\n")),
+    agent: ({ fs, path, cwd, write }) =>
+      Effect.andThen(
+        write("file.txt", "agent\n"),
+        fs.remove(path.join(cwd, "notes"), { recursive: true }),
+      ),
+    kept: { "file.txt": "my edit\n", "notes/new.txt": "my notes\n" },
+  },
+  {
+    label: "a staged ignored file in an index only Git can compare",
+    user: ({ git, write }) =>
+      Effect.gen(function* () {
+        yield* write(".gitignore", "*.secret\n");
+        yield* write("staged.secret", "my secret\n");
+        yield* write("loose.secret", "never staged\n");
+        yield* git(["add", "-f", ".gitignore", "staged.secret"]);
+        yield* git(["update-index", "--index-version", "4"]);
+      }),
+    agent: ({ git, write }) =>
+      Effect.andThen(write("staged.secret", "agent\n"), git(["add", "-f", "loose.secret"])),
+    kept: { "staged.secret": "my secret\n", "loose.secret": "never staged\n" },
+  },
+  {
+    label: "submodules, one with work inside and one not checked out",
+    user: ({ fs, path, cwd, git, write }) =>
+      Effect.gen(function* () {
+        const source = yield* fs.makeTempDirectoryScoped({ prefix: "t3-rewind-sub-" });
+        yield* git(["clone", "--quiet", cwd, source]);
+        yield* git([
+          "-c",
+          "protocol.file.allow=always",
+          "submodule",
+          "add",
+          "--quiet",
+          source,
+          "sub",
+        ]);
+        yield* write("sub/file.txt", "my submodule edit\n");
+        yield* write("sub/new.txt", "my submodule notes\n");
+        yield* fs.makeDirectory(path.join(cwd, "empty"));
+        yield* git(["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},empty`]);
+        yield* git(["commit", "--quiet", "-m", "add submodules"]);
+      }),
+    agent: ({ write }) => write("file.txt", "agent\n"),
+    kept: {
+      "file.txt": "committed\n",
+      "sub/file.txt": "my submodule edit\n",
+      "sub/new.txt": "my submodule notes\n",
+    },
+  },
+])("a rewind keeps the user's files with $label", (row) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-rewind-" }));
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const git = (args: ReadonlyArray<string>) =>
+      driver.execute({ operation: "test", cwd, args }).pipe(
+        Effect.map((result) => result.stdout),
+        Effect.orDie,
+      );
+    const write = (file: string, contents: string) =>
+      fs
+        .makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true })
+        .pipe(Effect.andThen(fs.writeFileString(path.join(cwd, file), contents)), Effect.orDie);
+    const folder: RewindFolder = { fs, path, cwd, git, write };
+    yield* git(["init"]);
+    yield* git(["config", "user.email", "test@test.com"]);
+    yield* git(["config", "user.name", "Test"]);
+    yield* git(["config", "core.autocrlf", "false"]);
+    yield* write("file.txt", "committed\n");
+    yield* git(["add", "."]);
+    yield* git(["commit", "-m", "initial"]);
+
+    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+    const nodeId = NodeId.make("node:rewind-kept");
+    const scope = yield* checkpoints.prepareRootRunScope({
+      threadId: ThreadId.make("thread:rewind-kept"),
+      runId: RunId.make("run:rewind-kept"),
+      rootNodeId: nodeId,
+      providerThreadId: ProviderThreadId.make("provider-thread:rewind-kept"),
+      cwd,
+      createdAt: yield* DateTime.now,
+    });
+    yield* row.user(folder);
+    // No earlier turn left a checkpoint, so this is the one a rewind goes back to.
+    yield* checkpoints.captureBaseline({
+      scope,
+      ordinalWithinScope: 1,
+      thread: { projectId: ProjectId.make("project:rewind-kept"), worktreePath: cwd },
+    });
+    yield* row.agent(folder);
+    const reply = yield* checkpoints.capture({
+      scope,
+      runId: scope.runId,
+      nodeId,
+      ordinalWithinScope: 2,
+      appRunOrdinal: 2,
+      capturedAt: scope.createdAt,
+    });
+    assert.strictEqual(reply.status, "ready");
+    yield* checkpoints.restore({
+      targets: [
+        {
+          scope,
+          checkpoint: {
+            ordinalWithinScope: 1,
+            ref: yield* CheckpointService.checkpointRefForScopeOrdinal({
+              scopeId: scope.id,
+              ordinalWithinScope: 1,
+            }),
+            status: "ready",
+          },
+        },
+      ],
+      scopes: [scope],
+    });
+    const found: Record<string, string> = {};
+    for (const file of Object.keys(row.kept)) {
+      found[file] = yield* fs
+        .readFileString(path.join(cwd, file))
+        .pipe(Effect.orElseSucceed(() => "gone"));
+    }
+    assert.deepEqual(found, row.kept);
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
 it.effect("puts back what was staged when a file rewind fails partway", () =>

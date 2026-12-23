@@ -7,6 +7,7 @@ import * as NodeVM from "node:vm";
 
 import { assert, describe, it } from "vite-plus/test";
 
+import { devAppPattern } from "./dev-app-cleanup.ts";
 import {
   makeDevelopmentEnvironmentScript,
   makeDevelopmentLauncherScript,
@@ -147,6 +148,12 @@ async function runDevElectronStartup({
       resolveElectronLaunchCommand: (args) => ({ electronPath: "electron", args }),
       waitForResources: async () => undefined,
       URL,
+      console: { error: () => undefined },
+      DevAppCleanup: {
+        findDevApps: () => [],
+        terminateDevApps: () => undefined,
+        runDevAppCleanup: async (result) => result,
+      },
       ...makeFakeClock(),
       process: {
         env: { VITE_DEV_SERVER_URL: "http://localhost:1234" },
@@ -157,18 +164,6 @@ async function runDevElectronStartup({
       ...context,
     },
   );
-}
-
-async function startupCleanupPattern(desktopDir) {
-  let pattern;
-  await runDevElectronStartup({
-    desktopDir,
-    spawnSync: (command, args) => {
-      if (command === "pkill" && args.includes("-f")) pattern = args.at(-1);
-    },
-  });
-  assert.isString(pattern);
-  return pattern;
 }
 
 function makeFakeClock() {
@@ -255,6 +250,25 @@ it("dev supervisor stops Electron and exits once its parent process goes away", 
   assert.lengthOf(exitCodes, 1, "supervisor did not exit after its parent process went away");
 });
 
+it("dev supervisor stops relaunching an app that keeps exiting right after it starts", async () => {
+  const clock = makeFakeClock();
+  let launches = 0;
+  await runDevElectronStartup({
+    ...clock,
+    spawn: () => {
+      launches += 1;
+      const app = new NodeEvents.EventEmitter();
+      app.pid = 5151;
+      app.kill = () => undefined;
+      clock.setTimeout(() => app.emit("exit", 1, null), 100);
+      return app;
+    },
+  });
+
+  await clock.advance(60_000);
+  assert.equal(launches, 3);
+});
+
 it
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Native pgrep is unavailable on Windows.
   .skipIf(NodeOS.platform() === "win32")
@@ -262,7 +276,7 @@ it
     "/tmp/t3-feature.one/apps/desktop",
     "/tmp/t3-feature.one [two](three)+?^${four}|back\\slash*/apps/desktop",
   ])("dev cleanup matches only the literal root argument: %s", async (desktopDir) => {
-  const pattern = await startupCleanupPattern(desktopDir);
+  const pattern = devAppPattern(desktopDir);
   const flag = `--t3code-dev-root=${desktopDir}`;
   const argvCases = [
     [flag],

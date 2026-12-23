@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as DesktopNetworkCost from "../app/DesktopNetworkCost.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -50,6 +51,7 @@ export interface UpdatesHarnessOptions {
   readonly wslBackend?: boolean;
   /** Each read of the signed feed's deprecation list; empty by default. */
   readonly deprecationList?: Parameters<typeof DeprecationList.layerTest>[0];
+  readonly metered?: boolean;
 }
 
 export function makeHarness(options: UpdatesHarnessOptions = {}) {
@@ -323,6 +325,13 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     Layer.provide(layerFileSystem),
     Layer.provide(DesktopUpdatePolicy.layerTest(options.policy)),
     Layer.provide(DeprecationList.layerTest(options.deprecationList)),
+    Layer.provide(
+      Layer.succeed(DesktopNetworkCost.DesktopNetworkCost, {
+        isMetered: Effect.fn("DesktopNetworkCost.isMetered")(function* () {
+          return yield* Effect.succeed(options.metered === true);
+        }),
+      }),
+    ),
     Layer.provideMerge(layerUpdater),
     Layer.provideMerge(layerPowerMonitor),
     Layer.provideMerge(layerWindow),

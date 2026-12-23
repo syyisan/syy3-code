@@ -248,6 +248,7 @@ export const make = Effect.gen(function* () {
       databaseStorage: true,
       textGeneratorUpdates: true,
       secretSourceCheck: true,
+      fileWriteRevisions: true,
       webhookNotifications: true,
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,

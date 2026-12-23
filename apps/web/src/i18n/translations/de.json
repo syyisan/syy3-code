@@ -1,4 +1,5 @@
 {
+  "29987bd71cde67a7": "Dieser Worktree wurde ohne {repositories} erstellt. {reason}",
   "eaaa76956055b6b6": "Ab der letzten Antwort forken",
   "4d52ed8049ea3976": "Ab der letzten Antwort kann kein Fork erstellt werden.",
   "4bcfa3b976a421cf": "Nebenchat",
@@ -5887,6 +5888,7 @@
   "fa347e700afd8d04": "Der Pfad verweist auf einen Ort außerhalb des Arbeitsbereichs.",
   "2d6da78ecabfd210": "Auf den Arbeitsbereichsordner konnte nicht zugegriffen werden.",
   "fdf4cf5389fb7848": "Auf die Datei konnte nicht zugegriffen werden, oder sie konnte nicht gelesen werden. Sie fehlt möglicherweise oder ist nicht zugänglich.",
+  "5c1095124930fa19": "„{path}“ wurde auf der Festplatte geändert, während du die Datei bearbeitet hast. Öffne sie erneut, um zu wählen, welche Version bleibt.",
   "37cbd2ecc659a007": "Datei",
   "b5188f172f59ca79": "Diese Verbindung kann keine Host-Dateien lesen.",
   "c3c5d36466ad2191": "Datei im Vorschaubrowser öffnen",

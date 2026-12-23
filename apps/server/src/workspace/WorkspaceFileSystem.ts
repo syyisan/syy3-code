@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import type {
   FilesystemEntryMetadata,
@@ -12,7 +14,9 @@ import type {
   ProjectWriteFileResult,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -33,6 +37,8 @@ import { absolutePathLeadsToForeignShare, findForeignShareLink } from "./foreign
 import { toHostDrivePath } from "./hostDrivePath.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
+// A file that was opened below the read limit can grow past it while somebody types.
+const SAVE_COMPARE_MAX_BYTES = 8 * PROJECT_READ_FILE_MAX_BYTES;
 // Reading a file whose bytes never arrive (macOS evicted it to iCloud and the sync is stalled) holds a
 // libuv pool thread until the OS answers; no timeout or interruption frees it. Two lanes leave half of
 // the default four-thread pool to the rest of the server.
@@ -113,6 +119,19 @@ export class WorkspaceBinaryFileError extends Schema.TaggedError<WorkspaceBinary
   }
 }
 
+export class WorkspaceFileChangedError extends Schema.TaggedError<WorkspaceFileChangedError>()(
+  "WorkspaceFileChangedError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Workspace file '${this.relativePath}' in '${this.workspaceRoot}' changed on disk and was not written: ${this.resolvedPath}`;
+  }
+}
+
 export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceFileSystemOperationError,
   WorkspaceFilePathEscapeError,
@@ -140,6 +159,7 @@ export class WorkspaceFileSystem extends Context.Service<
     ) => Effect.Effect<
       ProjectWriteFileResult,
       | WorkspaceFileSystemError
+      | WorkspaceFileChangedError
       | WorkspacePaths.WorkspacePathOutsideRootError
       | KnownWorkspaces.UnknownWorkspaceError
     >;
@@ -164,6 +184,115 @@ async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
     return false;
   } finally {
     await handle.close();
+  }
+}
+
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code ?? "";
+
+// Some FUSE and network drives lack chmod, fsync, or rename over a file; Windows reports UNKNOWN there.
+// Not a full disk or an I/O error: a direct write empties the file first, and would then lose it.
+const REPLACE_REFUSED = new Set([
+  "EACCES",
+  "EPERM",
+  "EINVAL",
+  "ENAMETOOLONG",
+  "ENOSYS",
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "UNKNOWN",
+]);
+
+/** Changes with every write to the file and with every file put in its place. */
+async function fileVersion(filePath: string): Promise<string | null> {
+  const stat = await NodeFSP.lstat(filePath, { bigint: true }).catch(() => null);
+  return stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+/**
+ * Writes the new text beside the file, to be renamed over it. Null when there is no file yet, or
+ * when a rename would cut a hard link or change the owner, or the drive or folder does not allow it.
+ */
+async function stageReplacement(filePath: string, contents: string): Promise<string | null> {
+  let stat: NodeFS.Stats;
+  try {
+    // A rename also replaces a file that this process may not write, so opening it asks first.
+    const handle = await NodeFSP.open(
+      filePath,
+      NodeFS.constants.O_WRONLY |
+        (NodeFS.constants.O_NOFOLLOW ?? 0) |
+        (NodeFS.constants.O_NONBLOCK ?? 0),
+    );
+    stat = await handle.stat().finally(() => handle.close());
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return null;
+    throw error;
+  }
+  if (!stat.isFile() || stat.nlink > 1) return null;
+  const staged = NodePath.join(
+    NodePath.dirname(filePath),
+    `.t3-save-${NodeCrypto.randomUUID()}.tmp`,
+  );
+  try {
+    await NodeFSP.writeFile(staged, contents, { flag: "wx", mode: 0o600, flush: true });
+    const { uid, gid } = await NodeFSP.lstat(staged);
+    if (uid === stat.uid && gid === stat.gid) {
+      await NodeFSP.chmod(staged, stat.mode & 0o777);
+      return staged;
+    }
+    await NodeFSP.rm(staged, { force: true });
+    return null;
+  } catch (error) {
+    await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
+    if (REPLACE_REFUSED.has(errorCode(error))) return null;
+    throw error;
+  }
+}
+
+/** False, with the file left alone, when it no longer has the expected version. */
+async function saveFile(
+  filePath: string,
+  contents: string,
+  expectedVersion: string | null,
+): Promise<boolean> {
+  const isExpected = async () =>
+    expectedVersion === null || (await fileVersion(filePath)) === expectedVersion;
+  const staged = await stageReplacement(filePath, contents);
+  try {
+    if (!(await isExpected())) return false;
+    if (staged !== null) {
+      try {
+        await NodeFSP.rename(staged, filePath);
+        return true;
+      } catch (error) {
+        // Windows refuses while another program has the file open, Linux when it is a mount point.
+        const code = errorCode(error);
+        if (!REPLACE_REFUSED.has(code) && code !== "EBUSY" && code !== "EXDEV") throw error;
+      }
+      if (!(await isExpected())) return false;
+    }
+    let handle: NodeFSP.FileHandle;
+    try {
+      // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
+      handle = await NodeFSP.open(
+        filePath,
+        NodeFS.constants.O_WRONLY |
+          (expectedVersion === null ? NodeFS.constants.O_CREAT : 0) |
+          (NodeFS.constants.O_NOFOLLOW ?? 0),
+      );
+    } catch (error) {
+      if (expectedVersion !== null && errorCode(error) === "ENOENT") return false;
+      throw error;
+    }
+    try {
+      // Windows rejects O_TRUNC without O_CREAT, so the open file is emptied instead.
+      await handle.truncate();
+      await handle.writeFile(contents);
+    } finally {
+      await handle.close();
+    }
+    return true;
+  } finally {
+    if (staged !== null) await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
   }
 }
 
@@ -441,10 +570,11 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  const readFile: WorkspaceFileSystem["Service"]["readFile"] = Effect.fn(
-    "WorkspaceFileSystem.readFile",
-  )(function* (input) {
-    const target = yield* resolveReadTarget(input);
+  const readTarget = Effect.fn("WorkspaceFileSystem.readTarget")(function* (
+    input: ProjectReadFileInput,
+    target: Effect.Success<ReturnType<typeof resolveReadTarget>>,
+    maxBytes: number,
+  ) {
     const absentResult = {
       relativePath: target.relativePath,
       contents: "",
@@ -508,7 +638,7 @@ export const make = Effect.gen(function* () {
             });
           }
 
-          const bytesToRead = Math.min(stat.size, PROJECT_READ_FILE_MAX_BYTES);
+          const bytesToRead = Math.min(stat.size, maxBytes);
           const buffer = Buffer.alloc(bytesToRead);
           let offset = 0;
           while (offset < bytesToRead) {
@@ -528,7 +658,7 @@ export const make = Effect.gen(function* () {
             offset += bytesRead;
           }
           const fileBytes = buffer.subarray(0, offset);
-          const truncated = stat.size > PROJECT_READ_FILE_MAX_BYTES;
+          const truncated = stat.size > maxBytes;
           const binaryFileError = () =>
             new WorkspaceBinaryFileError({
               workspaceRoot: input.cwd,
@@ -582,6 +712,13 @@ export const make = Effect.gen(function* () {
           ),
       }),
     );
+  });
+
+  const readFile: WorkspaceFileSystem["Service"]["readFile"] = Effect.fn(
+    "WorkspaceFileSystem.readFile",
+  )(function* (input) {
+    const target = yield* resolveReadTarget(input);
+    return yield* readTarget(input, target, PROJECT_READ_FILE_MAX_BYTES);
   });
 
   // Resolve existing ancestors and reject dangling links so creation cannot follow symlinks outside root.
@@ -680,20 +817,52 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath, realTargetPath };
   });
 
-  const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
-    "WorkspaceFileSystem.writeFile",
-  )(function* (input) {
-    const target = yield* resolveWriteTarget(input);
+  const writeTarget = Effect.fn("WorkspaceFileSystem.writeTarget")(function* (
+    input: ProjectWriteFileInput,
+    target: { readonly relativePath: string; readonly realTargetPath: string },
+  ) {
     const realTargetPath = target.realTargetPath;
     const replacesFile = yield* fileSystem
       .exists(realTargetPath)
       .pipe(Effect.orElseSucceed(() => false));
+    // Taken before anything is read, so a later change shows up as another version.
+    const expectedVersion =
+      input.ifRevisions === undefined
+        ? null
+        : yield* Effect.promise(() => fileVersion(realTargetPath));
     // readFile decodes the BOM away, so an editor save would otherwise drop it from the file.
     const keepsBom =
       replacesFile &&
       !input.contents.startsWith(UTF8_BOM) &&
       (yield* Effect.promise(() => startsWithUtf8Bom(realTargetPath)));
     const contents = keepsBom ? UTF8_BOM + input.contents : input.contents;
+
+    const changedError = new WorkspaceFileChangedError({
+      workspaceRoot: input.cwd,
+      relativePath: input.relativePath,
+      resolvedPath: realTargetPath,
+    });
+    if (input.ifRevisions !== undefined) {
+      // The text to write is fine too: another client, or a save whose answer got lost, wrote it.
+      const accepted = [...input.ifRevisions, fileContentRevision(input.contents)];
+      const expected = yield* readTarget(
+        { ...input, allowMissing: true },
+        { ...target, outsideRoot: false },
+        SAVE_COMPARE_MAX_BYTES,
+      ).pipe(
+        Effect.map(
+          (disk: ProjectReadFileResult) =>
+            disk.exists !== false &&
+            !disk.truncated &&
+            accepted.includes(fileContentRevision(disk.contents)),
+        ),
+        Effect.catchTags({
+          WorkspaceBinaryFileError: () => Effect.succeed(false),
+          WorkspacePathNotFileError: () => Effect.succeed(false),
+        }),
+      );
+      if (!expected || expectedVersion === null) return yield* changedError;
+    }
 
     yield* fileSystem.makeDirectory(path.dirname(realTargetPath), { recursive: true }).pipe(
       Effect.mapError(
@@ -708,16 +877,8 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
-    yield* Effect.tryPromise({
-      // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
-      try: () =>
-        NodeFSP.writeFile(realTargetPath, contents, {
-          flag:
-            NodeFS.constants.O_WRONLY |
-            NodeFS.constants.O_CREAT |
-            NodeFS.constants.O_TRUNC |
-            (NodeFS.constants.O_NOFOLLOW ?? 0),
-        }),
+    const saved = yield* Effect.tryPromise({
+      try: () => saveFile(realTargetPath, contents, expectedVersion),
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,
@@ -727,7 +888,9 @@ export const make = Effect.gen(function* () {
           operation: "write-file",
           cause,
         }),
-    });
+      // An interrupted write goes on in the OS, so the lock is kept until it is done.
+    }).pipe(Effect.uninterruptible);
+    if (!saved) return yield* changedError;
     // Editor autosave overwrites existing files, which leaves the indexed paths unchanged, and
     // fff's watcher applies the new contents on its own. A forced rescan re-walks the whole
     // workspace, and the save would wait for it.
@@ -735,6 +898,26 @@ export const make = Effect.gen(function* () {
       yield* workspaceEntries.refresh(input.cwd);
     }
     return { relativePath: target.relativePath };
+  });
+
+  // One at a time per file: two saves made from the same text must not both replace it.
+  const writeLocks = yield* KeyedLock.make<string>();
+  const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
+    "WorkspaceFileSystem.writeFile",
+  )(function* (input) {
+    const target = yield* resolveWriteTarget(input);
+    const save = writeLocks.withLock(target.realTargetPath, writeTarget(input, target));
+    // Runs detached, so a client that disconnects does not wait for a disk that hangs. Until the
+    // write starts, its interrupt still stops the save.
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.forkDetach(save).pipe(
+        Effect.flatMap((fiber) =>
+          restore(Fiber.join(fiber)).pipe(
+            Effect.onInterrupt(() => Effect.forkDetach(Fiber.interrupt(fiber))),
+          ),
+        ),
+      ),
+    );
   });
 
   return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });

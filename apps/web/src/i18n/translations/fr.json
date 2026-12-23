@@ -1,4 +1,5 @@
 {
+  "29987bd71cde67a7": "Ce worktree a été créé sans {repositories}. {reason}",
   "eaaa76956055b6b6": "Créer un fork depuis la dernière réponse",
   "4d52ed8049ea3976": "Impossible de créer un fork depuis la dernière réponse.",
   "4bcfa3b976a421cf": "Discussion annexe",
@@ -5887,6 +5888,7 @@
   "fa347e700afd8d04": "Le chemin pointe vers un emplacement en dehors de l’espace de travail.",
   "2d6da78ecabfd210": "Impossible d’accéder au dossier de l’espace de travail.",
   "fdf4cf5389fb7848": "Impossible d’accéder au fichier ou de le lire. Il est peut-être absent ou inaccessible.",
+  "5c1095124930fa19": "{path} a changé sur le disque pendant votre modification. Rouvrez-le pour choisir la version à conserver.",
   "37cbd2ecc659a007": "Fichier",
   "b5188f172f59ca79": "Cette connexion ne peut pas lire les fichiers de l’hôte.",
   "c3c5d36466ad2191": "Ouvrir le fichier dans le navigateur d’aperçu",
