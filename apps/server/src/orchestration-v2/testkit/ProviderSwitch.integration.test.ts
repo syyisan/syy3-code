@@ -6369,6 +6369,131 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
+  it.live.each([
+    { name: "sent after it", key: "after", held: undefined },
+    { name: "queued behind it", key: "behind", held: "scheduled" },
+    { name: "queued behind it while it is queued too", key: "queued", held: "conversation" },
+  ] as const)(
+    "gives a message $name the conversation after a fresh scheduled run on a new provider",
+    ({ key, held }) =>
+      Effect.gen(function* () {
+        const name = `scheduled-fresh-new-provider-${key}`;
+        const cwd = yield* checkpointWorkspace(name);
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const hold = { holdFirstTurn: started, releaseFirstTurn: release };
+        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CODEX_MODEL_SELECTION.instanceId,
+            driver: CODEX_DRIVER,
+            capabilities: CodexProviderCapabilitiesV2,
+            modelSelection: CODEX_MODEL_SELECTION,
+            responseByRunOrdinal: { 1: "CODEX_PLAN" },
+            capturedTurns,
+            nativeThreadGeneration: yield* Ref.make(0),
+            ...(held === "conversation" ? hold : {}),
+          }),
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            nativeThreadGeneration: yield* Ref.make(0),
+            ...(held === "scheduled" ? { ...hold, holdRunOrdinal: 2 } : {}),
+          }),
+        ]);
+        const threadId = ThreadId.make(`thread:${name}`);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const send = (
+            text: string,
+            modelSelection: ModelSelection = CLAUDE_MODEL_SELECTION,
+            scheduled = false,
+          ) =>
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`command:${name}:${text}`),
+              threadId,
+              messageId: MessageId.make(`message:${name}:${text}`),
+              text,
+              attachments: [],
+              modelSelection,
+              dispatchMode: { type: "queue_after_active" },
+              ...(scheduled
+                ? { scheduledTaskId: ScheduledTaskId.make("task:daily"), freshContext: true }
+                : {}),
+            });
+          const settle = worker.drain().pipe(Effect.andThen(waitForIdle(threadId)));
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:${name}:create`),
+            threadId,
+            projectId: ProjectId.make(`project:${name}`),
+            title: "Fresh schedule on a new provider",
+            modelSelection: CODEX_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          });
+          yield* send("plan the release", CODEX_MODEL_SELECTION);
+          if (held === "conversation") yield* Deferred.await(started);
+          else yield* settle;
+          yield* send("daily check", CLAUDE_MODEL_SELECTION, true);
+          if (held === undefined) yield* settle;
+          if (held === "scheduled") yield* Deferred.await(started);
+          yield* send("first reply");
+          if (held !== undefined) {
+            yield* send("second reply");
+            yield* Deferred.succeed(release, undefined);
+          }
+          yield* settle;
+
+          const turns = yield* Ref.get(capturedTurns);
+          const turnFor = (text: string) => turns.find((turn) => turn.text.endsWith(text))!;
+          assert.notInclude(turnFor("daily check").text, "CODEX_PLAN");
+          assert.include(turnFor("first reply").text, "CODEX_PLAN");
+          assert.notEqual(
+            turnFor("first reply").providerThreadId,
+            turnFor("daily check").providerThreadId,
+          );
+          if (held !== undefined) {
+            assert.notInclude(turnFor("second reply").text, "CODEX_PLAN");
+            assert.equal(
+              turnFor("second reply").providerThreadId,
+              turnFor("first reply").providerThreadId,
+            );
+          }
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name,
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: {
+                    type: "readOnly",
+                    access: { type: "fullAccess" },
+                    networkAccess: false,
+                  },
+                },
+              },
+              layerRegistry,
+            ),
+          ),
+        );
+      }),
+  );
+
   it.live(
     "keeps the post-clear conversation when the pre-clear session's background task settles",
     () =>
