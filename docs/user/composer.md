@@ -461,8 +461,13 @@ can break the preview, so save a copy if you need to keep it.
 Edits to a workspace file save on their own. If the file changes on disk while you edit it, for
 example because an agent wrote to it or you switched branches, syy3code stops saving and keeps both
 texts. Choose **Save** to replace the file with yours, or **Load the file and drop my changes** to
-take the one on disk. Your text waits if you close the file, but only while the app stays open:
-choose before you quit the desktop app.
+take the one on disk. Your text waits if you close the file.
+
+The desktop app also keeps edits it could not save when you close the window, reload, quit, or
+update. Open the file again to continue: syy3code saves your text, or asks which one to keep if the
+file changed. Unsaved text stays on your computer until it is saved or dropped, for up to 14 days,
+and about 2.5 million characters fit in total. In a browser, the page asks before you leave while a
+choice is open.
 
 When the environment runs an older version, syy3code compares the file just before each save, so a
 change in that instant can still be replaced. Apps that do not support this check replace the file

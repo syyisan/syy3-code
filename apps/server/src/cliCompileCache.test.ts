@@ -2,7 +2,7 @@
 import * as NodeURL from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
+import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Stream from "effect/Stream";
@@ -56,11 +56,15 @@ it.live("loads the CLI with its cache settings only when the command needs it", 
         { concurrency: "unbounded" },
       );
     }, Effect.scoped);
+    // Upstream's cache, idle long enough to be pruned if it were this app's.
+    const upstreamCache = `${root}/cache/t3code/compile-cache/v22.0.0-x64-12345678-501`;
+    yield* fs.makeDirectory(upstreamCache, { recursive: true });
+    yield* fs.utimes(upstreamCache, 1, 1);
     const normal = yield* run({});
     expect(normal.exitCode).toBe(0);
     expect(normal.stderr).toContain("LOADED_CLI_MAIN");
     expect(normal.stderr.replaceAll("\\", "/")).toContain(
-      `CACHE=${root}/cache/t3code/compile-cache`.replaceAll("\\", "/"),
+      `CACHE=${root}/cache/${APP_NAME}/compile-cache`.replaceAll("\\", "/"),
     );
     const launcher = yield* run({ T3CODE_HOME: "" }, ["__service-launcher"]);
     expect(launcher.exitCode).toBe(1);
@@ -78,7 +82,7 @@ it.live("loads the CLI with its cache settings only when the command needs it", 
     expect(launcherFlags.exitCode).toBe(1);
     expect(launcherFlags.stderr).toContain("LOADED_CLI_MAIN");
     expect(launcherFlags.stderr).toContain("[service-launcher] T3CODE_HOME is required");
-    const cacheDir = `${root}/cache/t3code/compile-cache`;
+    const cacheDir = `${root}/cache/${APP_NAME}/compile-cache`;
     yield* fs.makeDirectory(`${cacheDir}/v24.0.0-x64-legacy-1000`, { recursive: true });
     yield* fs.writeFileString(`${cacheDir}/v24.0.0-x64-legacy-1000/0123abcd`, "stale");
     yield* fs.makeDirectory(`${cacheDir}/server`, { recursive: true });
@@ -98,5 +102,6 @@ it.live("loads the CLI with its cache settings only when the command needs it", 
     const unavailable = yield* run({ XDG_CACHE_HOME: `${root}/blocked` });
     expect(unavailable.exitCode).toBe(0);
     expect(unavailable.stderr).toContain("CACHE=disabled");
+    expect(yield* fs.exists(upstreamCache)).toBe(true);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

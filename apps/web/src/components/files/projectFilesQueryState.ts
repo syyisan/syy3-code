@@ -21,6 +21,7 @@ import type { OptimisticProjectFile } from "@t3tools/client-runtime/state/projec
 import { useProjectPathSearch } from "~/state/queries";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
+import { fileDraftStorage } from "./fileDraftStorage";
 
 const EMPTY_PROJECT_FILE_PATH = "";
 const EMPTY_PROJECT_ENTRIES_QUERY_ATOM = Atom.make(
@@ -40,7 +41,44 @@ export function optimisticFileAtom(
 // Dirty contents must survive a closed preview, including failed or unauthorized saves.
 const unsavedFileMounts = new Map<ReturnType<typeof optimisticFileAtom>, () => void>();
 
-function releaseUnsavedFile(atom: ReturnType<typeof optimisticFileAtom>): void {
+function mountUnsavedFile(
+  environmentId: EnvironmentId,
+  cwd: string,
+  relativePath: string,
+  file: UnsavedProjectFile,
+): void {
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  if (!unsavedFileMounts.has(atom)) {
+    unsavedFileMounts.set(atom, appAtomRegistry.mount(atom));
+  }
+  appAtomRegistry.set(atom, file);
+}
+
+function holdUnsavedFile(
+  environmentId: EnvironmentId,
+  cwd: string,
+  relativePath: string,
+  file: UnsavedProjectFile,
+): void {
+  mountUnsavedFile(environmentId, cwd, relativePath, file);
+  fileDraftStorage?.keep({ environmentId, cwd, relativePath }, () => {
+    const unsaved = getUnsavedProjectFile(environmentId, cwd, relativePath);
+    if (unsaved === null) return null;
+    return {
+      environmentId,
+      cwd,
+      relativePath,
+      contents: unsaved.data.contents,
+      // A decision to replace anything covers one save, so the next start asks again.
+      replaces: unsaved.replaces ?? [],
+      changedOnDisk: unsaved.changedOnDisk,
+    };
+  });
+}
+
+function releaseUnsavedFile(environmentId: EnvironmentId, cwd: string, relativePath: string): void {
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  fileDraftStorage?.forget({ environmentId, cwd, relativePath });
   const unmount = unsavedFileMounts.get(atom);
   unsavedFileMounts.delete(atom);
   unmount?.();
@@ -97,22 +135,36 @@ export function setProjectFileQueryData(
   contents: string,
   shown: string,
 ): void {
-  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
-  const previous = appAtomRegistry.get(atom);
-  if (!unsavedFileMounts.has(atom)) {
-    unsavedFileMounts.set(atom, appAtomRegistry.mount(atom));
-  }
-  appAtomRegistry.set(atom, {
-    ...(previous?.saved === false
-      ? previous
-      : { saved: false, replaces: [fileContentRevision(shown)], changedOnDisk: false }),
-    data: {
-      relativePath,
-      contents,
-      byteLength: new TextEncoder().encode(contents).byteLength,
-      truncated: false,
-    },
+  const previous = getUnsavedProjectFile(environmentId, cwd, relativePath);
+  holdUnsavedFile(environmentId, cwd, relativePath, {
+    ...(previous ?? {
+      saved: false,
+      replaces: [fileContentRevision(shown)],
+      changedOnDisk: false,
+    }),
+    data: unsavedFileData(relativePath, contents),
   });
+}
+
+const unsavedFileData = (relativePath: string, contents: string): ProjectReadFileResult => ({
+  relativePath,
+  contents,
+  byteLength: new TextEncoder().encode(contents).byteLength,
+  truncated: false,
+});
+
+/** Brings back the drafts that the last page left behind; opening such a file saves it or asks. */
+export function restoreUnsavedProjectFiles(): void {
+  for (const draft of fileDraftStorage?.load() ?? []) {
+    const { environmentId, cwd, relativePath, contents, replaces, changedOnDisk } = draft;
+    // Not stored again, so a draft that nobody opens still gets too old.
+    mountUnsavedFile(environmentId, cwd, relativePath, {
+      saved: false,
+      replaces,
+      changedOnDisk,
+      data: unsavedFileData(relativePath, contents),
+    });
+  }
 }
 
 export function getOptimisticProjectFileQueryData(
@@ -154,10 +206,7 @@ export function updateUnsavedProjectFile(
 ): void {
   const unsaved = getUnsavedProjectFile(environmentId, cwd, relativePath);
   if (unsaved === null) return;
-  appAtomRegistry.set(optimisticFileAtom(environmentId, cwd, relativePath), {
-    ...unsaved,
-    ...update,
-  });
+  holdUnsavedFile(environmentId, cwd, relativePath, { ...unsaved, ...update });
 }
 
 /** Whether a draft waits until the person chooses between it and the file on disk. */
@@ -178,8 +227,7 @@ export function confirmProjectFileQueryData(
   if (optimisticFile?.data.contents !== contents) {
     // A newer draft now replaces what this save left on disk.
     if (optimisticFile?.saved === false) {
-      appAtomRegistry.set(atom, {
-        ...optimisticFile,
+      updateUnsavedProjectFile(environmentId, cwd, relativePath, {
         replaces: [fileContentRevision(contents)],
         changedOnDisk: false,
       });
@@ -193,8 +241,9 @@ export function confirmProjectFileQueryData(
     saved: true,
     confirmingQuery: queryAtom,
   });
-  releaseUnsavedFile(atom);
+  // Refresh first: it restarts the idle read's TTL, so the read never outlives this overlay.
   appAtomRegistry.refresh(queryAtom);
+  releaseUnsavedFile(environmentId, cwd, relativePath);
   return true;
 }
 
@@ -215,7 +264,7 @@ export function clearProjectFileQueryData(
 ): void {
   const atom = optimisticFileAtom(environmentId, cwd, relativePath);
   appAtomRegistry.set(atom, null);
-  releaseUnsavedFile(atom);
+  releaseUnsavedFile(environmentId, cwd, relativePath);
 }
 
 function failureCause<A>(result: AsyncResult.AsyncResult<A, unknown>): unknown {

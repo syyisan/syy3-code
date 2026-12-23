@@ -131,6 +131,12 @@ describe("openDiffFilePrimaryAction", () => {
       repositoryRoot: "/repo",
       expected: "a:1.ts",
     },
+    {
+      filePath: "sub/file.txt",
+      workspaceRoot: "/tmp/repo /sub",
+      repositoryRoot: "/tmp/repo ",
+      expected: "file.txt",
+    },
   ])(
     "resolves $filePath in $workspaceRoot",
     ({ filePath, workspaceRoot, repositoryRoot, expected }) => {
