@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -15,13 +16,16 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   type RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -31,6 +35,7 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1156,4 +1161,151 @@ it.live.each(accountSwitchModes)(
         assert.deepEqual(messages, ["first", "second", "third"]);
       }).pipe(Effect.provide(ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry)));
     }),
+);
+
+// Thread IDs hold colons, which Windows file names cannot.
+const fileOf = (threadId: ThreadId) => `${threadId.replaceAll(":", "-")}.txt`;
+
+it.live.each([
+  ["startup", "user"],
+  ["startup", "scheduled task"],
+  ["shutdown", "user"],
+] as const)(
+  "a %s during worktree setup keeps the next %s message out of the project checkout",
+  ([trigger, sender]) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const worktree = yield* checkpointWorkspace("worktree-setup-restart");
+      const projectId = ProjectId.make("project:worktree-setup-restart");
+      const threadId = ThreadId.make("thread:worktree-setup-restart");
+      const state = yield* Ref.make<RestartAdapterState>({
+        activeTurn: null,
+        opened: [],
+        started: [],
+        closedSessionCount: 0,
+        failedReplacementOpen: false,
+      });
+      const adapter = makeRestartAdapter(state);
+      // Stands in for an agent that edits files wherever its turn runs.
+      const writingAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+        ...adapter,
+        openSession: (input) =>
+          adapter.openSession(input).pipe(
+            Effect.map((session) => ({
+              ...session,
+              startTurn: (turn) =>
+                fs
+                  .writeFileString(path.join(turn.runtimePolicy.cwd!, fileOf(turn.threadId)), "")
+                  .pipe(Effect.orDie, Effect.andThen(session.startTurn(turn))),
+            })),
+          ),
+      };
+
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const create = (id: ThreadId) => ({
+          type: "thread.create" as const,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          commandId: CommandId.make(`command:${id}:create`),
+          threadId: id,
+          projectId,
+          title: "Worktree setup restart",
+          modelSelection: seedSelection,
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          branch: null,
+          worktreePath: null,
+        });
+        const send = (id: ThreadId, scheduled = false) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:${id}:send`),
+            threadId: id,
+            messageId: MessageId.make(`message:${id}:send`),
+            ...(scheduled ? { scheduledTaskId: ScheduledTaskId.make("task:recurring") } : {}),
+            text: "edit files",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+        const completed = (id: ThreadId, ordinal: number) =>
+          eventSink.stream({ threadId: id, afterSequence: 0 }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.ordinal === ordinal &&
+                event.payload.status === "completed",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+
+        // A thread without a worktree works in the project checkout, which shows where that is.
+        const localThreadId = ThreadId.make("thread:local");
+        yield* orchestrator.dispatch(create(localThreadId));
+        yield* send(localThreadId);
+        yield* completed(localThreadId, 1);
+        // Recovery takes back leases, so let the worker finish first.
+        yield* worker.drain();
+        const checkout = (yield* Ref.get(state)).started[0]!.cwd!;
+        const before = yield* fs.readDirectory(checkout);
+        assert.include(before, fileOf(localThreadId));
+
+        yield* orchestrator.dispatch({
+          ...create(threadId),
+          initialMessage: {
+            messageId: MessageId.make("message:worktree-setup-restart:first"),
+            text: "edit files",
+            attachments: [],
+            workspaceStrategy: { type: "worktree", baseRef: "main" },
+          },
+        });
+        yield* recovery.reconcile(trigger);
+        yield* send(threadId, sender === "scheduled task");
+        yield* worker.drain();
+        assert.lengthOf((yield* Ref.get(state)).started, 1);
+        assert.deepEqual(yield* fs.readDirectory(checkout), before);
+
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        const runId = runs[0]!.id;
+        yield* orchestrator.dispatch({
+          type: "prepared-run.retry",
+          commandId: CommandId.make("command:worktree-setup-restart:retry"),
+          threadId,
+          runId,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("command:worktree-setup-restart:bind"),
+          threadId,
+          worktreePath: worktree,
+        });
+        yield* orchestrator.dispatch({
+          type: "prepared-run.release",
+          commandId: CommandId.make("command:worktree-setup-restart:release"),
+          threadId,
+          runId,
+        });
+        yield* completed(threadId, 2);
+        assert.deepEqual(
+          (yield* Ref.get(state)).started.slice(1).map((turn) => turn.cwd),
+          [worktree, worktree],
+        );
+        assert.include(yield* fs.readDirectory(worktree), fileOf(threadId));
+        assert.deepEqual(yield* fs.readDirectory(checkout), before);
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "worktree-setup-restart" },
+            ProviderAdapterRegistry.layerSingle(writingAdapter),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

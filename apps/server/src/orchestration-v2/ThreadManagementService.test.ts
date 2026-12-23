@@ -746,11 +746,12 @@ it.effect("a run's delegated work excludes an earlier run's tasks, not a later r
           restartContinuationPending: (pendingRun) =>
             Effect.sync(() => pendingRun.id === monitorRunId && monitorContinuationPending),
           streamStoredEventsFrom: () => Stream.never,
-          getThreadRecords: () =>
+          getThreadRecords: (_threadId, _fields, filter) =>
             Effect.succeed({
               thread: { id: threadId, projectId, deletedAt: null },
               runs: [run(earlierRunId, 1), run(runId, 2), run(monitorRunId, 3)],
-              messages: [monitorNotice],
+              messages:
+                filter?.messageRunIds?.includes(monitorRunId) === false ? [] : [monitorNotice],
               subagents: [{ runId: earlierRunId, status: "running" }],
               providerThreads: [],
             } as unknown as OrchestrationV2ThreadProjection),
@@ -1788,10 +1789,18 @@ it.effect(
         timeoutMs: 1000,
       });
       const unscoped = yield* waitUnscoped;
-      expect([named.resultRun?.id, unscoped.resultRun?.id]).toEqual([
-        continuation.id,
-        continuation.id,
-      ]);
+      const waitFor = (runId: RunId) =>
+        threads.waitForThread({
+          threadId: awaiting.threadId,
+          projectId: ProjectId.make("project:promoted"),
+          runId,
+          untilDelegatedWorkSettled: true,
+          timeoutMs: 1000,
+        });
+      const silentWakes = yield* Effect.forEach(wakes, (wake) => waitFor(wake.id));
+      expect([named, unscoped, ...silentWakes].map((waited) => waited.resultRun?.id)).toEqual(
+        Array.from({ length: 4 }, () => continuation.id),
+      );
 
       // A question steered into the last wake went unanswered; FINAL is not its answer.
       yield* sink.write({
@@ -1804,6 +1813,40 @@ it.effect(
         ],
       });
       expect((yield* waitUnscoped).resultRun?.id).toBe("wake-2");
+
+      // A wake that names its source reports for that work, not for an unrelated send before it.
+      const other: OrchestrationV2Run = {
+        ...awaiting,
+        id: RunId.make("other"),
+        ordinal: 7,
+        userMessageId: MessageId.make("message:other"),
+      };
+      const sourced: OrchestrationV2Run = {
+        ...awaiting,
+        id: RunId.make("wake-sourced"),
+        ordinal: 8,
+        userMessageId: MessageId.make("message:wake-sourced"),
+      };
+      yield* sink.write({
+        events: [
+          runEvent("other", "run.created", other),
+          messageEvent("message:other", { ...message, id: other.userMessageId, runId: other.id }),
+          reply(other, "OTHER"),
+          runEvent("wake-sourced", "run.created", sourced),
+          messageEvent("message:wake-sourced", {
+            ...message,
+            id: sourced.userMessageId,
+            runId: sourced.id,
+            notification: {
+              source: { kind: "background_task" },
+              outcome: "updated",
+              summary: "Background activity updated",
+              sourceRunId: continuation.id,
+            },
+          }),
+        ],
+      });
+      expect((yield* waitFor(sourced.id)).resultRun?.id).toBe(continuation.id);
     }).pipe(Effect.provide(layerRestartWait)),
 );
 

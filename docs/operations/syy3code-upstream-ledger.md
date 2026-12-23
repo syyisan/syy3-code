@@ -82,6 +82,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#528 再起動で切れたターンの続きを、後の依頼より先に処理する](upstream-ledger/syy3-528.md)
 - [#532 差分パネルの、一覧から漏れていた修正](upstream-ledger/532.md)
 - [#538 ファイルとプレビューの、一覧から漏れていた上流の変更](upstream-ledger/538.md)
+- [#552 ワークツリーの準備中の再起動と、OpenCode のコマンド中の追加の指示](upstream-ledger/syy3-552.md)
 - [#557 終わったワークフローが、期限切れの合図や残った待ちで動かないようにする](upstream-ledger/syy3-557.md)
 
 ## 台帳の書き方
