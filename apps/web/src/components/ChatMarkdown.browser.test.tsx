@@ -1326,7 +1326,7 @@ describe("ChatMarkdown model mentions", () => {
 });
 
 describe("ChatMarkdown inline code selection", () => {
-  it("selects only a word on double-click in inline and fenced code", async () => {
+  it("selects a whole inline snippet on double-click, but only a word in fenced code", async () => {
     setup();
     await using screen = await renderText(
       "Run `migration-gate --dry-run` first.\n\n```txt\nfenced-block word\n```",
@@ -1334,7 +1334,7 @@ describe("ChatMarkdown inline code selection", () => {
     await userEvent.dblClick(screen.getByText("migration-gate --dry-run"), {
       position: { x: 12, y: 8 },
     });
-    expect(window.getSelection()?.toString()).toBe("migration");
+    expect(window.getSelection()?.toString()).toBe("migration-gate --dry-run");
 
     window.getSelection()?.removeAllRanges();
     const fenced = screen.container.querySelector("pre code")!;
