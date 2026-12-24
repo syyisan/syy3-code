@@ -7,7 +7,13 @@ import { cdp } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import ChatMarkdown from "../ChatMarkdown";
 import { downloadMedia } from "../media/mediaContent";
-import { ChatMarkdownAssetImage, ChatMarkdownImage, markdownImageCopy } from "./ChatMarkdownMedia";
+import { useRightPanelStore } from "~/rightPanelStore";
+import {
+  assetMediaActionsSource,
+  ChatMarkdownAssetImage,
+  ChatMarkdownImage,
+  markdownImageCopy,
+} from "./ChatMarkdownMedia";
 
 // Every evaluation of the URL query is one mint: the first read, then one per refresh.
 const assetQuery = vi.hoisted(() => ({ mints: 0 }));
@@ -238,4 +244,19 @@ describe("markdownImageCopy", () => {
   it("keeps the title of an image without a source", () => {
     expect(markdownImageCopy("Shot", "", 'my "caption"')).toBe('![Shot](<> "my \\"caption\\"")');
   });
+});
+
+it("opens the project's image in a folder named ~, not the one in the home folder", () => {
+  const threadId = ThreadId.make("thread-1");
+  const environmentId = EnvironmentId.make("environment-1");
+  using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile").mockImplementation(() => {});
+  assetMediaActionsSource({
+    environmentId,
+    resource: { _tag: "workspace-file", threadId, path: "~/shot.png" },
+    kind: "image",
+    name: "shot.png",
+    src: null,
+    workspaceRoot: "/repo",
+  }).onOpenFile?.();
+  expect(openFile).toHaveBeenCalledExactlyOnceWith({ environmentId, threadId }, "./~/shot.png");
 });

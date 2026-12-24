@@ -959,6 +959,19 @@ describe("ChatMarkdown workspace file opens", () => {
     expect(openFile.mock.lastCall?.slice(1)).toEqual(["packages/app/SRC/utils.ts", undefined]);
   });
 
+  it("opens the project's file in a folder named ~, not the one in the home folder", async () => {
+    setup();
+    workspaceSearch.mockResolvedValue(
+      AsyncResult.success({ entries: [{ path: "~/src/utils.ts", kind: "file" }] }),
+    );
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await renderText("`src/utils.ts`", { cwd: "/repo", threadRef });
+    await act(async () => screen.container.querySelector("a")!.click());
+
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+    expect(openFile.mock.lastCall?.slice(1)).toEqual(["./~/src/utils.ts", undefined]);
+  });
+
   // regression: a path in a delegate's worktree opens from the group read after the visited folders
   it("opens a path from a delegate's worktree once the folders the agent visited miss", async () => {
     setup();
