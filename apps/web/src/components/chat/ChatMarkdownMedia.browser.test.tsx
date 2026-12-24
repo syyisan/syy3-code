@@ -13,8 +13,10 @@ import { ChatMarkdownAssetImage, ChatMarkdownImage, markdownImageCopy } from "./
 const assetQuery = vi.hoisted(() => ({ mints: 0 }));
 vi.mock(import("~/state/assets"), async (original) => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
+  const { Cause } = await import("effect");
   const createUrl = Atom.family((key: string) =>
     Atom.make(() => {
+      if (key.includes("missing.png")) return AsyncResult.failure(Cause.fail(new Error("missing")));
       if (key.includes("pending.png")) return AsyncResult.initial(true);
       assetQuery.mints += 1;
       return AsyncResult.success({
@@ -87,6 +89,28 @@ describe("ChatMarkdownAssetImage", () => {
     await using screen = await render(<ChatMarkdownAssetImage {...image.props} />);
     await expect.element(screen.getByRole("img", { name: "diagram" })).toBeInTheDocument();
     expect(assetQuery.mints).toBe(2);
+  });
+
+  it("keeps an unavailable small image's message readable despite its recorded size", async () => {
+    await using screen = await render(
+      <ChatMarkdownAssetImage
+        environmentId={EnvironmentId.make("environment-1")}
+        resource={{
+          _tag: "media-file",
+          threadId: ThreadId.make("thread-1"),
+          path: "/repo/missing.png",
+        }}
+        alt="missing icon"
+        knownSize={{ width: 16, height: 16 }}
+      />,
+    );
+    const frame = await vi.waitFor(() => {
+      const element = screen.container.querySelector<HTMLElement>('[role="alert"]');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    expect(frame.style.width).toBe("");
+    expect(frame.style.aspectRatio).toBe("");
   });
 
   it("reserves the recorded size before the asset URL arrives", async () => {

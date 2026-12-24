@@ -530,10 +530,10 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   const unavailable = assetUrl._tag === "Failure" && fallbackSrc === undefined;
   const style =
     props.style ??
-    (knownSize
-      ? authoredImageSizeStyle(knownSize.width, knownSize.height, maxHeightRem)
-      : unavailable
-        ? unavailableImageSizeStyle(maxHeightRem)
+    (unavailable
+      ? unavailableImageSizeStyle(maxHeightRem)
+      : knownSize
+        ? authoredImageSizeStyle(knownSize.width, knownSize.height, maxHeightRem)
         : maxHeightRem !== 30
           ? { maxHeight: `${maxHeightRem}rem` }
           : undefined);
