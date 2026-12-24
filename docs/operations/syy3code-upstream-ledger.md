@@ -10,6 +10,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#58 環境のピン留め（区切り 2）](upstream-ledger/58-2.md)
 - [#58 履歴の先読み（区切り 3）](upstream-ledger/58-3.md)
 - [#61 Markdown、リンクチップ、字下げ、プレビュー、作業ログの表示の修正](upstream-ledger/61.md)
+- [#70 Codex のログインの状態を確かめるシナリオ](upstream-ledger/syy3-70.md)
+- [#71 `serve --tailscale-serve` のペアリング QR](upstream-ledger/syy3-71.md)
 - [#102 デスクトップのポップアウトウィンドウ](upstream-ledger/102.md)
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
 - [#109 端末パネルの検索・表示・操作の改善](upstream-ledger/109.md)
