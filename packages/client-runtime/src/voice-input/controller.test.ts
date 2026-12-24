@@ -290,6 +290,10 @@ describe("resolveTranscriptCommit", () => {
     ["after an opening French guillemet", "Il dit «", 8, "bonjour", "fr-FR", "Il dit « bonjour"],
     ["after an opening Danish guillemet", "Han sagde »", 11, "hej", "da-DK", "Han sagde »hej"],
     ["before a closing German quote", "„Hallo “", 7, "Welt", "de-DE", "„Hallo Welt“"],
+    ["after an opening quote with no space before it", "他说“", 3, "hello", "auto", "他说“hello"],
+    ["after an unspaced opening quote", "“a” or(“b”)/“", 13, "hi", "en-US", "“a” or(“b”)/“hi"],
+    ["after a closing German quote", "Hallo“", 6, "Welt", "de-DE", "Hallo“ Welt"],
+    ["after a low-high quote in auto", "„Hallo“", 7, "Welt", "auto", "„Hallo“ Welt"],
     ["spaceless Japanese", "修正キャッシュ", 7, "テストも", "ja-JP", "修正キャッシュテストも"],
     ["spaceless Thai", "โลก", 0, "สวัสดี", "th-TH", "สวัสดีโลก"],
   ])(
