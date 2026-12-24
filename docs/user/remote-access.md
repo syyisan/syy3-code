@@ -571,7 +571,7 @@ The thread continues there in a new worktree of the project with the same reposi
 
 If the other machine's branch is not checked out there and has commits this one lacks, the move is refused and nothing changes on either side. A thread whose folder is not a Git repository with at least one commit cannot move.
 
-Update syy3code on both machines before moving a thread with Git LFS files. Stage any renames, copies or deletions of LFS files before moving. Commit and push new or changed LFS content first. LFS files inside a submodule cannot move.
+Update syy3code on both machines before moving a thread with Git LFS files. Stage any renames, copies or deletions of LFS files before moving. Commit and push new or changed LFS content first, including files that a later unpushed commit removed. LFS files inside a submodule cannot move.
 
 Git LFS files arrive as pointers. To download their contents, the other machine needs Git LFS installed and a trusted LFS endpoint. If the agent cannot verify the endpoint, it will ask you to confirm it before downloading.
 
