@@ -39,7 +39,8 @@ export function createBrowserVoiceInputPlatform(input: {
   readonly getStreamingEnabled: () => boolean;
   readonly getMicrophoneId: () => string | Promise<string>;
   readonly onLevel: (level: number) => void;
-  readonly onText: (text: SpeechStreamText) => void;
+  /** Null once live text stops; the recording is then transcribed whole after it ends. */
+  readonly onText: (text: SpeechStreamText | null) => void;
   readonly onError: (message: string, code?: VoiceInputErrorCode) => void;
 }) {
   return createBrowserPcmCapture(input, async (options, canStream, recording) => {
@@ -133,8 +134,11 @@ export function createBrowserVoiceInputPlatform(input: {
     // browser's microphone prompt can stay open longer than that.
     await recording;
     if (!canStream()) return batch;
-    const url = await runEnvironmentSpeech(getEnvironmentSpeechStreamUrl(input.prepared), options);
-    if (!canStream()) return batch;
+    const url = await runEnvironmentSpeech(
+      getEnvironmentSpeechStreamUrl(input.prepared),
+      options,
+    ).catch(() => null);
+    if (url === null || !canStream()) return batch;
     return {
       locale: nativeStreaming ? language : batchLocale,
       transcribe: transcribeRecording,
@@ -144,7 +148,10 @@ export function createBrowserVoiceInputPlatform(input: {
         options: recordingOptions,
         signal: options.signal,
         onText: input.onText,
-        onError: (error) => input.onError(error.message),
+        onError: (error) => {
+          if (input.hasAudioConsent()) input.onText(null);
+          else input.onError(error.message);
+        },
       }),
     };
   });

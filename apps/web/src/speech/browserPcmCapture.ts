@@ -143,8 +143,9 @@ export function createBrowserPcmCapture(
             input.onLevel(data);
             return;
           }
-          if (feed) feed(data);
-          else chunks.push(data);
+          // Kept even while streaming, so a stream that breaks does not lose the recording.
+          chunks.push(data);
+          feed?.(data);
         };
         node.onprocessorerror = () => {
           stopped?.reject(new Error(m(msg("Microphone processing failed."))));
@@ -191,7 +192,7 @@ export function createBrowserPcmCapture(
       worklet.port.postMessage("stop");
       try {
         await pending;
-        if (!feed && chunks.length) {
+        if (chunks.length) {
           const blob = new Blob(chunks, { type: "application/octet-stream" });
           recordingUri = URL.createObjectURL(blob);
         }
@@ -227,10 +228,21 @@ export function createBrowserPcmCapture(
             options.signal.throwIfAborted();
             destination = prepared;
             if (canStream() && prepared.streaming) {
-              streaming = prepared.streaming;
-              feed = prepared.streaming.feed;
+              const live = prepared.streaming;
+              streaming = {
+                finish: async (finishOptions) => {
+                  try {
+                    return await live.finish(finishOptions);
+                  } catch (error) {
+                    if (finishOptions.signal.aborted || !recordingUri) throw error;
+                    // Cleared first: the controller keeps a failed recording only when not streaming.
+                    streaming = undefined;
+                    return prepared.transcribe(recordingUri, finishOptions);
+                  }
+                },
+              };
+              feed = live.feed;
               for (const chunk of chunks) feed(chunk);
-              chunks = [];
             }
             return prepared;
           })
