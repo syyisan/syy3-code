@@ -2286,7 +2286,8 @@ const make = Effect.gen(function* () {
           // merge, never a pull request of its own, so a finished one counts once on the default.
           const subagentFinished =
             settings.worktreeOnMerge &&
-            thread.lineage.relationshipToParent === "subagent" &&
+            // A task delegated from a linked environment has its parent there.
+            (thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom != null) &&
             settledThread !== undefined;
           if (!eligible && !detached && integrated && remote !== null && subagentFinished) {
             eligible = true;

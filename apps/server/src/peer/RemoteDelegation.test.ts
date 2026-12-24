@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EventId,
+  GitCommandError,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -87,13 +88,18 @@ import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts
 // would for a local child.
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
-const box = descriptorOf("environment-box", "Box", { runScopedThreadWait: true });
+const box = descriptorOf("environment-box", "Box", {
+  runScopedThreadWait: true,
+  delegatedWorktrees: true,
+});
 /** The box on a version whose thread waits name the thread's latest answer, whoever sent it. */
 const olderBox = descriptorOf("environment-box", "Box");
 const boxProject = ProjectId.make("project:box");
 const instanceId = ProviderInstanceId.make("codex");
 const driver = ProviderDriverKind.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.4" };
+
+const laptopCommit = "0123456789abcdef0123456789abcdef01234567";
 
 type LaunchedWith = Pick<
   ThreadLaunch.ThreadLaunchInput,
@@ -656,6 +662,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     sendToThread: (input) => there(mocked.sendToThread(input), (real) => real.sendToThread(input)),
   });
   const layerBoxLaunches = Layer.mock(ThreadLaunch.ThreadLaunchService)({
+    checkWorktreeBase: () => Effect.void,
     launch: (input) =>
       Ref.get(thread.runless).pipe(
         Effect.flatMap((runless) =>
@@ -817,6 +824,8 @@ const makeLaptop = (
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  /** The commit each checkout on the laptop is at. */
+  commits: ReadonlyMap<string, string> = new Map([["/home/me/app", laptopCommit]]),
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -859,6 +868,23 @@ const makeLaptop = (
             ),
           ),
           Layer.provideMerge(PeerForwarding.layer),
+          Layer.provide(
+            Layer.mock(GitVcsDriver.GitVcsDriver)({
+              resolveCommit: ({ cwd, revision }) => {
+                const commitSha = revision === "HEAD" ? commits.get(cwd) : undefined;
+                return commitSha === undefined
+                  ? Effect.fail(
+                      new GitCommandError({
+                        operation: "GitVcsDriver.resolveCommit",
+                        command: "git rev-parse",
+                        cwd,
+                        detail: "not a git repository",
+                      }),
+                    )
+                  : Effect.succeed({ commitSha });
+              },
+            }),
+          ),
           Layer.provide(
             Layer.mock(ProjectService.ProjectService)({
               // A cold enrichment cache: the project itself reports no identity yet.
@@ -1593,7 +1619,15 @@ it.effect("a task naming another driver there never runs its model on the parent
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("refuses worktree isolation for a task there before launching anything", () =>
+const delegateInWorktree = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+  laptopEnv.call("delegate_task", {
+    task: "Fix it in a checkout of its own.",
+    target: { environmentId: box.environmentId },
+    isolation: "worktree",
+    clientRequestId: "worktree-on-box",
+  });
+
+it.effect("starts a worktree task there from this thread's commit", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const thread = yield* makeBoxThread;
@@ -1606,13 +1640,59 @@ it.effect("refuses worktree isolation for a task there before launching anything
       yield* linkTo(a.links, b, "auto");
       yield* seedParent(a);
 
-      const result = yield* a.call("delegate_task", {
-        task: "Run the suite on the box.",
-        target: { environmentId: box.environmentId },
-        isolation: "worktree",
+      const result = yield* delegateInWorktree(a);
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy).toEqual({
+        type: "worktree",
+        baseRef: laptopCommit,
+        startFromOrigin: false,
       });
+      // The box ties the exact commit to this, and its thread links back.
+      expect((yield* Ref.get(thread.delegatedFrom))?.threadId).toBe(parentThreadId);
+
+      // Its preparation fails there: the task here fails with that reason, without starting over.
+      const { taskId } = result.structuredContent as { taskId: NodeId };
+      yield* Ref.set(thread.reply, null);
+      yield* Ref.set(thread.error, "Workspace preparation failed: disk full.");
+      yield* Ref.set(thread.status, "failed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, taskId)).toMatchObject({
+        status: "failed",
+        result: expect.stringContaining("disk full"),
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  {
+    name: "that machine's version predates it",
+    environment: descriptorOf("environment-box", "Box", { runScopedThreadWait: true }),
+    commits: undefined,
+    message: "Update syy3code there",
+  },
+  {
+    name: "this thread's checkout has no commit",
+    environment: box,
+    commits: new Map<string, string>(),
+    message: "Unable to resolve the parent checkout commit.",
+  },
+])("launches no worktree task there when $name", ({ environment, commits, message }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* servePeer(environment, boxToolkitLayer(thread));
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers, undefined, undefined, commits);
+      yield* linkTo(a.links, b, "auto");
+      yield* seedParent(a);
+
+      const result = yield* delegateInWorktree(a);
       expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.content)).toContain("isolation");
+      expect(JSON.stringify(result.content)).toContain(message);
       expect(yield* Ref.get(thread.launched)).toBeNull();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),

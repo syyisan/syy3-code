@@ -24,6 +24,7 @@ import * as Sqlite from "./persistence/Sqlite.ts";
 import { layerCheckpointRefs } from "./orchestration-v2/testkit/CheckpointRefsTestkit.ts";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type WorktreeKeepWhen,
   type StorageCleanupSettings,
   type TerminalSummary,
@@ -2787,6 +2788,56 @@ describe("subagent worktree ownership", () => {
         });
         expect(yield* fs.exists(worktree)).toBe(false);
       }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect.each([
+    { from: "a linked environment's delegated task", delegated: true },
+    { from: "an ordinary thread", delegated: false },
+  ])("treats merged work without a pull request of $from as a subagent's or not", ({ delegated }) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeOnMerge: true,
+        worktreeUnchanged: false,
+        worktreeAfterDays: 30,
+      });
+      const { repo, worktree, command, fs } = fixture;
+      const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+      yield* command(remote, ["init", "--bare", "-b", "main"]);
+      yield* command(repo, ["remote", "add", "origin", remote]);
+      yield* fs.writeFileString(`${worktree}/tracked.txt`, "delegated work\n");
+      yield* command(worktree, ["commit", "-am", "delegated work"]);
+      yield* command(repo, ["merge", "--no-ff", "-m", "merge delegated work", "feature"]);
+      yield* command(repo, ["push", "origin", "main"]);
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: worktree,
+          status: "completed",
+          settledAt: at(-DAY_MS),
+          createdAt: at(-3 * DAY_MS),
+          updatedAt: at(-DAY_MS),
+          ...(delegated
+            ? {
+                delegatedFrom: {
+                  environmentId: EnvironmentId.make("laptop"),
+                  threadId: ThreadId.make("thread:laptop"),
+                  title: "Laptop",
+                },
+              }
+            : {}),
+        }),
+      ]);
+
+      const report = yield* fixture.service.runNow;
+      expect(report.entries[0]).toMatchObject(
+        delegated
+          ? { outcome: "removed", reason: "Work is on the default branch" }
+          : { outcome: "kept" },
+      );
+      expect(yield* fs.exists(worktree)).toBe(!delegated);
+    }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
   it.effect(
