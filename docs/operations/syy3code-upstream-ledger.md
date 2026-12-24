@@ -226,6 +226,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#791 引用へ移動した後の「最後へ移動」](upstream-ledger/syy3-791.md)
 - [#840 入力の消失と、固まる・止まる不具合（区切り 1）](upstream-ledger/syy3-840-1.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
+- [#46 ACP v1 の型を schema-v1.35.0 へ更新](upstream-ledger/syy3-46.md)
 - [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
 
 ## 台帳の書き方
