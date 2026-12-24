@@ -1,3 +1,4 @@
+import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import type { DraftId } from "~/composerDraftStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
 import {
@@ -59,6 +60,7 @@ import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
 import { countPreparingComposerImages } from "./preparingComposerImages";
+import { hasPendingKeys } from "./pendingKeys";
 import { TriageDraftHero } from "./TriageDraftHero";
 import { carryFanoutSelections } from "./useDraftEnvironmentRouting";
 
@@ -167,9 +169,16 @@ export function DraftHeroHeadline({
     }
     pendingScratchRef.current = null;
     const projectRef = scopeProjectRef(project.environmentId, project.id);
+    const draft = getComposerDraft(draftId);
+    // A secured key's file exists only on its own machine, so that draft stays there.
+    const holdsKeysOfOtherMachine =
+      useComposerDraftStore.getState().getDraftSession(draftId)?.environmentId !==
+        project.environmentId && pastedSecretReferenceFiles(draft?.prompt ?? "").length > 0;
     if (
-      !composerDraftHasUserContent(getComposerDraft(draftId)) &&
-      countPreparingComposerImages(draftId) === 0
+      holdsKeysOfOtherMachine ||
+      (!composerDraftHasUserContent(draft) &&
+        !hasPendingKeys(draftId) &&
+        countPreparingComposerImages(draftId) === 0)
     ) {
       const group = useComposerDraftStore.getState().getDraftSession(draftId)?.group;
       await (group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef));
