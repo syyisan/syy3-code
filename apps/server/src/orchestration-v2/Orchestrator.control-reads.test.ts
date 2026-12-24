@@ -3885,6 +3885,7 @@ it.effect("queued-message commands read a long thread's history without walking 
 
     const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
     const messageReads: typeof statements = [];
+    const rowReads: typeof statements = [];
     const observe: Statement.Transformer = (statement) => {
       const compiled = statement.compile();
       // Row reads and the message-ordering pass; a MAX(ordinal) probe reads one index entry.
@@ -3892,6 +3893,7 @@ it.effect("queued-message commands read a long thread's history without walking 
         statements.push(compiled);
       }
       if (/SELECT[^;]*payload_json[^;]*_messages\b/.test(compiled[0])) messageReads.push(compiled);
+      if (/payload_json[^;]*_(runs|messages)\b/.test(compiled[0])) rowReads.push(compiled);
       return Effect.succeed(statement);
     };
     const historyWalks = Effect.fnUntraced(function* (commandType: string) {
@@ -3925,10 +3927,24 @@ it.effect("queued-message commands read a long thread's history without walking 
     const observed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(Effect.provideService(Statement.CurrentTransformer, observe));
 
+    const expectBoundedReads = Effect.fnUntraced(function* (commandType: string) {
+      const unbounded: Array<string> = [];
+      for (const [query, params] of rowReads.splice(0)) {
+        const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params);
+        if (
+          plan.some(({ detail }) => /^SEARCH .*(runs|messages) .*\(thread_id=\?\)$/.test(detail))
+        ) {
+          unbounded.push(query.replace(/\s+/g, " ").trim());
+        }
+      }
+      assert.deepEqual(unbounded, [], `${commandType} read every run or user message`);
+    });
+
     yield* observed(dispatch("queued"));
     const walks = yield* historyWalks("message.dispatch");
     const queuedRun = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
     assert.equal(queuedRun.status, "queued");
+    rowReads.length = 0;
     yield* observed(
       orchestrator.dispatch({
         type: "queued-run.edit",
@@ -3939,6 +3955,7 @@ it.effect("queued-message commands read a long thread's history without walking 
       }),
     );
     walks.push(...(yield* historyWalks("queued-run.edit")));
+    yield* expectBoundedReads("queued-run.edit");
     messageReads.length = 0;
     yield* observed(
       orchestrator.dispatch({
@@ -3958,6 +3975,18 @@ it.effect("queued-message commands read a long thread's history without walking 
     const cancelledRun = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
     assert.equal(cancelledRun.status, "queued");
     statements.splice(0);
+    rowReads.length = 0;
+    yield* observed(
+      orchestrator.dispatch({
+        type: "queued-run.reorder",
+        commandId: CommandId.make("reorder:long-history-reads"),
+        threadId,
+        runId: cancelledRun.id,
+        beforeRunId: null,
+      }),
+    );
+    walks.push(...(yield* historyWalks("queued-run.reorder")));
+    yield* expectBoundedReads("queued-run.reorder");
     yield* observed(
       orchestrator.dispatch({
         type: "queued-run.cancel",
@@ -3967,6 +3996,7 @@ it.effect("queued-message commands read a long thread's history without walking 
       }),
     );
     walks.push(...(yield* historyWalks("queued-run.cancel")));
+    yield* expectBoundedReads("queued-run.cancel");
     yield* observed(
       orchestrator.dispatch({
         type: "run.interrupt",
@@ -5473,9 +5503,9 @@ it.effect.each(["cancels", "settles"] as const)(
           .pipe(
             Effect.tap(() =>
               deliveryRunId !== undefined &&
-              (step === "cancels" ? filter?.messageRunIds : filter?.runIds)?.includes(
-                deliveryRunId,
-              ) &&
+              (step === "cancels"
+                ? filter?.subagentRunIds !== undefined
+                : filter?.runIds?.includes(deliveryRunId)) &&
               fields.some((field) => field === "subagents")
                 ? Deferred.succeed(parentRead, undefined).pipe(
                     Effect.andThen(Deferred.await(releaseRead)),
