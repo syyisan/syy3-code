@@ -177,11 +177,9 @@ describe("ElectronBrowserHost", () => {
     await using screen = await renderHost(
       <>
         <button type="button">Reload</button>
-        <BrowserSurfaceSlot
-          tabId={previewRuntimeTabId(threadRef, "server-a", "tab_1")}
-          visible
-          className="h-40 w-80"
-        />
+        <div style={{ display: "grid", height: 160 }}>
+          <BrowserSurfaceSlot tabId={previewRuntimeTabId(threadRef, "server-a", "tab_1")} visible />
+        </div>
         <button type="button">After the page</button>
         <button type="button">Last control</button>
       </>,
