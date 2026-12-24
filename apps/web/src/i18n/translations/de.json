@@ -14114,5 +14114,7 @@
   "f176841f32adda9c": "Lenkt die aktuelle Runde um, wenn sie neue Eingaben annehmen kann. Andernfalls verhält es sich wie „Einreihen“, das eine neue Runde startet, wenn der Thread inaktiv ist.",
   "fbc459a7d34b4986": "In Warteschlange",
   "7f62a49b219003ce": "Zustellung",
-  "86483cadbf3ff97f": "Es funktioniert nur mit Vollzugriff. In jedem anderen Modus schlägt der Lauf fehl."
+  "86483cadbf3ff97f": "Es funktioniert nur mit Vollzugriff. In jedem anderen Modus schlägt der Lauf fehl.",
+  "c16fdf82127754c1": "24 Std. Agentenzugriff",
+  "7fa3bb0cb95be789": "Vor Agent verborgen"
 }

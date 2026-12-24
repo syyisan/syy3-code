@@ -14113,5 +14113,7 @@
   "f176841f32adda9c": "Réoriente le tour en cours lorsqu’il peut recevoir de nouvelles instructions. Sinon, fonctionne comme « File d’attente », qui démarre un nouveau tour lorsque le fil est inactif.",
   "fbc459a7d34b4986": "En file d’attente",
   "7f62a49b219003ce": "Envoi",
-  "86483cadbf3ff97f": "Il ne fonctionne qu’en accès complet. Dans tout autre mode, l’exécution échoue."
+  "86483cadbf3ff97f": "Il ne fonctionne qu’en accès complet. Dans tout autre mode, l’exécution échoue.",
+  "c16fdf82127754c1": "Accès agent 24 h",
+  "7fa3bb0cb95be789": "Masqué pour l’agent"
 }

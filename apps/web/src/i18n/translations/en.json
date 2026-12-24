@@ -14125,5 +14125,7 @@
   "f176841f32adda9c": "Steers the current turn when it can take new input. Otherwise works like Queue, which starts a new turn when the thread is idle.",
   "fbc459a7d34b4986": "Queued",
   "7f62a49b219003ce": "Delivery",
-  "86483cadbf3ff97f": "It works only in Full access. In any other mode, the run fails."
+  "86483cadbf3ff97f": "It works only in Full access. In any other mode, the run fails.",
+  "c16fdf82127754c1": "Agent access for 24h",
+  "7fa3bb0cb95be789": "Hidden from agent"
 }
