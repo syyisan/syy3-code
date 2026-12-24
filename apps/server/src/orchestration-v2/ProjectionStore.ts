@@ -6262,6 +6262,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             )
             AND t.archived_at IS NULL
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+            AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
             AND json_valid(item.payload_json)
             AND json_extract(item.payload_json, '$.failure.class') = 'usage_limit'
             AND (${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL))
