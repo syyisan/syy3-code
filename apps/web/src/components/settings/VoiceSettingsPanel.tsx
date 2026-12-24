@@ -1484,6 +1484,14 @@ function TranscriptionTest(props: {
     }),
     commitDraft: (text) => setTranscript(text),
   });
+  const advancedOpen = useAdvancedSettingsOpen();
+  const stopWhenHidden = useStableCallback(() => {
+    if (speech.state.phase === "preparing" || speech.state.phase === "recording") speech.cancel();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the microphone when the fold hides the stop button
+  useEffect(() => {
+    if (!advancedOpen) stopWhenHidden();
+  }, [advancedOpen, stopWhenHidden]);
   return (
     <SettingsSearchTarget {...setting("transcription-test")} hidden={props.hidden}>
       <ModelCard
