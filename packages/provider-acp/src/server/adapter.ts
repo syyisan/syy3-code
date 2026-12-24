@@ -11793,6 +11793,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               runRuntimeCallbackAtGeneration(
                 settle.generation,
                 Effect.gen(function* () {
+                  // A steer can still complete this turn, which must not count the lost instructions as read.
+                  if (settle.promptParts !== null) yield* rejectOpeningInstructions(context);
                   rollbackOfferedAppContext();
                   if (context.finalized || superseded()) return;
                   const error = Cause.findError(cause);
