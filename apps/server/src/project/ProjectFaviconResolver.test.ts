@@ -461,6 +461,7 @@ describe("icons on Windows", () => {
       }),
     );
     const followed: Array<string> = [];
+    const resolvedRoots: Array<string> = [];
     const missing = (target: string) =>
       PlatformError.systemError({
         _tag: "NotFound",
@@ -485,10 +486,13 @@ describe("icons on Windows", () => {
           const contents = files[target];
           return contents === undefined ? Effect.fail(missing(target)) : Effect.succeed(contents);
         },
-        realPath: (target) => Effect.succeed(links[target] ?? target),
+        realPath: (target) => {
+          resolvedRoots.push(target);
+          return Effect.succeed(links[target] ?? target);
+        },
       }),
     );
-    return { resolver, followed };
+    return { resolver, followed, resolvedRoots };
   });
   const onWindows = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
@@ -515,6 +519,15 @@ describe("icons on Windows", () => {
     }).pipe(onWindows),
   );
 
+  it.effect("resolves the project once per lookup", () =>
+    Effect.gen(function* () {
+      const { resolver, followed, resolvedRoots } = yield* makeWindowsResolver({}, {});
+      expect(yield* resolver.resolvePath("C:\\project", "brand.svg")).toBeNull();
+      expect(followed.length).toBeGreaterThan(5);
+      expect(resolvedRoots).toEqual(["C:\\project"]);
+    }).pipe(onWindows),
+  );
+
   it.effect("looks again when a cached icon turns into a link onto another share", () =>
     Effect.gen(function* () {
       const icon = "C:\\project\\favicon.svg";
@@ -534,7 +547,7 @@ describe("icons on Windows", () => {
     { root: "C:\\linked", links: { "C:\\linked": share } },
     {
       root: "C:\\linked",
-      links: { "C:\\linked": share, "C:\\linked\\favicon.svg": `${share}\\brand.svg` },
+      links: { "C:\\linked": share, [`${share}\\favicon.svg`]: `${share}\\brand.svg` },
     },
   ])("still finds the icon of a project on a share: $root $links", ({ root, links }) =>
     Effect.gen(function* () {

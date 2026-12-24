@@ -62,6 +62,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { canonicalPath } from "../workspace/canonicalPath.ts";
 import {
   absolutePathLeadsToForeignShare,
   leadsToForeignShare,
@@ -77,7 +78,6 @@ import {
   mediaFileRevision,
   openMediaFile,
   readMediaFileHeader,
-  realPathWithoutNativeResolver,
   type OpenMediaFile,
 } from "./MediaFile.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
@@ -318,25 +318,6 @@ const projectFaviconAsset = Effect.fn("AssetAccess.projectFaviconAsset")(functio
   return png
     ? ({ kind: "bytes", bytes: png, mimeType: "image/png" } satisfies ResolvedAsset)
     : null;
-});
-
-// Windows' native realpath returns ENOENT on drives without a mount-manager name
-// (some USB and RAM-disk drivers), and UNKNOWN on some FUSE drives (rclone over
-// WinFsp), although the file is readable.
-const canonicalPath = Effect.fn("AssetAccess.canonicalPath")(function* (filePath: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  return yield* fileSystem.realPath(filePath).pipe(
-    Effect.catchIf(
-      (error) => error.reason._tag === "NotFound" || error.reason._tag === "Unknown",
-      (error) =>
-        realPathWithoutNativeResolver(filePath).pipe(
-          Effect.filterOrFail(
-            (resolved): resolved is string => resolved !== null,
-            () => error,
-          ),
-        ),
-    ),
-  );
 });
 
 const resolveCanonicalFile = Effect.fn("AssetAccess.resolveCanonicalFile")(function* (

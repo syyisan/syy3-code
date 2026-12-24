@@ -13,7 +13,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
-import { projectFileLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
+import { makeProjectShareCheck, type ProjectShareCheck } from "../workspace/foreignShareLinks.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
 
@@ -192,15 +192,19 @@ export const make = Effect.gen(function* () {
   const projectFileLoader = yield* T3ProjectFileLoader.T3ProjectFileLoader;
 
   // `stat` would already sign in to a share on Windows, so links are read first.
-  const statProjectFile = Effect.fnUntraced(function* (workspaceRoot: string, target: string) {
-    const linksToShare = yield* projectFileLeadsToForeignShare({ workspaceRoot, target }).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-    );
-    return linksToShare
+  const statProjectFile = Effect.fnUntraced(function* (
+    leadsToShare: ProjectShareCheck,
+    target: string,
+  ) {
+    return (yield* leadsToShare(target))
       ? Option.none<FileSystem.File.Info>()
       : yield* optionOnMissing(fileSystem.stat(target));
   });
+  const shareCheckFor = (workspaceRoot: string) =>
+    makeProjectShareCheck(workspaceRoot).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
 
   const resolveIconHref = (href: string): ReadonlyArray<string> => {
     // `data:`, `https:` and `//host` icons name no project file, and a long data URL fails `stat`.
@@ -214,6 +218,7 @@ export const make = Effect.gen(function* () {
 
   const findExistingFile = Effect.fn("ProjectFaviconResolver.findExistingFile")(function* (
     projectCwd: string,
+    leadsToShare: ProjectShareCheck,
     relativeCandidates: ReadonlyArray<string>,
     candidateScope: "workspace" | "filesystem",
   ): Effect.fn.Return<string | null, ProjectFaviconResolutionError> {
@@ -237,7 +242,7 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(candidate)) {
         continue;
       }
-      const stats = yield* statProjectFile(projectCwd, candidate.value.absolutePath).pipe(
+      const stats = yield* statProjectFile(leadsToShare, candidate.value.absolutePath).pipe(
         Effect.mapError(
           (cause) =>
             new ProjectFaviconResolutionError({
@@ -258,6 +263,7 @@ export const make = Effect.gen(function* () {
 
   const findIconFromSource = Effect.fn("ProjectFaviconResolver.findIconFromSource")(function* (
     projectCwd: string,
+    leadsToShare: ProjectShareCheck,
     sourceFile: string,
   ): Effect.fn.Return<string | null, ProjectFaviconResolutionError> {
     const sourcePath = yield* workspacePaths
@@ -276,7 +282,7 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
-    const stats = yield* statProjectFile(projectCwd, sourcePath.absolutePath).pipe(
+    const stats = yield* statProjectFile(leadsToShare, sourcePath.absolutePath).pipe(
       Effect.mapError(
         (cause) =>
           new ProjectFaviconResolutionError({
@@ -312,7 +318,12 @@ export const make = Effect.gen(function* () {
       return null;
     }
     const hrefs = Array.from(extractIconHrefs(new TextDecoder().decode(source.value.value)));
-    return yield* findExistingFile(projectCwd, hrefs.flatMap(resolveIconHref), "workspace");
+    return yield* findExistingFile(
+      projectCwd,
+      leadsToShare,
+      hrefs.flatMap(resolveIconHref),
+      "workspace",
+    );
   });
 
   // Probe concurrently but join in list order so lower-ranked probes cannot delay a hit.
@@ -345,17 +356,24 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
+    const leadsToShare = yield* shareCheckFor(projectCwd);
     if (faviconPath !== undefined) {
-      const existing = yield* findExistingFile(projectCwd, [faviconPath], "filesystem");
+      const existing = yield* findExistingFile(
+        projectCwd,
+        leadsToShare,
+        [faviconPath],
+        "filesystem",
+      );
       if (existing) {
         return existing;
       }
     }
 
-    const projectFile = yield* projectFileLoader.load(projectCwd);
+    const projectFile = yield* projectFileLoader.load(projectCwd, leadsToShare);
     if (Option.isSome(projectFile) && projectFile.value.iconPath !== undefined) {
       const existing = yield* findExistingFile(
         projectCwd,
+        leadsToShare,
         [projectFile.value.iconPath],
         "workspace",
       );
@@ -365,20 +383,25 @@ export const make = Effect.gen(function* () {
     }
 
     const wellKnown = yield* firstInOrder(FAVICON_CANDIDATES, (candidate) =>
-      findExistingFile(projectCwd, [candidate], "workspace"),
+      findExistingFile(projectCwd, leadsToShare, [candidate], "workspace"),
     );
     if (wellKnown) {
       return wellKnown;
     }
 
     const sourceDeclared = yield* firstInOrder(ICON_SOURCE_FILES, (sourceFile) =>
-      findIconFromSource(projectCwd, sourceFile),
+      findIconFromSource(projectCwd, leadsToShare, sourceFile),
     );
     if (sourceDeclared) {
       return sourceDeclared;
     }
 
-    return yield* findExistingFile(projectCwd, FALLBACK_FAVICON_CANDIDATES, "workspace");
+    return yield* findExistingFile(
+      projectCwd,
+      leadsToShare,
+      FALLBACK_FAVICON_CANDIDATES,
+      "workspace",
+    );
   });
 
   const faviconCache = yield* Cache.makeWith<string, string | null, ProjectFaviconResolutionError>(
@@ -408,7 +431,7 @@ export const make = Effect.gen(function* () {
       return null;
     }
 
-    const stats = yield* statProjectFile(cwd, cached).pipe(
+    const stats = yield* statProjectFile(yield* shareCheckFor(cwd), cached).pipe(
       Effect.mapError(
         (cause) =>
           new ProjectFaviconResolutionError({

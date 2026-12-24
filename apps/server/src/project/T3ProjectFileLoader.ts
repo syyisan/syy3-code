@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
 import { T3_PROJECT_FILE_NAME, type T3ProjectFile } from "@t3tools/contracts";
 import { T3ProjectFileFromJson } from "@t3tools/shared/t3ProjectFile";
 
-import { projectFileLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
+import { makeProjectShareCheck, type ProjectShareCheck } from "../workspace/foreignShareLinks.ts";
 
 const decodeT3ProjectFileJson = Schema.decodeEffect(T3ProjectFileFromJson);
 
@@ -31,7 +31,11 @@ export class T3ProjectFileLoader extends Context.Service<
   T3ProjectFileLoader,
   {
     /** Never fails; missing/unreadable/invalid files return none, with warnings for invalid files. */
-    readonly load: (workspaceRoot: string) => Effect.Effect<Option.Option<T3ProjectFile>>;
+    readonly load: (
+      workspaceRoot: string,
+      /** The lookup's own check, so the project is resolved only once. */
+      shareCheck?: ProjectShareCheck,
+    ) => Effect.Effect<Option.Option<T3ProjectFile>>;
   }
 >()("t3/project/T3ProjectFileLoader") {}
 
@@ -51,16 +55,15 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
 
   const load: T3ProjectFileLoader["Service"]["load"] = Effect.fn("T3ProjectFileLoader.load")(
-    function* (workspaceRoot) {
+    function* (workspaceRoot, shareCheck) {
       const filePath = path.join(workspaceRoot, T3_PROJECT_FILE_NAME);
-      const linksToShare = yield* projectFileLeadsToForeignShare({
-        workspaceRoot,
-        target: filePath,
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-      );
-      if (linksToShare) return Option.none<T3ProjectFile>();
+      const leadsToShare =
+        shareCheck ??
+        (yield* makeProjectShareCheck(workspaceRoot).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        ));
+      if (yield* leadsToShare(filePath)) return Option.none<T3ProjectFile>();
       const raw = yield* fileSystem.readFileString(filePath).pipe(
         Effect.asSome,
         Effect.catchTags({

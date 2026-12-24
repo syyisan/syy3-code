@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - the walk reads links through node:fs.
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodePath from "@effect/platform-node/NodePath";
@@ -6,6 +7,7 @@ import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import { vi } from "vite-plus/test";
 
 import {
@@ -17,6 +19,11 @@ import {
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
   return { ...actual, lstat: vi.fn(), readlink: vi.fn() };
+});
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFS>();
+  return { ...actual, realpath: vi.fn(actual.realpath) };
 });
 
 /** Answers lstat and readlink from `links`; every other path is a plain entry. */
@@ -132,7 +139,8 @@ it.effect("trusts no device link, even in a project that is a whole share", () =
   }),
 );
 
-const LINKED_PROJECT = { "C:\\linked": "\\\\nas.test\\share\\project" };
+const NAS_PROJECT = "\\\\nas.test\\share\\project";
+const LINKED_PROJECT = { "C:\\linked": NAS_PROJECT };
 it.effect.each([
   { root: "C:\\project", target: "C:\\project\\icon.png", links: {}, leaves: false },
   {
@@ -148,14 +156,57 @@ it.effect.each([
     target: "C:\\linked\\icon.png",
     links: {
       ...LINKED_PROJECT,
-      "C:\\linked\\icon.png": "\\\\nas.test\\share\\project\\brand.png",
+      "\\\\nas.test\\share\\project\\icon.png": "C:\\linked\\brand.png",
     },
     leaves: false,
   },
   {
     root: "C:\\linked",
     target: "C:\\linked\\icon.png",
-    links: { ...LINKED_PROJECT, "C:\\linked\\icon.png": "\\\\attacker.test\\s\\icon.png" },
+    links: {
+      ...LINKED_PROJECT,
+      "\\\\nas.test\\share\\project\\icon.png": "\\\\attacker.test\\s\\icon.png",
+    },
+    leaves: true,
+  },
+  // A relative link starts from where the project really is, not from the link to it.
+  {
+    root: "C:\\link",
+    target: "C:\\link\\icon.png",
+    links: {
+      "C:\\link": "D:\\repo\\packages\\app",
+      "D:\\repo\\packages\\app\\icon.png": "..\\brand\\icon.png",
+      "D:\\repo\\packages\\brand": "\\\\attacker.test\\s",
+    },
+    leaves: true,
+  },
+  // A link that stays on the project's own share.
+  ...["..\\t3.json", "\\\\nas.test\\share\\t3.json"].flatMap((written) => [
+    {
+      root: NAS_PROJECT,
+      target: `${NAS_PROJECT}\\t3.json`,
+      links: { [`${NAS_PROJECT}\\t3.json`]: written },
+      leaves: false,
+    },
+    {
+      root: "C:\\linked",
+      target: "C:\\linked\\t3.json",
+      links: { ...LINKED_PROJECT, [`${NAS_PROJECT}\\t3.json`]: written },
+      leaves: false,
+    },
+  ]),
+  {
+    root: NAS_PROJECT,
+    target: `${NAS_PROJECT}\\t3.json`,
+    links: { [`${NAS_PROJECT}\\t3.json`]: "\\\\nas.test\\other\\t3.json" },
+    leaves: true,
+  },
+  {
+    root: NAS_PROJECT,
+    target: `${NAS_PROJECT}\\t3.json`,
+    links: {
+      [`${NAS_PROJECT}\\t3.json`]: "\\??\\GLOBALROOT\\Device\\Mup\\attacker.test\\s\\t3.json",
+    },
     leaves: true,
   },
   // An icon the settings name outside the project.
@@ -178,6 +229,28 @@ it.effect.each([
     links: { "\\\\nas.test\\share\\icons": "\\\\attacker.test\\s" },
     leaves: true,
   },
+  // The same places, written as device paths.
+  ...["\\\\?\\UNC", "//?/unc", "\\\\.\\UNC"].flatMap((prefix) =>
+    [
+      { linked: "\\\\nas.test\\share\\brand", leaves: false },
+      { linked: "\\\\attacker.test\\s", leaves: true },
+      { linked: "\\\\?\\UNC\\attacker.test\\s", leaves: true },
+    ].map(({ linked, leaves }) => ({
+      root: "C:\\project",
+      target: `${prefix}\\nas.test\\share\\icons\\a.png`,
+      links: { "\\\\nas.test\\share\\icons": linked },
+      leaves,
+    })),
+  ),
+  {
+    root: "C:\\project",
+    target: "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume2\\icons\\a.png",
+    links: {
+      "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume2\\icons":
+        "\\\\?\\GLOBALROOT\\Device\\Mup\\attacker.test\\s",
+    },
+    leaves: true,
+  },
 ])("checks a project's file $target in $root: $links", ({ root, target, links, leaves }) =>
   Effect.gen(function* () {
     useLinks(links);
@@ -188,6 +261,42 @@ it.effect.each([
       FileSystem.makeNoop({
         realPath: (path) =>
           Effect.succeed((links as Record<string, string | undefined>)[path] ?? path),
+      }),
+    ),
+    Effect.provide(NodePath.layerWin32),
+    Effect.provideService(HostProcess.Platform, "win32"),
+  ),
+);
+
+it.effect.each([
+  { links: {}, leaves: false },
+  { links: { "R:\\project\\icon.png": "\\\\attacker.test\\s\\icon.png" }, leaves: true },
+])("checks a project on a drive without a native realpath: $links", ({ links, leaves }) =>
+  Effect.gen(function* () {
+    useLinks(links);
+    vi.mocked(NodeFS.realpath).mockImplementationOnce(((
+      target: string,
+      done: (error: null, resolved: string) => void,
+    ) => done(null, target)) as unknown as typeof NodeFS.realpath);
+    expect(
+      yield* projectFileLeadsToForeignShare({
+        workspaceRoot: "R:\\project",
+        target: "R:\\project\\icon.png",
+      }),
+    ).toBe(leaves);
+  }).pipe(
+    Effect.provideService(
+      FileSystem.FileSystem,
+      FileSystem.makeNoop({
+        realPath: (path) =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "FileSystem",
+              method: "realPath",
+              pathOrDescriptor: path,
+            }),
+          ),
       }),
     ),
     Effect.provide(NodePath.layerWin32),

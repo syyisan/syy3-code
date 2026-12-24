@@ -4,9 +4,9 @@ import * as NodeFSP from "node:fs/promises";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+
+import { canonicalPath } from "./canonicalPath.ts";
 
 const isWithinRoot = (path: Path.Path, root: string, target: string) => {
   const relative = path.relative(root, target);
@@ -138,32 +138,65 @@ export const workspacePathLeadsToForeignShare = Effect.fnUntraced(function* (inp
   });
 });
 
+// Left on, `\\?\UNC\` would parse as the root of a path on any share.
+const UNC_DEVICE_PREFIX_PATTERN = /^\\\\[?.]\\UNC\\/i;
+const withoutDevicePrefix = (absolutePath: string) =>
+  absolutePath.replace(UNC_DEVICE_PREFIX_PATTERN, "\\\\").replace(LOCAL_DEVICE_PREFIX_PATTERN, "");
+
+/** The root of the share a path is on. A local drive or another device path has none. */
+const shareRootOf = (path: Path.Path, absolutePath: string): ReadonlyArray<string> =>
+  isNetworkPath(absolutePath) && !/^\\\\[?.]\\/.test(absolutePath)
+    ? [path.parse(absolutePath).root]
+    : [];
+
+export type ProjectShareCheck = (file: string) => Effect.Effect<boolean>;
+const noShareCheck: ProjectShareCheck = () => Effect.succeed(false);
+
 /**
- * Whether a link sends a registered project's file, or an icon its settings name elsewhere, onto a
- * share neither is on. Resolves the root only once a link has to be compared with it.
+ * Checks files of a registered project, or icons its settings name elsewhere: does a link send one
+ * onto a share that neither is on? Links are followed from where the project really is, since
+ * Windows resolves a relative link from there. Resolves the project once, so share one check
+ * between the files of a lookup.
  */
+export const makeProjectShareCheck = Effect.fnUntraced(function* (projectRoot: string) {
+  if ((yield* HostProcess.Platform) !== "win32") return noShareCheck;
+  const path = yield* Path.Path;
+  const resolve = (value: string) => withoutDevicePrefix(path.resolve(value));
+  const workspaceRoot = resolve(projectRoot);
+  const canonicalRoot = yield* canonicalPath(workspaceRoot).pipe(
+    Effect.map(resolve),
+    Effect.orElseSucceed(() => null),
+  );
+  const projectShares = [workspaceRoot, canonicalRoot ?? workspaceRoot].flatMap((root) =>
+    shareRootOf(path, root),
+  );
+  return Effect.fnUntraced(
+    function* (file: string) {
+      if (NT_PATH_PATTERN.test(file)) return true;
+      const target = resolve(file);
+      if (!isWithinRoot(path, workspaceRoot, target)) {
+        return yield* leadsToForeignShare({
+          from: path.parse(target).root,
+          target,
+          trustedRoots: [...shareRootOf(path, target), ...projectShares],
+        });
+      }
+      if (canonicalRoot === null) return true;
+      return yield* leadsToForeignShare({
+        from: canonicalRoot,
+        target: path.join(canonicalRoot, path.relative(workspaceRoot, target)),
+        trustedRoots: projectShares,
+      });
+    },
+    Effect.provideService(Path.Path, path),
+  );
+});
+
+/** `makeProjectShareCheck` for a single file. */
 export const projectFileLeadsToForeignShare = Effect.fnUntraced(function* (input: {
   readonly workspaceRoot: string;
   readonly target: string;
 }) {
-  if ((yield* HostProcess.Platform) !== "win32") return false;
-  if (NT_PATH_PATTERN.test(input.target)) return true;
-  const path = yield* Path.Path;
-  const workspaceRoot = path.resolve(input.workspaceRoot);
-  const target = path.resolve(input.target);
-  if (!isWithinRoot(path, workspaceRoot, target)) {
-    const { root } = path.parse(target);
-    return yield* leadsToForeignShare({ from: root, target, trustedRoots: [root, workspaceRoot] });
-  }
-  const trustedRoots = [workspaceRoot];
-  if (!(yield* leadsToForeignShare({ from: workspaceRoot, target, trustedRoots }))) return false;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const canonicalRoot = yield* fileSystem.realPath(workspaceRoot).pipe(Effect.option);
-  return Option.isNone(canonicalRoot)
-    ? true
-    : yield* leadsToForeignShare({
-        from: workspaceRoot,
-        target,
-        trustedRoots: [...trustedRoots, canonicalRoot.value],
-      });
+  const leadsToShare = yield* makeProjectShareCheck(input.workspaceRoot);
+  return yield* leadsToShare(input.target);
 });
