@@ -1890,16 +1890,21 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       returnedRunning(tool.id),
     ];
   };
-  const childReport = (inboxID: string, text: string, description = "Sleep") =>
+  const childReport = (
+    inboxID: string,
+    text: string,
+    description = "Sleep",
+    state: "completed" | "cancelled" = "completed",
+  ) =>
     event("session.inbox.enqueued", {
       inboxID,
       sessionID: SESSION,
       item: {
         type: "synthetic",
         payload: {
-          text: `<subagent sessionID="${CHILD}" state="completed" description="${description}">\n${text}\n</subagent>`,
+          text: `<subagent sessionID="${CHILD}" state="${state}" description="${description}">\n${text}\n</subagent>`,
           description,
-          metadata: { source: "subagent", childID: CHILD, agent: "General", state: "completed" },
+          metadata: { source: "subagent", childID: CHILD, agent: "General", state },
         },
         delivery: "steer",
       },
@@ -2927,6 +2932,100 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       assert.equal(first?.status, "failed");
       assert.equal(second?.failure?.message, OPENCODE_2_STILL_STOPPING);
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  const stopSession = (sessionID: string) => [
+    out("session.interrupt", { sessionID }),
+    reply("session.interrupt", { interrupted: true }),
+  ];
+  const stoppedReport = childReport("msg_report", "Subagent cancelled", "Sleep", "cancelled");
+  it.effect.each([
+    {
+      when: "with the next message",
+      afterStop: [
+        event("session.execution.interrupted", { sessionID: CHILD }),
+        // Interrupting the agent also drops the wake this report asked for.
+        stoppedReport,
+      ],
+      next: [
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: "msg_report" }),
+        ...callAgain({ background: true }),
+        event("session.execution.started", { sessionID: CHILD }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+        event("session.execution.succeeded", { sessionID: CHILD }),
+        childReport("msg_report_2", "AGAIN_OK", "Again"),
+        event("session.execution.started", { sessionID: SESSION }),
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: "msg_report_2" }),
+      ],
+      again: "completed",
+    },
+    {
+      when: "after a call that joined the stopped run",
+      afterStop: [],
+      next: [
+        ...callAgain({ background: true }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+        event("session.execution.interrupted", { sessionID: CHILD }),
+        // The turn this report starts is stopped at once.
+        stoppedReport,
+        event("session.execution.started", { sessionID: SESSION }),
+        ...stopSession(SESSION),
+        event("session.execution.interrupted", { sessionID: SESSION }),
+        event("session.execution.started", { sessionID: SESSION }),
+      ],
+      again: "interrupted",
+    },
+  ])("tells a stopped subagent's old report from its next run when it comes $when", (row) =>
+    Effect.gen(function* () {
+      const offered =
+        yield* Deferred.make<ProviderContinuationRequests.ProviderContinuationRequest>();
+      const { runtime, thread } = yield* resumed([
+        ...launchedAndRunning,
+        ...stopSession(CHILD),
+        ...row.afterStop,
+        ...stopSession(SESSION),
+        event("session.execution.interrupted", { sessionID: SESSION }),
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+        ...row.next,
+      ]).pipe(
+        Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
+          offer: (request) => Deferred.succeed(offered, request).pipe(Effect.asVoid),
+          take: Effect.never,
+        }),
+      );
+      const attached = yield* Deferred.make<void>();
+      const ended = yield* Deferred.make<void>();
+      const statuses = new Map<string, string>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((e) =>
+          Effect.gen(function* () {
+            if (e.type === "turn.terminal") yield* Deferred.succeed(ended, undefined);
+            if (e.type !== "subagent.updated") return;
+            statuses.set(e.subagent.id, e.subagent.status);
+            if (e.subagent.childThreadId !== null) yield* Deferred.succeed(attached, undefined);
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(withLineage(thread));
+      yield* Deferred.await(attached);
+      yield* runtime.interruptTurn({
+        providerThread: thread,
+        providerTurnId: yield* providerTurnId,
+        requestRuntimeRestart: true,
+      });
+      yield* Deferred.await(ended);
+      yield* runtime.startTurn({
+        ...secondTurn(thread),
+        appThread: withLineage(thread).appThread,
+      });
+      const { detail } = yield* Deferred.await(offered);
+      if (row.again === "completed") assert.include(detail, "AGAIN_OK");
+      else assert.isNull(detail);
+      assert.deepEqual([...statuses.values()], ["interrupted", row.again]);
+    }),
   );
 
   it.effect("ends a background reply's continuation after a lost stream took a Stop's end", () =>
