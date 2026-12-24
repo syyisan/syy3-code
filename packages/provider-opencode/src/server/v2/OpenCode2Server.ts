@@ -34,6 +34,8 @@ export class OpenCode2Server extends Context.Service<
     /** Drops a configured server's verified connection, so the next use reads its version again. */
     readonly forget: Effect.Effect<void>;
     readonly isRunning: Effect.Effect<boolean>;
+    /** Stops an owned server no one is borrowing; a configured server is not T3's to stop. */
+    readonly closeIdle: Effect.Effect<void>;
     /** Each newly verified connection; borrowing a running server publishes nothing. */
     readonly connections: Stream.Stream<OpenCode2Connection>;
   }
@@ -165,6 +167,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
         latest = undefined;
       }),
       isRunning: Effect.succeed(true),
+      closeIdle: Effect.void,
       connections,
     });
   }
@@ -190,6 +193,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     }),
     forget: Effect.void,
     isRunning: owner.isRunning,
+    closeIdle: owner.closeIdle,
     connections,
   });
 });
