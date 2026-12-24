@@ -10,10 +10,12 @@ import * as Redacted from "effect/Redacted";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 
-import { parseGitLabAuthStatusHosts } from "./gitLabAuthStatus.ts";
+import { type GitLabAuthStatusHost, parseGitLabAuthStatusHosts } from "./gitLabAuthStatus.ts";
 
 /** How long a token is reused before `glab` is asked again. */
 const TOKEN_TTL = Duration.minutes(5);
+/** How long the list of logins is reused, and so how long a login to another host stays unseen. */
+const LOGINS_TTL = Duration.minutes(1);
 /** A missing login is asked again soon, so a fresh `glab auth login` applies. */
 const MISSING_TTL = Duration.seconds(10);
 
@@ -61,28 +63,36 @@ export const make = Effect.gen(function* () {
 
   const storedToken = (host: string) => glab(["config", "get", "token", "--host", host]);
 
-  /** The login `glab` lists for `host`, by its name or by the `api_host` an SSH alias sets. */
-  const configuredLogin = Effect.fn("GitLabCredentials.configuredLogin")(function* (host: string) {
-    // glab 1.79+ lists every host only with `--all`; older glab rejects the flag.
-    for (const args of [
-      ["auth", "status", "--all"],
-      ["auth", "status"],
-    ]) {
-      const output = yield* run(args, 30_000);
-      const hosts = parseGitLabAuthStatusHosts(`${output.stdout}\n${output.stderr}`);
-      if (hosts.length > 0) {
-        return hosts.find((entry) => entry.host.toLowerCase() === host || entry.apiHost === host)
-          ?.host;
-      }
-    }
-    return undefined;
-  });
+  /** Every login `glab` lists, shared by all hosts: text can name any number of them. */
+  const logins = yield* Cache.makeWith(
+    (_: "logins") =>
+      Effect.gen(function* () {
+        // glab 1.79+ lists every host only with `--all`; older glab rejects the flag.
+        for (const args of [
+          ["auth", "status", "--all"],
+          ["auth", "status"],
+        ]) {
+          const output = yield* run(args, 30_000);
+          const hosts = parseGitLabAuthStatusHosts(`${output.stdout}\n${output.stderr}`);
+          if (hosts.length > 0) return hosts;
+        }
+        return [];
+      }).pipe(Effect.orElseSucceed((): ReadonlyArray<GitLabAuthStatusHost> => [])),
+    {
+      capacity: 1,
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && exit.value.length > 0 ? LOGINS_TTL : MISSING_TTL,
+    },
+  );
 
   const lookup = Effect.fn("GitLabCredentials.lookup")(function* (host: string) {
-    // glab answers a host it does not know with a top-level `token`, which must not leave for it.
-    const stored = yield* storedToken(host);
-    const isOwn = stored !== "" && stored !== (yield* glab(["config", "get", "token"]));
-    const login = isOwn ? host : yield* configuredLogin(host);
+    // glab answers a host it does not know with a top-level `token`, which must not leave for it,
+    // so only a listed login is asked for: by its name or by the `api_host` an SSH alias sets.
+    const hosts = yield* Cache.get(logins, "logins");
+    const login = (
+      hosts.find((entry) => entry.host.toLowerCase() === host) ??
+      hosts.find((entry) => entry.apiHost === host)
+    )?.host;
     if (login === undefined) return Option.none();
     // An OAuth login expires within hours and glab refreshes it only on an API call.
     if ((yield* glab(["config", "get", "is_oauth2", "--host", login])) === "true") {

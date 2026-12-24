@@ -43,12 +43,15 @@ const token = (host: string) =>
 
 describe("GitLabCredentials", () => {
   it.effect("reads only the token glab stores for the host", () => {
-    const { layer, runs } = harness({ "gitlab.example.com": { token: "stored" } });
+    const { layer, runs } = harness(
+      { "gitlab.example.com": { token: "stored" } },
+      undefined,
+      "gitlab.example.com\n  ✓ Logged in to gitlab.example.com as user\n",
+    );
     return Effect.gen(function* () {
       expect(yield* token("GitLab.Example.com")).toEqual(Option.some("stored"));
       expect(runs.map((input) => input.args)).toEqual([
-        ["config", "get", "token", "--host", "gitlab.example.com"],
-        ["config", "get", "token"],
+        ["auth", "status", "--all"],
         ["config", "get", "is_oauth2", "--host", "gitlab.example.com"],
         ["config", "get", "token", "--host", "gitlab.example.com"],
       ]);
@@ -58,7 +61,7 @@ describe("GitLabCredentials", () => {
       }
       // Cached: a second read asks glab nothing.
       yield* token("gitlab.example.com");
-      expect(runs).toHaveLength(4);
+      expect(runs).toHaveLength(3);
     }).pipe(Effect.provide(layer));
   });
 
@@ -71,6 +74,20 @@ describe("GitLabCredentials", () => {
     return Effect.gen(function* () {
       expect(yield* token("gitlab.example.com")).toEqual(Option.some("aliased"));
       expect(yield* token("attacker.example")).toEqual(Option.none());
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("starts glab once however many unknown hosts a body names", () => {
+    const { layer, runs } = harness(
+      { "gitlab.example.com": { token: "stored" } },
+      undefined,
+      "gitlab.example.com\n  ✓ Logged in to gitlab.example.com as user\n",
+    );
+    return Effect.gen(function* () {
+      const hosts = Array.from({ length: 50 }, (_, index) => `host-${index}.example`);
+      const tokens = yield* Effect.forEach(hosts, token, { concurrency: "unbounded" });
+      expect(tokens.every(Option.isNone)).toBe(true);
+      expect(runs.map((input) => input.args)).toEqual([["auth", "status", "--all"]]);
     }).pipe(Effect.provide(layer));
   });
 
@@ -90,6 +107,7 @@ describe("GitLabCredentials", () => {
     const { layer, runs } = harness(
       { "gitlab.com": { token: "expired", is_oauth2: "true" } },
       "refreshed",
+      "gitlab.com\n  ✓ Logged in to gitlab.com as user\n",
     );
     return Effect.gen(function* () {
       expect(yield* token("gitlab.com")).toEqual(Option.some("refreshed"));
