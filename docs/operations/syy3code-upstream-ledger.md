@@ -11,6 +11,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
 - [#112 デスクトップの SSH 接続の再接続を安定させる（区切り 1）](upstream-ledger/syy3-112-1.md)
 - [#112 経路が切れたときに、直接接続を別の経路へ移す（区切り 2）](upstream-ledger/syy3-112-2.md)
+- [#112 SSH の経路の探し方、クローン先の URL、リンク画面の再接続（区切り 3）](upstream-ledger/syy3-112-3.md)
 - [#253 #246 で見送った修正と前提機能](upstream-ledger/253.md)
 - [#267 再開したサブエージェントの作業中表示と、利用上限からの再開](upstream-ledger/267.md)
 - [#268 Claude の裏の子スレッド](upstream-ledger/268.md)
