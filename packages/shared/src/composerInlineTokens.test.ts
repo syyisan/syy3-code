@@ -489,11 +489,15 @@ describe("collectComposerInlineTokens", () => {
     ]);
   });
 
-  it("still reads legacy backslash-escaped bracket file links as mentions", () => {
-    const link = String.raw`[\[TODO\].md](notes/%5BTODO%5D.md)`;
+  // Upstream's composer writes brackets as entities, so adopted threads hold them.
+  it.each([
+    ["[&#91;TODO&#93;.md](notes/%5BTODO%5D.md)", "notes/[TODO].md"],
+    [`[${"&#91;".repeat(120)}.md](notes/${"%5B".repeat(120)}.md)`, `notes/${"[".repeat(120)}.md`],
+  ])("reads a mention whose brackets are entities: %s", (link, path) => {
     expect(collectComposerInlineTokens(`fix ${link} please`)).toMatchObject([
-      { type: "mention", value: "notes/[TODO].md", source: link },
+      { type: "mention", value: path, source: link },
     ]);
+    expect(composerFileLinksToPlainText(link)).toBe(path.slice("notes/".length));
   });
 
   // regression: #41223 the composer's `./` is not part of the mention's path

@@ -1,7 +1,6 @@
 import type { Element, Root } from "hast";
 import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
-import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { isMarkdownFileLinkLabel } from "@t3tools/shared/markdownLinks";
 
 import {
@@ -760,12 +759,13 @@ describe("wordsHast", () => {
     expect(html).toContain('aria-label="y"');
   });
 
+  // Upstream's composer writes mentions this way, so adopted threads hold them.
   it.each([
-    ["notes/[TODO].md", "[TODO].md"],
-    ["notes/~~draft~~.md", "~~draft~~.md"],
-    ["notes/&#91;TODO&#93;.md", "&#91;TODO&#93;.md"],
-  ])("renders sent composer file mention %s with literal basename %s", (path, basename) => {
-    const tree = wordsHast(serializeComposerFileLink(path), {
+    ["[&#91;TODO&#93;.md](notes/%5BTODO%5D.md)", "[TODO].md"],
+    [String.raw`[\~\~draft\~\~.md](./notes/~~draft~~.md)`, "~~draft~~.md"],
+    [String.raw`[\&#91;lit\&#93;.md](./notes/%26%2391;lit%26%2393;.md)`, "&#91;lit&#93;.md"],
+  ])("renders the received file mention %s with literal basename %s", (markdown, basename) => {
+    const tree = wordsHast(markdown, {
       ...ASSISTANT,
       math: true,
       extensions: { userMessage: true },
