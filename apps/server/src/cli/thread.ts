@@ -352,7 +352,9 @@ const withAllPullRequests = Effect.fn("cli.thread.withAllPullRequests")(function
   return {
     ...thread,
     pullRequests: linked.map(
-      (pr) => previewByKey.get(keyOf(pr)) ?? { ...pr, watchStartedAt: null },
+      (pr) =>
+        // The page does not say when a watch started, so leave that out rather than deny it.
+        previewByKey.get(keyOf(pr)) ?? (pr.watching ? pr : { ...pr, watchStartedAt: null }),
     ),
   };
 });

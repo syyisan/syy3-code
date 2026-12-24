@@ -226,7 +226,10 @@ it.effect("list --json lists every pull request linked to a thread, not the 5-en
           if (tool === "list_thread_pull_requests")
             return Effect.succeed({
               structuredContent: {
-                pullRequests: numbers.map(entry),
+                pullRequests: numbers.map((number) => ({
+                  ...entry(number),
+                  watching: number === 8,
+                })),
                 chains: [],
                 nextCursor: null,
                 total: numbers.length,
@@ -245,12 +248,18 @@ it.effect("list --json lists every pull request linked to a thread, not the 5-en
       baseDir,
     ]);
     const listed = JSON.parse(String((yield* TestConsole.logLines).at(-1))) as Array<{
-      pullRequests?: Array<{ number: number }>;
+      pullRequests?: Array<{ number: number; watching: boolean; watchStartedAt?: string | null }>;
     }>;
+    const prs = listed[0]?.pullRequests ?? [];
     assert.deepStrictEqual(
-      (listed[0]?.pullRequests ?? []).map((pr) => pr.number).toSorted((a, b) => a - b),
+      prs.map((pr) => pr.number).toSorted((a, b) => a - b),
       numbers,
     );
+    // Only the preview says when a watch started, so a watched one past it must not claim null.
+    assert.isNull(prs.find((pr) => pr.number === 7)?.watchStartedAt);
+    const watched = prs.find((pr) => pr.number === 8);
+    assert.isTrue(watched?.watching);
+    assert.notProperty(watched, "watchStartedAt");
   }).pipe(
     Effect.scoped,
     Effect.provide(
