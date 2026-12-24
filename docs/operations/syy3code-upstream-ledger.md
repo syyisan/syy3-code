@@ -65,6 +65,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 3）](upstream-ledger/syy3-337-3.md)
 - [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 4）](upstream-ledger/syy3-337-4.md)
 - [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 5）](upstream-ledger/syy3-337-5.md)
+- [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 6）](upstream-ledger/syy3-337-6.md)
 - [#338 PR の紐付けと、GitHub・GitLab などのリンク解決を直す](upstream-ledger/syy3-338.md)
 - [#338 区切り 2: PR の作成・検出とスレッドへの紐付け](upstream-ledger/syy3-338-2.md)
 - [#338 区切り 3: GitHub のリンク解決・記法・エラー表示](upstream-ledger/syy3-338-3.md)
@@ -174,6 +175,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#552 ワークツリーの準備中の再起動と、OpenCode のコマンド中の追加の指示](upstream-ledger/syy3-552.md)
 - [#557 終わったワークフローが、期限切れの合図や残った待ちで動かないようにする](upstream-ledger/syy3-557.md)
 - [#569 停止と合図が重なったときの再実行と、無限の ttl・timeout・sleep](upstream-ledger/syy3-569.md)
+- [#726 一覧から漏れていた GitLab・Forgejo・Git リモートの修正](upstream-ledger/syy3-726.md)
 - [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
 
 ## 台帳の書き方

@@ -84,7 +84,7 @@ import {
 import {
   useEnvironmentConnected,
   useEnvironmentLabel,
-  useEnvironmentProviders,
+  useEnvironmentProvidersIgnoringCheckedAt,
 } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import {
@@ -530,7 +530,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const m = useMessages();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
   const projection = useQuietThreadProjection(ref)?.projection ?? null;
-  const providersByEnvironment = useEnvironmentProviders();
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const relationshipShells = useThreadRelationshipShells(ref);
   const sideChatStatuses = useSideChatRowStatuses(ref);

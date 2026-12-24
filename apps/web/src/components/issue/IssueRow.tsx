@@ -1,7 +1,9 @@
 import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
+import { formatCount } from "@t3tools/shared/usageFormat";
 import { MessageSquareIcon } from "lucide-react";
 import { memo } from "react";
 
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { cn } from "~/lib/utils";
 
 import {
@@ -40,13 +42,16 @@ function IssueRowImpl({
   environmentLabel?: string | undefined;
   onSelect: (entry: IssueRowTarget) => void;
 }) {
+  const locale = useFormattingLocale();
   const tracker = issueTrackerPresentation(entry.tracker);
   return (
     <div
       className={cn(
         "flex items-center rounded-md [content-visibility:auto] [contain-intrinsic-block-size:56.5px]",
+        // The browser anchors scrolling on the selected row; a write that moves it to the top
+        // would drag the list there with it.
         selected
-          ? "bg-accent forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
+          ? "bg-accent [overflow-anchor:none] forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
           : "hover:bg-accent/60",
       )}
     >
@@ -76,7 +81,7 @@ function IssueRowImpl({
               {entry.commentCount > 0 ? (
                 <span className="inline-flex items-center gap-0.5 tabular-nums">
                   <MessageSquareIcon aria-hidden className="size-3" />
-                  {entry.commentCount}
+                  {formatCount(entry.commentCount, locale)}
                 </span>
               ) : null}
             </>

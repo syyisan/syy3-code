@@ -265,7 +265,10 @@ export interface GitFetchRefInput {
   cwd: string;
   /** A ref on the primary remote, or on `remoteName`, such as a host's change request head ref. */
   ref: string;
+  /** A configured remote, or a URL to fetch from without one. */
   remoteName?: string;
+  /** Fails rather than ask for a password, passphrase or host key, for a caller with a fallback. */
+  neverPrompts?: boolean;
 }
 
 export interface GitResolveCommitInput {
@@ -715,7 +718,7 @@ function parseGitRemoteVerboseOutput(
   for (const line of output.split(/\r?\n/)) {
     // Git uses a tab before the URL and one space before the direction; both can occur in URLs.
     // Partial clones append the promisor filter, e.g. `(fetch) [blob:none]`.
-    const match = /^(\S+)\t(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$/.exec(line);
+    const match = /^([^\t]+)\t(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$/.exec(line);
     if (!match) {
       continue;
     }

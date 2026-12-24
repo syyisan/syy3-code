@@ -27,7 +27,6 @@ import type {
   PullRequestLabelCandidateList,
   PullRequestListFilters,
   PullRequestListState,
-  PullRequestMergeCapabilities,
   PullRequestMergeMethod,
   PullRequestOmittedFileStat,
   PullRequestReaction,
@@ -46,6 +45,7 @@ import {
   decodeAwardEmojiJson,
   decodeBranchJson,
   decodeCommitDiffRefsJson,
+  decodeCancelRefusalJson,
   decodeCommitsJson,
   decodeDiffRefsJson,
   decodeRevertTargetJson,
@@ -92,6 +92,7 @@ import {
   type GitLabMergeRequestDetail,
   type GitLabMergeRequestListItem,
   type GitLabMergeRequestListState,
+  type GitLabProjectMergeCapabilities,
   type GitLabProjectUsers,
 } from "./gitLabMergeRequestJson.ts";
 import type {
@@ -259,6 +260,20 @@ export class GitLabMutationRefusedError extends Schema.TaggedError<GitLabMutatio
   }
 }
 
+/** GitLab's answer to a merge train request was lost, so the merge request may be on the train. */
+export class GitLabMergeTrainUnconfirmedError extends Schema.TaggedError<GitLabMergeTrainUnconfirmedError>()(
+  "GitLabMergeTrainUnconfirmedError",
+  { command: Schema.Literal("glab"), cwd: Schema.String, cause: Schema.Defect() },
+) {
+  get detail(): string {
+    return "GitLab did not confirm the result, so the merge request may be on the merge train. Check it before trying again.";
+  }
+
+  override get message(): string {
+    return `GitLab CLI failed in runMergeRequestAction: ${this.detail}`;
+  }
+}
+
 const SET_SELF_AS_REVIEWER_MUTATION = `mutation($projectPath: ID!, $iid: String!, $reviewers: [String!]!) {
   mergeRequestSetReviewers(
     input: { projectPath: $projectPath, iid: $iid, reviewerUsernames: $reviewers, operationMode: APPEND }
@@ -333,7 +348,8 @@ export type GitLabPullRequestCliError =
   | GitLabDiffRefsUnavailableError
   | GitLabRevertUnavailableError
   | GitLabViewerUnavailableError
-  | GitLabMutationRefusedError;
+  | GitLabMutationRefusedError
+  | GitLabMergeTrainUnconfirmedError;
 
 /** GitLab's `per_page` limit. */
 const MAX_PAGE_SIZE = 100;
@@ -353,6 +369,24 @@ const WITHHELD_FILE_DIFF_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 // Withheld files are often generated or minified, where one line can be megabytes.
 const WITHHELD_FILE_MAX_LINE_LENGTH = 1_000;
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
+
+const answeredHttpStatus = (error: GitLabCli.GitLabCliError): number | undefined =>
+  error._tag === "GitLabCliCommandError" ? error.httpStatus : undefined;
+
+const trainRefusal = (status: number): string => {
+  switch (status) {
+    case 400:
+      return "the merge request is not ready for the merge train, so it was not added; its pipeline must finish and its merge checks must pass";
+    case 403:
+      return "you may not add this merge request to the merge train";
+    case 404:
+      return "GitLab found no merge train to add it to; this needs GitLab 15.6 or later";
+    case 409:
+      return "the head has changed, or auto-merge is already on";
+    default:
+      return `it could not join the merge train (HTTP ${status})`;
+  }
+};
 const DIFF_FILE_MAX_OUTPUT_BYTES = 1024 * 1024;
 // REST list rows carry full descriptions, so a page can pass the 1 MB default output cap.
 const MERGE_REQUEST_LIST_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -423,6 +457,8 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly downstreamChecks?: boolean;
       /** `false` skips a fork's maintainer edits permission read, for views that never show it. */
       readonly maintainerEdits?: boolean;
+      /** Waits a few seconds for GitLab to work out conflicts, for answers that are then held. */
+      readonly settleMergeability?: boolean;
     }) => Effect.Effect<GitLabMergeRequestDetail, GitLabPullRequestCliError>;
 
     /** Approval and head pipeline state, read in one GraphQL request per 100 merge requests. */
@@ -514,7 +550,7 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly cwd: string;
       readonly host?: string | undefined;
       readonly repository: string;
-    }) => Effect.Effect<PullRequestMergeCapabilities, GitLabPullRequestCliError>;
+    }) => Effect.Effect<GitLabProjectMergeCapabilities, GitLabPullRequestCliError>;
 
     readonly getFileRevisions: (input: {
       readonly cwd: string;
@@ -598,6 +634,7 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly number: number;
       readonly action: PullRequestAction;
       readonly mergeMethod?: PullRequestMergeMethod;
+      readonly mergeTrainsEnabled?: boolean;
       readonly removeAgentCreditsOnMerge?: boolean;
       /** The head the caller reviewed; a merge refuses any other. */
       readonly expectedHeadSha?: string;
@@ -958,6 +995,8 @@ function hostSearchParams(search: string | undefined): ReadonlyArray<readonly [s
 
 const REFERENCE_PAGE_SIZE = 20;
 
+const MERGEABILITY_RECHECK_DELAYS = ["500 millis", "1 second", "2 seconds"] as const;
+
 /**
  * Recently updated issues and merge requests, by title for text. Issue and MR search cannot match
  * a number, so a numeric query also asks for that iid of each.
@@ -1024,7 +1063,6 @@ function actionArgs(
     case "merge":
       return [
         "merge",
-        // glab defaults to auto-merge during a running pipeline.
         "--auto-merge=false",
         "--yes",
         ...(mergeMethod === "squash" ? ["--squash"] : []),
@@ -1243,46 +1281,60 @@ export const make = Effect.gen(function* () {
           }).pipe(Effect.map((result) => ({ result, legacy: true })));
         },
       }),
-      Effect.flatMap(({ result, legacy }) => {
-        // Returning no cursor for byte-truncated JSON would lose subsequent pages.
-        if (result.stdoutTruncated) {
-          return Effect.fail(
-            new GitLabMergeRequestReadError({
+      Effect.flatMap(
+        Effect.fnUntraced(function* ({ result, legacy }) {
+          // Returning no cursor for byte-truncated JSON would lose subsequent pages.
+          if (result.stdoutTruncated) {
+            return yield* new GitLabMergeRequestReadError({
               command: "glab",
               cwd: input.cwd,
               operation: "getMergeRequestDiff",
               cause: new Error(
                 `Page ${input.page} of the merge request diff was too large to read.`,
               ),
-            }),
-          );
-        }
-        const decoded = (legacy ? decodeMergeRequestChangesJson : decodeMergeRequestDiffsJson)(
-          result.stdout.trim(),
-        );
-        if (!Result.isSuccess(decoded)) {
-          return Effect.fail(
-            new GitLabMergeRequestReadError({
+            });
+          }
+          const decode = legacy ? decodeMergeRequestChangesJson : decodeMergeRequestDiffsJson;
+          const raw = result.stdout.trim();
+          let decoded = decode(raw);
+          if (!Result.isSuccess(decoded)) {
+            return yield* new GitLabMergeRequestReadError({
               command: "glab",
               cwd: input.cwd,
               operation: "getMergeRequestDiff",
               cause: decoded.failure,
-            }),
-          );
-        }
-        const patch = decoded.success.patch;
-        // Counted before decoding, so a page whose files all failed to decode still moves on
-        // rather than pointing the reader back at the page it just read.
-        const morePages = !legacy && decoded.success.rawCount >= diffPageSize(input.commit);
-        return Effect.succeed({
-          // Terminate slices so a hunkless header cannot run into the next slice.
-          patch: patch.length === 0 ? patch : patch.replace(/\n?$/, "\n"),
-          truncated: decoded.success.truncated,
-          nextCursor: morePages ? String(input.page + 1) : null,
-          withheldPaths: decoded.success.withheldPaths,
-          legacy,
-        });
-      }),
+            });
+          }
+          let unverified = false;
+          if (decoded.success.unclearPaths.length > 0) {
+            // A commit's diff has no per-file counts to compare with.
+            const stats =
+              input.commit === undefined
+                ? yield* orWhenUnanswered(mergeRequestFileStats(input), {
+                    files: [],
+                    truncated: true,
+                  })
+                : { files: [], truncated: true };
+            const counted = new Set(stats.files.map((file) => file.path));
+            unverified = decoded.success.unclearPaths.some((path) => !counted.has(path));
+            const changed = stats.files.filter((file) => file.additions + file.deletions > 0);
+            const rechecked = decode(raw, new Set(changed.map((file) => file.path)));
+            if (Result.isSuccess(rechecked)) decoded = rechecked;
+          }
+          const patch = decoded.success.patch;
+          // Counted before decoding, so a page whose files all failed to decode still moves on
+          // rather than pointing the reader back at the page it just read.
+          const morePages = !legacy && decoded.success.rawCount >= diffPageSize(input.commit);
+          return {
+            // Terminate slices so a hunkless header cannot run into the next slice.
+            patch: patch.length === 0 ? patch : patch.replace(/\n?$/, "\n"),
+            truncated: decoded.success.truncated || unverified,
+            nextCursor: morePages ? String(input.page + 1) : null,
+            withheldPaths: decoded.success.withheldPaths,
+            legacy,
+          };
+        }),
+      ),
     );
 
   /** Reads diff pages only until every header is found, for the files ranged comments sit on. */
@@ -1622,14 +1674,134 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  type MergeInput = Parameters<GitLabPullRequestCli["Service"]["runMergeRequestAction"]>[0];
+
+  /** The default messages that carry agent credits, rewritten; one that needs no change is absent. */
+  const messagesWithoutAgentCredits = Effect.fnUntraced(function* (input: MergeInput) {
+    if (input.removeAgentCreditsOnMerge !== true) return {};
+    const messages = yield* graphqlRead({
+      cwd: input.cwd,
+      host: input.host,
+      operation: "getMergeMessages",
+      query: MERGE_MESSAGES_GRAPHQL_QUERY,
+      variables: { fullPath: input.repository, iid: String(input.number) },
+      decode: decodeMergeMessagesJson,
+    });
+    const rewritten = (message: string | null) => {
+      if (message === null) return undefined;
+      const cleaned = removeAgentCredits(message);
+      // glab drops an empty message, which would bring the credits back.
+      const next = cleaned.trim() === "" ? (messages.title ?? message) : cleaned;
+      return next === message ? undefined : next;
+    };
+    const squashes = input.mergeMethod === "squash" || messages.squashOnMerge;
+    return {
+      merge: rewritten(messages.merge),
+      squash: squashes ? rewritten(messages.squash) : undefined,
+    };
+  });
+
+  // The merge train API takes no commit message, so credits it would keep cannot be removed.
+  const refuseAgentCreditsOnTrain = Effect.fnUntraced(function* (input: MergeInput) {
+    const { merge, squash } = yield* messagesWithoutAgentCredits(input);
+    if (merge === undefined && squash === undefined) return;
+    return yield* new GitLabMutationRefusedError({
+      command: "glab",
+      cwd: input.cwd,
+      operation: "runMergeRequestAction",
+      reasons: ["a merge train cannot remove the agent credits from the commit message"],
+    });
+  });
+
+  // `glab mr merge --auto-merge` merges at once when the pipeline has passed or there is none,
+  // which skips the train. This endpoint only ever adds to the train.
+  const joinMergeTrain = Effect.fnUntraced(function* (
+    input: MergeInput & { readonly sha: string },
+  ) {
+    const join = (whenReady: boolean) =>
+      api({
+        cwd: input.cwd,
+        host: input.host,
+        path: `projects/${projectPath(input.repository)}/merge_trains/merge_requests/${input.number}`,
+        method: "POST",
+        stdin: JSON.stringify({
+          sha: input.sha,
+          ...(input.mergeMethod === "squash" ? { squash: true } : {}),
+          // GitLab before 17.11 knows only the second name.
+          ...(whenReady ? { auto_merge: true, when_pipeline_succeeds: true } : {}),
+        }),
+      });
+    const joined =
+      input.action === "enable-auto-merge"
+        ? join(true).pipe(
+            // Older GitLab refuses to wait for a pipeline that has already passed; it takes the
+            // merge request onto the train directly.
+            Effect.catchIf(
+              (error) => answeredHttpStatus(error) === 400,
+              () => join(false),
+            ),
+          )
+        : join(false);
+    yield* joined.pipe(
+      Effect.catchTags({
+        GitLabCliCommandError: (error) => {
+          const status = answeredHttpStatus(error);
+          if (status !== undefined && status >= 400 && status < 500) {
+            return Effect.fail(
+              new GitLabMutationRefusedError({
+                command: "glab",
+                cwd: input.cwd,
+                operation: "runMergeRequestAction",
+                reasons: [trainRefusal(status)],
+              }),
+            );
+          }
+          // GitLab may have added it before the answer was lost.
+          return mergeRequestDetail(input).pipe(
+            Effect.map((detail) => detail.state === "merged" || detail.autoMergeEnabled === true),
+            Effect.orElseSucceed(() => false),
+            Effect.filterOrFail(
+              (added) => added,
+              () =>
+                new GitLabMergeTrainUnconfirmedError({
+                  command: "glab",
+                  cwd: input.cwd,
+                  cause: error,
+                }),
+            ),
+          );
+        },
+      }),
+    );
+  });
+
+  // Reading a merge request is what makes GitLab work out its conflicts, so the first answer can
+  // come before the result. GitLab can leave it unchecked for someone who cannot merge, so only a
+  // viewer who can waits. A failed recheck keeps the answer already read.
+  const settledMergeRequestDetail = Effect.fnUntraced(function* (
+    input: Parameters<typeof mergeRequestDetail>[0],
+  ) {
+    let detail = yield* mergeRequestDetail(input);
+    for (const delay of MERGEABILITY_RECHECK_DELAYS) {
+      if (!detail.mergeabilityPending || !detail.viewerCanMerge) break;
+      yield* Effect.sleep(delay);
+      const next = yield* Effect.option(mergeRequestDetail(input));
+      if (Option.isNone(next)) break;
+      detail = next.value;
+    }
+    return detail;
+  });
+
   // Best-effort: a trigger job read that fails, or a full page that may have left out the one
   // whose pipeline failed, adds no rows and leaves the detail as it was.
   const triggerJobChecks = (input: {
     readonly cwd: string;
+    readonly host?: string | undefined;
     readonly pipeline: { readonly id: number; readonly projectId: number };
   }): Effect.Effect<ReadonlyArray<PullRequestCheck>> =>
     api({
       cwd: input.cwd,
+      host: input.host,
       // `bridges` rather than `trigger_jobs`: GitLab 19.2 deprecates it but still serves it, and
       // older self-managed installs know no other name.
       path: `projects/${input.pipeline.projectId}/pipelines/${input.pipeline.id}/bridges?${query([
@@ -2346,7 +2518,12 @@ export const make = Effect.gen(function* () {
     getMergeRequestDetail: Effect.fn("GitLabPullRequestCli.getMergeRequestDetail")(
       function* (input) {
         const [read, extras] = yield* Effect.all(
-          [mergeRequestDetail(input), labelPermission(input)],
+          [
+            input.settleMergeability === true
+              ? settledMergeRequestDetail(input)
+              : mergeRequestDetail(input),
+            labelPermission(input),
+          ],
           { concurrency: 2 },
         );
         const labeled = { ...read, labels: colourLabels(read.labels, extras.labels) };
@@ -2386,6 +2563,7 @@ export const make = Effect.gen(function* () {
         if (stages !== null) return { ...detail, checks: stages };
         const downstream = yield* triggerJobChecks({
           cwd: input.cwd,
+          host: input.host,
           pipeline: detail.headPipeline,
         });
         return downstream.length === 0
@@ -2820,12 +2998,34 @@ export const make = Effect.gen(function* () {
         // this module writes with.
         if (input.action === "delete-branch") return yield* deleteSourceBranch(input);
         if (input.action === "disable-auto-merge") {
-          const result = yield* api({
-            cwd: input.cwd,
-            host: input.host,
-            path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/cancel_merge_when_pipeline_succeeds`,
-            method: "POST",
-          });
+          const cancel = (endpoint: string) =>
+            api({
+              cwd: input.cwd,
+              host: input.host,
+              path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/${endpoint}`,
+              method: "POST",
+            });
+          const refused = (reason: string) =>
+            new GitLabMutationRefusedError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "runMergeRequestAction",
+              reasons: [reason],
+            });
+          const result = yield* cancel("cancel_auto_merge").pipe(
+            // GitLab before 19.5 has only this endpoint.
+            Effect.catchIf(
+              (error) => answeredHttpStatus(error) === 404,
+              () => cancel("cancel_merge_when_pipeline_succeeds"),
+            ),
+            Effect.catchIf(
+              (error) => [403, 409].includes(answeredHttpStatus(error) ?? 0),
+              () => Effect.fail(refused("auto-merge is not on, or you may not turn it off")),
+            ),
+          );
+          // The older endpoint answers 201 even when it canceled nothing.
+          const refusal = decodeCancelRefusalJson(result.stdout.trim());
+          if (refusal !== null) return yield* refused(refusal);
           // The other actions run `glab mr`, which prints prose rather than the merge request.
           const decoded = decodeMergeRequestDetailJson(result.stdout.trim());
           if (Result.isFailure(decoded)) return;
@@ -2847,7 +3047,9 @@ export const make = Effect.gen(function* () {
           });
         const [subcommand, ...flags] = actionArgs(input.action, input.mergeMethod);
         if (input.action === "merge" || input.action === "enable-auto-merge") {
-          if (input.mergeMethod === "rebase") {
+          const joinsTrain = input.mergeTrainsEnabled === true;
+          const rebases = input.mergeMethod === "rebase";
+          if (rebases) {
             // GitLab's rebase takes no SHA, so the reviewed head is checked just before it.
             if (input.expectedHeadSha !== undefined) {
               const current = yield* getDiffRefs(input);
@@ -2860,40 +3062,26 @@ export const make = Effect.gen(function* () {
                 });
               }
             }
+            if (joinsTrain) yield* refuseAgentCreditsOnTrain(input);
             // A rebase changes the source SHA, so wait for it before reading the merge guard.
             yield* executeMr("rebase");
           }
           const refs = yield* getDiffRefs(input);
           // After a rebase, the head checked above is replaced by its rebased commits.
-          flags.push(
-            "--sha",
-            input.mergeMethod === "rebase" ? refs.headSha : (input.expectedHeadSha ?? refs.headSha),
-          );
-          if (input.removeAgentCreditsOnMerge === true) {
-            // Read after the SHA guard, so a push since then fails the merge instead of
-            // merging commits whose credits these messages don't cover.
-            const messages = yield* graphqlRead({
-              cwd: input.cwd,
-              host: input.host,
-              operation: "getMergeMessages",
-              query: MERGE_MESSAGES_GRAPHQL_QUERY,
-              variables: { fullPath: input.repository, iid: String(input.number) },
-              decode: decodeMergeMessagesJson,
-            });
-            // glab drops an empty message, which would bring the credits back.
-            const clean = (message: string) => {
-              const cleaned = removeAgentCredits(message);
-              return cleaned.trim() === "" ? (messages.title ?? message) : cleaned;
-            };
-            const merge = messages.merge === null ? null : clean(messages.merge);
-            if (merge !== null && merge !== messages.merge) flags.push("--message", merge);
-            const squashes = input.mergeMethod === "squash" || messages.squashOnMerge;
-            const squash = messages.squash === null || !squashes ? null : clean(messages.squash);
-            if (squash !== null && squash !== messages.squash) {
-              // glab takes a squash message only alongside --squash, which changes nothing here.
-              if (!flags.includes("--squash")) flags.push("--squash");
-              flags.push("--squash-message", squash);
-            }
+          const sha = rebases ? refs.headSha : (input.expectedHeadSha ?? refs.headSha);
+          if (joinsTrain) {
+            if (!rebases) yield* refuseAgentCreditsOnTrain(input);
+            return yield* joinMergeTrain({ ...input, sha });
+          }
+          flags.push("--sha", sha);
+          // Read after the SHA guard, so a push since then fails the merge instead of
+          // merging commits whose credits these messages don't cover.
+          const { merge, squash } = yield* messagesWithoutAgentCredits(input);
+          if (merge !== undefined) flags.push("--message", merge);
+          if (squash !== undefined) {
+            // glab takes a squash message only alongside --squash, which changes nothing here.
+            if (!flags.includes("--squash")) flags.push("--squash");
+            flags.push("--squash-message", squash);
           }
         }
         yield* executeMr(subcommand!, ...flags);
