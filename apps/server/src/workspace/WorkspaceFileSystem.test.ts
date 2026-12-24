@@ -1234,6 +1234,177 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    const original = "the previous text\n".repeat(10_000);
+    /** A hard-linked file, and what a save through its own handle must leave alone. */
+    const linkedFile = Effect.fn("linkedFile")(function* () {
+      const path = yield* Path.Path;
+      const cwd = yield* makeTempDir;
+      const file = path.join(cwd, "notes.md");
+      yield* writeTextFile(cwd, "notes.md", original);
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const open = vi.mocked(NodeFSP.open);
+      yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+      const identity = Effect.promise(async () => {
+        const { ino, mode, uid, gid, nlink } = await native.lstat(file);
+        return { ino, mode, uid, gid, nlink };
+      });
+      yield* Effect.promise(async () => {
+        await native.chmod(file, 0o640);
+        await native.link(file, path.join(cwd, "linked.md"));
+      });
+      const names = Effect.promise(() => native.readdir(cwd).then((found) => found.toSorted()));
+      const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+      const save = (contents: string) =>
+        service.writeFile({ cwd, relativePath: "notes.md", contents });
+      const read = (target: string) => Effect.promise(() => native.readFile(target, "utf8"));
+      /** Stops writes to the file itself halfway, and also those that would put it back. */
+      const stopWrites = (options: { readonly restores: boolean }) =>
+        open.mockImplementation(async (target, flags, mode) => {
+          const handle = await native.open(target, flags, mode);
+          if (target !== file) return handle;
+          handle.writeFile = async () => {
+            await handle.write("tw", 0);
+            await handle.truncate(2);
+            throw failWith("ENOSPC");
+          };
+          if (!options.restores) {
+            const write = handle.write.bind(handle);
+            Object.defineProperty(handle, "write", {
+              value: (data: string | Uint8Array, ...rest: Array<number>) =>
+                typeof data === "string"
+                  ? write(data, ...rest)
+                  : Promise.reject(failWith("ENOSPC")),
+            });
+          }
+          return handle;
+        });
+      return { path, cwd, file, native, open, identity, names, save, read, stopWrites };
+    });
+
+    it.effect.each([
+      { size: "shorter", contents: "short\n" },
+      { size: "longer", contents: `${original}more\n` },
+    ])("saves $size text through a hard link without changing the file it is", ({ contents }) =>
+      Effect.gen(function* () {
+        const { path, cwd, file, identity, names, save, read } = yield* linkedFile();
+        const before = yield* identity;
+
+        yield* save(contents);
+
+        expect(yield* read(file)).toBe(contents);
+        expect(yield* read(path.join(cwd, "linked.md"))).toBe(contents);
+        expect(yield* identity).toEqual(before);
+        expect(yield* names).toEqual(["linked.md", "notes.md"]);
+      }),
+    );
+
+    it.effect("puts a hard-linked file back when a write stops halfway", () =>
+      Effect.gen(function* () {
+        const { path, cwd, file, identity, names, save, read, stopWrites } = yield* linkedFile();
+        const before = yield* identity;
+        stopWrites({ restores: true });
+
+        const error = yield* Effect.flip(save("two\n"));
+
+        expect(error).toMatchObject({ operation: "write-file", cause: { code: "ENOSPC" } });
+        expect(yield* read(file)).toBe(original);
+        expect(yield* read(path.join(cwd, "linked.md"))).toBe(original);
+        expect(yield* identity).toEqual(before);
+        expect(yield* names).toEqual(["linked.md", "notes.md"]);
+      }),
+    );
+
+    it.effect("says where the previous text is when the file cannot be put back", () =>
+      Effect.gen(function* () {
+        const { path, cwd, native, identity, names, save, read, stopWrites } = yield* linkedFile();
+        const before = yield* identity;
+        stopWrites({ restores: false });
+
+        const error = yield* Effect.flip(save("two\n"));
+
+        const kept = (yield* names).find((name) => name.endsWith(".bak"));
+        const keptPath = path.join(cwd, kept ?? "missing");
+        expect(error).toMatchObject({ keptPath });
+        expect(error.message).toContain(keptPath);
+        expect(yield* read(keptPath)).toBe(original);
+        if (HostProcess.Platform.defaultValue() !== "win32") {
+          expect((yield* Effect.promise(() => native.stat(keptPath))).mode & 0o777).toBe(0o600);
+        }
+        expect(yield* identity).toEqual(before);
+      }),
+    );
+
+    it.effect("does not touch a hard-linked file whose text it has no room to keep", () =>
+      Effect.gen(function* () {
+        const { file, native, open, identity, names, save, read } = yield* linkedFile();
+        const before = yield* identity;
+        open.mockImplementation(async (target, flags, mode) => {
+          const handle = await native.open(target, flags, mode);
+          if (target !== file && flags === "wx+") {
+            Object.defineProperty(handle, "write", {
+              value: () => Promise.reject(failWith("ENOSPC")),
+            });
+          }
+          return handle;
+        });
+
+        yield* Effect.flip(save("two\n"));
+
+        expect(yield* read(file)).toBe(original);
+        expect(yield* identity).toEqual(before);
+        expect(yield* names).toEqual(["linked.md", "notes.md"]);
+      }),
+    );
+
+    it.effect.each([{ stops: false }, { stops: true }])(
+      "keeps the text elsewhere when the file's folder takes no new files (write stops: $stops)",
+      ({ stops }) =>
+        Effect.gen(function* () {
+          const { cwd, file, open, identity, names, save, read, stopWrites } = yield* linkedFile();
+          const before = yield* identity;
+          if (stops) stopWrites({ restores: true });
+          const openFile = open.getMockImplementation()!;
+          const keptPaths: Array<string> = [];
+          open.mockImplementation(async (target, flags, mode) => {
+            if (flags === "wx+") {
+              if (String(target).startsWith(cwd)) throw failWith("EACCES");
+              keptPaths.push(String(target));
+            }
+            return openFile(target, flags, mode);
+          });
+
+          const exit = yield* Effect.exit(save("two\n"));
+
+          expect(Exit.isSuccess(exit)).toBe(!stops);
+          expect(yield* read(file)).toBe(stops ? original : "two\n");
+          expect(yield* identity).toEqual(before);
+          expect(yield* names).toEqual(["linked.md", "notes.md"]);
+          expect(keptPaths).toHaveLength(1);
+          const left = yield* Effect.promise(() => NodeFSP.lstat(keptPaths[0]!).catch(() => null));
+          expect(left).toBeNull();
+        }),
+    );
+
+    it.effect("keeps a change made to a hard-linked file while its text is being kept", () =>
+      Effect.gen(function* () {
+        const { path, cwd, file, native, open, names, read } = yield* linkedFile();
+        yield* Effect.promise(() => native.writeFile(file, "one\n"));
+        open.mockImplementation(async (target, flags, mode) => {
+          if (flags === "wx+")
+            await native.writeFile(path.join(cwd, "linked.md"), "from an agent\n");
+          return native.open(target, flags, mode);
+        });
+
+        const error = yield* Effect.flip(saveOverOne(cwd));
+
+        expect(error._tag).toBe("WorkspaceFileChangedError");
+        expect(yield* read(file)).toBe("from an agent\n");
+        expect(yield* names).toEqual(["linked.md", "notes.md"]);
+      }),
+    );
+
     it.effect("notices a change made while it looks for a byte order mark", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
