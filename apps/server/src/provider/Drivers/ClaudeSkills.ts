@@ -655,10 +655,18 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
     // Claude loads a local-folder marketplace's relative-source plugin from the folder, not the cache.
     const sourcePath =
       cached.directory === undefined ? undefined : path.resolve(cached.directory, entry.source);
+    // A link can lead out of the marketplace, so the real paths must be inside it as well.
     const livePath =
       sourcePath !== undefined &&
       cached.directory !== undefined &&
-      isInsideDirectory(path, cached.directory, sourcePath)
+      isInsideDirectory(path, cached.directory, sourcePath) &&
+      (yield* Effect.all([
+        fileSystem.realPath(cached.directory),
+        fileSystem.realPath(sourcePath),
+      ]).pipe(
+        Effect.map(([directory, source]) => isInsideDirectory(path, directory, source)),
+        Effect.orElseSucceed(() => false),
+      ))
         ? sourcePath
         : undefined;
     // Claude applies an entry's skills list only when the entry's source is the marketplace root.
@@ -705,10 +713,7 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
       separator > 0
         ? yield* readMarketplaceEntry(key.slice(separator + 1), key.slice(0, separator))
         : {};
-    const liveExists =
-      livePath !== undefined &&
-      (yield* fileSystem.exists(livePath).pipe(Effect.orElseSucceed(() => false)));
-    const installPath = liveExists ? livePath : path.resolve(cwd ?? ".", install.installPath);
+    const installPath = livePath ?? path.resolve(cwd ?? ".", install.installPath);
     const manifest = yield* readPluginManifest(installPath);
     const prefix = manifest?.name ?? key.split("@")[0];
     if (!prefix || inlinePluginNames.has(pluginNameKey(prefix))) continue;
