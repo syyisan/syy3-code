@@ -4080,7 +4080,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           : { maxBytes: fileStagingLimit, indirectUploadRoute };
       },
       attachLocalFilePathToThread: (threadRef, path) => {
-        if (!composerBelongsToThread(threadRef)) return null;
+        if (!composerBelongsToThread(threadRef) || speechInput.freezesEditor) return null;
         // The caller can upload instead, so the backend must be known to share this disk.
         if (resolveFolderTarget(false) === "remote") return Promise.resolve(false);
         return insertLocalFileFallbackPathsStable([{ path, fallbackError: "" }], {
