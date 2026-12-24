@@ -71,6 +71,7 @@ const provide = <A, E>(
 it.effect("skips SSH aliases resolving to this machine, including loopback", () =>
   provide(
     Effect.gen(function* () {
+      interfaces = { tailscale0: [iface("100.65.180.100"), iface("fd7a:115c:a1e0::1")] };
       for (const target of [
         "mac-mini",
         "loopback",
@@ -88,6 +89,7 @@ it.effect("skips SSH aliases resolving to this machine, including loopback", () 
 it.effect("keeps remote, forwarded, proxied, and unresolved destinations", () =>
   provide(
     Effect.gen(function* () {
+      interfaces = { tailscale0: [iface("100.65.180.100"), iface("fd7a:115c:a1e0::1")] };
       for (const target of [
         "remote",
         "ipv6-remote",

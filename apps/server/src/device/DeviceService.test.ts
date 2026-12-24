@@ -415,6 +415,24 @@ const fixture = Effect.fn("fixture")(function* (
       starts.push("stop");
     }),
   };
+  const settingsService = ServerSettings.ServerSettingsService.of({
+    updateProviderInstance: () => Effect.die("Unexpected provider mutation"),
+    updateProjectSettingsOverrides: () => Effect.die("Unexpected project settings update"),
+    withSettingsSnapshot: (use) => Effect.flatMap(Ref.get(settings), use),
+    start: Effect.void,
+    ready: Effect.void,
+    getSettings: Ref.get(settings),
+    updateSettings: (patch) =>
+      Ref.updateAndGet(settings, (current) => ({
+        ...current,
+        enableDeviceSupport: patch.enableDeviceSupport ?? current.enableDeviceSupport,
+        enableAgentDeviceAccess: patch.enableAgentDeviceAccess ?? current.enableAgentDeviceAccess,
+        deviceOnboardingCompleted:
+          patch.deviceOnboardingCompleted ?? current.deviceOnboardingCompleted,
+      })),
+    streamChanges: Stream.empty,
+    subscribeChanges: Effect.succeed(Stream.empty),
+  });
   const service = yield* DeviceService.makeWithHosts(
     new Map([[host.id, host]]),
     undefined,
@@ -423,28 +441,7 @@ const fixture = Effect.fn("fixture")(function* (
   ).pipe(
     Effect.provide(NodeCrypto.layer),
     Effect.provideService(DeviceHost.DeviceHost, host),
-    Effect.provideService(
-      ServerSettings.ServerSettingsService,
-      ServerSettings.ServerSettingsService.of({
-        updateProviderInstance: () => Effect.die("Unexpected provider mutation"),
-        updateProjectSettingsOverrides: () => Effect.die("Unexpected project settings update"),
-        withSettingsSnapshot: (use) => Effect.flatMap(Ref.get(settings), use),
-        start: Effect.void,
-        ready: Effect.void,
-        getSettings: Ref.get(settings),
-        updateSettings: (patch) =>
-          Ref.updateAndGet(settings, (current) => ({
-            ...current,
-            enableDeviceSupport: patch.enableDeviceSupport ?? current.enableDeviceSupport,
-            enableAgentDeviceAccess:
-              patch.enableAgentDeviceAccess ?? current.enableAgentDeviceAccess,
-            deviceOnboardingCompleted:
-              patch.deviceOnboardingCompleted ?? current.deviceOnboardingCompleted,
-          })),
-        streamChanges: Stream.empty,
-        subscribeChanges: Effect.succeed(Stream.empty),
-      }),
-    ),
+    Effect.provideService(ServerSettings.ServerSettingsService, settingsService),
   );
   // The host ending a device on its own, as Expo does at a session's limits.
   const endDevice = () => {
@@ -458,6 +455,7 @@ const fixture = Effect.fn("fixture")(function* (
     agentStops,
     requests,
     settings,
+    updateSettings: settingsService.updateSettings,
     closedSessions,
     connection,
     devices,
@@ -599,14 +597,14 @@ describe("device setup consent", () => {
 
   it.effect("stops helpers started before the settings notification arrives", () =>
     Effect.gen(function* () {
-      const { service, settings, starts, agentStops } = yield* fixture();
-      yield* settings.updateSettings({ enableDeviceSupport: true });
+      const { service, updateSettings, starts, agentStops } = yield* fixture();
+      yield* updateSettings({ enableDeviceSupport: true });
       yield* service.readiness();
       yield* service.configure({ enabled: false });
       expect(starts).toEqual(["start", "stop"]);
 
       yield* service.configure({ enabled: true });
-      yield* settings.updateSettings({ enableAgentDeviceAccess: true });
+      yield* updateSettings({ enableAgentDeviceAccess: true });
       expect(yield* service.agentReadinessIfSupported()).not.toBeNull();
       yield* service.configure({ agentAccessEnabled: false });
       expect(agentStops).toEqual(["stop"]);
@@ -615,8 +613,8 @@ describe("device setup consent", () => {
 
   it.effect("applies direct settings changes to the running service", () =>
     Effect.gen(function* () {
-      const { service, settings, starts, agentStops } = yield* fixture();
-      yield* settings.updateSettings({
+      const { service, updateSettings, starts, agentStops } = yield* fixture();
+      yield* updateSettings({
         enableDeviceSupport: true,
         enableAgentDeviceAccess: true,
         deviceOnboardingCompleted: true,
@@ -624,10 +622,10 @@ describe("device setup consent", () => {
       const enabled = yield* service.list;
       expect(enabled.agentAccessEnabled).toBe(true);
       expect(enabled.onboardingCompleted).toBe(true);
-      yield* settings.updateSettings({ enableAgentDeviceAccess: false });
+      yield* updateSettings({ enableAgentDeviceAccess: false });
       expect((yield* service.list).agentAccessEnabled).toBe(false);
       expect(agentStops).toEqual(["stop"]);
-      yield* settings.updateSettings({ enableDeviceSupport: false });
+      yield* updateSettings({ enableDeviceSupport: false });
       expect(yield* service.list).toMatchObject({
         hostStatus: "disabled",
         devices: [],

@@ -1216,12 +1216,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               yield* ready.releaseAgentSession(name, session.deviceId);
             }
           }
-          yield* releaseLaunchers(ending);
-          yield* shutdownDevice(ready, input.deviceId, input.platform);
-          yield* publish((current) => ({
-            ...current,
-            sessions: current.sessions.filter((session) => !ending.includes(session)),
-          }));
+          yield* shutdownDevice(ready, input.deviceId, input.platform, ending);
         }),
       );
       yield* refreshAfterShutdown(ready);
