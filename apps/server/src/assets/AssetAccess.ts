@@ -1274,7 +1274,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     const linksToShare = yield* leadsToForeignShare({
       from: root,
       target: claims.filePath,
-      trustedRoots: isNetworkPath(root) ? [root] : [],
+      trustedRoots: [],
     });
     if (linksToShare) return null;
     const canonicalFile = yield* resolveCanonicalFile(claims.filePath).pipe(

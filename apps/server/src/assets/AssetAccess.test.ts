@@ -948,9 +948,14 @@ describe("AssetAccess", () => {
       expect(resolved).toEqual([filePath]);
 
       resolved.length = 0;
-      links[folder] = "\\\\attacker.test\\share";
-      expect(yield* request).toBeNull();
-      expect(resolved).toEqual([]);
+      for (const target of [
+        "\\\\attacker.test\\share",
+        "\\??\\GLOBALROOT\\Device\\Mup\\attacker.test\\share",
+      ]) {
+        links[folder] = target;
+        expect(yield* request).toBeNull();
+        expect(resolved).toEqual([]);
+      }
     }).pipe(Effect.provide(layerTest)),
   );
 
