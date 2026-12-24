@@ -19110,7 +19110,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadMutation(command, events, effects);
         break;
       case "thread.metadata.update": {
-        const continuation = metadataUpdateContinuation(command);
+        const resumeRunId = command.continuation?.resumeRunId;
+        const continuation =
+          resumeRunId !== undefined &&
+          (yield* stopReachedRun(command, command.threadId, resumeRunId))
+            ? undefined
+            : metadataUpdateContinuation(command);
         if (continuation !== undefined) {
           const thread = yield* refuseNativeSubagentMessage(command);
           yield* refuseMovedThread(command, thread.handoff);
