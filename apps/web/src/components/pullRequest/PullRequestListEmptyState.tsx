@@ -75,6 +75,11 @@ export function PullRequestListEmptyState({
   const gt = useGT();
   const shownQuery =
     query.length > 48 ? `${query.slice(0, splitsSurrogatePair(query, 48) ? 47 : 48)}…` : query;
+  const loadMoreButton = canLoadMore ? (
+    <Button size="sm" variant="outline" disabled={loadingMore} onClick={onLoadMore}>
+      {loadingMore ? gt("Loading...") : gt("Load more pull requests")}
+    </Button>
+  ) : null;
   if (!hasProjects) {
     return (
       <Empty>
@@ -126,10 +131,17 @@ export function PullRequestListEmptyState({
           </EmptyTitle>
           <EmptyDescription>
             {searchError === undefined ? (
-              <T>
-                The hosts were searched for it. Try fewer words, or search by number, author or
-                branch.
-              </T>
+              canLoadMore ? (
+                <T>
+                  Nothing loaded so far matches it. Load more pull requests to search older ones, or
+                  try fewer words.
+                </T>
+              ) : (
+                <T>
+                  The hosts were searched for it. Try fewer words, or search by number, author or
+                  branch.
+                </T>
+              )
             ) : otherErrorCount === 0 ? (
               searchError.message
             ) : (
@@ -141,6 +153,7 @@ export function PullRequestListEmptyState({
           </EmptyDescription>
         </EmptyHeader>
         <div className="flex flex-wrap justify-center gap-2">
+          {loadMoreButton}
           <Button size="sm" variant="outline" onClick={onClearQuery}>
             <SearchIcon className="size-3.5" />
             <T>Clear search</T>
@@ -168,11 +181,7 @@ export function PullRequestListEmptyState({
         </EmptyDescription>
       </EmptyHeader>
       <div className="flex flex-wrap justify-center gap-2">
-        {canLoadMore ? (
-          <Button size="sm" variant="outline" disabled={loadingMore} onClick={onLoadMore}>
-            {loadingMore ? gt("Loading...") : gt("Load more pull requests")}
-          </Button>
-        ) : null}
+        {loadMoreButton}
         <Button size="sm" variant="outline" disabled={refreshing} onClick={onRefresh}>
           <RefreshIcon size="sm" refreshing={refreshing} />
           {refreshing ? gt("Checking...") : gt("Check again")}
