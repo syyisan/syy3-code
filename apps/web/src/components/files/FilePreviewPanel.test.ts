@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { openRtf, openNotebook, openDocument, openEpub } from "./extendedDocumentPreview";
+import { openRtf, openNotebook, openDocument } from "./extendedDocumentPreview";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { ProjectReadFileError } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -188,22 +188,6 @@ describe("document preview contents", () => {
       expect(result.pages[0]!.html).toBe("<p>Hello</p>");
     },
   );
-
-  it("bounds EPUB markup made entirely of empty allowed elements", async () => {
-    const archive = new JSZip()
-      .file(
-        "META-INF/container.xml",
-        '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
-      )
-      .file(
-        "book.opf",
-        '<package><manifest><item id="a" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine>' +
-          '<itemref idref="a"/>'.repeat(30) +
-          "</spine></package>",
-      )
-      .file("chapter.xhtml", "<html><body>" + "<figcaption/>".repeat(30_000) + "</body></html>");
-    await expect(openEpub(archive)).rejects.toMatchObject({ code: "rendered-too-large" });
-  });
 
   it("decodes rich text formatting and Unicode without showing hidden destinations", () => {
     const result = openRtf(
@@ -940,69 +924,4 @@ Third}`;
       /^<p><img src="data:image\/png;base64,[^"]+" alt="Logo Research &amp; &quot;Design&quot;">Visible caption<\/p>$/,
     );
   });
-
-  it("reads EPUB chapters in spine order and removes active and remote content", async () => {
-    const archive = new JSZip()
-      .file(
-        "META-INF/container.xml",
-        '<container><rootfiles><rootfile full-path="Book/book.opf"/></rootfiles></container>',
-      )
-      .file(
-        "Book/book.opf",
-        '<package><manifest><item id="a" href="one.xhtml" media-type="application/xhtml+xml"/><item id="b" href="two&amp;&#x26;&#38;.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="b"/><itemref idref="a"/></spine></package>',
-      )
-      .file(
-        "Book/one.xhtml",
-        '<html><head><title>First</title></head><body><h1>First chapter</h1><img src="cover.png" alt="Cover"/><img src="https://example.com/tracker.png"/><script>alert(1)</script><style>@import "https://example.com/style.css";</style></body></html>',
-      )
-      .file(
-        "Book/two&&&.xhtml",
-        '<?xml-stylesheet href="a<b.css"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html><head><title>Second</title></head><body><h1>Second chapter</h1><p>A&nbsp;B &copy; &mdash; &NotEqualTilde; &amp;lt;</p><pre><![CDATA[Use &amp; and &lt; literally]]></pre><pre><![CDATA[<!DOCTYPE html><!ENTITY author "Ada">]]></pre><!-- <!ENTITY note "x"> --><img src="cover.png" alt="&lt; &copy; &NotEqualTilde;"/></body></html>',
-      )
-      .file(
-        "Book/cover.png",
-        Buffer.from(
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==",
-          "base64",
-        ),
-      );
-    const result = await openEpub(archive);
-    expect(result.type).toBe("document");
-    if (result.type !== "document") throw new Error("Expected document");
-    expect(result.pages.map((page) => page.title)).toEqual(["Second", "First"]);
-    expect(result.pages[0]!.html).toContain("A\u00a0B © — ≂̸ &amp;lt;");
-    expect(result.pages[0]!.html).toContain("<pre>Use &amp;amp; and &amp;lt; literally</pre>");
-    expect(result.pages[0]!.html).toContain(
-      "<pre>&lt;!DOCTYPE html&gt;&lt;!ENTITY author &quot;Ada&quot;&gt;</pre>",
-    );
-    expect(result.pages[0]!.html).toContain('alt="&lt; © ≂̸"');
-    expect(result.pages[1]!.html).toContain('src="data:image/png;base64,');
-    expect(result.pages[1]!.html).not.toMatch(/https:|script|alert/);
-  });
-
-  it.each([
-    ["percent-encoded", "My%20Book/book%201.opf", "My Book/book 1.opf", "My Book/one.xhtml"],
-    ["literal percent", "My%20Book/book.opf", "My%20Book/book.opf", "My%20Book/one.xhtml"],
-    ["malformed percent", "Book%ZZ/book.opf", "Book%ZZ/book.opf", "Book%ZZ/one.xhtml"],
-  ])(
-    "reads EPUB packages with %s rootfile paths",
-    async (_label, fullPath, packagePath, chapterPath) => {
-      const archive = new JSZip()
-        .file(
-          "META-INF/container.xml",
-          `<container><rootfiles><rootfile full-path="${fullPath}"/></rootfiles></container>`,
-        )
-        .file(
-          packagePath,
-          '<package><manifest><item id="a" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>',
-        )
-        .file(
-          chapterPath,
-          "<html><head><title>First</title></head><body><p>Hello</p></body></html>",
-        );
-      const result = await openEpub(archive);
-      if (result.type !== "document") throw new Error("Expected document");
-      expect(result.pages).toEqual([{ title: "First", html: "<p>Hello</p>" }]);
-    },
-  );
 });

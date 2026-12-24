@@ -506,7 +506,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
     ),
-    ...(affected.includes("@t3tools/shared") || files.includes("scripts/generate-html-render.ts")
+    ...(affected.includes("@t3tools/shared") ||
+    files.some(
+      (file) =>
+        file === "scripts/generate-html-render.ts" ||
+        file.startsWith("apps/web/src/components/files/epub"),
+    )
       ? [command("HTML preview assets", ["run", "html-render:generate", "--check"])]
       : []),
     ...(affected.length > 0

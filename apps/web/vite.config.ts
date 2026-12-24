@@ -185,6 +185,13 @@ const browserTestProject = {
         pointerUp: async ({ page }) => {
           await page.mouse.up();
         },
+        // Reads and drives a sandboxed frame, whose opaque origin hides it from the page.
+        evaluateInFrame: async ({ iframe }, title: string, expression: string) => {
+          const element = await iframe
+            .locator(`iframe[title=${JSON.stringify(title)}]`)
+            .elementHandle({ timeout: 5_000 });
+          return (await element?.contentFrame())?.evaluate(expression);
+        },
         // A test that sets a media feature through its own CDP session and then clears it also drops
         // the override above, which leaves the host's setting for the rest of the run. This sends
         // the context's values again; test/browserSetup.ts calls it before each test.
