@@ -204,6 +204,33 @@ describe("detectPastedSecret", () => {
     expect(detectPastedSecret(aiza)?.name).toBe("GOOGLE_API_KEY");
   });
 
+  // Joined at runtime: a whole key-shaped literal trips push protection.
+  const shaped = (...parts: ReadonlyArray<string>) => parts.join("_");
+
+  it("recognizes random keys that lack a digit or two capitals in a row", () => {
+    for (const key of [
+      shaped("sk", "live", "aBcDfGhJkLmNpQrStVwXzBdF"),
+      shaped("sk", "test", "a1Bc2De3Fg4Hj5Km6Np7Qr8S"),
+      shaped("ghp", "k3v9q2x7m4z8w1t6r5y0p3n7b2c9d4f8g1h6"),
+    ]) {
+      expect(detectPastedSecret(key)?.value, key).toBe(key);
+    }
+  });
+
+  it("leaves example values in a key's shape alone", () => {
+    for (const text of [
+      shaped("sk", "test", "x".repeat(24)),
+      shaped("sk", "live", "XXXXxxxxXXXXxxxx0000XXXX"),
+      shaped("sk", "live", "yourApiKeyGoesRightHere1"),
+      shaped("sk", "test", "YOURSECRETKEYHERE1234567"),
+      shaped("ghp", "1234567890abcdefghijklmnopqrstuvwxyz"),
+      shaped("ghp", "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"),
+      "npm_your-key-here",
+    ]) {
+      expect(detectPastedSecret(text), text).toBeNull();
+    }
+  });
+
   it("keeps the name of a single NAME=value line", () => {
     const key = `gsk_${base62(52)}`;
     expect(detectPastedSecret(`MY_GROQ="${key}"`)).toMatchObject({ value: key, name: "MY_GROQ" });

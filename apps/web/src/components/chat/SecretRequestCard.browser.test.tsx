@@ -54,3 +54,17 @@ it("takes a pasted key only for its own thread, into an empty field, and only wh
   }
   expect(await fill(threadId, "dummy-value")).toBe(false);
 });
+
+it("fills the newest of two open requests, whichever was shown first", async () => {
+  const newest = { ...item, id: TurnItemId.make("secret-2"), ordinal: 5, label: "NEWEST" };
+  await using _screen = await render(
+    <>
+      <SecretRequestCard environmentId={environmentId} item={newest} visibility="local" />
+      <SecretRequestCard environmentId={environmentId} item={item} visibility="local" />
+    </>,
+  );
+  expect(await fill(threadId, "dummy-value")).toBe(true);
+  const [first, second] = document.querySelectorAll<HTMLInputElement>('input[type="password"]');
+  expect(first?.value).toBe("dummy-value");
+  expect(second?.value).toBe("");
+});

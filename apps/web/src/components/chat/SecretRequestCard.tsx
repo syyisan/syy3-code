@@ -80,8 +80,11 @@ export function SecretRequestCard(props: {
   return <PendingSecretRequestForm environmentId={props.environmentId} item={item} />;
 }
 
-type FillSecret = (value: string) => boolean;
-const pendingRequests = new Map<string, Set<FillSecret>>();
+interface PasteTarget {
+  readonly ordinal: number;
+  readonly fill: (value: string) => boolean;
+}
+const pendingRequests = new Map<string, Set<PasteTarget>>();
 const pendingRequestKey = (environmentId: EnvironmentId, threadId: string) =>
   `${environmentId}\u0000${threadId}`;
 
@@ -92,7 +95,10 @@ export function fillPendingSecretRequest(
   value: string,
 ) {
   const requests = pendingRequests.get(pendingRequestKey(environmentId, threadId));
-  return requests ? [...requests].reverse().some((fill) => fill(value)) : false;
+  // Cards mount in any order as the timeline scrolls; the ordinal is their order in the thread.
+  return [...(requests ?? [])]
+    .toSorted((left, right) => right.ordinal - left.ordinal)
+    .some((request) => request.fill(value));
 }
 
 const NO_SOURCES: ReadonlyArray<SecretRequestSource> = [];
@@ -170,14 +176,14 @@ function PendingSecretRequestForm(props: {
   const requestKey = pendingRequestKey(props.environmentId, item.threadId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register the mounted request as a paste target for this thread
   useEffect(() => {
-    const requests = pendingRequests.get(requestKey) ?? new Set<FillSecret>();
-    const take = (value: string) => fill(value);
-    pendingRequests.set(requestKey, requests.add(take));
+    const requests = pendingRequests.get(requestKey) ?? new Set<PasteTarget>();
+    const target = { ordinal: item.ordinal, fill: (value: string) => fill(value) };
+    pendingRequests.set(requestKey, requests.add(target));
     return () => {
-      requests.delete(take);
+      requests.delete(target);
       if (!requests.size) pendingRequests.delete(requestKey);
     };
-  }, [requestKey]);
+  }, [requestKey, item.ordinal]);
 
   const send = async (reply: SecretRequestReply) => {
     const input = secretRequestAnswerInput(item, reply);

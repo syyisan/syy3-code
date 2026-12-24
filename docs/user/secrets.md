@@ -62,7 +62,8 @@ card says so and the request stays open: unlock it and try again, or enter the v
 On web and desktop you can also paste into the composer while the card is open. When the paste is a
 single API key in a common format, on its own or as `NAME=value`, it goes into the card's empty hidden
 field instead of your message. You still choose whether to save it. Press **Ctrl+Shift+V**
-(**Cmd+Shift+V** on macOS) to paste into the message instead.
+(**Cmd+Shift+V** on macOS) to paste into the message instead. Detection can miss a key, which then
+stays in your message as text, so check the message before you send it.
 
 The value never appears in the conversation. Most requests keep it from the agent too: syy3code
 passes it to the tool that needs it. When an agent has to run a command with the value, the card
