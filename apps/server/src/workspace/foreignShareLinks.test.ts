@@ -133,6 +133,48 @@ it.effect.each([
     ),
 );
 
+it.effect("trusts a folder above the project that links onto a share", () =>
+  Effect.gen(function* () {
+    const canonicalRoot = "\\\\nas.test\\share\\project";
+    useLinks({
+      "C:\\work": "\\\\nas.test\\share",
+      [`${canonicalRoot}\\entry`]: "C:\\work\\project\\docs",
+      [`${canonicalRoot}\\docs\\out`]: "\\\\attacker.test\\s",
+    });
+    const leads = (name: string) =>
+      workspacePathLeadsToForeignShare({
+        target: `C:\\work\\project\\${name}`,
+        workspaceRoot: "C:\\work\\project",
+        canonicalRoot,
+      });
+    expect(yield* leads("entry\\file.png")).toBe(false);
+    expect(yield* leads("entry\\out\\file.png")).toBe(true);
+  }).pipe(
+    Effect.provide(NodePath.layerWin32),
+    Effect.provideService(HostProcess.Platform, "win32"),
+  ),
+);
+
+it.effect.each([
+  { root: "C:\\project", target: "\\\\nas.test\\share\\lib", leads: true },
+  { root: "C:\\project", target: "\\\\?\\UNC\\nas.test\\share\\lib", leads: true },
+  { root: "C:\\project", target: "D:\\lib", leads: false },
+  { root: "\\\\nas.test\\share\\project", target: "\\\\nas.test\\share\\lib", leads: false },
+  { root: "\\\\nas.test\\share\\project", target: "\\\\nas.test\\other\\lib", leads: true },
+])("reaches no other share a project's file names: $target from $root", (testCase) =>
+  Effect.gen(function* () {
+    useLinks({});
+    vi.mocked(NodeFSP.lstat).mockClear();
+    const leadsToShare = yield* makeProjectShareCheck(testCase.root, { namedShares: "refuse" });
+    expect(yield* leadsToShare(testCase.target)).toBe(testCase.leads);
+    if (testCase.leads) expect(NodeFSP.lstat).not.toHaveBeenCalled();
+  }).pipe(
+    Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({ realPath: Effect.succeed })),
+    Effect.provide(NodePath.layerWin32),
+    Effect.provideService(HostProcess.Platform, "win32"),
+  ),
+);
+
 it.effect("trusts no device link, even in a project that is a whole share", () =>
   Effect.gen(function* () {
     const root = "\\\\nas.test\\share";

@@ -894,6 +894,84 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("follows a relative link from where a linked project really is", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = "C:\\work\\project";
+      const real = "D:\\repo\\packages\\app";
+      const links: Record<string, string> = {
+        [root]: real,
+        "D:\\repo\\packages\\brand": "\\\\attacker.test\\share",
+        [`${real}\\out.png`]: "..\\brand\\out.png",
+        [`${real}\\out.html`]: "..\\brand\\out.html",
+        [`${real}\\in.html`]: `${root}\\a.html`,
+      };
+      const reallyAt = (target: string) =>
+        target.startsWith(root) ? `${real}${target.slice(root.length)}` : target;
+      const followed: Array<string> = [];
+      const recordingFileSystem = FileSystem.FileSystem.of({
+        ...fs,
+        realPath: (target) => {
+          followed.push(target);
+          const at = reallyAt(target);
+          return Effect.succeed(reallyAt(links[at] ?? at));
+        },
+        stat: (target) =>
+          Effect.succeed({
+            type: target === root ? "Directory" : "File",
+          } as FileSystem.File.Info),
+      });
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const lstat = vi.mocked(NodeFSP.lstat).mockImplementation((async (target: string) => ({
+        isSymbolicLink: () => Object.hasOwn(links, reallyAt(target)),
+      })) as unknown as typeof NodeFSP.lstat);
+      const readlink = vi
+        .mocked(NodeFSP.readlink)
+        .mockImplementation(
+          (async (target: string) => links[reallyAt(target)]) as typeof NodeFSP.readlink,
+        );
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          lstat.mockImplementation(native.lstat);
+          readlink.mockImplementation(native.readlink);
+        }),
+      );
+      const issue = (resource: AssetResource) =>
+        issueAssetUrl({ resource, workspaceRoot: root }).pipe(
+          Effect.provideService(FileSystem.FileSystem, recordingFileSystem),
+          Effect.provide(
+            Layer.fresh(WorkspacePaths.layer).pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(FileSystem.FileSystem, recordingFileSystem),
+                  NodePath.layerWin32,
+                ),
+              ),
+              Layer.merge(NodePath.layerWin32),
+            ),
+          ),
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.exit,
+        );
+      const threadId = ThreadId.make("thread-1");
+      for (const resource of [
+        { _tag: "workspace-file", threadId, path: "out.html" },
+        { _tag: "draft-workspace-file", cwd: root, path: "out.png" },
+      ] as const) {
+        followed.length = 0;
+        expect((yield* issue(resource))._tag).toBe("Failure");
+        expect(followed).toContain(root);
+        expect(followed.filter((target) => target.includes("out."))).toEqual([]);
+      }
+      // A link that names the project as it is registered stays in it.
+      followed.length = 0;
+      yield* issue({ _tag: "workspace-file", threadId, path: "in.html" });
+      expect(followed).toContain(`${root}\\in.html`);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   // Windows' native realpath fails with ENOENT on some removable drives (an exFAT USB
   // drive) and UNKNOWN on some FUSE drives (rclone over WinFsp) whose files Node can
   // still stat, open and resolve with the JS realpath.
