@@ -1636,7 +1636,9 @@ function ComposerPromptEditorTiptapInner(
             // On Android and iOS (iPadOS Safari included) ProseMirror replays Enter as a made-up
             // event whose `code` is always "Enter" and that has no modifiers. Restore the real
             // keydown's code (empty for a software keyboard) and Shift, so Shift+Enter stays a newline.
-            if (!(event instanceof KeyboardEvent)) {
+            // A thread pop-out's real events come from that window's own KeyboardEvent.
+            const editorWindow = view.dom.ownerDocument.defaultView ?? window;
+            if (!(event instanceof editorWindow.KeyboardEvent)) {
               Object.assign(event, lastKeydownRef.current);
             }
             const instance = (view.dom as TiptapEditorHTMLElement).editor;

@@ -1649,6 +1649,58 @@ it("moves the caret to the line start and end with Home and End in a thread pop-
   expect(editorRef.current!.readSelectionRange()).toEqual({ start: 10, end: 10 });
 });
 
+it.each([false, true])(
+  "submits with Enter in a thread pop-out when Shift is %s",
+  async (shiftKey) => {
+    const popoutWindow = window.open("about:blank", "", "popup,width=480,height=320");
+    if (popoutWindow === null) throw new Error("expected pop-out window to open");
+    using _popout = { [Symbol.dispose]: () => popoutWindow.close() };
+    const errors: unknown[] = [];
+    popoutWindow.addEventListener("error", (event) => {
+      event.preventDefault();
+      errors.push(event.error);
+    });
+    const editorRef = createRef<ComposerPromptEditorHandle>();
+    const onCommandKeyDown = vi.fn<NonNullable<ComposerPromptEditorProps["onCommandKeyDown"]>>(
+      () => true,
+    );
+    await using _screen = await render(
+      createPortal(
+        <OwnerWindowContext value={popoutWindow}>
+          <Composer
+            value="alpha"
+            richTextEnabled={false}
+            skills={[]}
+            editorRef={editorRef}
+            onCommandKeyDown={onCommandKeyDown}
+          />
+        </OwnerWindowContext>,
+        popoutWindow.document.body,
+      ),
+    );
+    await act(async () => {
+      editorRef.current!.focusAt(5);
+    });
+    const PopoutKeyboardEvent = (popoutWindow as typeof window).KeyboardEvent;
+    const enter = new PopoutKeyboardEvent("keydown", {
+      key: "Enter",
+      code: "Enter",
+      shiftKey,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      popoutWindow.document.activeElement?.dispatchEvent(enter);
+    });
+
+    expect(errors).toEqual([]);
+    expect(onCommandKeyDown.mock.calls.map(([key, event]) => [key, event === enter])).toEqual([
+      ["Enter", true],
+    ]);
+    expect(enter.defaultPrevented).toBe(true);
+  },
+);
+
 describe("Backspace at the start of a nested item", () => {
   it.each([
     ["9. a\n   - y\n   - z", "9. a\n10. y\n    - z"],
