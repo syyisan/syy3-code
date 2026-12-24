@@ -50,7 +50,8 @@ it.layer(NodeServices.layer)("realPathWithinRoots", (it) => {
         at("work", "out", "a.png"),
         at("work", "round.png"),
         at("work", "up.png"),
-        at("work", "up-absolute.png"),
+        // Node resolves `..` in an absolute target before it writes a Windows link.
+        ...(path.sep === "\\" ? [] : [at("work", "up-absolute.png")]),
         at("work", "past-outside.png"),
         at("work", "loop.png"),
         at("work", "missing.png"),
