@@ -31,6 +31,7 @@ const escape = (value: string) =>
 const namespacePrefixes: Record<string, string> = {
   "urn:oasis:names:tc:opendocument:xmlns:office:1.0": "office",
   "urn:oasis:names:tc:opendocument:xmlns:table:1.0": "table",
+  "urn:oasis:names:tc:opendocument:xmlns:style:1.0": "style",
   "urn:oasis:names:tc:opendocument:xmlns:text:1.0": "text",
   "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0": "draw",
   "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0": "svg",
@@ -140,6 +141,52 @@ function text(node: XmlNode): string {
   if (node.name === "text:tab") return "\t";
   if (node.name === "text:line-break") return "\n";
   return node.name === "#text" ? node.text : node.children.map(text).join("");
+}
+// The digits of a raised or lowered number, such as the 2 of m² or the 2+ of Ca²⁺; undefined for other text.
+function scriptNumber(script: "sup" | "sub", value: string): string | undefined {
+  if (!/^\s*[\d+−-][\d+−\s-]*$/u.test(value)) return undefined;
+  const glyphs = script === "sup" ? "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻" : "₀₁₂₃₄₅₆₇₈₉₊₋";
+  return value.replace(
+    /\S/gu,
+    (char) => glyphs[/\d/u.test(char) ? Number(char) : char === "+" ? 10 : 11]!,
+  );
+}
+type OdsScript = "sup" | "sub" | null;
+// Calc saves raised and lowered text as spans with an automatic style: "super", "sub" or a signed
+// percentage; "0%" is the baseline.
+function odsScripts(root: XmlNode): Map<string, OdsScript> {
+  const scripts = new Map<string, OdsScript>();
+  for (const style of find(root, "style:style", "office:body")) {
+    const position = find(style, "style:text-properties")[0]?.attrs["style:text-position"]?.trim();
+    const name = style.attrs["style:name"];
+    if (!name || position === undefined || style.attrs["style:family"] !== "text") continue;
+    const shift = position.startsWith("super")
+      ? 1
+      : position.startsWith("sub")
+        ? -1
+        : Number.parseFloat(position) || 0;
+    scripts.set(name, shift > 0 ? "sup" : shift < 0 ? "sub" : null);
+  }
+  return scripts;
+}
+// A nested span's own position, the baseline included, overrides its parent's.
+function withScriptNumbers(
+  node: XmlNode,
+  scripts: ReadonlyMap<string, OdsScript>,
+  script: OdsScript = null,
+): XmlNode {
+  if (node.name === "#text") {
+    const value = script && scriptNumber(script, node.text);
+    return value ? { ...node, text: value } : node;
+  }
+  const own =
+    node.name === "text:span" ? scripts.get(node.attrs["text:style-name"] ?? "") : undefined;
+  return {
+    ...node,
+    children: node.children.map((child) =>
+      withScriptNumbers(child, scripts, own === undefined ? script : own),
+    ),
+  };
 }
 function archivePath(base: string, href: string): string | null {
   if (/^(?:[a-z][a-z\d+.-]*:|\/|\\)/i.test(href)) return null;
@@ -405,6 +452,9 @@ export async function openDocument(
   if (kind === "ods") {
     const tables = find(root, "table:table");
     if (!tables.length || tables.length > 100) throw new PreviewError({ code: "ods-sheet-count" });
+    const scripts = odsScripts(root);
+    const cellText = (paragraph: XmlNode) =>
+      text(scripts.size ? withScriptNumbers(paragraph, scripts) : paragraph);
     let cellBytes = 0;
     return {
       type: "ods",
@@ -422,7 +472,7 @@ export async function openDocument(
             const value =
               cell.name === "table:covered-table-cell"
                 ? ""
-                : find(cell, "text:p", "office:annotation").map(text).join("\n") ||
+                : find(cell, "text:p", "office:annotation").map(cellText).join("\n") ||
                   cell.attrs["office:value"] ||
                   cell.attrs["office:date-value"] ||
                   cell.attrs["office:time-value"] ||
