@@ -23,6 +23,8 @@ import type {
 
 import { isStalePullRequestReply } from "@t3tools/client-runtime/pull-request-reply";
 import { toSortableTimestamp } from "@t3tools/client-runtime/state/thread-sort";
+import { resolveEventKeys, type ShortcutEventLike } from "@t3tools/shared/keybindingMatching";
+import { foldPullRequestCompletionSearch } from "@t3tools/shared/pullRequestComposerTrigger";
 import type { PullRequestListSort } from "./pullRequestListPreferences";
 
 export interface EnvironmentPullRequestEntry extends PullRequestListEntry {
@@ -71,6 +73,13 @@ const GROUP_LABELS: Record<PullRequestGroupKey, string> = {
 function normalize(value: string | null | undefined): string | null {
   const trimmed = value?.trim().toLowerCase() ?? "";
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function filterQueryMatcher(query: string): (value: string) => boolean {
+  const plain = query.trim().toLowerCase();
+  const folded = foldPullRequestCompletionSearch(query.trim());
+  return (value) =>
+    value.toLowerCase().includes(plain) || foldPullRequestCompletionSearch(value).includes(folded);
 }
 
 export function pullRequestLabelColor(color: string | null): string | null {
@@ -139,12 +148,9 @@ export function pullRequestAuthorChoices(
   hosted: ReadonlyArray<PullRequestActor>,
   query: string,
 ): ReadonlyArray<PullRequestAuthorFacet> {
-  const needle = normalize(query);
+  const matches = filterQueryMatcher(query);
   const loaded = facets.filter(
-    (facet) =>
-      needle === null ||
-      facet.actor.login.toLowerCase().includes(needle) ||
-      facet.actor.name?.toLowerCase().includes(needle),
+    (facet) => matches(facet.actor.login) || matches(facet.actor.name ?? ""),
   );
   const known = new Map(facets.map((facet) => [normalize(facet.actor.login), facet]));
   const seen = new Set(loaded.map((facet) => normalize(facet.actor.login)));
@@ -183,15 +189,85 @@ export function selectedPullRequestAuthor(
   );
 }
 
+/** The labels a filter names, as choices: a search that hides one keeps its color and count. */
+export function selectedPullRequestLabels(
+  facets: ReadonlyArray<PullRequestLabelFacet>,
+  hosted: ReadonlyArray<PullRequestLabel>,
+  values: ReadonlyArray<string>,
+): ReadonlyArray<PullRequestLabelFacet> {
+  return values.map((name) => {
+    const key = normalize(name);
+    return (
+      facets.find((facet) => normalize(facet.name) === key) ?? {
+        ...(hosted.find((label) => normalize(label.name) === key) ?? { name, color: null }),
+        count: 0,
+      }
+    );
+  });
+}
+
+/**
+ * The host's answers across a picker's searches, one per key with the newest answer first, so a
+ * choice found by an earlier search keeps its color or avatar. Returns `seen` itself when nothing
+ * changed.
+ */
+function rememberHostAnswers<Item>(
+  seen: ReadonlyArray<Item>,
+  hosted: ReadonlyArray<Item>,
+  key: (item: Item) => string | null,
+  same: (left: Item, right: Item) => boolean,
+): ReadonlyArray<Item> {
+  if (hosted.length === 0) return seen;
+  const answered = new Map<string | null, Item>();
+  for (const item of hosted) {
+    const itemKey = key(item);
+    if (!answered.has(itemKey)) answered.set(itemKey, item);
+  }
+  const next = [...answered.values(), ...seen.filter((held) => !answered.has(key(held)))];
+  const unchanged =
+    next.length === seen.length &&
+    next.every((item, index) => {
+      const held = seen[index];
+      return held !== undefined && same(item, held);
+    });
+  return unchanged ? seen : next;
+}
+
+export function rememberPullRequestLabels(
+  seen: ReadonlyArray<PullRequestLabel>,
+  hosted: ReadonlyArray<PullRequestLabel>,
+): ReadonlyArray<PullRequestLabel> {
+  return rememberHostAnswers(
+    seen,
+    hosted,
+    (label) => normalize(label.name),
+    (left, right) => left.name === right.name && left.color === right.color,
+  );
+}
+
+export function rememberPullRequestAuthors(
+  seen: ReadonlyArray<PullRequestActor>,
+  hosted: ReadonlyArray<PullRequestActor>,
+): ReadonlyArray<PullRequestActor> {
+  return rememberHostAnswers(
+    seen,
+    hosted,
+    (actor) => normalize(actor.login),
+    (left, right) =>
+      left.login === right.login &&
+      left.name === right.name &&
+      left.avatarUrl === right.avatarUrl &&
+      left.isBot === right.isBot,
+  );
+}
+
 export function pullRequestLabelChoices(
   facets: ReadonlyArray<PullRequestLabelFacet>,
   hosted: ReadonlyArray<PullRequestLabel>,
   query: string,
 ): ReadonlyArray<PullRequestLabelFacet> {
-  const needle = normalize(query);
-  const loaded = facets.filter(
-    (facet) => needle === null || facet.name.toLowerCase().includes(needle),
-  );
+  const matches = filterQueryMatcher(query);
+  const loaded = facets.filter((facet) => matches(facet.name));
   const known = new Map(facets.map((facet) => [normalize(facet.name), facet]));
   const seen = new Set(loaded.map((facet) => normalize(facet.name)));
   const added: PullRequestLabelFacet[] = [];
@@ -219,9 +295,9 @@ function isAuthoredByViewer(entry: ScopedEntry, viewers: PullRequestViewers): bo
 export function matchesPullRequestQuery(entry: PullRequestListEntry, query: string): boolean {
   const normalizedQuery = query.trim().toLowerCase();
   if (normalizedQuery.length === 0) return true;
-  return `#${entry.number} ${entry.title} ${entry.repository} ${entry.headBranch} ${entry.author?.login ?? ""}`
-    .toLowerCase()
-    .includes(normalizedQuery);
+  const haystack =
+    `#${entry.number} ${entry.title} ${entry.repository} ${entry.headBranch} ${entry.author?.login ?? ""}`.toLowerCase();
+  return normalizedQuery.split(/\s+/u).every((term) => haystack.includes(term));
 }
 
 export function filterPullRequestsByInvolvement<Entry extends ScopedEntry>(
@@ -503,6 +579,7 @@ export function mergePullRequestDiffStats(
   stats: ReadonlyArray<{
     readonly environmentId: string;
     readonly projectId: string;
+    readonly repository: string;
     readonly number: number;
     readonly additions: number;
     readonly deletions: number;
@@ -522,12 +599,17 @@ export function mergePullRequestDiffStats(
 export const pullRequestDiffStatKey = (row: {
   readonly environmentId: string;
   readonly projectId: string;
+  readonly repository: string;
   readonly number: number;
-}) => `${row.environmentId} ${row.projectId} ${row.number}`;
+}) => `${row.environmentId} ${row.projectId} ${row.repository.toLowerCase()} ${row.number}`;
+
+export const pullRequestProjectRefKey = (environmentId: EnvironmentId, projectId: ProjectId) =>
+  JSON.stringify([environmentId, projectId]);
 
 export interface MergedPullRequestList {
   readonly viewers: PullRequestViewers;
   readonly providers: PullRequestListResult["providers"];
+  readonly refinedProjectKeys: ReadonlySet<string>;
   readonly entries: ReadonlyArray<EnvironmentPullRequestEntry>;
   readonly errors: ReadonlyArray<EnvironmentPullRequestError>;
   readonly truncated: boolean;
@@ -542,6 +624,7 @@ export function mergePullRequestLists(
   const viewers: Record<string, string> = {};
   const truncatedEnvironments = new Set<string>();
   const providers = new Map<string, PullRequestListResult["providers"][number]>();
+  const refinedProjectKeys = new Set<string>();
   const entries = new Map<string, EnvironmentPullRequestEntry>();
   const errors: EnvironmentPullRequestError[] = [];
   const nextCursors: Record<string, PullRequestListCursors> = {};
@@ -551,6 +634,8 @@ export function mergePullRequestLists(
       viewers[`${environmentId} ${host}`] = login;
     }
     for (const provider of answer.providers) {
+      for (const id of provider.projectIds ?? [])
+        refinedProjectKeys.add(pullRequestProjectRefKey(environmentId, id));
       const held = providers.get(provider.host);
       providers.set(
         provider.host,
@@ -581,10 +666,23 @@ export function mergePullRequestLists(
       nextCursors[environmentId] = { ...nextCursors[environmentId], ...answer.nextCursors };
     }
   }
+  const merged =
+    entries.size < 2
+      ? Array.from(entries.values())
+      : Array.from(entries.values(), (entry) => ({
+          entry,
+          updatedAtMs: toSortableTimestamp(entry.updatedAt) ?? Number.NEGATIVE_INFINITY,
+        }))
+          // Equal times compare as 0 explicitly: -Infinity minus -Infinity is NaN.
+          .sort((left, right) =>
+            right.updatedAtMs === left.updatedAtMs ? 0 : right.updatedAtMs - left.updatedAtMs,
+          )
+          .map(({ entry }) => entry);
   return {
     viewers,
     providers: [...providers.values()],
-    entries: [...entries.values()].toSorted(comparePullRequestsByRecency),
+    refinedProjectKeys,
+    entries: merged,
     errors,
     truncated,
     nextCursors,
@@ -687,10 +785,10 @@ export function rankPullRequestMatches<Entry extends PullRequestListEntry>(
   query: string,
 ): ReadonlyArray<Entry> {
   if (query.trim().length === 0) return entries;
-  return entries.toSorted((left, right) => {
-    const byScore = scorePullRequestMatch(right, query) - scorePullRequestMatch(left, query);
-    return byScore !== 0 ? byScore : comparePullRequestsByRecency(left, right);
-  });
+  return entries
+    .map((entry) => ({ entry, score: scorePullRequestMatch(entry, query) }))
+    .sort((a, b) => b.score - a.score || comparePullRequestsByRecency(a.entry, b.entry))
+    .map(({ entry }) => entry);
 }
 
 export function rankPullRequestsByMergeReadiness<Entry extends PullRequestListEntry>(
@@ -1026,4 +1124,13 @@ export function findProjectForRepository<
   // Azure repository names can collide across projects on the same host.
   const scoped = findScopedProject(candidates, input.scopedEnvironmentId, input.scopedProjectId);
   return scoped ?? candidates[0];
+}
+
+export function isPullRequestSearchShortcut(event: ShortcutEventLike): boolean {
+  return (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    resolveEventKeys(event).has("f")
+  );
 }

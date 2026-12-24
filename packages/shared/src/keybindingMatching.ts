@@ -46,9 +46,14 @@ export const EVENT_CODE_SHORTCUT_KEYS: Readonly<Record<string, string>> = {
   Slash: "/",
 };
 
-// macOS US layout Option+letter glyphs (Option+P types "π"). Dead keys (E, I, N, U) are absent.
+// macOS US layout Option+letter glyphs (Option+P types "π"). Dead keys (E, I, N, U) report
+// "Dead" alone, but their spacing accent when Cmd is also held (Safari's Cmd+Option+E is "´").
 const US_MAC_OPTION_GLYPH_LETTERS: ReadonlyMap<string, string> = new Map([
   ["å", "a"],
+  ["´", "e"],
+  ["ˆ", "i"],
+  ["˜", "n"],
+  ["¨", "u"],
   ["∫", "b"],
   ["ç", "c"],
   ["∂", "d"],
@@ -70,6 +75,29 @@ const US_MAC_OPTION_GLYPH_LETTERS: ReadonlyMap<string, string> = new Map([
   ["≈", "x"],
   ["¥", "y"],
   ["Ω", "z"],
+  // macOS US layout Option+Shift+letter glyphs (dead keys E, I, N, U reuse the entries above).
+  ["Å", "a"],
+  ["ı", "b"],
+  ["Ç", "c"],
+  ["Î", "d"],
+  ["Ï", "f"],
+  ["˝", "g"],
+  ["Ó", "h"],
+  ["Ô", "j"],
+  ["\uf8ff", "k"],
+  ["Ò", "l"],
+  ["Â", "m"],
+  ["Ø", "o"],
+  ["∏", "p"],
+  ["Œ", "q"],
+  ["‰", "r"],
+  ["Í", "s"],
+  ["ˇ", "t"],
+  ["◊", "v"],
+  ["„", "w"],
+  ["˛", "x"],
+  ["Á", "y"],
+  ["¸", "z"],
 ]);
 
 export function isMacPlatform(platform: string): boolean {
@@ -105,6 +133,25 @@ export function shortcutKeyFromEvent(
   if (numpadDigit) return numpadDigit;
   const physicalKey = event.code ? EVENT_CODE_SHORTCUT_KEYS[event.code] : undefined;
   return physicalKey ?? layoutKey;
+}
+
+const SYMBOL_EVENT_CODES: ReadonlyMap<string, string> = new Map(
+  Object.entries(EVENT_CODE_SHORTCUT_KEYS).map(([code, key]) => [key, code]),
+);
+
+// A custom layout can type a symbol on a letter key while the symbol's own key still types it
+// ("." on KeyH and on Period). The letter key then resolves as its letter so the two stay apart.
+// Dvorak's "," on KeyW has no second key, so it keeps the symbol.
+export function duplicateSymbolLetterKey(
+  event: Pick<ShortcutEventLike, "key" | "code">,
+  keyboardLayoutMap: ShortcutKeyboardLayoutMap | undefined,
+): string | undefined {
+  const symbol = normalizeEventKey(event.key);
+  const symbolCode = SYMBOL_EVENT_CODES.get(symbol);
+  if (!symbolCode || keyboardLayoutMap?.get(symbolCode)?.toLowerCase() !== symbol) {
+    return undefined;
+  }
+  return event.code?.match(/^Key([A-Z])$/)?.[1]?.toLowerCase();
 }
 
 // Shift+"[" types "{" (US, JIS, ABNT2); AltGr and unshifted (Programmer Dvorak) braces stay braces.
@@ -187,10 +234,15 @@ export function createKeybindingShortcutMatcher(
   keyboardLayoutMap?: ShortcutKeyboardLayoutMap,
 ): KeybindingShortcutMatcher {
   const isMac = isMacPlatform(platform);
+  const letterKey = duplicateSymbolLetterKey(event, keyboardLayoutMap);
   const keys =
-    !isMac && event.getModifierState?.("AltGraph") && !/^[a-z0-9]$/i.test(event.key)
+    !isMac &&
+    event.getModifierState?.("AltGraph") &&
+    ((!event.ctrlKey && !event.altKey) || !/^[a-z0-9]$/i.test(event.key))
       ? new Set<string>()
-      : resolveEventKeys(event, isMac && event.altKey ? keyboardLayoutMap : undefined);
+      : letterKey
+        ? new Set([letterKey])
+        : resolveEventKeys(event, isMac && event.altKey ? keyboardLayoutMap : undefined);
   return {
     keys,
     matches: (shortcut) =>

@@ -97,7 +97,7 @@ import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { GitManagerServiceError } from "@t3tools/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
+import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -211,6 +211,7 @@ export class GitManager extends Context.Service<
     readonly status: (
       input: VcsStatusInput,
     ) => Effect.Effect<VcsStatusResult, GitManagerServiceError>;
+    readonly readNonDefaultBranch: GitVcsDriver.GitVcsDriver["Service"]["readNonDefaultBranch"];
     readonly localStatus: (
       input: VcsStatusInput,
       options?: GitLocalStatusOptions,
@@ -2454,7 +2455,13 @@ export const make = Effect.gen(function* () {
     if (headContext.headBranch === details.branch || tracksForkHead) {
       return { headContext, lookup: true };
     }
+    // A push publishes any other branch under its own name, so a differently named upstream is the
+    // base it was cut from, and that base's own pull requests are not this branch's.
+    const upstreamIsOwnHead =
+      isPullRequestWorktreeLocalBranchName(details.branch) ||
+      isAliasOfUpstreamHead(details.branch, headContext.headBranch, details.upstreamRef ?? "");
     const upstreamHeadIsBase =
+      !upstreamIsOwnHead ||
       headContext.headBranch === details.defaultBranch ||
       (details.defaultBranch === null &&
         (headContext.headBranch === "main" || headContext.headBranch === "master")) ||
@@ -2527,6 +2534,7 @@ export const make = Effect.gen(function* () {
       | "isCrossRepository"
     >,
     ownerHeadSelector?: string,
+    baseBranch?: string,
   ) {
     const provider = yield* sourceControlProvider(cwd);
     const probe = headBranchProbe(provider, headContext.headSelectors, "open", ownerHeadSelector);
@@ -2535,12 +2543,15 @@ export const make = Effect.gen(function* () {
         cwd,
         headSelector,
         state: "open",
-        limit: probe.limit,
+        // Filtering by base happens after the host's limit, so one result can hide the match.
+        limit: baseBranch === undefined ? probe.limit : Math.max(probe.limit, 20),
       });
       const normalizedPullRequests = pullRequests.map(toPullRequestInfo);
 
-      const firstPullRequest = normalizedPullRequests.find((pullRequest) =>
-        matchesBranchHeadContext(pullRequest, headContext),
+      const firstPullRequest = normalizedPullRequests.find(
+        (pullRequest) =>
+          matchesBranchHeadContext(pullRequest, headContext) &&
+          (baseBranch === undefined || pullRequest.baseRefName === baseBranch),
       );
       if (firstPullRequest) {
         return {
@@ -3030,6 +3041,56 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  const verifyPublishedPrHead = Effect.fn("GitManager.verifyPublishedPrHead")(function* (
+    cwd: string,
+    branch: string,
+    target: { readonly remoteName: string; readonly branchName: string } | null,
+  ) {
+    if (target) {
+      const remoteRef = `refs/heads/${target.branchName}`;
+      const { commitSha } = yield* gitCore.resolveCommit({ cwd, revision: `refs/heads/${branch}` });
+      const result = yield* gitCore.execute({
+        operation: "GitManager.verifyPublishedPrHead",
+        cwd,
+        args: ["ls-remote", "--refs", "--exit-code", "--", target.remoteName, remoteRef],
+        allowNonZeroExit: true,
+        timeoutMs: 20_000,
+      });
+      if (result.stdoutTruncated || (result.exitCode !== 0 && result.exitCode !== 2)) {
+        return yield* new GitManagerError({
+          operation: "runPrStep",
+          cwd,
+          detail: "Could not verify the remote branch for the pull request.",
+        });
+      }
+      // Git can also return refs with the same suffix. Only the exact branch is the PR head.
+      const published = result.stdout
+        .split("\n")
+        .map((line) => line.split("\t"))
+        .find(([, ref]) => ref === remoteRef)?.[0];
+      if (published === commitSha) {
+        return {
+          remoteName: target.remoteName,
+          upstreamRef: `${target.remoteName}/${target.branchName}`,
+        };
+      }
+      if (published !== undefined) {
+        return yield* new GitManagerError({
+          operation: "runPrStep",
+          cwd,
+          detail:
+            "The remote branch points to a different commit. Push before opening the pull request.",
+        });
+      }
+    }
+
+    return yield* new GitManagerError({
+      operation: "runPrStep",
+      cwd,
+      detail: "Current branch has not been pushed. Push before creating a PR.",
+    });
+  });
+
   const openPrFromBranch = Effect.fn("openPrFromBranch")(function* <E>(
     cwd: string,
     fallbackBranch: string | null,
@@ -3057,22 +3118,31 @@ export const make = Effect.gen(function* () {
         detail: "Cannot create a pull request from detached HEAD.",
       });
     }
-    if (!details.hasUpstream) {
-      return yield* new GitManagerError({
-        operation: "runPrStep",
-        cwd,
-        detail: "Current branch has not been pushed. Push before creating a PR.",
-      });
-    }
+    // A restricted fetch refspec can leave a published branch without a local upstream.
+    // In that case Git's ahead count is relative to the base, so verify the actual PR head.
+    const headRef = details.hasUpstream
+      ? pushRemoteRef
+      : yield* verifyPublishedPrHead(
+          cwd,
+          branch,
+          pushRemoteRef
+            ? {
+                remoteName: pushRemoteRef.remoteName,
+                branchName: extractBranchNameFromRemoteRef(pushRemoteRef.upstreamRef, {
+                  remoteName: pushRemoteRef.remoteName,
+                }),
+              }
+            : yield* gitCore.resolvePushTarget(cwd, { branch, hasUpstream: false }),
+        );
 
-    // A configured push remote receives the commits while the branch keeps
-    // tracking its upstream, so the PR head is the push remote's branch.
+    // A separate push remote receives the commits while the branch keeps tracking its upstream.
     const headContext = yield* resolveBranchHeadContext(
       cwd,
-      pushRemoteRef ? { branch, ...pushRemoteRef } : { branch, upstreamRef: details.upstreamRef },
+      headRef ? { branch, ...headRef } : { branch, upstreamRef: details.upstreamRef },
     );
 
-    const existing = yield* findOpenPr(cwd, headContext);
+    // A head can have open PRs into several bases; only one into the requested base is this PR.
+    const existing = yield* findOpenPr(cwd, headContext, undefined, requestedBase);
     if (existing) {
       return {
         status: "opened_existing" as const,
@@ -3086,7 +3156,7 @@ export const make = Effect.gen(function* () {
 
     // A PR opened from the remote branch would leave out commits not pushed yet. The ahead
     // count is against the upstream, which a push to a separate push remote leaves behind.
-    if (!pushRemoteRef && details.aheadCount > 0) {
+    if (details.hasUpstream && !pushRemoteRef && details.aheadCount > 0) {
       return yield* new GitManagerError({
         operation: "runPrStep",
         cwd,
@@ -3143,7 +3213,7 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)));
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
-    const created = yield* findOpenPr(cwd, headContext).pipe(
+    const created = yield* findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
       Effect.catch((error) =>
         Effect.logWarning("GitManager.runPrStep lookup after create failed", {
           provider: provider.kind,
@@ -4993,6 +5063,7 @@ export const make = Effect.gen(function* () {
   return GitManager.of({
     createWorktree,
     updateWorktreeSubmodules,
+    readNonDefaultBranch: gitCore.readNonDefaultBranch,
     localStatus,
     remoteStatus,
     status,

@@ -7,6 +7,7 @@ import type {
 } from "@t3tools/contracts";
 
 import { replaceTextRange } from "./composerTrigger.ts";
+import { foldSearchText } from "./path.ts";
 
 export type PullRequestComposerTrigger = {
   readonly query: string;
@@ -107,6 +108,11 @@ export function debouncedPullRequestCompletionSearch(
   return debouncedKey?.startsWith(trigger.sigil)
     ? debouncedKey.slice(trigger.sigil.length) || undefined
     : undefined;
+}
+
+/** Search folding plus final sigma "ς", which lowercases apart from "σ". */
+export function foldPullRequestCompletionSearch(text: string): string {
+  return foldSearchText(text).replace(/ς/g, "σ");
 }
 
 export function narrowPullRequestMentions<A extends { login: string; name: string | null }>(

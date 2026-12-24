@@ -69,6 +69,15 @@ export function boundFileChangeForStorage(item: OrchestrationV2TurnItem): Orches
     : bounded;
 }
 
+// Built on first use: constructing an ICU segmenter slows the server's cold boot.
+let segmenter: Intl.Segmenter | undefined;
+
+function wholeCharacterPrefix(text: string, limit: number): string {
+  segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const end = segmenter.segment(text).containing(limit)?.index ?? text.length;
+  return end > 0 ? text.slice(0, end) : text.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
+}
+
 function summarizeDynamicValue(value: unknown): unknown {
   let serialized: string;
   try {
@@ -101,10 +110,9 @@ function summarizeDynamicValue(value: unknown): unknown {
     pendingSpace = false;
     if (firstLine.length > 160) break;
   }
-  const last = firstLine.charCodeAt(158);
-  const end = last >= 0xd800 && last <= 0xdbff ? 158 : 159;
   return {
-    summary: firstLine.length <= 160 ? firstLine : `${firstLine.slice(0, end).trimEnd()}…`,
+    summary:
+      firstLine.length <= 160 ? firstLine : `${wholeCharacterPrefix(firstLine, 159).trimEnd()}…`,
     truncated: true,
   };
 }

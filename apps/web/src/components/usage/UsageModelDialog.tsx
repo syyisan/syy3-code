@@ -80,7 +80,7 @@ export function UsageModelDialog({
             label: gt("Cost"),
             value: costUnknown ? gt("Unpriced") : formatUsd(model.costUsd, locale),
           },
-    { label: gt("Tokens"), value: formatTokens(model.totalTokens) },
+    { label: gt("Tokens"), value: formatTokens(model.totalTokens, locale) },
     perMillion === null
       ? null
       : { label: gt("Per 1M tokens"), value: formatUsd(perMillion, locale) },
@@ -149,7 +149,7 @@ export function UsageModelDialog({
               <UsageShareBar
                 label={gt("Tokens by type")}
                 segments={tokenTypeSegments(model.tokens)}
-                format={formatTokens}
+                format={(value) => formatTokens(value, locale)}
               />
               {usage.speedCost.fast + usage.speedCost.ultrafast > 0 ? (
                 <UsageShareBar
@@ -166,7 +166,7 @@ export function UsageModelDialog({
           <DialogFooter variant="bare" className="items-center sm:justify-between">
             <span className="text-xs text-muted-foreground">
               {gt("{tokens} tokens have no known price", {
-                tokens: formatTokens(model.unpricedTokens),
+                tokens: formatTokens(model.unpricedTokens, locale),
               })}
             </span>
             <Button onClick={onSetPrice}>
