@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./icon-search": {
+      "types": "./src/iconSearch.ts",
+      "default": "./src/iconSearch.ts"
+    },
     "./list-format": {
       "types": "./src/listFormat.ts",
       "default": "./src/listFormat.ts"
@@ -238,10 +242,6 @@
     "./relay": {
       "types": "./src/relay/index.ts",
       "default": "./src/relay/index.ts"
-    },
-    "./icon-search": {
-      "types": "./src/iconSearch.ts",
-      "default": "./src/iconSearch.ts"
     },
     "./state/revisionedQuery": {
       "types": "./src/state/revisionedQuery.ts",

@@ -1,5 +1,6 @@
 import { searchIconNames } from "@t3tools/client-runtime/icon-search";
 import { ProjectMonogramText } from "@t3tools/contracts";
+import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 import { lucideIconNames } from "./lib/lucideIconByName";
@@ -197,7 +198,7 @@ export function filterProjectIconNames(query: string): ReadonlyArray<string> {
 export function isValidProjectMonogram(text: string): boolean {
   if (!isProjectMonogramText(text)) return false;
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  return Array.from(segmenter.segment(text)).length <= 2;
+  return countProjectMonogramGraphemes(text, segmenter) <= 2;
 }
 
 export function firstEmoji(value: string): string | null {

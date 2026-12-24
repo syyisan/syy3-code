@@ -679,6 +679,10 @@
       "types": "./src/markdownClipboard.ts",
       "import": "./src/markdownClipboard.ts"
     },
+    "./scriptNumber": {
+      "types": "./src/scriptNumber.ts",
+      "import": "./src/scriptNumber.ts"
+    },
     "./url": {
       "types": "./src/url.ts",
       "import": "./src/url.ts"
