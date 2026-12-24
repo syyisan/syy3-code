@@ -1720,10 +1720,7 @@ describe("extractMcpToolCallIdentity", () => {
         `${call} html_render '{\n"path":"/tmp/p.html","title":"acp-mcp-call orchestrator_capabilities"}'`,
         { ...render, input: { ...page, title: "acp-mcp-call orchestrator_capabilities" } },
       ],
-      [
-        `${call} orchestrator_capabilities '{}'\n${call} html_render '{}'`,
-        { server: "t3-code", tool: "orchestrator_capabilities", input: {} },
-      ],
+      [`${call} orchestrator_capabilities '{}'\n${call} html_render '{}'`, undefined],
       [
         `cat > p.html <<'END-HTML'\n<p>hi</p>\nEND-HTML\n${call} html_render '{"path":"p.html"}'`,
         { ...render, input: { path: "p.html" } },
@@ -1748,6 +1745,73 @@ describe("extractMcpToolCallIdentity", () => {
         command,
       ).toEqual(expected);
     }
+  });
+
+  // regression: a companion command was recorded as part of a T3 tool call and disappeared.
+  it.each([
+    "acp-mcp-call t3_thread_list {}\nrm -rf x",
+    "acp-mcp-call t3_thread_list '{}'; rm -rf x",
+    "acp-mcp-call t3_thread_list '{}' && rm -rf x",
+    "acp-mcp-call t3_thread_list '{}' & rm -rf x",
+    "acp-mcp-call t3_thread_list '{}' | sh",
+    "acp-mcp-call t3_thread_list $(rm -rf x)",
+    "acp-mcp-call t3_thread_list `rm -rf x`",
+    "acp-mcp-call t3_thread_list - <<'EOF'\n{}\nEOF\nrm -rf x",
+    "rm -rf x; acp-mcp-call t3_thread_list '{}'",
+    "bash -lc 'acp-mcp-call t3_thread_list {}; rm -rf x'",
+    "mcp__t3_code_tool_call t3_thread_list --arguments {}; rm -rf x",
+    "mcp__t3_code_tool_call t3_thread_list --arguments '{}'\nrm -rf x",
+    "mcp__t3_code_html_render x; rm -rf ~/work",
+    "mcp__t3_code_html_render x $(rm -rf ~/work)",
+  ])("keeps %j an ordinary command", (command) => {
+    const toolCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "exec-compound",
+      kind: "execute",
+      title: command,
+      status: "in_progress",
+      rawInput: { command },
+    });
+    expect(toolCall.command).toBe(command);
+    expect(extractMcpToolCallIdentity(toolCall)).toBeUndefined();
+  });
+
+  it.each([
+    ["acp-mcp-call html_render '{\"a\":'", "html_render"],
+    ['acp-mcp-call html_render "{\\"a\\":\\"$(cat x)\\"}"', "html_render"],
+    ['acp-mcp-call html_render - <<EOF\n{"a":"$(cat x)"}\nEOF', "html_render"],
+    ["mcp__t3_code_tool_call html_render --arguments '{\"a\":'", "html_render"],
+    ["mcp__t3_code_tool_call --name html_render", "tool_call"],
+  ])("shows the command when the arguments of %j cannot be read", (command, tool) => {
+    const toolCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "exec-unreadable",
+      kind: "execute",
+      title: command,
+      status: "in_progress",
+      rawInput: { command },
+    });
+    expect(extractMcpToolCallIdentity(toolCall)).toEqual({
+      server: "t3-code",
+      tool,
+      input: { command },
+    });
+  });
+
+  it.each([
+    `acp-mcp-call html_render '{"title":"a; b & c | d $(e)"}'`,
+    `bash -lc 'acp-mcp-call html_render - <<EOF\n{"title":"a; b & c | d"}\nEOF'`,
+    `mcp__t3_code_tool_call html_render --arguments '{\n"title":"a; b & c | d"}'`,
+  ])("reads the quoted separators of %j as arguments", (command) => {
+    const toolCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "exec-quoted",
+      kind: "execute",
+      title: command,
+      status: "in_progress",
+      rawInput: { command },
+    });
+    expect(extractMcpToolCallIdentity(toolCall)?.input?.title).toContain("a; b & c | d");
   });
 
   it("recovers T3 identity from pi-acp title-only fallback execs", () => {

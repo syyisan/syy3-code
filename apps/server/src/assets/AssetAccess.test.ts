@@ -1905,6 +1905,7 @@ describe("AssetAccess", () => {
           expect(renderIntent).toBe(
             extension === "html" && disposition === "inline" ? "mcp-app" : undefined,
           );
+          expect("htmlAttachment" in asset).toBe(false);
           expect("mcpAppDocumentProof" in asset ? asset.mcpAppDocumentProof : undefined).toBe(
             result.mcpAppDocumentProof,
           );
@@ -2007,6 +2008,35 @@ describe("AssetAccess", () => {
           fileName: `report.${extension}`,
           mimeType,
         });
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("marks only inline HTML attachments as possible fullscreen renders", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-attachment-" });
+      const file = path.join(root, "page.html");
+      const attachmentId = "thread-1-00000000-0000-4000-8000-000000000042-html";
+      yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true });
+      yield* fileSystem.writeFileString(file, "<p>x</p>");
+      yield* fileSystem.writeFileString(
+        path.join(config.attachmentsDir, `${attachmentId}.html`),
+        "<p>x</p>",
+      );
+      const threadId = ThreadId.make("thread-1");
+      for (const [resource, expected] of [
+        [{ _tag: "attachment", attachmentId, disposition: "inline" }, true],
+        [{ _tag: "attachment", attachmentId }, false],
+        [{ _tag: "media-file", threadId, path: file }, false],
+      ] as const) {
+        const { relativeUrl } = yield* issueAssetUrl({ resource, workspaceRoot: root });
+        const [token, name] = relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length).split("/");
+        const asset = yield* resolveAsset(token!, name!);
+        expect(asset?.kind).toBe("file");
+        expect(asset !== null && "htmlAttachment" in asset, resource._tag).toBe(expected);
       }
     }).pipe(Effect.provide(layerTest)),
   );
