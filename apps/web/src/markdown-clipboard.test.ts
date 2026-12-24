@@ -47,6 +47,7 @@ class FakeText {
 class FakeElement {
   readonly nodeType = ELEMENT_NODE;
   checked = false;
+  nextSibling: FakeElement | FakeText | null = null;
   readonly childNodes: Array<FakeElement | FakeText> = [];
   readonly classList = {
     contains: (name: string) => this.classNames.includes(name),
@@ -71,6 +72,11 @@ class FakeElement {
   }
 
   append(...children: Array<FakeElement | FakeText>): this {
+    const previous = this.childNodes.at(-1);
+    if (previous instanceof FakeElement) previous.nextSibling = children[0] ?? null;
+    children.forEach((child, index) => {
+      if (child instanceof FakeElement) child.nextSibling = children[index + 1] ?? null;
+    });
     this.childNodes.push(...children);
     return this;
   }
@@ -164,6 +170,20 @@ function renderedCodeBlock(lines: ReadonlyArray<string>): FakeElement {
 }
 
 describe("serializeRenderedMarkdownFragment", () => {
+  it.each(["?view=full", "获取文档"])("keeps %s outside the copied URL", (suffix) => {
+    const url = "https://example.com/api/";
+    const anchor = new FakeElement("A", [], { href: url }).append(new FakeText(url));
+    const container = new FakeElement("DIV").append(
+      new FakeText("CORS allows "),
+      anchor,
+      new FakeText(suffix),
+    );
+
+    const paragraph = readUserBack(serializeRenderedMarkdownFragment(asNode(container)));
+    expect(elementsOf(paragraph)[0]?.properties.href).toBe(url);
+    expect(textOf(paragraph)).toBe(`CORS allows ${url}${suffix}`);
+  });
+
   it("copies a popover context reference once, without its details or nested label", () => {
     const reference = "[Review comment](t3-context://v1/review-comment/review-1)";
     const container = new FakeElement("DIV").append(
@@ -607,6 +627,29 @@ describe("copying a table as HTML", () => {
       const align = /text-align:(\w+)/.exec(style)?.[1];
       return align ? ` align="${align}"` : "";
     });
+
+  it("keeps visible image labels, and the labels of adjacent badges apart, without leaking decorative images", () => {
+    const badge = (alt: string, href: string) =>
+      new FakeElement("A", [], { href }).append(
+        new FakeElement("IMG", [], { src: `${alt}.svg`, alt, "data-markdown-copy": alt }),
+      );
+    const cellContent = new FakeElement("SPAN").append(
+      badge("build", "https://x/ci"),
+      badge("coverage", "https://x/cov"),
+      new FakeElement("IMG", [], { src: "e.svg", alt: "" }),
+      new FakeElement("IMG", [], { src: "l.svg", alt: "license" }),
+      new FakeElement("IMG", [], { src: "missing.svg" }),
+      new FakeElement("IMG", [], { alt: "private", hidden: "" }),
+      new FakeElement("IMG", [], { alt: "private", "aria-hidden": "true" }),
+    );
+    const table = new FakeElement("TABLE").append(
+      new FakeElement("THEAD").append(row(cell("TH", "Status"))),
+      new FakeElement("TBODY").append(
+        new FakeElement("TR").append(new FakeElement("TD").append(cellContent)),
+      ),
+    );
+    expect(html(table).includes(">build coverage license</td>")).toBe(true);
+  });
 
   it("escapes text and keeps column alignment from the style or the align attribute", () => {
     const table = new FakeElement("TABLE").append(

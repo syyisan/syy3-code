@@ -2,7 +2,11 @@ import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
 
 import { markdownTree, wordsHast } from "./markdown/wordsHast";
-import { chatMarkdownClipboardPayload, restorePastedMarkdownLinks } from "./markdown-clipboard";
+import {
+  chatMarkdownClipboardPayload,
+  restorePastedMarkdownLinks,
+  serializeRenderedMarkdownFragment,
+} from "./markdown-clipboard";
 
 describe("restoring pasted Markdown links", () => {
   it.each([
@@ -54,6 +58,12 @@ describe("restoring pasted Markdown links", () => {
       plain: "pub fn new(v: Vec<u8>) -> Self",
       html: '<pre><code>pub fn new(v: <a href="https://doc.rust-lang.org/std/vec/struct.Vec.html">Vec</a>&lt;<a href="https://doc.rust-lang.org/std/primitive.u8.html">u8</a>&gt;) -&gt; Self</code></pre>',
       expected: "pub fn new(v: Vec<u8>) -> Self",
+    },
+    {
+      case: "query-like text outside a pasted link",
+      plain: "See https://example.com/api/?view=full",
+      html: '<p>See <a href="https://example.com/api/">https://example.com/api/</a>?view=full</p>',
+      expected: "See [https://example.com/api/](https://example.com/api/)?view=full",
     },
     {
       case: "mailto links whose address has spaces",
@@ -147,5 +157,16 @@ describe("copying rendered Markdown links", () => {
       selection.removeAllRanges();
       container.remove();
     }
+  });
+});
+
+describe("copying rendered links", () => {
+  it("keeps query-like text after chat's link wrapper outside the URL", () => {
+    const container = document.createElement("div");
+    container.innerHTML =
+      '<p>See <span><a href="https://example.com/api/">https://example.com/api/</a></span>?view=full</p>';
+    expect(serializeRenderedMarkdownFragment(container)).toBe(
+      "See [https://example.com/api/](https://example.com/api/)?view=full",
+    );
   });
 });
