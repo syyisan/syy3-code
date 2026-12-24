@@ -105,21 +105,27 @@ index 3f8f1f1d151de7f87f23afebe74ca017d13e2fe9..ee2af37c75e957d9f3a568f4552b8a37
    const spawner = yield* makeWith(proxy.prepareSpawn, false);
    return Context.make(ChildProcessSpawner, spawner).pipe(Context.add(ProxyProcess, ProxyProcess.of({
 diff --git a/dist/internal/proxyProcess.js b/dist/internal/proxyProcess.js
-index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c750514939e 100644
+index aa481514522573c3d707c362e8bce49ac43af1fa..dd51d5c829f68704dd5e12bead281ed64391ac84 100644
 --- a/dist/internal/proxyProcess.js
 +++ b/dist/internal/proxyProcess.js
-@@ -20,9 +20,22 @@ const deserializeError = ({
+@@ -20,9 +20,28 @@ const deserializeError = ({
    message,
    ...props
  }) => Object.assign(new Error(message), props);
-+// The state and start time of a process, from Linux's /proc
++// The state, thread count and start time of a process, from Linux's /proc
 +const readStat = pid => {
 +  try {
 +    const stat = Fs.readFileSync(`/proc/${pid}/stat`, "latin1");
 +    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-+    return { state: fields[0], startTime: fields[19] };
-+  } catch (error) {
-+    return error.code === "ENOENT" || error.code === "ESRCH" ? "gone" : undefined;
++    return { state: fields[0], threads: Number(fields[17]), startTime: fields[19] };
++  } catch {
++    // A /proc mounted with `hidepid` also hides the running processes of other users
++    try {
++      globalThis.process.kill(pid, 0);
++      return undefined;
++    } catch (error) {
++      return error.code === "ESRCH" ? "gone" : undefined;
++    }
 +  }
 +};
  /** @internal */
@@ -131,7 +137,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
    lost = false;
    exitCode = null;
    signalCode = null;
-@@ -88,8 +101,9 @@ export class ProxiedProcess extends EventEmitter {
+@@ -88,8 +107,9 @@ export class ProxiedProcess extends EventEmitter {
      this.emitSpawn();
      return true;
    }
@@ -142,7 +148,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
      if (this.pendingKill !== undefined) this.kill(this.pendingKill);
      this.emitSpawn();
    }
-@@ -124,6 +138,36 @@ export class ProxiedProcess extends EventEmitter {
+@@ -124,6 +144,37 @@ export class ProxiedProcess extends EventEmitter {
      this.finish();
      return () => this.emit("lost", error);
    }
@@ -151,35 +157,36 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
 +    if (this.pid === undefined || this.startTime === undefined) return false;
 +    const stat = readStat(this.pid);
 +    if (stat === undefined) return false;
-+    return stat === "gone" || stat.state === "Z" || stat.state === "X" || stat.startTime !== this.startTime;
++    if (stat === "gone" || stat.startTime !== this.startTime) return true;
++    // A process whose main thread has ended shows as a zombie while its other threads run
++    return (stat.state === "Z" || stat.state === "X") && stat.threads <= 1;
 +  }
 +  /**
 +   * Its proxy process is gone, so nothing can report its exit or stop it later.
 +   * Kills it unless its ID may now belong to another process, and closes its
-+   * stdio. An unreferenced command may outlive the application, so it is left.
++   * input. Its output can still be read up to its natural end. An unreferenced
++   * command may outlive the application, so it is left.
 +   */
 +  orphan() {
 +    if (this.done || !this.referenced) return;
-+    let killed = false;
 +    if (this.pid !== undefined && this.startTime !== undefined) {
 +      const stat = readStat(this.pid);
 +      if (typeof stat === "object" && stat.startTime === this.startTime) {
 +        try {
 +          globalThis.process.kill(this.detached ? -this.pid : this.pid, "SIGKILL");
-+          killed = true;
 +        } catch {
 +          // ignored
 +        }
 +      }
 +    }
-+    // The output that a killed command has already written can still be read
-+    if (killed) this.stdin?.destroy();
-+    else for (const socket of this.stdio) socket?.destroy();
++    this.stdin?.destroy();
++    // An additional fd may be an output, so only the side that writes to the command is closed
++    for (const socket of this.stdio.slice(3)) socket?.end();
 +  }
    emitSpawn() {
      if (this.spawned || this.pid === undefined) return;
      if (this.pipes.some((pipe, fd) => pipe && this.stdio[fd] === null)) return;
-@@ -168,11 +212,20 @@ class Proxy {
+@@ -168,11 +219,20 @@ class Proxy {
    child;
    // Bounds the wait for `Ready`, and for the reply to each sent request
    timers = /*#__PURE__*/new Map();
@@ -200,7 +207,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
        if (Buffer.byteLength(socketPath) > maxSocketPathLength) {
          throw new Error(`The proxy process socket path ${socketPath} exceeds ${maxSocketPathLength} bytes; set TMPDIR to a shorter directory`);
        }
-@@ -190,7 +243,7 @@ class Proxy {
+@@ -190,7 +250,7 @@ class Proxy {
        }
        this.child = NodeChildProcess.spawn(options.executable ?? globalThis.process.execPath, options.args ?? ["--input-type=module", "-e", source], {
          env,
@@ -209,7 +216,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
          windowsHide: true
        });
        this.pid = this.child.pid;
-@@ -226,6 +279,7 @@ class Proxy {
+@@ -226,6 +286,7 @@ class Proxy {
      this.nextId = (this.nextId + 1) % 0x1_0000_0000;
      const stdio = options.stdio.map(mode => mode === undefined || mode === "overlapped" ? "pipe" : mode);
      const child = new ProxiedProcess(this, id, stdio.map(mode => mode === "pipe"), halfOpen);
@@ -217,7 +224,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
      this.commands.set(id, child);
      this.startTimer(id);
      this.send({
-@@ -249,7 +303,35 @@ class Proxy {
+@@ -249,7 +310,35 @@ class Proxy {
    }
    release(id) {
      this.commands.delete(id);
@@ -254,7 +261,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
    }
    /**
     * Stops taking spawns, and disconnects once the running commands have
-@@ -299,26 +381,52 @@ class Proxy {
+@@ -299,26 +388,52 @@ class Proxy {
    }
    startTimer(key) {
      const millis = this.options.responseTimeoutMillis;
@@ -321,7 +328,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
      this.closeServer();
    }
    updateRef() {
-@@ -331,13 +439,23 @@ class Proxy {
+@@ -331,13 +446,23 @@ class Proxy {
      }
    }
    receive(message) {
@@ -347,7 +354,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
        case "Exit":
          return command.onExit(message.code, message.signal);
        case "Error":
-@@ -349,6 +467,9 @@ class Proxy {
+@@ -349,6 +474,9 @@ class Proxy {
      if (this.ready || this.exited) return;
      this.ready = true;
      this.stopTimer("ready");
@@ -357,7 +364,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
      this.unref();
      Deferred.doneUnsafe(this.started, Exit.void);
    }
-@@ -395,6 +516,7 @@ class Proxy {
+@@ -395,6 +523,7 @@ class Proxy {
      this.exited = true;
      for (const timer of this.timers.values()) clearTimeout(timer);
      this.timers.clear();
@@ -365,7 +372,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
      if (!this.ready) this.unref();
      const unacknowledged = new Error("The proxy process stopped after the command was sent to it but before it replied, so the command may have started", {
        cause
-@@ -402,6 +524,7 @@ class Proxy {
+@@ -402,6 +531,7 @@ class Proxy {
      const lost = new Error("The proxy process exited before the command's exit status was received", {
        cause
      });
@@ -373,7 +380,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
      // Every command is marked lost before anything else can run
      const reports = Array.from(this.commands.values(), command => command.onLost(command.pid !== undefined ? lost : unacknowledged));
      this.disconnect();
-@@ -431,17 +554,20 @@ const toStartError = options => error => {
+@@ -431,17 +561,20 @@ const toStartError = options => error => {
   *
   * @internal
   */
@@ -398,7 +405,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c75
        const previous = current;
        current = new Proxy(options);
        retired.add(previous);
-@@ -469,8 +595,18 @@ export const make = options => {
+@@ -469,8 +602,18 @@ export const make = options => {
      // Retired by a credential change while starting, so wait for its replacement
      Effect.catch(error => proxy.retired ? ready : Effect.fail(toError(error))));
    });
