@@ -345,8 +345,6 @@ const INDEXES_UPSTREAM_CHANGED = [
   "orchestration_v2_projection_messages_deferred_command_idx",
   // 132_DropCommandReceiptSequenceIndex
   "idx_orch_command_receipts_sequence",
-  // 137_EffectClaimIndex
-  "orchestration_v2_effect_outbox_claim_idx",
 ];
 
 const indexes = Effect.gen(function* () {

@@ -160,6 +160,7 @@ export const migrationManifest = [
   [180, "ProviderAutoUpdateReleases"],
   [181, "CleanMessageSearchIndex"],
   [186, "DropUnusedNodeAndTurnItemIndexes"],
+  [187, "EffectClaimIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -183,8 +184,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // Stored search_text with more of a link label's escapes undone, which migration 178 has the
   // refresh check in every database.
   [134, "RefreshLinkLabelSearchText"],
-  // Redefines an index that no query here names by its columns.
-  [137, "EffectClaimIndex"],
   [139, "TurnItemFoldPlanningIndexes"],
   [140, "LimitRecoveryWakeIndex"],
   [141, "PendingHandoffIndex"],
