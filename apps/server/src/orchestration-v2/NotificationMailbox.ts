@@ -4,7 +4,9 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  type TurnItemId,
 } from "@t3tools/contracts";
+import type * as DateTime from "effect/DateTime";
 
 export function isLaunchCompletion(
   message: Pick<OrchestrationV2ConversationMessage, "creationSource" | "notification">,
@@ -33,6 +35,38 @@ export function isUnreadSteer(item: OrchestrationV2TurnItem) {
     item.status === "pending" &&
     (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
   );
+}
+
+/** Closes a steer nobody will resend and tells the person who sent it. */
+export function unconfirmedSteerItems(input: {
+  readonly item: OrchestrationV2TurnItem;
+  readonly noticeId: TurnItemId;
+  readonly text: string;
+  readonly end: "Stop" | "its turn ended";
+  readonly now: DateTime.Utc;
+}): ReadonlyArray<OrchestrationV2TurnItem> {
+  const { item, noticeId, text, end, now } = input;
+  return [
+    { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+    {
+      id: noticeId,
+      threadId: item.threadId,
+      runId: item.runId,
+      nodeId: item.nodeId,
+      providerThreadId: item.providerThreadId ?? null,
+      providerTurnId: item.providerTurnId ?? null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: item.ordinal,
+      type: "system_notice",
+      status: "completed",
+      title: "Steer delivery not confirmed",
+      message: `The agent did not confirm reading your steer before ${end}. It may not have been delivered. Resend it if needed: "${text}"`,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    },
+  ];
 }
 
 export function isBufferedProviderNotification(

@@ -10253,7 +10253,7 @@
   "909f245bc73b0f32": "Leverantörsinstansen är inte längre tillgänglig på den här enheten.",
   "daf14fa8c7bedb74": "Inga leverantörer konfigurerade.",
   "2757a250104b4b7e": "Avancerat",
-  "88ced1b0e9245cd5": "Installera nyare leverantörs-CLI:er när ingen agent arbetar. Kräver uppdateringskontroller för leverantörer; fästa eller manuellt installerade CLI:er lämnas orörda.",
+  "183de53071aea81b": "Installera nyare leverantörs-CLI:er när ingen agent arbetar. Kräver uppdateringskontroller för leverantörer. Manuellt installerade CLI:er lämnas orörda. Låt detta vara av om du har installerat en CLI i en version du själv valt.",
   "1a27069ef2a35358": "Uppdatera leverantörs-CLI:er automatiskt",
   "c90bd517f29d4a2c": "Intervallet konfigureras här, och sedan avgör den gemensamma policyn för bakgrundsaktivitet om leverantörskontroller får köras när timern löser ut. Anpassade intervall visas som Avancerat i underhållsinställningarna.",
   "08b2d74b51b081f6": "Uppdatera leverantörsstatus, versioner och modeller i bakgrunden. Ange 0 för att inaktivera.",

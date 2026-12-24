@@ -10245,7 +10245,7 @@
   "909f245bc73b0f32": "Esta instancia del proveedor ya no está disponible en este dispositivo.",
   "daf14fa8c7bedb74": "No hay proveedores configurados.",
   "2757a250104b4b7e": "Avanzado",
-  "88ced1b0e9245cd5": "Instala las CLI de proveedores más recientes cuando ningún agente esté trabajando. Requiere comprobaciones de actualización de proveedores; las CLI fijadas o instaladas manualmente no se modifican.",
+  "183de53071aea81b": "Instala las CLI de proveedores más recientes cuando ningún agente esté trabajando. Requiere comprobaciones de actualización de proveedores. Las CLI instaladas manualmente no se modifican. Déjalo desactivado si instalaste una CLI en una versión elegida por ti.",
   "1a27069ef2a35358": "Actualizar automáticamente las CLI de proveedores",
   "c90bd517f29d4a2c": "Este intervalo se configura aquí y después la política compartida de actividad en segundo plano decide si las comprobaciones del proveedor pueden ejecutarse cuando vence el temporizador. Los intervalos personalizados aparecen como Avanzado en los ajustes de Mantenimiento.",
   "08b2d74b51b081f6": "Actualiza en segundo plano el estado, las versiones y los modelos de los proveedores. Pon 0 para desactivarlo.",

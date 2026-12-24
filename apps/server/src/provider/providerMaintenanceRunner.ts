@@ -54,6 +54,8 @@ const UPDATE_PROGRESS_MAX_LENGTH = 200;
 const UPDATE_PARTIAL_LINE_MAX_LENGTH = 4_096;
 // New provider work queues behind a waiting update, so one long task must not hold it for minutes.
 const UPDATE_DRAIN_TIMEOUT = Duration.seconds(5);
+// Launchers kill a server that takes 5 seconds to stop, and its sessions need part of that.
+const UPDATE_SHUTDOWN_WAIT = Duration.seconds(2);
 const UPDATE_BUSY_MESSAGE =
   "This provider is still working on another task. Wait for it to finish, then try updating again.";
 
@@ -248,8 +250,22 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
 
     // No timeout: killing an installer mid-install leaves the provider half-replaced (npm has moved
     // the old package and its shims aside; `claude update` leaves a truncated binary), and an
-    // installer still running must keep the update's locks until it exits.
-    return yield* collectCommandResult().pipe(Effect.scoped);
+    // installer still running must keep the update's locks until it exits. Only server shutdown
+    // interrupts this; it waits briefly, then leaves the installer running rather than kill it.
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const running = yield* collectCommandResult().pipe(
+          Effect.scoped,
+          Effect.interruptible,
+          Effect.forkDetach,
+        );
+        return yield* restore(Fiber.join(running)).pipe(
+          Effect.onInterrupt(() =>
+            Fiber.await(running).pipe(Effect.timeoutOption(UPDATE_SHUTDOWN_WAIT)),
+          ),
+        );
+      }),
+    );
   },
 );
 

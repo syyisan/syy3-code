@@ -75,6 +75,12 @@ export const sweep = Effect.fn("ProviderAutoUpdate.sweep")(function* (
     if (now < release.installAt || release.attempts >= 2) continue;
     if (!(yield* isEligible)) return;
     const finishedAt = next.updateState?.finishedAt;
+    // Counted before it runs: a server that stops mid-install never gets to count it afterwards,
+    // and would try again at every start.
+    yield* sql`
+      UPDATE provider_auto_update_releases
+      SET attempts = ${release.attempts + 1}, install_at = ${now + DAY_MS}
+      WHERE installation = ${installation}`;
     yield* runner
       .updateProvider({
         provider: next.driver,
@@ -90,12 +96,11 @@ export const sweep = Effect.fn("ProviderAutoUpdate.sweep")(function* (
       .pipe(Effect.ignore);
     // A dropped update puts back the state it replaced, so only a finished attempt counts.
     const after = (yield* registry.getProviders).find((p) => p.instanceId === instanceId);
-    if (after?.updateState?.finishedAt !== finishedAt) {
+    if (after?.updateState?.finishedAt === finishedAt) {
       yield* sql`
         UPDATE provider_auto_update_releases
-        SET attempts = attempts + 1, install_at = ${now + DAY_MS}
+        SET attempts = ${release.attempts}, install_at = ${release.installAt}
         WHERE installation = ${installation}`;
-    } else {
       skippedInstallations.add(installation);
     }
   }

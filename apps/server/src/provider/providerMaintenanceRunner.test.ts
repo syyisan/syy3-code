@@ -144,12 +144,13 @@ function mockHandle(result: {
   readonly stderr?: string;
   readonly code?: number;
   readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode>;
+  readonly kill?: () => Effect.Effect<void>;
 }) {
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: result.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0)),
     isRunning: Effect.succeed(false),
-    kill: () => Effect.void,
+    kill: result.kill ?? (() => Effect.void),
     unref: Effect.succeed(Effect.void),
     stdin: Sink.drain,
     stdout: Stream.make(encoder.encode(result.stdout ?? "")),
@@ -170,6 +171,7 @@ function layerMockSpawner(
     readonly stderr?: string;
     readonly code?: number;
     readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode>;
+    readonly kill?: () => Effect.Effect<void>;
   },
 ) {
   return Layer.succeed(
@@ -558,6 +560,76 @@ describe("providerMaintenanceRunner", () => {
           layerMockSpawner((command) => {
             installed.push(command);
             return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("stops retrying an auto-update that server shutdowns keep cutting short", () => {
+    const installs: string[] = [];
+    const events: string[] = [];
+    let started = Deferred.makeUnsafe<void>();
+    let installTakes: Effect.Effect<void> = Effect.sleep("10 seconds");
+    return Effect.gen(function* () {
+      const provider = {
+        ...baseNativeCliProvider,
+        versionAdvisory: createProviderVersionAdvisory({
+          driver: NATIVE_CLI_DRIVER,
+          currentVersion: baseNativeCliProvider.version,
+          latestVersion: "1.0.0",
+          maintenanceCapabilities: lifecycleFor(NATIVE_CLI_DRIVER),
+        }),
+      };
+      const startServer = Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(provider);
+        const runner = yield* makeTestRunner(registry);
+        return ProviderAutoUpdate.sweep(Effect.succeed(false)).pipe(
+          Effect.provideService(ProviderRegistry.ProviderRegistry, registry),
+          Effect.provideService(ProviderMaintenanceRunner.ProviderMaintenanceRunner, runner),
+        );
+      });
+      yield* Effect.scoped(Effect.flatten(startServer));
+      for (let start = 0; start < 2; start++) {
+        yield* TestClock.adjust("1 day");
+        started = Deferred.makeUnsafe<void>();
+        const server = yield* Scope.make();
+        const sweep = yield* startServer.pipe(Scope.provide(server));
+        yield* sweep.pipe(Effect.forkIn(server));
+        yield* Deferred.await(started);
+        const closing = yield* Scope.close(server, Exit.void).pipe(
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(closing);
+        events.push("closed");
+      }
+      assert.lengthOf(installs, 2);
+      // Each installer outlived its server and was only cleaned up after it exited.
+      assert.deepStrictEqual(events, ["closed", "exited", "cleaned", "closed"]);
+      // Nothing holds this server up: the release is out of attempts.
+      yield* TestClock.adjust("1 day");
+      installTakes = Effect.void;
+      yield* Effect.scoped(Effect.flatten(startServer));
+      assert.lengthOf(installs, 2);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          ServerSettings.ServerSettingsService.layerTest({ autoUpdateProviders: true }),
+          ProviderInstallationGate.layer,
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command) => {
+            installs.push(command);
+            return {
+              kill: () => Effect.sync(() => void events.push("cleaned")),
+              exitCode: Effect.suspend(() => Deferred.succeed(started, undefined)).pipe(
+                Effect.andThen(Effect.suspend(() => installTakes)),
+                Effect.andThen(Effect.sync(() => void events.push("exited"))),
+                Effect.as(ChildProcessSpawner.ExitCode(0)),
+              ),
+            };
           }),
         ),
       ),
@@ -1640,7 +1712,11 @@ describe("providerMaintenanceRunner", () => {
       const updater = yield* makeTestRunner(registry).pipe(Scope.provide(serverScope));
       yield* updater.updateProvider(NATIVE_CLI_DRIVER).pipe(Effect.forkScoped);
       yield* Deferred.await(started);
-      yield* Scope.close(serverScope, Exit.void);
+      const closing = yield* Scope.close(serverScope, Exit.void).pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* TestClock.adjust("2 seconds");
+      yield* Fiber.join(closing);
       const last = (yield* Ref.get(updateStatesRef)).at(-1);
       assert.deepStrictEqual(
         [last?.status, last?.message],
@@ -2202,6 +2278,8 @@ describe("providerMaintenanceRunner", () => {
           Deferred.await(respawned).pipe(Effect.as("a second installer started")),
         );
         assert.include(retry, "already running");
+        // Lets the closing server see the installer finish instead of waiting for it.
+        yield* Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0));
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

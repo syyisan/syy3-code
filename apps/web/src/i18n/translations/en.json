@@ -10255,7 +10255,7 @@
   "909f245bc73b0f32": "This provider instance is no longer available on this device.",
   "daf14fa8c7bedb74": "No providers configured.",
   "2757a250104b4b7e": "Advanced",
-  "88ced1b0e9245cd5": "Install newer provider CLIs when no agent is working. Needs provider update checks; pinned or manually installed CLIs are left alone.",
+  "183de53071aea81b": "Install newer provider CLIs when no agent is working. Needs provider update checks. Manually installed CLIs are left alone. Leave this off if you installed a CLI at a version you chose.",
   "1a27069ef2a35358": "Automatically update provider CLIs",
   "c90bd517f29d4a2c": "This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.",
   "08b2d74b51b081f6": "Refresh provider status, versions, and models in the background. Set to 0 to disable.",

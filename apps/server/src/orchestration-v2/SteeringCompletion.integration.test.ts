@@ -1976,6 +1976,7 @@ it.effect.each([
   "never answers and reports it read",
   "accepts it late",
   "rejects it late",
+  "rejects it late after reporting it unconfirmed",
 ] as const)("a run that completes while the provider %s keeps the thread moving", (answer) =>
   Effect.gen(function* () {
     const steerReached = yield* Deferred.make<void>();
@@ -2049,6 +2050,18 @@ it.effect.each([
           });
         }
       }
+      const reportsUnconfirmed = answer === "rejects it late after reporting it unconfirmed";
+      if (reportsUnconfirmed) {
+        const steer = {
+          type: "steer.updated",
+          driver,
+          threadId,
+          runId: first.runId,
+          messageId: MessageId.make("message:steer"),
+        } as const;
+        yield* Queue.offer(events, { ...steer, status: "pending" });
+        yield* Queue.offer(events, { ...steer, status: "cancelled", unconfirmed: true });
+      }
       const completed = yield* watch(
         (event) =>
           event.type === "run.updated" &&
@@ -2081,7 +2094,7 @@ it.effect.each([
         "a steer that can still be answered was cancelled",
       );
       if (answer === "accepts it late") yield* Deferred.succeed(reply, undefined);
-      else if (answer === "rejects it late") {
+      else if (answer.startsWith("rejects it late")) {
         yield* Deferred.fail(
           reply,
           new ProviderAdapter.ProviderAdapterSteerRunError({
@@ -2112,7 +2125,7 @@ it.effect.each([
       assert.deepEqual(steered, ["steer"]);
       assert.deepEqual(
         steerNotices(yield* orchestrator.getThreadProjection(threadId)),
-        answer === "never answers"
+        answer === "never answers" || reportsUnconfirmed
           ? [
               'The agent did not confirm reading your steer before its turn ended. It may not have been delivered. Resend it if needed: "steer"',
             ]
