@@ -1732,7 +1732,7 @@ const make = Effect.gen(function* () {
             // What delegated work reads besides runs: tasks and their
             // deliveries, and a provider thread's background tasks.
             ...(untilDelegatedWorkSettled
-              ? (["subagent.updated", "provider-thread.updated"] as const)
+              ? (["subagent.updated", "provider-thread.updated", "turn-item.updated"] as const)
               : []),
           ] as const
         ).map((eventType) =>
@@ -1745,6 +1745,13 @@ const make = Effect.gen(function* () {
         { concurrency: "unbounded" },
       ).pipe(
         Stream.mapError(loadError),
+        // An unread steer holds the result, and one that is dropped brings no run update.
+        Stream.filter(
+          ({ event }) =>
+            event.type !== "turn-item.updated" ||
+            ((event.payload.type === "user_message" || event.payload.type === "notification") &&
+              event.payload.status === "cancelled"),
+        ),
         Stream.map(({ event }) => (event.type === "run.updated" ? event.payload : undefined)),
       ),
       Stream.merge(

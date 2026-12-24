@@ -15662,6 +15662,171 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent threads", (it) => 
     }),
   );
 
+  it.effect("a step answers with its own turn when a steer to it went unread", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const agents = yield* WorkflowAgents;
+      const now = yield* DateTime.now;
+      const projectId = ProjectId.make("workflow-unread-steer");
+      const threadId = ThreadId.make("workflow-unread-steer");
+      const steerId = MessageId.make("workflow-unread-steer:steer");
+      yield* projects.create({
+        commandId: CommandId.make(`${threadId}:project`),
+        projectId,
+        title: "Workflow unread steer",
+        workspaceRoot: "/tmp/workflow-unread-steer",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:thread`),
+        threadId,
+        projectId,
+        title: "Workflow unread steer",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const turn = yield* agents.start({
+        key: "workflow-unread-steer/step/0",
+        origin: { runId: "workflow-unread-steer", workflow: "triage", step: "step" },
+        title: "Step",
+        prompt: "Do the step.",
+        outputSchema: undefined,
+        model: undefined,
+        project: undefined,
+        environment: undefined,
+        thread: threadId,
+      });
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (row) => row.id === turn.turnId,
+      )!;
+      const end = (ended: typeof run, text: string, steer: boolean) => {
+        const event = { threadId, runId: ended.id, occurredAt: now };
+        const item = {
+          threadId,
+          runId: ended.id,
+          nodeId: ended.rootNodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          title: null,
+          startedAt: now,
+          updatedAt: now,
+        };
+        const message = {
+          threadId,
+          runId: ended.id,
+          nodeId: null,
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const answerId = MessageId.make(`${ended.id}:answer`);
+        return eventSink.write({
+          events: [
+            ...(steer
+              ? [
+                  {
+                    ...event,
+                    id: EventId.make(`${ended.id}:steer`),
+                    type: "message.updated" as const,
+                    payload: {
+                      ...message,
+                      id: steerId,
+                      role: "user" as const,
+                      text: "Also check the tests.",
+                      createdBy: "user" as const,
+                      creationSource: "web" as const,
+                    },
+                  },
+                  {
+                    ...event,
+                    id: EventId.make(`${ended.id}:steer-item`),
+                    type: "turn-item.updated" as const,
+                    payload: {
+                      ...item,
+                      id: IdAllocator.derive.userTurnItem({ messageId: steerId }),
+                      ordinal: 10,
+                      status: "pending" as const,
+                      completedAt: null,
+                      type: "user_message" as const,
+                      createdBy: "user" as const,
+                      creationSource: "web" as const,
+                      messageId: steerId,
+                      inputIntent: "steer" as const,
+                      text: "Also check the tests.",
+                      attachments: [],
+                    },
+                  },
+                ]
+              : []),
+            {
+              ...event,
+              id: EventId.make(`${ended.id}:answer`),
+              type: "message.updated",
+              payload: {
+                ...message,
+                id: answerId,
+                role: "assistant",
+                text,
+                createdBy: "agent",
+                creationSource: "server",
+              },
+            },
+            {
+              ...event,
+              id: EventId.make(`${ended.id}:answer-item`),
+              type: "turn-item.updated",
+              payload: {
+                ...item,
+                id: TurnItemId.make(`${ended.id}:answer-item`),
+                ordinal: 11,
+                status: "completed",
+                completedAt: now,
+                type: "assistant_message",
+                messageId: answerId,
+                text,
+                streaming: false,
+              },
+            },
+            {
+              ...event,
+              id: EventId.make(`${ended.id}:ended`),
+              type: "run.updated",
+              payload: { ...ended, status: "completed", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+      };
+      const afterSequence = yield* eventSink.latestSequence();
+      yield* end(run, "THE STEP'S ANSWER", true);
+      yield* eventSink.stream({ threadId, afterSequence, eventType: "run.created" }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.created" && event.payload.userMessageId === steerId,
+        ),
+        Stream.runHead,
+      );
+      const first = yield* agents.result(turn);
+      assert.equal(first.ending, "completed");
+      assert.equal(first.reply, "THE STEP'S ANSWER");
+
+      const steerRun = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (row) => row.userMessageId === steerId,
+      )!;
+      yield* end(steerRun, "THE STEER'S ANSWER", false);
+      // A restarted workflow asks again for the same turn.
+      assert.deepEqual(yield* agents.result(turn), first);
+    }).pipe(Effect.provide(layerWorkflowAgentThreads)),
+  );
+
   it.effect("a stop finds a turn its thread does not have already over", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectService.ProjectService;

@@ -4974,7 +4974,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
     // Ends a delegated child's run with an answer and a steer the provider never read.
     const endWithUnreadSteer = (
       run: OrchestrationV2Run,
-      options: { readonly live: boolean; readonly capturing?: boolean; readonly stopped?: boolean },
+      options: {
+        readonly live: boolean;
+        readonly capturing?: boolean;
+        readonly stopped?: boolean;
+        readonly failure?: "provider" | "usage_limit";
+      },
     ) =>
       Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
@@ -5082,6 +5087,41 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
                   },
                 ]
               : []),
+            ...(options.failure === undefined
+              ? []
+              : [
+                  {
+                    id: EventId.make(`event:${run.id}:error`),
+                    type: "turn-item.updated" as const,
+                    threadId,
+                    runId: run.id,
+                    occurredAt: now,
+                    payload: {
+                      ...item,
+                      id: TurnItemId.make(`turn-item:${run.id}:error`),
+                      nodeId: run.rootNodeId,
+                      ordinal: 2,
+                      status: "failed" as const,
+                      completedAt: now,
+                      type: "error" as const,
+                      failure:
+                        options.failure === "provider"
+                          ? {
+                              class: "provider_error" as const,
+                              message: "The provider stopped.",
+                              code: null,
+                              retryable: null,
+                            }
+                          : {
+                              class: "usage_limit" as const,
+                              message: "Plan limit reached.",
+                              code: "usageLimitExceeded",
+                              retryable: null,
+                              resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+                            },
+                    },
+                  },
+                ]),
             {
               id: EventId.make(`event:${run.id}:answer`),
               type: "message.updated",
@@ -5104,7 +5144,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
               occurredAt: now,
               payload: {
                 ...run,
-                status: options.stopped === true ? "interrupted" : "completed",
+                status:
+                  options.failure !== undefined
+                    ? "failed"
+                    : options.stopped === true
+                      ? "interrupted"
+                      : "completed",
                 startedAt: now,
                 completedAt: now,
               },
@@ -5294,6 +5339,388 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           assert.isDefined(steerRun);
           assert.isNull(task.result, "the parent heard a result before the steer ran");
         }),
+    );
+
+    /** What became of the steer `endWithUnreadSteer` left on `run`. */
+    const readSteer = (run: OrchestrationV2Run) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const steerId = MessageId.make(`message:${run.id}:steer`);
+        const child = yield* orchestrator.getThreadProjection(run.threadId);
+        return {
+          run: child.runs.find((row) => row.userMessageId === steerId),
+          status: child.turnItems.find(
+            (item) => item.type === "user_message" && item.messageId === steerId,
+          )?.status,
+          notices: child.turnItems.filter(
+            (item) =>
+              item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+          ).length,
+        };
+      });
+    const undelivered = { run: undefined, status: "cancelled", notices: 1 } as const;
+
+    const archiveChild = (threadId: ThreadId) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make(`command:${threadId}:archive`),
+          threadId,
+        });
+      });
+
+    const awaitTaskResult = (parentThreadId: ThreadId, taskId: NodeId, afterSequence: number) =>
+      Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        yield* eventSink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.threadId === parentThreadId &&
+              event.payload.id === taskId &&
+              event.payload.result !== null,
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+      });
+
+    it.effect.each(["while its turn runs", "after its turn ended", "before a restart"] as const)(
+      "ends the task of a child archived with an unread steer: archived %s",
+      (archived) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const { childThreadId, followupRun, parentThreadId, readTask } = yield* startFollowup(
+            `unread-steer-archived-${archived.replaceAll(" ", "-")}`,
+          );
+          const afterSequence = yield* eventSink.latestSequence();
+          if (archived !== "after its turn ended") yield* archiveChild(childThreadId);
+          yield* endWithUnreadSteer(followupRun, { live: archived === "while its turn runs" });
+          if (archived === "after its turn ended") yield* archiveChild(childThreadId);
+          if (archived === "while its turn runs") {
+            yield* awaitTaskResult(parentThreadId, followupRun.delegatedTaskId!, afterSequence);
+            // An archived child's result does not wait for the steer to be closed.
+            yield* eventSink
+              .stream({ threadId: childThreadId, afterSequence, eventType: "turn-item.updated" })
+              .pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "turn-item.updated" && event.payload.type === "system_notice",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+          } else {
+            // Another environment that delegated to this thread asks this instead of a task here.
+            assert.isFalse(yield* orchestrator.delegatedTaskResultPending(childThreadId));
+            yield* orchestrator.recoverDelegatedTasks;
+          }
+          const task = yield* readTask;
+          assert.equal(task.status, "completed");
+          assert.equal(task.result, "BEFORE THE STEER");
+          assert.deepEqual(yield* readSteer(followupRun), undelivered);
+        }),
+    );
+
+    it.effect("reports a steer whose follow-up cannot be created, and ends the task", () =>
+      Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const { followupRun, parentThreadId, readTask } = yield* startFollowup(
+          "unread-steer-no-provider",
+        );
+        const run = {
+          ...followupRun,
+          modelSelection: {
+            ...followupRun.modelSelection,
+            instanceId: ProviderInstanceId.make("removed"),
+          },
+        };
+        const afterSequence = yield* eventSink.latestSequence();
+        yield* endWithUnreadSteer(run, { live: true });
+        yield* awaitTaskResult(parentThreadId, run.delegatedTaskId!, afterSequence);
+        assert.equal((yield* readTask).result, "BEFORE THE STEER");
+        assert.deepEqual(yield* readSteer(run), undelivered);
+      }),
+    );
+
+    it.effect.each(["a later run ended", "a day passed"] as const)(
+      "reports an unread steer instead of sending it after %s",
+      (since) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const superseded = since === "a later run ended";
+          const followup = yield* startSelfQueuedFollowup(
+            `stale-steer-${superseded ? "superseded" : "old"}`,
+          );
+          const { childThreadId, followupRun } = followup;
+          if (!superseded) yield* followup.removeSelfQueuedRun;
+          const steerId = yield* endWithUnreadSteer(followupRun, { live: false });
+          // An older server recorded the failure and left the steer waiting.
+          yield* eventSink.commitRejectedCommand({
+            commandId: CommandId.make(`command:unread-steer:${followupRun.id}:${steerId}`),
+            threadId: childThreadId,
+            commandType: "message.dispatch",
+            rejectedAt: yield* DateTime.now,
+            error: "Failed to read the thread.",
+          });
+          if (superseded) yield* followup.finishRun("later", followup.selfQueuedRun, "LATER");
+          else yield* TestClock.adjust("25 hours");
+          yield* orchestrator.recoverDelegatedTasks;
+          assert.deepEqual(yield* readSteer(followupRun), undelivered);
+          const task = yield* followup.readFollowup;
+          assert.equal(task.result, superseded ? "LATER" : "BEFORE THE STEER");
+        }),
+    );
+
+    /** The child's results in the parent, in the order they arrived. */
+    const readResults = (parentThreadId: ThreadId, childThreadId: ThreadId) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+        return parent.contextTransfers
+          .filter(
+            (transfer) =>
+              transfer.type === "subagent_result" && transfer.sourceThreadId === childThreadId,
+          )
+          .map((transfer) => transfer.sourcePoint.runId);
+      });
+
+    it.effect.each(["provider", "usage_limit"] as const)(
+      "delivers a held steer's answer once after its turn failed: %s",
+      (failure) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const followup = yield* startFollowup(`held-steer-${failure}`);
+          const { childThreadId, followupRun, parentThreadId } = followup;
+          const before = yield* readResults(parentThreadId, childThreadId);
+          const afterSequence = yield* eventSink.latestSequence();
+          yield* endWithUnreadSteer(followupRun, { live: true, failure });
+          yield* awaitTaskResult(parentThreadId, followupRun.delegatedTaskId!, afterSequence);
+          assert.equal((yield* followup.readTask).status, "failed");
+          const held = (yield* readSteer(followupRun)).run!;
+          assert.equal(held.status, "queued");
+          if (failure === "provider") assert.isTrue(held.queueHeld);
+          assert.isDefined(held.delegatedTaskId);
+          assert.notEqual(held.delegatedTaskId, followupRun.delegatedTaskId);
+
+          const expected = [followupRun.id];
+          if (failure === "usage_limit") {
+            const shell = Effect.map(orchestrator.getShellSnapshot(), (snapshot) =>
+              snapshot.threads.find((thread) => thread.id === childThreadId)!,
+            );
+            const nowMs = Effect.map(DateTime.now, DateTime.toEpochMillis);
+            const arm = limitRecoveryCommand(yield* shell, true, yield* nowMs);
+            assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+            yield* orchestrator.autoArmLimitRecovery({
+              commandId: arm.commandId,
+              threadId: arm.threadId,
+              limitRecovery: arm.limitRecovery,
+            });
+            yield* TestClock.adjust("1 minute");
+            const resume = limitRecoveryCommand(yield* shell, true, yield* nowMs);
+            assert(resume?.type === "message.dispatch");
+            yield* orchestrator.dispatch(resume);
+            const resumed = (yield* orchestrator.getThreadProjection(childThreadId)).runs.find(
+              (run) => run.userMessageId === resume.messageId,
+            )!;
+            yield* followup.finishRun("resumed", resumed, "RESUMED");
+            yield* orchestrator.recoverDelegatedTasks;
+            expected.push(resumed.id);
+          }
+          yield* followup.finishRun(
+            "steer",
+            { ...(yield* readSteer(followupRun)).run!, queueHeld: undefined },
+            "AFTER THE STEER",
+          );
+          yield* orchestrator.recoverDelegatedTasks;
+          yield* orchestrator.recoverDelegatedTasks;
+          const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.equal(
+            parent.subagents.find((task) => task.id === held.delegatedTaskId)?.result,
+            "AFTER THE STEER",
+          );
+          assert.deepEqual(
+            (yield* readResults(parentThreadId, childThreadId)).slice(before.length),
+            [...expected, held.id],
+          );
+        }),
+    );
+
+    it.effect.each(["completed", "failed"] as const)(
+      "delivers an original task's results once around an unread steer: its turn %s",
+      (ending) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const now = yield* DateTime.now;
+          const name = `original-steer-${ending}`;
+          const parentThreadId = ThreadId.make(`thread:${name}-parent`);
+          const parentRunId = RunId.make(`run:${name}-parent`);
+          const rootNodeId = NodeId.make(`node:${name}-parent`);
+          yield* seedParentWithTerminalTask({
+            threadId: parentThreadId,
+            projectId: ProjectId.make(`project:${name}`),
+            runId: parentRunId,
+            rootNodeId,
+            taskId: NodeId.make(`node:${name}-seed`),
+            deliveryState: "acknowledged",
+            now,
+          });
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`event:${name}-root`),
+                type: "node.updated",
+                threadId: parentThreadId,
+                runId: parentRunId,
+                nodeId: rootNodeId,
+                occurredAt: now,
+                payload: {
+                  id: rootNodeId,
+                  threadId: parentThreadId,
+                  runId: parentRunId,
+                  parentNodeId: null,
+                  rootNodeId,
+                  kind: "root_turn",
+                  status: "running",
+                  countsForRun: true,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  runtimeRequestId: null,
+                  checkpointScopeId: null,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+            ],
+          });
+          yield* orchestrator.dispatch({
+            type: "delegated_task.request",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make(`command:${name}`),
+            parentThreadId,
+            parentRunId,
+            parentNodeId: rootNodeId,
+            task: "Review the diff.",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            completionWake: "always",
+          });
+          const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+            (row) => row.id !== NodeId.make(`node:${name}-seed`),
+          )!;
+          const childThreadId = task.childThreadId!;
+          const run = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+          const afterSequence = yield* eventSink.latestSequence();
+          const steerId = yield* endWithUnreadSteer(run, {
+            live: true,
+            ...(ending === "failed" ? { failure: "provider" as const } : {}),
+          });
+          const steerRun = yield* awaitSteerRun(childThreadId, steerId, afterSequence);
+          if (ending === "failed") yield* awaitTaskResult(parentThreadId, task.id, afterSequence);
+          yield* eventSink.write({
+            commandId: reconcileCommandId(`${name}-steer`),
+            events: [
+              {
+                id: EventId.make(`event:${name}-steer-ended`),
+                type: "run.updated",
+                threadId: childThreadId,
+                runId: steerRun.id,
+                occurredAt: now,
+                payload: {
+                  ...steerRun,
+                  status: "completed",
+                  queueHeld: undefined,
+                  startedAt: now,
+                  completedAt: now,
+                },
+              },
+            ],
+          });
+          yield* orchestrator.recoverDelegatedTasks;
+          yield* orchestrator.recoverDelegatedTasks;
+          assert.deepEqual(
+            yield* readResults(parentThreadId, childThreadId),
+            ending === "failed" ? [run.id, steerRun.id] : [steerRun.id],
+          );
+        }),
+    );
+
+    it.effect("delivers one result when a steer and the child's own subagent overlap", () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        const now = yield* DateTime.now;
+        const followup = yield* startFollowup("steer-with-grandchild");
+        const { childThreadId, followupRun, parentThreadId, readTask } = followup;
+        const before = yield* readResults(parentThreadId, childThreadId);
+        const grandchild = yield* delegateChild({
+          threadId: childThreadId,
+          projectId: ProjectId.make("project:steer-with-grandchild"),
+          runId: followupRun.id,
+          rootNodeId: followupRun.rootNodeId!,
+          name: "steer-with-grandchild-task",
+          now,
+        });
+        const afterSequence = yield* eventSink.latestSequence();
+        const steerId = yield* endWithUnreadSteer(followupRun, { live: true });
+        const steerRun = yield* awaitSteerRun(childThreadId, steerId, afterSequence);
+        yield* followup.finishRun("steer", steerRun, "AFTER THE STEER");
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.isNull((yield* readTask).result, "the child's own subagent still runs");
+
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("event:steer-with-grandchild-task:done"),
+              type: "run.updated",
+              threadId: grandchild.childThreadId,
+              runId: grandchild.run.id,
+              occurredAt: now,
+              payload: { ...grandchild.run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        let wake = (yield* requests.take).request;
+        while (wake.threadId !== childThreadId) wake = (yield* requests.take).request;
+        const delivery = wake.delegatedCompletion!;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:steer-with-grandchild:wake"),
+          threadId: childThreadId,
+          messageId: delivery.messageId,
+          text: "Delegated task finished.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+          delegatedCompletion: {
+            parentRunId: delivery.parentRunId,
+            generation: delivery.generation,
+            taskIds: [grandchild.task.id],
+          },
+        });
+        const wakeRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs.find(
+          (run) => run.userMessageId === delivery.messageId,
+        )!;
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.isNull((yield* readTask).result);
+        yield* followup.finishRun("wake", wakeRun, "ALL DONE");
+        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.equal((yield* readTask).result, "ALL DONE");
+        assert.deepEqual((yield* readResults(parentThreadId, childThreadId)).slice(before.length), [
+          wakeRun.id,
+        ]);
+      }),
     );
 
     it.effect("waits for a run the follow-up's child queued on its own thread", () =>

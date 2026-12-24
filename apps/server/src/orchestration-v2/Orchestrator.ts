@@ -289,7 +289,7 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand, MAX_OVERDUE_ARM_MS } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -1275,6 +1275,55 @@ const parentTaskSyncRetry = Schedule.exponential("1 second").pipe(
   ),
   Schedule.upTo({ duration: Duration.hours(1) }),
 );
+
+// Long enough for a busy or briefly full disk; the sender then hears the steer was not delivered.
+const steerRequeueRetry = Schedule.exponential("1 second").pipe(
+  Schedule.modifyDelay(({ duration }) =>
+    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+  ),
+  Schedule.upTo({ duration: Duration.minutes(5) }),
+);
+
+const STORAGE_ERROR_TAGS: ReadonlySet<unknown> = new Set([
+  "ProjectionStoreReadError",
+  "ProjectionStoreApplyEventError",
+  "CommandReceiptStoreReadError",
+  "CommandReceiptStoreWriteError",
+  "EffectOutboxError",
+  "EventSinkWriteError",
+  "EventSinkStreamError",
+  "EventStoreAppendEventsError",
+  "EventStoreReadEventsError",
+  "PersistenceSqlError",
+  "SqlError",
+]);
+
+/** Reading or writing storage failed, so the same plan can succeed later. */
+function isStorageFailure(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (typeof current === "object" && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if ("_tag" in current && STORAGE_ERROR_TAGS.has(current._tag)) return true;
+    current = "cause" in current ? current.cause : undefined;
+  }
+  return false;
+}
+
+/** Another run began after `source` ended, other than one that carries `source` itself on. */
+function supersededByLaterRun(
+  source: OrchestrationV2Run,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): boolean {
+  return runs.some(
+    (run) =>
+      run.id !== source.id &&
+      run.startedAt !== null &&
+      run.restartContinuationOfRunId !== source.id &&
+      run.usageLimitContinuationOfRunId !== source.id &&
+      runRanAfter(run, source),
+  );
+}
 
 function isTerminalDelegatedTaskStatus(status: OrchestrationV2Subagent["status"]): boolean {
   return (
@@ -4553,12 +4602,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  // Nothing will run this steer. Its item must not stay pending: a delegated child's parent waits
+  // for it.
+  const closeUnreadSteer = Effect.fn("Orchestrator.closeUnreadSteer")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly run: OrchestrationV2Run;
+    readonly message: Pick<OrchestrationV2ConversationMessage, "id" | "text">;
+    readonly end: "Stop" | "its turn ended";
+  }) {
+    const { threadId, run, message, end } = input;
+    // A follow-up can commit and then fail to start, which moves the item to its own run.
+    const item = yield* projectionStore.getTurnItem({
+      threadId,
+      itemId: idAllocator.derive.userTurnItem({ messageId: message.id }),
+    });
+    if (item === null || item.runId !== run.id || !isUnreadSteer(item)) return;
+    if (item.type === "user_message") {
+      yield* reportUnconfirmedSteer({ threadId, item, run, message, end });
+    } else {
+      const now = yield* DateTime.now;
+      yield* writeSystemEvents([
+        {
+          type: "turn-item.updated",
+          threadId,
+          runId: run.id,
+          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+        },
+      ]);
+    }
+    // No run update follows, so tell a parent that waited for this steer.
+    yield* parentUpdates.run(threadId, updateDelegatedParentTask(threadId));
+  });
+
   // A steer still pending after its run ended was never read: the provider marks one it read
   // completed, and one Stop dropped cancelled. It runs next, in its place among waiting messages.
-  const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
+  // Fails with a storage failure while a later attempt can still place the steer.
+  const placeUnreadSteers = Effect.fn("Orchestrator.placeUnreadSteers")(function* (
     threadId: ThreadId,
-    runIds?: ReadonlyArray<RunId>,
+    options: { readonly runIds?: ReadonlyArray<RunId> | undefined; readonly lastAttempt: boolean },
   ) {
+    const { runIds, lastAttempt } = options;
     yield* reportUndeliveredSteers(threadId, runIds).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("Failed to report a steer without an answer", { threadId, cause }),
@@ -4593,6 +4679,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId,
       unread.flatMap((item) => byItem.get(item.id)?.id ?? []),
     );
+    const now = yield* DateTime.now;
+    const threadClosed =
+      projection.thread.archivedAt !== null || projection.thread.deletedAt !== null;
     const placed = [];
     for (const item of unread) {
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
@@ -4612,7 +4701,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         item.type === "user_message" &&
         (yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
       ) {
-        yield* reportUnconfirmedSteer({ threadId, item, run, message, end: "Stop" });
+        yield* closeUnreadSteer({ threadId, run, message, end: "Stop" });
+        continue;
+      }
+      // Recovery can find a steer long after its turn. Sent then, it would start work out of place.
+      if (
+        threadClosed ||
+        (item.type === "user_message" &&
+          (supersededByLaterRun(run, projection.runs) ||
+            DateTime.toEpochMillis(now) -
+              DateTime.toEpochMillis(run.completedAt ?? run.requestedAt) >
+              MAX_OVERDUE_ARM_MS))
+      ) {
+        yield* closeUnreadSteer({ threadId, run, message, end: "its turn ended" });
         continue;
       }
       // The message's first steer effect recorded which runs were queued before it was sent; a
@@ -4636,6 +4737,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (left, right) =>
         left.afterRunOrdinal - right.afterRunOrdinal || left.item.ordinal - right.item.ordinal,
     );
+    let storageFailure: OrchestratorProjectionError | undefined;
     for (const { run, message, steer, afterRunOrdinal } of placed) {
       const followUp = {
         type: "message.dispatch",
@@ -4673,17 +4775,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               commandId: CommandId.make(`command:unread-steer-retry:${run.id}:${message.id}`),
             }),
         }),
-        Effect.retry({ times: 1, while: (cause) => cause._tag === "OrchestratorProjectionError" }),
         Effect.catchCause((cause) =>
-          Effect.logWarning("Failed to requeue an unread steer", {
-            threadId,
-            messageId: message.id,
-            cause,
+          Effect.gen(function* () {
+            if (Cause.hasInterruptsOnly(cause)) return yield* Effect.interrupt;
+            yield* Effect.logWarning("Failed to requeue an unread steer", {
+              threadId,
+              messageId: message.id,
+              cause,
+            });
+            const error = Cause.squash(cause);
+            if (!lastAttempt && isStorageFailure(error)) {
+              storageFailure = new OrchestratorProjectionError({ threadId, cause: error });
+              return;
+            }
+            yield* closeUnreadSteer({ threadId, run, message, end: "its turn ended" });
           }),
         ),
       );
     }
+    if (storageFailure !== undefined) return yield* storageFailure;
   });
+
+  const steerRequeueRetries = yield* FiberMap.make<ThreadId>();
+  const requeueUnreadSteers = (threadId: ThreadId, runIds?: ReadonlyArray<RunId>) =>
+    placeUnreadSteers(threadId, { runIds, lastAttempt: false }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Retrying to requeue unread steers", { threadId, cause }).pipe(
+          Effect.andThen(
+            threadDispatch
+              .withLock(threadId, placeUnreadSteers(threadId, { lastAttempt: false }))
+              .pipe(
+                Effect.retry({ schedule: steerRequeueRetry, while: isStorageFailure }),
+                Effect.delay("1 second"),
+                Effect.catch(() =>
+                  threadDispatch
+                    .withLock(threadId, placeUnreadSteers(threadId, { lastAttempt: true }))
+                    .pipe(Effect.retry({ schedule: parentTaskSyncRetry, while: isStorageFailure })),
+                ),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Failed to requeue unread steers", { threadId, cause }),
+                ),
+                FiberMap.run(steerRequeueRetries, threadId, { onlyIfMissing: true }),
+              ),
+          ),
+          Effect.asVoid,
+        ),
+      ),
+    );
 
   const resumeQueuedRuns = Effect.gen(function* () {
     const threadIds = yield* projectionStore.getRecoveryThreadIds("queued-runs");
@@ -9021,14 +9159,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const now = yield* DateTime.now;
         if (source !== undefined && item !== null && item.runId === source.id) {
           // Nothing sends this message again, so its item must not look delivered or still waiting.
-          if (stoppedFollowUp && item.type === "user_message" && item.status !== "cancelled") {
+          const threadClosed =
+            projection.thread.archivedAt !== null || projection.thread.deletedAt !== null;
+          if (
+            (stoppedFollowUp || threadClosed) &&
+            item.type === "user_message" &&
+            item.status !== "cancelled"
+          ) {
             yield* Effect.forEach(
               unconfirmedSteerEvents({
                 threadId: command.threadId,
                 item,
                 run: source,
                 message: { id: command.messageId, text: command.text },
-                end: "Stop",
+                end: stoppedFollowUp ? "Stop" : "its turn ended",
                 now,
               }),
               emit(events, command),
@@ -10175,6 +10319,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
           ) + 1;
       }
+      // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
+      const startsHeld =
+        worktreeMissingRun !== undefined ||
+        stoppedFollowUp ||
+        steerFollowUpSource?.status === "cancelled" ||
+        (heldRunsToRelease.length === 0 &&
+          queueIsHeld &&
+          !skipsInheritedHold &&
+          queuedRunStop?.skipsHeldQueue !== true);
       const run: OrchestrationV2Run = {
         id: runId,
         threadId: command.threadId,
@@ -10188,16 +10341,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
-        // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
-        ...(worktreeMissingRun !== undefined ||
-        stoppedFollowUp ||
-        steerFollowUpSource?.status === "cancelled" ||
-        (heldRunsToRelease.length === 0 &&
-          queueIsHeld &&
-          !skipsInheritedHold &&
-          queuedRunStop?.skipsHeldQueue !== true)
-          ? { queueHeld: true }
-          : {}),
+        ...(startsHeld ? { queueHeld: true } : {}),
         queuePosition:
           queuedRunStop !== undefined
             ? 1
@@ -10223,7 +10367,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
-        ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
+        // The task reports its source without waiting for held work, and a failure holds the queue,
+        // so such a steer needs a task of its own.
+        ...(continuedTaskId === undefined ||
+        (command.steerFollowUpOfRunId !== undefined &&
+          (startsHeld || steerFollowUpSource?.status !== "completed"))
+          ? {}
+          : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
       };
@@ -12363,7 +12513,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         task.childThreadId === child.id &&
         task.id === (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined),
     );
-    if (original === undefined || original.result === null) return;
+    if (original === undefined) return;
+    if (original.result === null) {
+      if (command.steerFollowUpOfRunId === undefined) return;
+      const source = yield* projectionStore.getRun(command.threadId, command.steerFollowUpOfRunId);
+      if (run.queueHeld !== true && source?.status === "completed") return;
+    }
     // A follow-up that a child run names always ends with a result, so one still missing its
     // result has an open status and this filter skips nothing a wake can join.
     const { subagents: followupTasks } =
@@ -17872,8 +18027,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     taskCancelled = false,
   ) => {
     // The run's end can reach the parent before the reaction that queues its unread steer.
-    // The same snapshot must show either the pending steer or its follow-up run.
-    if (child.turnItems.some((item) => item.runId === resultRun.id && isUnreadSteer(item))) {
+    // The same snapshot must show either the pending steer or its follow-up run. Nothing runs
+    // it in an archived or deleted thread.
+    if (
+      child.thread.archivedAt === null &&
+      child.thread.deletedAt === null &&
+      child.turnItems.some((item) => item.runId === resultRun.id && isUnreadSteer(item))
+    ) {
       return Effect.succeed(true);
     }
     const runIds = new Set(runs.map((run) => run.id));

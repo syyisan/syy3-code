@@ -1541,7 +1541,7 @@ const promotedMessage = Effect.fnUntraced(function* (
     options: Pick<
       Parameters<typeof threads.waitForThread>[0],
       "questionCursor" | "untilDelegatedWorkSettled"
-    > = {},
+    > & { readonly runId?: RunId } = {},
   ) {
     const waiter = yield* threads
       .waitForThread({
@@ -1723,12 +1723,29 @@ it.effect(
     }).pipe(Effect.provide(layerPromotedWait)),
 );
 
-it.effect("waitForThread settles once Stop discards the promoted message's unread steer", () =>
+// The host's own wait does not follow the message, so only the discarded item can wake it.
+it.effect.each([
+  { waited: "promoted message", runId: undefined },
+  { waited: "host run", runId: RunId.make("active") },
+])("waitForThread settles once Stop discards an unread steer: $waited", ({ runId }) =>
   Effect.gen(function* () {
     const { sink, now, active, steer, wait, sawUnread, runEvent, itemEvent } =
       yield* promotedMessage();
-    const waiter = yield* wait({ untilDelegatedWorkSettled: true });
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const resultPending = orchestrator.delegatedTaskResultPending;
+    const sawPending = yield* Deferred.make<void>();
+    vi.spyOn(orchestrator, "delegatedTaskResultPending").mockImplementation((...args) =>
+      resultPending(...args).pipe(
+        Effect.tap((pending) => (pending ? Deferred.succeed(sawPending, undefined) : Effect.void)),
+      ),
+    );
+    const waiter = yield* wait({
+      untilDelegatedWorkSettled: true,
+      ...(runId === undefined ? {} : { runId }),
+    });
     yield* sink.write({
+      // No reaction handles the steer, so the test decides when it is discarded.
+      commandId: CommandId.make("command:runtime-reconcile:active-stopped"),
       events: [
         runEvent("active-stopped", "run.updated", {
           ...active,
@@ -1737,7 +1754,7 @@ it.effect("waitForThread settles once Stop discards the promoted message's unrea
         }),
       ],
     });
-    yield* sawUnread;
+    yield* runId === undefined ? sawUnread : Deferred.await(sawPending);
     yield* sink.write({
       events: [itemEvent("steer-discarded", { ...steer, status: "cancelled", completedAt: now })],
     });
