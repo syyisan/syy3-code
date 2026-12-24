@@ -330,7 +330,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         yield* resolveModePortOffsets({
           mode: "dev",
           startOffset: 0,
-          hasExplicitServerPort: false,
+          explicitServerPort: undefined,
           hasExplicitDevUrl: false,
           checkPortAvailability: (port, role) => {
             probed.push({ port, role });
@@ -362,13 +362,27 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       }),
     );
 
+    it.effect("skips a web port that the explicit server port will take", () =>
+      Effect.gen(function* () {
+        const offsets = yield* resolveModePortOffsets({
+          mode: "dev",
+          startOffset: 0,
+          explicitServerPort: 5733,
+          hasExplicitDevUrl: false,
+          checkPortAvailability: () => Effect.succeed(true),
+        });
+
+        assert.deepStrictEqual(offsets, { serverOffset: 1, webOffset: 1 });
+      }),
+    );
+
     it.effect("keeps server offset stable for dev:web and only shifts web offset", () =>
       Effect.gen(function* () {
         const taken = new Set([5733]);
         const offsets = yield* resolveModePortOffsets({
           mode: "dev:web",
           startOffset: 0,
-          hasExplicitServerPort: false,
+          explicitServerPort: undefined,
           hasExplicitDevUrl: false,
           checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
         });
@@ -383,7 +397,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         const offsets = yield* resolveModePortOffsets({
           mode: "dev:server",
           startOffset: 0,
-          hasExplicitServerPort: false,
+          explicitServerPort: undefined,
           hasExplicitDevUrl: false,
           checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
         });
@@ -397,7 +411,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         const offsets = yield* resolveModePortOffsets({
           mode: "dev:web",
           startOffset: 0,
-          hasExplicitServerPort: false,
+          explicitServerPort: undefined,
           hasExplicitDevUrl: true,
           checkPortAvailability: () => Effect.succeed(false),
         });
