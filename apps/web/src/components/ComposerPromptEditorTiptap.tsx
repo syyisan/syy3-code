@@ -21,7 +21,7 @@ import { Paragraph } from "@tiptap/extension-paragraph";
 import StarterKit from "@tiptap/starter-kit";
 import { useGT } from "gt-react";
 import { newlineInCode, splitBlockKeepMarks } from "@tiptap/pm/commands";
-import { isHistoryTransaction } from "@tiptap/pm/history";
+import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
 import {
   EditorState,
   NodeSelection,
@@ -142,6 +142,11 @@ import { WorkspaceEntryTooltip } from "./chat/WorkspaceEntryIcon";
 import { FileTagChipContent } from "./chat/FileTagChip";
 import { SkillChipPopover, skillPopoverDescription } from "./chat/SkillInlineText";
 import { AssistantCitationChip } from "./chat/AssistantCitationChip";
+import {
+  restoreComposerDraftEditorState,
+  saveComposerDraftEditorState,
+} from "./chat/composerDraftHistory";
+import type { ComposerEditorMode } from "./chat/composerDraftHistoryCache";
 import { ModelMentionChip, modelMentionKey, modelMentionKeysAtom } from "./chat/ModelMentionChip";
 import {
   getTimelinePageScrollKey,
@@ -165,7 +170,6 @@ import {
   readPastedPlainText,
   readPastedComposerClipboard,
 } from "./composerInlineTokenPaste";
-import { nextOrderedMarkerText } from "~/composer-list-continuation";
 import { didComposerSelectionChangeVisibly } from "./composerSelection";
 import {
   captureComposerAttachmentInsertion,
@@ -1112,6 +1116,7 @@ function ComposerPromptEditorTiptapInner(
     restoreFocusRef,
   } = props;
   const richText = !literalText && (richTextEnabled ?? false);
+  const editorMode: ComposerEditorMode = literalText ? "literal" : richText ? "rich" : "plain";
   const expandEditorCursor = (text: string, position: number) =>
     literalText ? position : expandCollapsedComposerCursor(text, position);
 
@@ -1371,9 +1376,9 @@ function ComposerPromptEditorTiptapInner(
                 const list = tr.doc.type.schema.nodeFromJSON(pastedList);
                 tr.replaceSelection(Slice.maxOpen(Fragment.from(list)));
                 if (list.type.name === "orderedList") {
-                  const last = list.lastChild!;
-                  const lastIndex = $at.index(-2) + list.childCount - 1;
-                  renumberFollowingItems(tr, listPos, lastIndex, String(last.attrs.marker));
+                  // Number pasted items too: a wider marker (`10.`) moves their nested items.
+                  const marker = String($at.node(-1).attrs.marker);
+                  renumberFollowingItems(tr, listPos, $at.index(-2), marker);
                 }
                 return true;
               }
@@ -1899,8 +1904,10 @@ function ComposerPromptEditorTiptapInner(
     latestValueRef.current = value;
     if (!editor) return;
     // Switching threads swaps the draft in this same editor, which is far cheaper than rebuilding
-    // it. A fresh state keeps undo from reaching back into the previous thread's draft.
-    const draftChanged = appliedDraftKeyRef.current !== draftKey;
+    // it. Caching each draft's EditorState keeps undo isolated per thread while preserving it
+    // when returning to a thread.
+    const previousDraftKey = appliedDraftKeyRef.current;
+    const draftChanged = previousDraftKey !== draftKey;
     appliedDraftKeyRef.current = draftKey;
     const initialSelection = !hasAppliedControlledSelectionRef.current || draftChanged;
     hasAppliedControlledSelectionRef.current = true;
@@ -1938,28 +1945,37 @@ function ComposerPromptEditorTiptapInner(
     if (draftChanged) {
       citationRequestRef.current = null;
       citationDraftRef.current = null;
-      editor.view.updateState(
-        EditorState.create({
-          doc: editor.schema.nodeFromJSON(
-            buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
-          ),
-          plugins: editor.state.plugins,
-        }),
-      );
-    } else if (initialSelection && value.length > 0) {
-      // Hydrate initial drafts here instead of passing content to useEditor, which would rebuild doc JSON on every render.
-      editor.view.updateState(
-        EditorState.create({
-          doc: editor.schema.nodeFromJSON(
-            buildDocJson(value, skillLabelFor, {
-              styling: richText,
-              literalText,
-              isKnownModel,
-            }),
-          ),
-          plugins: editor.state.plugins,
-        }),
-      );
+      if (!literalText) saveComposerDraftEditorState(previousDraftKey, editor.state, editorMode);
+    }
+    if (initialSelection) {
+      // A question answer borrows the draft's key, so the draft's own history waits for it to end.
+      const restoredState = literalText
+        ? null
+        : restoreComposerDraftEditorState({
+            draftKey,
+            mode: editorMode,
+            expectedValue: value,
+            serialize: (state) => serializeEditorDoc(state.doc).value,
+            targetSchema: editor.schema,
+            targetPlugins: editor.state.plugins,
+          });
+      if (restoredState) {
+        editor.view.updateState(restoredState);
+        // Edits from another draft were grouped last, so the next edit starts its own step.
+        editor.view.dispatch(closeHistory(editor.state.tr));
+        const replacements = skillChipReplacements(editor.state.doc, skillLabelFor, isKnownModel);
+        if (replacements.length > 0) replaceSkillChips(editor, replacements);
+      } else if (draftChanged || value.length > 0) {
+        // Hydrate initial drafts here instead of passing content to useEditor, which would rebuild doc JSON on every render.
+        editor.view.updateState(
+          EditorState.create({
+            doc: editor.schema.nodeFromJSON(
+              buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
+            ),
+            plugins: editor.state.plugins,
+          }),
+        );
+      }
     } else if (previousSnapshot.value !== value) {
       saveCitationDraft(editor, previousSnapshot.value);
       editor.commands.setContent(
@@ -2005,6 +2021,7 @@ function ComposerPromptEditorTiptapInner(
     cursor,
     draftKey,
     editor,
+    editorMode,
     expandEditorCursor,
     initialExpandedCursor,
     literalText,
@@ -2013,6 +2030,17 @@ function ComposerPromptEditorTiptapInner(
     isKnownModel,
     value,
   ]);
+
+  // Moving between a new-thread draft and a thread remounts the composer, so the outgoing draft's
+  // undo history is saved before this editor goes.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves the outgoing draft's undo history when the editor unmounts
+  useLayoutEffect(
+    () => () => {
+      if (!editor || editor.isDestroyed || literalText) return;
+      saveComposerDraftEditorState(appliedDraftKeyRef.current, editor.state, editorMode);
+    },
+    [editor, editorMode, literalText],
+  );
 
   // Reconcile loaded or switched provider skills and models without rebuilding citation node views.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- replaces skill and model chip nodes in the Tiptap document when the provider skill or model list loads or changes
@@ -2308,14 +2336,11 @@ function listToPaste(
   }
   if (!pasted?.content || pasted.content.length < 2) return undefined;
   if (list.type.name !== "orderedList") return pasted;
-  // Number pasted items here so only the existing items after them need renumbering.
-  let marker = String(item.attrs.marker);
+  // The first item joins the caret's item; the paste numbers the rest and moves their nested items.
+  const [head, ...rest] = pasted.content;
   return {
     ...pasted,
-    content: pasted.content.map((child, index) => {
-      if (index > 0) marker = nextOrderedMarkerText(marker);
-      return { ...child, attrs: { ...child.attrs, marker } };
-    }),
+    content: [{ ...head, attrs: { ...head?.attrs, marker: item.attrs.marker } }, ...rest],
   };
 }
 
