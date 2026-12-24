@@ -103,7 +103,7 @@
 
 ## 区切り 3
 
-- `6c9b9de546`（`61774`） perf(web): speed up XML and EPUB document previews with a single-pass fast path
+- `6c9b9de546`（`61774`） perf(web): speed up XML and EPUB document previews with a single-pass fast path — `xmlDocument.ts` は `packages/client-runtime` ではなく Web に置いた（共有すると、そのパッケージに依存が 1 つ増え、使うのは Web だけ）。名前空間の表はフォークのもの。速い経路と今の経路の結果が同じになるテストを、ODF と XHTML で足した
 
 ## 区切り 4
 
