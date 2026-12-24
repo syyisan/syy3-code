@@ -4223,7 +4223,7 @@ it.effect("queues a send behind a run whose instance was removed", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("refuses a live question answer keyed by an unknown question id", () =>
+it.effect("refuses a live question answer with an unknown question id or too few options", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -4339,6 +4339,24 @@ it.effect("refuses a live question answer keyed by an unknown question id", () =
             ],
             multiSelect: false,
           },
+          {
+            id: "targets",
+            header: "Targets",
+            question: "Which targets?",
+            options: ["web", "desktop", "server"].map((label) => ({ label, description: label })),
+            multiSelect: true,
+            minSelections: 2,
+            required: true,
+            allowCustomAnswer: false,
+          },
+          {
+            id: "extras",
+            header: "Extras",
+            question: "Which extras?",
+            options: ["lint", "tests"].map((label) => ({ label, description: label })),
+            multiSelect: true,
+            minSelections: 2,
+          },
         ],
       },
     });
@@ -4355,6 +4373,33 @@ it.effect("refuses a live question answer keyed by an unknown question id", () =
     assert.isTrue(Result.isFailure(result));
     assert.equal((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
     assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
+
+    // An agent or the CLI can answer without the app's form, which checks these counts.
+    const respond = (name: string, answers: Record<string, string | ReadonlyArray<string>>) =>
+      orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make(`respond-too-few:${name}`),
+        threadId,
+        requestId,
+        answers: { [questionId]: "Continue", ...answers },
+      });
+    for (const [name, question, answers] of [
+      ["one", "targets", { targets: ["web"] }],
+      ["repeated", "targets", { targets: ["web", "web"] }],
+      ["none", "targets", { targets: [] }],
+      ["omitted", "targets", {}],
+      ["optional", "extras", { targets: ["web", "server"], extras: ["lint"] }],
+    ] as const) {
+      const error = yield* respond(name, answers).pipe(Effect.flip);
+      assert.equal(
+        error.cause,
+        `The question "${question}" needs at least 2 of its options selected. It is still waiting for an answer.`,
+        name,
+      );
+      assert.equal((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
+    }
+    yield* respond("enough", { targets: ["web", "server"], extras: [] });
+    assert.notEqual((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
   }).pipe(Effect.provide(layerTest)),
 );
 
