@@ -292,6 +292,8 @@ interface ActiveTurn {
   >;
   /** Steers whose prompt OpenCode answered; the others may still be rejected. */
   readonly acceptedSteers: Set<string>;
+  /** Steers sent without a clear answer yet; OpenCode may hold them. */
+  readonly unansweredSteers: Set<string>;
   readonly settledInbox: Set<string>;
   // Reconnects replay finished tools, so each nested html_render / send_to_user takes its record only once.
   readonly takenPages: Set<string>;
@@ -1936,6 +1938,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       unsent: false,
       steers: new Map(),
       acceptedSteers: new Set(),
+      unansweredSteers: new Set(),
       settledInbox: new Set(),
       takenPages: new Set(),
       takenSentMessages: new Map(),
@@ -2648,7 +2651,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         window = windowOf(turn.input.runtimePolicy.cwd, turn.input.modelSelection.model);
       }
       state.active = undefined;
-      for (const inboxID of turn.steers.keys()) state.strandedSteers.add(inboxID);
+      for (const [inboxID, steer] of turn.steers) {
+        state.strandedSteers.add(inboxID);
+        if (turn.unansweredSteers.has(inboxID)) {
+          yield* emit({ ...steer, status: "cancelled", unconfirmed: true });
+        }
+      }
       for (const entry of pending.values()) {
         const background = callsAbove(entry.sessionId).some((call) => call.background);
         if (
@@ -5690,6 +5698,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             if (previouslyUnconfirmed || uncertain) state.strandedSteers.add(inboxID);
             else {
               turn.steers.delete(inboxID);
+              turn.unansweredSteers.delete(inboxID);
               state.strandedSteers.delete(inboxID);
             }
           };
@@ -5737,6 +5746,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               }
               // OpenCode can deliver before session.prompt returns.
               if (!previouslyUnconfirmed) yield* emit(steer);
+              turn.unansweredSteers.add(inboxID);
               return false;
             }),
           );
@@ -5764,6 +5774,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               ),
             );
           turn.acceptedSteers.add(inboxID);
+          turn.unansweredSteers.delete(inboxID);
           // A failed move must never cause a retry of the accepted prompt.
           yield* backgroundForSteers(state, turn);
         },
