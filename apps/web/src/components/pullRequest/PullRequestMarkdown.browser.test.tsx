@@ -111,3 +111,36 @@ it("links a bare reference the app cannot place as the issue URL, which the host
   const link = screen.getByRole("link", { name: "#12" });
   await expect.element(link).toHaveAttribute("href", "https://github.com/owner/repo/issues/12");
 });
+
+it("keeps footnote links inside their own comment when lifted media splits the bodies", async () => {
+  const video = "https://github.com/user-attachments/assets/2f8c1a90-1b2c-4d5e-8f90-abcdef123456";
+  const body = (note: string) => `Claim[^1].\n\n${video}\n\nMore.\n\n[^1]: ${note}`;
+  await using screen = await render(
+    <>
+      {["First note", "Second note"].map((note) => (
+        <PullRequestMarkdown
+          key={note}
+          text={body(note)}
+          cwd="/repo"
+          environmentId={EnvironmentId.make("local")}
+        />
+      ))}
+    </>,
+  );
+  const second = screen.container.querySelectorAll<HTMLElement>("[data-image-gallery]")[1]!;
+  const scrolled: Element[] = [];
+  const scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+    this: Element,
+  ) {
+    scrolled.push(this);
+  });
+  try {
+    second.querySelector<HTMLElement>("a[data-footnote-ref]")!.click();
+    second.querySelector<HTMLElement>("a[data-footnote-backref]")!.click();
+  } finally {
+    scrollIntoView.mockRestore();
+  }
+  expect(scrolled).toHaveLength(2);
+  expect(scrolled[0]!.textContent).toContain("Second note");
+  expect(scrolled[1]).toBe(second.querySelector("a[data-footnote-ref]"));
+});
