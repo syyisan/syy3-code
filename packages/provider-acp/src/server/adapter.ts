@@ -5538,6 +5538,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 runId: context.input.runId,
                 parentNodeId: context.input.rootNodeId,
                 status: "running",
+                // A settled child unsettles only when its work started after the settle.
+                startedAt: acpSubagentStatusIsTerminal(subagent.task.status)
+                  ? yield* DateTime.now
+                  : subagent.task.startedAt,
                 completedAt: null,
               };
               subagent.providerTurnId = context.providerTurnId;
@@ -5969,6 +5973,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   ...subagent.task,
                   status: "running",
                   result: null,
+                  // A settled child unsettles only when its work started after the settle.
+                  startedAt: yield* DateTime.now,
                   completedAt: null,
                 };
                 subagent.terminalStatusProjected = false;
@@ -11513,6 +11519,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const promptParts = isContinuationTurn
               ? null
               : yield* resolvePromptParts(turnInput, requestedSessionId);
+            // Before the turn is installed, so a failure leaves no active turn behind.
+            if (!isContinuationTurn) yield* turnInput.onPromptOffer ?? Effect.void;
             const startedAt = yield* DateTime.now;
             const nativeTurnId = `${requestedSessionId}:turn:${turnInput.providerTurnOrdinal}`;
             const providerTurnId = deriveProviderTurnId(nativeTurnId);

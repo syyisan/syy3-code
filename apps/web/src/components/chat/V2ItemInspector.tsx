@@ -1,7 +1,8 @@
-import { T, Var, useGT } from "gt-react";
+import { T, Var, useGT, useMessages } from "gt-react";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
 import {
+  fileReadExcerpt,
   isJsonToolText,
   toolCallLines,
   turnItemDetailRevision,
@@ -18,19 +19,21 @@ import { useRenderedAppearance } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
 import { resolveDiffThemeName } from "../../lib/diffRendering";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
+import { providerErrorPresentation } from "../../session-logic";
 import { useTurnItemDetail } from "../../state/queries";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import { Button } from "../ui/button";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
+import { FileReadResult } from "./FileReadResult";
 import { FileSearchResults } from "./FileSearchResults";
 import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
 import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ShellCommandBlock } from "./ShellCommandBlock";
 import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
-import { labelNamesFile } from "./V2ItemInspector.logic";
+import { fileReadNotFoundText, labelNamesFile } from "./V2ItemInspector.logic";
 
 interface V2ItemInspectorProps {
   readonly onInitialOutputReady?: (() => void) | undefined;
@@ -185,21 +188,44 @@ export function FetchedToolOutput(props: {
   readonly onInitialOutputReady?: (() => void) | undefined;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly environmentId: EnvironmentId;
+  readonly fileRead: boolean;
+  readonly cwd: string | undefined;
+  readonly workspaceRoot: string | undefined;
+  readonly fallbackBody: ReactNode;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly source?: TurnItemSource | undefined;
   readonly showsViewedImage?: boolean;
 }) {
-  const { output } = useFetchedTurnItem(props.projectedItem, props.environmentId, props.source);
+  const { item, output } = useFetchedTurnItem(
+    props.projectedItem,
+    props.environmentId,
+    props.source,
+  );
   useInitialOutputReady(output.pending, props.onInitialOutputReady);
+  const excerpt =
+    props.fileRead && !props.showsViewedImage && output.images.length === 0
+      ? fileReadExcerpt(item)
+      : null;
+  if (excerpt) return <FileReadResult excerpt={excerpt} workspaceRoot={props.workspaceRoot} />;
+
+  const missingFile = props.fileRead ? fileReadNotFoundText(item, output.output, props.cwd) : null;
+  if (missingFile && output.images.length === 0) {
+    return <p className={cn(monoClassName, "wrap-anywhere text-destructive")}>{missingFile}</p>;
+  }
+
+  const showFallback = !(props.fileRead && item.status === "failed" && output.pending);
   return (
-    <div className={cn("mt-1.5 space-y-1.5", monoClassName)}>
-      <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
-      <ToolOutput
-        {...output}
-        empty={output.empty && !props.showsViewedImage}
-        onImageExpand={props.onImageExpand}
-      />
-    </div>
+    <>
+      {showFallback ? props.fallbackBody : null}
+      <div className={cn("mt-1.5 space-y-1.5", monoClassName)}>
+        <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
+        <ToolOutput
+          {...output}
+          empty={output.empty && !props.showsViewedImage}
+          onImageExpand={props.onImageExpand}
+        />
+      </div>
+    </>
   );
 }
 
@@ -251,6 +277,7 @@ function ToolCallBody(
 
 export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspectorProps) {
   const gt = useGT();
+  const m = useMessages();
   // Command rows stream their output, including the final output, from the server.
   const environmentStreamsOutput = useCommandOutputStreaming(props.environmentId);
   const streamsOutput =
@@ -438,7 +465,9 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       ) : null}
       {item.type === "notification" ? <StructuredValue value={item.detail} /> : null}
       {item.type === "system_notice" ? <StructuredValue value={item.message} /> : null}
-      {item.type === "error" ? <StructuredValue value={item.failure.message} /> : null}
+      {item.type === "error" ? (
+        <StructuredValue value={providerErrorPresentation(item, m).detail} />
+      ) : null}
       {item.type === "todo_list" ? (
         <StructuredValue
           value={item.steps

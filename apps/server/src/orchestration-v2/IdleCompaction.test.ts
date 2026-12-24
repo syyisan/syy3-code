@@ -1,8 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  CommandId,
   DEFAULT_SERVER_SETTINGS,
   EventId,
+  IDLE_COMPACTION_TEXT,
   MessageId,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
   NodeId,
   ProjectId,
@@ -22,7 +25,12 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as EventSink from "./EventSink.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as IdleCompactionService from "./IdleCompactionService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -148,8 +156,40 @@ function records(
   };
 }
 
+function seedEvents(data: IdleCompactionRecords): Array<OrchestrationV2DomainEvent> {
+  const event = { threadId: data.thread.id, occurredAt: at() };
+  return [
+    { ...event, id: EventId.make("seed:thread"), type: "thread.created", payload: data.thread },
+    ...data.providerThreads.map((payload): OrchestrationV2DomainEvent => ({
+      ...event,
+      id: EventId.make(`seed:${payload.id}`),
+      type: "provider-thread.updated",
+      payload,
+    })),
+    ...data.messages.map((payload): OrchestrationV2DomainEvent => ({
+      ...event,
+      id: EventId.make(`seed:${payload.id}`),
+      type: "message.updated",
+      payload,
+    })),
+    ...data.runs.map((payload): OrchestrationV2DomainEvent => ({
+      ...event,
+      id: EventId.make(`seed:${payload.id}`),
+      type: "run.created",
+      runId: payload.id,
+      payload,
+    })),
+    ...data.providerTurns.map((payload): OrchestrationV2DomainEvent => ({
+      ...event,
+      id: EventId.make(`seed:${payload.id}`),
+      type: "provider-turn.updated",
+      payload,
+    })),
+  ];
+}
+
 describe("idleCompactionWindow", () => {
-  it("skips small contexts, unknown expiry, other providers, switched threads, compactions, and side chats", () => {
+  it("skips small contexts, unknown expiry, other providers, switched threads or models, compactions, and side chats", () => {
     const cache = { cacheExpiresInMs: 60 * MINUTE_MS };
     expect(idleCompactionWindow(records({ ...cache, usedTokens: 199_999 }), NOW_MS)).toBeNull();
     expect(idleCompactionWindow(records(), NOW_MS)).toBeNull();
@@ -161,6 +201,14 @@ describe("idleCompactionWindow", () => {
     const switched = records(cache);
     switched.thread = { ...switched.thread, providerInstanceId: ProviderInstanceId.make("codex") };
     expect(idleCompactionWindow(switched, NOW_MS)).toBeNull();
+
+    const remodeled = records(cache);
+    remodeled.thread = {
+      ...remodeled.thread,
+      modelSelection: { ...remodeled.thread.modelSelection, model: "claude-haiku-4-5" },
+    };
+    expect(idleCompactionWindow(remodeled, NOW_MS)).toBeNull();
+
     const compacted = records(cache);
     compacted.messages = [{ ...compacted.messages[0]!, text: "/compact" }];
     expect(idleCompactionWindow(compacted, NOW_MS)).toBeNull();
@@ -443,6 +491,61 @@ describe("IdleCompactionService", () => {
         yield* TestClock.adjust(9 * MINUTE_MS);
       }).pipe(Effect.provide(dependencies));
       expect(dispatched).toEqual(["server:idle-compact:idle-thread:run-2"]);
+    }),
+  );
+
+  // The service checks eligibility from a snapshot, then dispatches; a Snooze or Settle that
+  // commits in between must not be undone by the stale /compact.
+  it.effect.each([
+    { label: "left alone", command: null },
+    {
+      label: "snoozed",
+      command: { type: "thread.snooze", snoozedUntil: DateTime.formatIso(at(60 * MINUTE_MS)) },
+    },
+    { label: "settled", command: { type: "thread.settle" } },
+  ] as const)("rechecks an idle compaction on a thread the user $label", (test) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const adapter = {
+        instanceId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+        planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+        openSession: () => Effect.die("no provider session expected"),
+      } as unknown as Parameters<typeof ProviderAdapterRegistry.layerFromAdapters>[0][number];
+      const runtimeLayer = ProviderReplayHarness.layerWithRegistry(
+        { name: "idle-compaction-stale" },
+        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+      );
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* sink.write({ events: seedEvents(records({ cacheExpiresInMs: 2 * MINUTE_MS })) });
+        if (test.command !== null) {
+          yield* orchestrator.dispatch({
+            ...test.command,
+            threadId,
+            commandId: CommandId.make("user-action"),
+          });
+        }
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+          messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+          threadId,
+          text: IDLE_COMPACTION_TEXT,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          idleCompaction: "beforeCacheExpires",
+          dispatchMode: { type: "start_immediately" },
+        });
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        expect(after.runs).toHaveLength(test.command === null ? 2 : 1);
+        if (test.label === "snoozed") expect(after.thread.snoozedUntil).not.toBeNull();
+        if (test.label === "settled") expect(after.thread.settledOverride).toBe("settled");
+      }).pipe(Effect.provide(runtimeLayer));
     }),
   );
 });

@@ -7,9 +7,10 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { decodeHTMLAttribute, decodeHTMLStrict as decodeEntities } from "entities";
 import type JSZip from "jszip";
 import {
-  terminalOutputCollapseRedraws,
-  terminalOutputPlainText,
-} from "@t3tools/shared/terminalOutput";
+  notebookOutputGroups,
+  notebookPlainText,
+  notebookStreamText,
+} from "@t3tools/shared/notebookOutput";
 
 import { type OfficeWorkerResult, type NotebookCell } from "./officePreviewProtocol";
 import { isPreviewError, PreviewError } from "./previewFailure";
@@ -538,7 +539,7 @@ function tracebackLines(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
   const frames = value
     .filter((frame): frame is string => typeof frame === "string")
-    .map(terminalOutputPlainText);
+    .map(notebookPlainText);
   return frames.map((frame, index) =>
     index && !frames[index - 1]!.endsWith("\n") ? `\n${frame}` : frame,
   );
@@ -553,14 +554,19 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
     .slice(0, 40);
   const cells: NotebookCell[] = notebook.cells.map((value) => {
     const cell = record(value);
-    const outputs = Array.isArray(cell.outputs) ? cell.outputs : [];
+    // Count outputs as shown: consecutive stream records of one name join into one block.
+    const outputs = Array.from(
+      notebookOutputGroups(Array.isArray(cell.outputs) ? cell.outputs : [], notebookText),
+    );
     if (outputs.length > 100) throw new PreviewError({ code: "notebook-too-many-outputs" });
     return {
       kind: cell.cell_type === "markdown" ? "markdown" : cell.cell_type === "code" ? "code" : "raw",
       source: notebookText(cell.source),
       outputs: outputs
-        .map((value) => {
-          const output = record(value);
+        .map((group) => {
+          if (group.kind === "stream")
+            return { kind: "text" as const, text: notebookStreamText(group.text) };
+          const output = record(group.output);
           const data = record(output.data);
           for (const mime of ["image/png", "image/jpeg", "image/gif", "image/webp"]) {
             if (data[mime]) {
@@ -571,15 +577,15 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
           }
           const html = notebookText(data["text/html"]);
           if (html.trim() && htmlImagesFit(html)) return { kind: "html" as const, text: html };
-          const plain = terminalOutputPlainText(
-            notebookText(output.text ?? data["text/plain"] ?? tracebackLines(output.traceback)),
+          const raw = notebookText(
+            output.text ?? data["text/plain"] ?? tracebackLines(output.traceback),
           );
           const text =
-            output.output_type === "stream" ? terminalOutputCollapseRedraws(plain) : plain;
+            output.output_type === "stream" ? notebookStreamText(raw) : notebookPlainText(raw);
           if (text.trim() || output.output_type !== "error") return { kind: "text" as const, text };
           const summary = [output.ename, output.evalue]
             .filter((part) => typeof part === "string")
-            .map((part) => terminalOutputPlainText(notebookText(part)))
+            .map((part) => notebookPlainText(notebookText(part)))
             .filter((part) => part.trim().length > 0)
             .join(": ");
           return { kind: "text" as const, text: summary };

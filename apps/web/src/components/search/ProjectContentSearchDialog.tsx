@@ -17,6 +17,7 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Toggle } from "../ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { HighlightedSearchLine } from "./HighlightedSearchLine";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 interface ProjectContentSearchDialogProps {
   readonly onOpenChange: (open: boolean) => void;
@@ -107,6 +108,7 @@ function OpenContentSearchDialog(props: {
   readonly onOpenChange: (open: boolean) => void;
   readonly target: ActiveProjectTarget;
 }) {
+  const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
   const { target } = props;
   const gt = useGT();
   const messages = useMessages();
@@ -247,13 +249,13 @@ function OpenContentSearchDialog(props: {
             </span>
           ) : search.truncated ? (
             gt("{results}+ results in {files} files", {
-              results: matches.length.toLocaleString(),
-              files: fileCount.toLocaleString(),
+              results: formatCount(matches.length),
+              files: formatCount(fileCount),
             })
           ) : (
             gt("{results} results in {files} files", {
-              results: matches.length.toLocaleString(),
-              files: fileCount.toLocaleString(),
+              results: formatCount(matches.length),
+              files: formatCount(fileCount),
             })
           )}
         </div>

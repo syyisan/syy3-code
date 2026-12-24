@@ -47,6 +47,7 @@ import {
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ImportedHistory from "../orchestration-v2/importedHistory.ts";
 import * as AgentSessionImporter from "./AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
 import * as ProjectService from "./ProjectService.ts";
@@ -317,7 +318,7 @@ it.effect(
       );
       const unowned = candidate(CODEX_MODEL_SELECTION, "unowned");
       unowned.thread.omittedMessageCount = 1;
-      unowned.worktree = { path: "/workspace/project/.claude/worktrees/feat", branch: "feat" };
+      unowned.worktree = { path: "/workspace/project/.claude/worktrees/feat ", branch: "feat" };
       const unownedPi = candidate(PI_MODEL_SELECTION, "unowned-pi", "pi");
       const importer = yield* makeImporter([
         active,
@@ -525,7 +526,7 @@ it.effect("counts only new threads when re-importing cached and recovered transc
       recovered,
       { _tag: "Duplicate", source: duplicate },
       fresh,
-      { _tag: "Skipped" },
+      { _tag: "Skipped", reason: "limit" },
     ]);
 
     expect(yield* repeated.run).toEqual({ importedCount: 1, skippedCount: 1 });
@@ -574,6 +575,41 @@ it.effect("re-importing a deleted thread's session leaves the thread deleted", (
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
+it.effect("leaves a conversation another project already imported as it is", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const events = yield* EventStore.EventStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const first = candidate(CODEX_MODEL_SELECTION, "owned-by-another-project");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    const thread = yield* projections.getThread(threadId);
+    const otherProjectId = ProjectId.make("project:other");
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:moved`),
+          type: "thread.metadata-updated",
+          threadId,
+          occurredAt: now,
+          payload: { ...thread, projectId: otherProjectId },
+        },
+      ],
+    });
+    const before = yield* events.read({ threadId }).pipe(Stream.runCollect);
+
+    const changed = candidate(CODEX_MODEL_SELECTION, first.source.providerSessionId);
+    changed.source.size = 200;
+    changed.thread.messages.push({ role: "user", text: "Newer", createdAt: timestamp });
+    expect(yield* (yield* makeImporter([changed])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 1,
+    });
+    expect(yield* events.read({ threadId }).pipe(Stream.runCollect)).toEqual(before);
+    expect((yield* projections.getThread(threadId)).projectId).toBe(otherProjectId);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
 it.effect("does not certify new native history after a partial import retry", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -601,6 +637,67 @@ it.effect("does not certify new native history after a partial import retry", ()
     expect(yield* runtimes.list()).toEqual([]);
     expect(
       (yield* projections.getThreadRecords(threadId, ["messages"])).messages.map(
+        (message) => message.text,
+      ),
+    ).toEqual(["Fix it", "Fixed"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("re-import does not count a continued thread as skipped when nothing is missing", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const first = candidate(CODEX_MODEL_SELECTION, "continued-here");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+
+    // A turn run here, then a transcript window that no longer reaches back to "Fixed".
+    const turn = [
+      { role: "user" as const, text: "Continue here", createdAt: timestamp },
+      { role: "assistant" as const, text: "Continued here", createdAt: timestamp },
+    ];
+    yield* sink.write({
+      events: turn.flatMap((message, index) =>
+        ImportedHistory.importedMessageEvents({
+          prefix: "turn",
+          threadId,
+          index: index + 2,
+          message,
+        }),
+      ),
+    });
+    const windowed = candidate(CODEX_MODEL_SELECTION, first.source.providerSessionId);
+    windowed.source.size = 300;
+    windowed.source.mtimeMs = 4;
+    windowed.thread.messages.splice(1, 1, ...turn);
+
+    expect(yield* (yield* makeImporter([windowed])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+    });
+    expect(
+      (yield* projections.getThreadRecords(threadId, ["messages"])).messages.map(
+        (message) => message.text,
+      ),
+    ).toEqual(["Fix it", "Fixed", "Continue here", "Continued here"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("re-import counts a transcript with the same messages in another order as skipped", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const first = candidate(CODEX_MODEL_SELECTION, "reordered");
+    yield* (yield* makeImporter([first])).run;
+
+    const reordered = candidate(CODEX_MODEL_SELECTION, first.source.providerSessionId);
+    reordered.source.mtimeMs = 4;
+    reordered.thread.messages.reverse();
+    expect(yield* (yield* makeImporter([reordered])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 1,
+    });
+    expect(
+      (yield* projections.getThreadRecords(importId(first), ["messages"])).messages.map(
         (message) => message.text,
       ),
     ).toEqual(["Fix it", "Fixed"]);
