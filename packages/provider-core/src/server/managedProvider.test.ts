@@ -791,12 +791,13 @@ describe("makeManagedServerProvider", () => {
         const start = Effect.forkScoped({ startImmediately: true });
         const first = yield* provider.refreshStaleUsage!("read").pipe(start);
         yield* Deferred.await(reading);
-        const others = yield* Effect.all(
+        const others = yield* Effect.forEach(
           [
             provider.refreshStaleUsage!("read"),
             provider.refreshUsage!(),
             provider.refreshStaleUsage!("activity"),
-          ].map((request) => request.pipe(start)),
+          ],
+          (request) => request.pipe(start),
         );
         yield* Deferred.succeed(answer, undefined);
         yield* Fiber.joinAll([first, ...others]);
