@@ -399,8 +399,9 @@ jobs:
         working-directory: apps/web
         run: vp test run --project renders --maxWorkers 2
 
-  # apps/server runs its test files one at a time (`fileParallelism: false`), so shards on
-  # separate runners are the only way to overlap them without sharing a machine.
+  # Two test files at a time per shard; more on one machine makes load-sensitive tests flaky.
+  # One Vitest runs the whole shard, each file still in its own process. `vp run test:cached`
+  # starts Vitest anew for every file, which pays off only where an earlier run's cache exists.
   test_server:
     name: Test Server ${{ matrix.shard }}
     needs: changes
@@ -449,7 +450,8 @@ jobs:
           fi
 
       - name: Test
-        run: vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency 2 apps/server
+        working-directory: apps/server
+        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --fileParallelism --maxWorkers 2
 
   rust:
     name: Rust
