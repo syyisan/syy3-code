@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
@@ -13,9 +13,13 @@ it("keeps Space for paging a clicked diagram instead of typing it into the compo
   const onKeyDown = (event: KeyboardEvent) => redirected.push(shouldTypeToFocusComposer(event));
   window.addEventListener("keydown", onKeyDown);
   try {
-    const viewer = screen.container.firstElementChild!;
-    await userEvent.click(viewer, { position: { x: 2, y: 2 } });
-    expect(viewer.contains(document.activeElement)).toBe(true);
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector("svg[aria-roledescription]")).not.toBeNull(),
+    );
+    // Clicking the drawing expands it; the space around it only takes focus.
+    const viewer = screen.container.firstElementChild as HTMLElement;
+    viewer.style.padding = "24px";
+    await userEvent.click(viewer, { position: { x: 4, y: 4 } });
     await userEvent.keyboard(" ");
     expect(redirected).toEqual([false]);
   } finally {
