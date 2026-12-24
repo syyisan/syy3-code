@@ -29,6 +29,7 @@ import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as CheckpointCaptureService from "../CheckpointCaptureService.ts";
 import * as CheckpointService from "../CheckpointService.ts";
+import { layerCheckpointRefs } from "./CheckpointRefsTestkit.ts";
 import * as CheckpointRollbackService from "../CheckpointRollbackService.ts";
 import * as CommandPolicy from "../CommandPolicy.ts";
 import * as CommandReceiptStore from "../CommandReceiptStore.ts";
@@ -415,6 +416,7 @@ export function layerWithRegistry<Error>(
   const layerCheckpointServiceProvided = CheckpointService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        layerCheckpointRefs().pipe(Layer.provide(layerDatabase)),
         layerCheckpointStore,
         IdAllocator.layer,
         WorkspaceFolders.layer.pipe(

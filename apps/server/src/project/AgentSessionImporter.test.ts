@@ -36,8 +36,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
+import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
+import * as CheckpointRefsTestkit from "../orchestration-v2/testkit/CheckpointRefsTestkit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -821,6 +823,7 @@ const checkpointWorkspace = Effect.fn(function* (sessionId: string) {
       Layer.provide(
         Layer.mergeAll(
           IdAllocator.layer,
+          CheckpointRefsTestkit.layerCheckpointRefs(),
           CheckpointStore.layer.pipe(Layer.provide(VcsDriverRegistry.layer)),
           Layer.mock(WorkspaceFolders.WorkspaceFolders)({
             forThread: ({ worktreePath }) =>
@@ -941,11 +944,17 @@ it.effect("rewinding a restored thread to its start keeps edits made after the d
     ]);
     expect(yield* test.refs(worktree)).toContain("ordinal/0");
     expect(yield* test.refs(nested)).toContain("ordinal/0");
+    // Another home that imported the session left this before ref names carried the home.
+    const names = yield* CheckpointRefs.CheckpointRefs.pipe(
+      Effect.provide(CheckpointRefsTestkit.layerCheckpointRefs()),
+    );
+    const otherHome = `${yield* names.legacyScopePrefix(first.scope.id)}/ordinal/0`;
+    yield* test.git(worktree, ["update-ref", otherHome, "HEAD"]);
     yield* deleteThread(threadId, "deletion");
     yield* write("edited after the deletion\n");
 
     expect(yield* importer.restore(threadId)).toEqual({ threadId });
-    expect.soft([yield* test.refs(worktree), yield* test.refs(nested)]).toEqual(["", ""]);
+    expect.soft([yield* test.refs(worktree), yield* test.refs(nested)]).toEqual([otherHome, ""]);
     expect.soft(yield* test.checkpointRows).toBe(0);
 
     const { scope, baseline, thread } = yield* test.runOnce(worktree, write("second agent\n"));

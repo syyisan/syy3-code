@@ -104,6 +104,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
+import { layerHomeIdentity } from "./testkit/CheckpointRefsTestkit.ts";
 import { shellStreamItemFromThreadShell } from "./ShellStream.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -134,9 +135,10 @@ const layerPlatformTest = Layer.mergeAll(
   }),
 );
 
-const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
-  prefix: "t3-orchestration-v2-runtime-layer-",
-});
+const layerServerConfig = Layer.merge(
+  ServerConfig.layerTest(process.cwd(), { prefix: "t3-orchestration-v2-runtime-layer-" }),
+  layerHomeIdentity(),
+);
 
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),

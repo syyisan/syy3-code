@@ -136,6 +136,7 @@ it.effect.each([
               Effect.succeed(new Map(owner === "provider" ? [[otherId, [{ cwd: nested }]]] : [])),
           }),
           Layer.mock(CheckpointServiceV2)({
+            checkRestorable: () => Effect.void,
             discardRepositorySnapshots: () => Effect.void,
             restore: () =>
               Effect.gen(function* () {
@@ -763,6 +764,7 @@ const leftoverRewind = Effect.fn(function* (options: {
           ...isolationReads([]),
         }),
         Layer.mock(CheckpointServiceV2)({
+          checkRestorable: () => Effect.void,
           discardRepositorySnapshots: () => Effect.void,
           listCheckpointPaths: () => Effect.succeed(new Set(options.tracked)),
           // A real restore leaves ignored files alone.

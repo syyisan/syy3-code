@@ -32,6 +32,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as CheckpointService from "./CheckpointService.ts";
+import * as CheckpointRefsTestkit from "./testkit/CheckpointRefsTestkit.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
@@ -78,6 +79,7 @@ it.effect(
           Layer.provide(
             Layer.mergeAll(
               IdAllocator.layer,
+              CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
               layerNoTrackedFolders,
               Layer.mock(CheckpointStore.CheckpointStore)({
                 isGitRepository: () => Effect.succeed(true),
@@ -140,6 +142,7 @@ it.effect("a failed background preparation can retry only after a checkpoint suc
       Layer.provide(
         Layer.mergeAll(
           IdAllocator.layer,
+          CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
           layerNoTrackedFolders,
           Layer.mock(CheckpointStore.CheckpointStore)({
             isGitRepository: () => Effect.succeed(true),
@@ -216,6 +219,7 @@ it.effect(
         Layer.provide(
           Layer.mergeAll(
             IdAllocator.layer,
+            CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
             layerNoTrackedFolders,
             Layer.mock(CheckpointStore.CheckpointStore)({
               isGitRepository: () => Effect.succeed(true),
@@ -306,6 +310,7 @@ it.effect.each([
       Layer.provide(
         Layer.mergeAll(
           IdAllocator.layer,
+          CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
           layerNoTrackedFolders,
           Layer.mock(CheckpointStore.CheckpointStore)({
             isGitRepository: () => Effect.succeed(true),
@@ -373,6 +378,7 @@ it.effect(
         Layer.provide(
           Layer.mergeAll(
             IdAllocator.layer,
+            CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
             NodeServices.layer,
             Layer.mock(WorkspaceFolders.WorkspaceFolders)({
               forThread: () =>
@@ -536,6 +542,7 @@ it.effect("records a repository probe failure as an error checkpoint, not a miss
       Layer.provide(
         Layer.mergeAll(
           IdAllocator.layer,
+          CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
           layerNoTrackedFolders,
           Layer.mock(CheckpointStore.CheckpointStore)({
             isGitRepository: () =>
@@ -612,6 +619,7 @@ it.effect("backs off only baseline retries after repeated workspace capture time
       Layer.provide(
         Layer.mergeAll(
           IdAllocator.layer,
+          CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
           layerNoTrackedFolders,
           Layer.mock(CheckpointStore.CheckpointStore)({
             isGitRepository: () => Effect.succeed(true),
@@ -713,6 +721,7 @@ it.effect("skips post-turn captures that waited out another capture's timeout in
       Layer.provide(
         Layer.mergeAll(
           IdAllocator.layer,
+          CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
           layerNoTrackedFolders,
           Layer.mock(CheckpointStore.CheckpointStore)({
             isGitRepository: () => Effect.succeed(true),
@@ -866,6 +875,7 @@ it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not p
     Layer.provide(
       Layer.mergeAll(
         IdAllocator.layer,
+        CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
         layerNoTrackedFolders,
         Layer.mock(CheckpointStore.CheckpointStore)({
           hasCheckpointRef: (input) =>
@@ -920,6 +930,7 @@ const layerRealGit = CheckpointService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       IdAllocator.layer,
+      CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
       layerEmptyWorkspaceFolders,
       CheckpointStore.layer.pipe(Layer.provide(VcsDriverRegistry.layer)),
     ),
@@ -1040,6 +1051,12 @@ it.effect.each<{
       ordinalWithinScope: 1,
       thread: { projectId: ProjectId.make("project:rewind-kept"), worktreePath: cwd },
     });
+    const baseline = yield* checkpoints.materializeBaselineCheckpoint({
+      scope,
+      ordinalWithinScope: 1,
+      nodeId,
+      capturedAt: scope.createdAt,
+    });
     yield* row.agent(folder);
     const reply = yield* checkpoints.capture({
       scope,
@@ -1056,10 +1073,7 @@ it.effect.each<{
           scope,
           checkpoint: {
             ordinalWithinScope: 1,
-            ref: yield* CheckpointService.checkpointRefForScopeOrdinal({
-              scopeId: scope.id,
-              ordinalWithinScope: 1,
-            }),
+            ref: baseline.ref,
             status: "ready",
           },
         },
@@ -1144,6 +1158,7 @@ it.effect("puts a folder back that the failed restore removed", () =>
       Layer.provide(
         Layer.mergeAll(
           IdAllocator.layer,
+          CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
           layerEmptyWorkspaceFolders,
           CheckpointStore.layer.pipe(Layer.provide(VcsDriverRegistry.layer)),
         ),
@@ -1285,6 +1300,7 @@ it.effect(
           Layer.provide(
             Layer.mergeAll(
               IdAllocator.layer,
+              CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
               Layer.merge(
                 NodeServices.layer,
                 Layer.mock(WorkspaceFolders.WorkspaceFolders)({

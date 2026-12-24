@@ -7,7 +7,6 @@ import {
   OrchestrationV2ProviderSessionJson,
   StorageCleanupReportEntry,
 } from "@t3tools/contracts";
-import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type {
@@ -45,6 +44,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { parse as parseYaml } from "yaml";
 
+import * as CheckpointRefs from "./checkpointing/CheckpointRefs.ts";
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -53,7 +53,6 @@ import { scratchFolderRoot } from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
-import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
@@ -67,6 +66,7 @@ import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirect
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
+import { CHECKPOINT_REFS_PREFIX } from "./vcs/VcsDriver.ts";
 import {
   annexedAdminDir,
   isLinkedWorktree,
@@ -367,6 +367,7 @@ const make = Effect.gen(function* () {
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const sql = yield* SqlClient.SqlClient;
   const git = yield* GitVcsDriver.GitVcsDriver;
+  const checkpointRefs = yield* CheckpointRefs.CheckpointRefs;
   const gitManager = yield* GitManager.GitManager;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const reconcileBranch = yield* WorktreeBranchSync.makeReconcile;
@@ -2676,38 +2677,44 @@ const make = Effect.gen(function* () {
     const ownerByPrefix = new Map<string, Owner>();
     const ownerByScope = new Map<string, Owner>();
     const scopeIdByPrefix = new Map<string, string>();
+    const ownPrefixes = new Set<string>();
     const checkouts = new Map<string, Array<{ scopeId: string; removedWorktree: string | null }>>();
     const cleanedScopeIds = new Set<string>();
+    // Another data home can hold the same thread and own refs in the same Git repository. A name
+    // without the home in it may be that home's, so those stay unless a ready checkpoint here
+    // recorded them. No row names V1's `refs/t3/checkpoints/<thread>/turn/` refs any more.
+    const legacyRefs = yield* checkpointRefs.recordedLegacy([
+      ...new Set(
+        rows.flatMap(({ scopeId }) => (scopeId === null ? [] : [CheckpointScopeId.make(scopeId)])),
+      ),
+    ]);
+    const recordedRefs = new Set<string>([...legacyRefs.values()].flat());
     for (const row of rows) {
-      // Derive ownership from tombstones, never from absence in this database:
-      // another T3 home can own refs in the same Git repository.
-      const prefixes = [`refs/t3/checkpoints/${Base64Url.encode(row.threadId)}/turn/`];
-      if (row.scopeId !== null) {
-        prefixes.push(
-          (yield* checkpointRefForScopeOrdinal({
-            scopeId: CheckpointScopeId.make(row.scopeId),
-            ordinalWithinScope: 0,
-          })).slice(0, -1),
-        );
-        scopeIdByPrefix.set(prefixes[1]!, row.scopeId);
-        ownerByScope.set(row.scopeId, row);
-        if (row.cwd !== null && !isWslSharePath(row.cwd)) {
-          const scopeCwd = path.resolve(row.cwd);
-          const own = checkouts.get(scopeCwd) ?? [];
-          own.push({ scopeId: row.scopeId, removedWorktree: null });
-          checkouts.set(scopeCwd, own);
-          if (
-            !row.repositoryScope &&
-            row.worktreePath !== null &&
-            row.workspaceRoot !== null &&
-            !isWslSharePath(row.workspaceRoot) &&
-            path.resolve(row.worktreePath) === scopeCwd
-          ) {
-            const root = path.resolve(row.workspaceRoot);
-            const shared = checkouts.get(root) ?? [];
-            shared.push({ scopeId: row.scopeId, removedWorktree: scopeCwd });
-            checkouts.set(root, shared);
-          }
+      if (row.scopeId === null) continue;
+      const scopeId = CheckpointScopeId.make(row.scopeId);
+      const ownPrefix = `${yield* checkpointRefs.scopePrefix(scopeId)}/ordinal/`;
+      ownPrefixes.add(ownPrefix);
+      const prefixes = [ownPrefix];
+      if (legacyRefs.has(scopeId))
+        prefixes.push(`${yield* checkpointRefs.legacyScopePrefix(scopeId)}/ordinal/`);
+      for (const prefix of prefixes) scopeIdByPrefix.set(prefix, row.scopeId);
+      ownerByScope.set(row.scopeId, row);
+      if (row.cwd !== null && !isWslSharePath(row.cwd)) {
+        const scopeCwd = path.resolve(row.cwd);
+        const own = checkouts.get(scopeCwd) ?? [];
+        own.push({ scopeId: row.scopeId, removedWorktree: null });
+        checkouts.set(scopeCwd, own);
+        if (
+          !row.repositoryScope &&
+          row.worktreePath !== null &&
+          row.workspaceRoot !== null &&
+          !isWslSharePath(row.workspaceRoot) &&
+          path.resolve(row.worktreePath) === scopeCwd
+        ) {
+          const root = path.resolve(row.workspaceRoot);
+          const shared = checkouts.get(root) ?? [];
+          shared.push({ scopeId: row.scopeId, removedWorktree: scopeCwd });
+          checkouts.set(root, shared);
         }
       }
       for (const prefix of prefixes) ownerByPrefix.set(prefix, row);
@@ -2769,7 +2776,7 @@ const make = Effect.gen(function* () {
       const patterns =
         prefixes.size <= 64
           ? [...prefixes].map((prefix) => prefix.slice(0, -1))
-          : ["refs/t3/checkpoints/", "refs/t3/orchestration-v2/checkpoints/"];
+          : [`${CHECKPOINT_REFS_PREFIX}/`];
       const result = yield* git
         .execute({
           operation: "StorageCleanup.listCheckpointRefs",
@@ -2790,11 +2797,11 @@ const make = Effect.gen(function* () {
         yield* CheckpointCaptureIndex.removeForScopes(fs, path, commonDir, prefixes);
         const refs = result.stdout.split("\n").filter((ref) => {
           const ordinalStart = ref.lastIndexOf("/") + 1;
+          const prefix = ref.slice(0, ordinalStart);
+          if (!prefixes.has(prefix)) return false;
           return (
-            prefixes.has(ref.slice(0, ordinalStart)) &&
-            (/^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart)) ||
-              (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
-                /^[1-9]\d*-start$/.test(ref.slice(ordinalStart))))
+            recordedRefs.has(ref) ||
+            (ownPrefixes.has(prefix) && /^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart)))
           );
         });
         if (refs.length > 0) {
