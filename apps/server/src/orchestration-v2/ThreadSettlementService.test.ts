@@ -814,7 +814,14 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
   const layerDependencies = Layer.mergeAll(
     PendingSettleScripts.layer,
     Layer.mock(ProjectStore.ProjectStoreV2)({
-      listShells: () => Ref.get(snapshots).pipe(Effect.map((snapshot) => snapshot.projects)),
+      listShells: (listOptions) =>
+        Ref.get(snapshots).pipe(
+          Effect.map((snapshot) =>
+            snapshot.projects.filter(
+              (project) => listOptions?.projectIds?.includes(project.id) ?? true,
+            ),
+          ),
+        ),
       getShell: (projectId) =>
         Ref.get(snapshots).pipe(
           Effect.map((snapshot) =>
@@ -2090,6 +2097,58 @@ describe("ThreadSettlementServiceV2 worker", () => {
         );
         yield* Deferred.succeed(releasePeriodicLookup, undefined);
         yield* reactor.drain;
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("settles a stopped thread whose linked PR belongs to another project", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const otherProject = makeProject(ProjectId.make("other-project"), "/workspace/other");
+      const waiting = makeThread("linked-to-other-project", {
+        linkedPullRequest: {
+          projectId: otherProject.id,
+          repository: "other/repository",
+          number: 42,
+          url: "https://example.test/other/repository/pull/42",
+        },
+        pendingBackgroundTasks: [{ taskId: "child", kind: "subagent", description: "Review" }],
+      });
+      const projects = [makeProject(), otherProject];
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([waiting], projects),
+        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+        pullRequestSummary: (input) =>
+          Effect.succeed({
+            ...makePullRequestSummary({ ...input, state: "merged" }),
+            mergedAt: NOW,
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
+        assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
+
+        yield* Ref.set(
+          fixture.snapshots,
+          makeSnapshot([{ ...waiting, pendingBackgroundTasks: [] }], projects),
+        );
+        yield* fixture.publishEvent({
+          type: "run.background-work-cancelled",
+          id: EventId.make("event:background-ended"),
+          threadId: waiting.id,
+          occurredAt: DateTime.makeUnsafe(NOW),
+          payload: { runId: RunId.make("run:waiting"), restartCancelledBackgroundWork: [] },
+        });
+        // The per-thread sweep has started once it reads its candidate.
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
+          [waiting.id],
+        );
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
