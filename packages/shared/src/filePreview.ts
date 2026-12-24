@@ -13,7 +13,7 @@ export {
 import { GENERIC_MIME_TYPES } from "./image.ts";
 import { createLegacyTextEncodingDetector } from "./legacyTextEncoding.ts";
 export { createLegacyTextEncodingDetector, type LegacyTextEncoding } from "./legacyTextEncoding.ts";
-import { videoMimeType } from "./video.ts";
+import { isAsxPlaylistName, videoMimeType } from "./video.ts";
 
 export type FilePreviewKind =
   | "image"
@@ -68,8 +68,9 @@ export function filePreviewKind(
   if (extension === ".otf" && mime === "application/vnd.oasis.opendocument.formula-template")
     return richDocuments ? "font" : "unsupported";
   if (mime.startsWith("image/")) return "image";
-  // PLS and ASX playlists are text that no browser plays; Chromium still labels them audio/*.
-  if (mime === "audio/x-scpls" || mime === "audio/x-ms-asx") return "text";
+  // PLS and ASX playlists are text that no browser plays; Chromium still labels them audio/* or video/*.
+  if (mime === "audio/x-scpls" || mime === "audio/x-ms-asx" || isAsxPlaylistName(name))
+    return "text";
   if (mime.startsWith("video/") && !generic) return "video";
   // Linux also labels go.mod as a tracker-module song.
   if (mime === "audio/x-mod" && /(?:^|[\\/])go\.mod$/.test(name)) return "text";
