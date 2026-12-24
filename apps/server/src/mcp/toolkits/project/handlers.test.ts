@@ -1814,21 +1814,19 @@ it.effect(
           launched,
           linked: options.linked,
           checkWorktreeBase: ({ projectId, exactCommit }) =>
-            Effect.suspend(() => {
+            Effect.gen(function* () {
               exact.push(exactCommit);
               if (options.refusal === "commit")
-                return Effect.fail(
-                  new ThreadLaunch.ThreadLaunchBaseRefError({
-                    ...refused,
-                    projectId,
-                    baseRef: commit,
-                  }),
-                );
-              return options.refusal === "repository"
-                ? Effect.fail(
-                    new ThreadLaunch.ThreadLaunchNotRepositoryError({ ...refused, projectId }),
-                  )
-                : Effect.void;
+                return yield* new ThreadLaunch.ThreadLaunchBaseRefError({
+                  ...refused,
+                  projectId,
+                  baseRef: commit,
+                });
+              if (options.refusal === "repository")
+                return yield* new ThreadLaunch.ThreadLaunchNotRepositoryError({
+                  ...refused,
+                  projectId,
+                });
             }),
         });
         const toolkit = yield* ProjectToolkit.pipe(
