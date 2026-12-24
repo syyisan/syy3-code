@@ -36,6 +36,7 @@ import * as ServerConfig from "../config.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -62,6 +63,7 @@ const stores = Layer.mergeAll(
 const persistence = Layer.mergeAll(
   stores,
   EventSink.layer.pipe(Layer.provide(stores)),
+  ProjectionMaintenance.layer.pipe(Layer.provide(stores)),
   ProviderSessionRuntime.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
   IdAllocator.layer,
 );
@@ -236,6 +238,11 @@ const makeImporter = Effect.fn(function* (
           sinkLayer,
           settings,
           Layer.succeed(IdAllocator.IdAllocatorV2, yield* IdAllocator.IdAllocatorV2),
+          Layer.succeed(ProjectionStore.ProjectionStoreV2, projections),
+          Layer.succeed(
+            ProjectionMaintenance.ProjectionMaintenanceV2,
+            yield* ProjectionMaintenance.ProjectionMaintenanceV2,
+          ),
           Layer.succeed(
             ProviderSessionRuntime.ProviderSessionRuntimeRepository,
             yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository,
@@ -283,6 +290,8 @@ const makeImporter = Effect.fn(function* (
   return {
     run: importer.importRecentAgentThreads({ projectId }),
     importNativeHistory: importer.importNativeHistory,
+    listDeleted: importer.listDeletedThreads(projectId),
+    restore: (threadId: ThreadId) => importer.restoreDeletedThread({ projectId, threadId }),
     published,
   };
 });
@@ -546,8 +555,148 @@ it.effect("counts only new threads when re-importing cached and recovered transc
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
-// Storage cleanup drops a deleted thread's checkpoints and provider log without taking its lock.
-// An import that restores the thread must come with that lock.
+const deleteThread = Effect.fn(function* (threadId: ThreadId, eventId: string) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const thread = yield* projections.getThread(threadId);
+  yield* sink.write({
+    events: [
+      {
+        id: EventId.make(eventId),
+        type: "thread.deleted",
+        threadId,
+        occurredAt: now,
+        payload: { ...thread, deletedAt: now },
+      },
+    ],
+  });
+});
+
+const messageTexts = (threadId: ThreadId) =>
+  Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+    projections.getThreadRecords(threadId, ["messages"]),
+  ).pipe(Effect.map(({ messages }) => messages.map((message) => message.text)));
+
+it.effect("restores one deleted import from its transcript, and deleting it again clears it", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+    const source = candidate(CODEX_MODEL_SELECTION, "restored");
+    const other = candidate(CODEX_MODEL_SELECTION, "stays-deleted");
+    const kept = candidate(CODEX_MODEL_SELECTION, "never-deleted");
+    const importer = yield* makeImporter([source, other, kept]);
+    yield* importer.run;
+    const threadId = importId(source);
+    expect(yield* importer.listDeleted).toEqual({ threads: [] });
+    yield* deleteThread(threadId, "first-deletion");
+    yield* deleteThread(importId(other), "other-deletion");
+    yield* maintenance.purgeDeletedThread(threadId);
+    expect(yield* messageTexts(threadId)).toEqual([]);
+
+    expect(yield* importer.listDeleted).toEqual({
+      threads: [threadId, importId(other)].map((id) => ({
+        threadId: id,
+        provider: "codex",
+        title: "Imported thread",
+        updatedAt: timestamp,
+      })),
+    });
+    // The second one is not purged yet; restoring finishes that first.
+    for (const id of [threadId, importId(other)]) {
+      expect(yield* importer.restore(id)).toEqual({ threadId: id });
+      expect(yield* projections.getThread(id)).toMatchObject({
+        deletedAt: null,
+        title: "Imported thread",
+      });
+      expect(yield* messageTexts(id)).toEqual(["Fix it", "Fixed"]);
+    }
+    expect(Option.getOrThrow(yield* runtimes.getByThreadId({ threadId }))).toMatchObject({
+      status: "stopped",
+      resumeCursor: { threadId: "restored" },
+    });
+    // A purge queued by the first deletion can still arrive.
+    expect(yield* maintenance.purgeDeletedThread(threadId)).toBe(0);
+    expect(yield* messageTexts(threadId)).toEqual(["Fix it", "Fixed"]);
+    expect((yield* Effect.flip(importer.restore(threadId))).message).toContain(
+      "is not a deleted import",
+    );
+
+    yield* deleteThread(threadId, "second-deletion");
+    yield* maintenance.purgeDeletedThread(threadId);
+    expect(yield* messageTexts(threadId)).toEqual([]);
+    expect(yield* importer.restore(threadId)).toEqual({ threadId });
+    expect(yield* messageTexts(threadId)).toEqual(["Fix it", "Fixed"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+// Queued teardown works by thread id, so it must not find the thread restored. The title is what
+// a finished purge leaves, which a user can also type.
+it.effect("does not restore a thread whose deletion still has work queued", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const source = candidate(CODEX_MODEL_SELECTION, "still-deleting");
+    const importer = yield* makeImporter([source]);
+    yield* importer.run;
+    const threadId = importId(source);
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("renamed"),
+          type: "thread.metadata-updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            ...(yield* projections.getThread(threadId)),
+            title: ProjectionMaintenance.DELETED_THREAD_TITLE,
+          },
+        },
+      ],
+    });
+    yield* deleteThread(threadId, "deletion");
+    yield* sql`
+      INSERT INTO orchestration_v2_effect_outbox (
+        effect_id, command_id, thread_id, effect_type, payload_json, status,
+        available_at, created_at, updated_at
+      ) VALUES (
+        'effect:teardown', 'command:teardown', ${threadId}, 'provider-session.release',
+        '{}', 'pending', ${timestamp}, ${timestamp}, ${timestamp}
+      )
+    `;
+
+    expect(yield* Effect.flip(importer.restore(threadId))).toMatchObject({
+      reason: "still-deleting",
+    });
+    expect((yield* projections.getThread(threadId)).deletedAt).toEqual(now);
+
+    yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'`;
+    expect(yield* importer.restore(threadId)).toEqual({ threadId });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("does not restore a session another thread took over, or without its transcript", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const source = candidate(CODEX_MODEL_SELECTION, "taken-over");
+    const threadId = importId(source);
+    const importer = yield* makeImporter([source]);
+    yield* importer.run;
+    yield* deleteThread(threadId, "deletion");
+    yield* seedOwner(source);
+    expect(yield* Effect.flip(importer.restore(threadId))).toMatchObject({ reason: "in-use" });
+    expect((yield* projections.getThread(threadId)).deletedAt).toEqual(now);
+
+    const gone = yield* makeImporter([]);
+    expect(yield* gone.listDeleted).toEqual({ threads: [] });
+    expect(yield* Effect.flip(gone.restore(threadId))).toMatchObject({
+      reason: "transcript-missing",
+    });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+// Importing a whole project must not undo deletions; restoring is a choice per thread.
 it.effect("re-importing a deleted thread's session leaves the thread deleted", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
