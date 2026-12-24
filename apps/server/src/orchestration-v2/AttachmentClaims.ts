@@ -2,12 +2,14 @@ import * as FileSystem from "effect/FileSystem";
 import {
   ChatAttachmentId,
   getProviderAttachmentLimitError,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { isSvgAttachment } from "@t3tools/shared/image";
 
+import { isNoSpaceError } from "../assets/AttachmentUpload.ts";
 import {
   parseThreadSegmentFromAttachmentId,
   PENDING_ATTACHMENT_THREAD_SEGMENT,
@@ -142,7 +144,12 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
             Effect.mapError(
               (cause) =>
                 new AttachmentClaimError({
-                  message: `Failed to claim attachment '${attachment.name}' for this thread.`,
+                  // Agents cannot send past the usual cap, so the text they read stays the same.
+                  message:
+                    attachment.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES &&
+                    isNoSpaceError(cause)
+                      ? `Attachment '${attachment.name}' cannot be sent: not enough disk space.`
+                      : `Failed to claim attachment '${attachment.name}' for this thread.`,
                   cause,
                 }),
             ),

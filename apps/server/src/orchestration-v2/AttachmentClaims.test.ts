@@ -5,13 +5,18 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts";
+import {
+  ChatAttachmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  type ChatAttachment,
+} from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 
 import {
   createPendingAttachmentId,
@@ -77,6 +82,49 @@ describe("AttachmentClaims", () => {
       yield* releaseClaimedAttachments(claimed.claimedPaths);
       expect(NodeFS.existsSync(claimed.claimedPaths[1]!)).toBe(false);
       expect(NodeFS.existsSync(path + ".txt")).toBe(true);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("says the disk is full when a large file cannot be copied into its thread", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1;
+      const pendingId = createPendingAttachmentId("mp4");
+      const entry = `${pendingId}.mp4`;
+      // Sparse, so the file takes no room.
+      yield* fileSystem.writeFile(NodePath.join(config.attachmentsDir, entry), new Uint8Array());
+      yield* fileSystem.truncate(NodePath.join(config.attachmentsDir, entry), sizeBytes);
+      const error = yield* claimPendingAttachments({
+        threadId: "thread-full-disk",
+        attachments: [
+          {
+            type: "file",
+            id: ChatAttachmentId.make(pendingId),
+            name: "recording.mp4",
+            mimeType: "video/mp4",
+            sizeBytes,
+          },
+        ],
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          copyFile: () =>
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "Unknown",
+                module: "FileSystem",
+                method: "copyFile",
+                cause: Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }),
+              }),
+            ),
+        }),
+        Effect.flip,
+      );
+      expect(error.message).toBe(
+        "Attachment 'recording.mp4' cannot be sent: not enough disk space.",
+      );
+      expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([entry]);
     }).pipe(Effect.provide(layerTest)),
   );
 
