@@ -79,6 +79,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#341 Claude の会話が、組織の制限で変わったモデルに従う](upstream-ledger/syy3-341-11.md)
 - [#344 ワークフローの一覧のプレビューと質問待ちを軽く読む](upstream-ledger/syy3-344.md)
 - [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
+- [#347 の区切り 4: Word 文書プレビューの文字・リンク・コピーを正しくする](upstream-ledger/syy3-347-4.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
 - [#362 レビュー専用のスレッドを PR のマージ後に片付ける](upstream-ledger/362.md)
 - [#369 T3 Code v0.1.17 までの DB の引き取り](upstream-ledger/syy3-369.md)

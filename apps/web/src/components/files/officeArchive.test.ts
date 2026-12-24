@@ -16,6 +16,7 @@ async function wordFile(
   parts: Partial<Record<"styles" | "numbering" | "header" | "footer" | "footnotes", string>> = {},
   section = "",
   extraRels = "",
+  extraParts: Record<string, string> = {},
 ) {
   const zip = new JSZip();
   zip.file(
@@ -35,6 +36,7 @@ async function wordFile(
       .join("")}${extraRels}</Relationships>`,
   );
   for (const [part, xml] of Object.entries(parts)) zip.file(`word/${part}.xml`, xml);
+  for (const [path, xml] of Object.entries(extraParts)) zip.file(path, xml);
   zip.file(
     "word/document.xml",
     `<w:document ${W} ${V} ${R}><w:body>${body}<w:sectPr>${section}<w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`,
