@@ -17,6 +17,7 @@ import {
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon";
 import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -31,6 +32,7 @@ import { vi } from "vite-plus/test";
 import * as AssetSigner from "./AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { base64UrlEncode } from "../auth/utils.ts";
 import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -891,6 +893,64 @@ describe("AssetAccess", () => {
       }
       // A client names this folder, so it is not trusted.
       expect(yield* touched({ _tag: "draft-workspace-file", cwd: root, path: inside })).toEqual([]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { drive: "a local drive", folder: "C:\\work\\shots" },
+    { drive: "a share", folder: "\\\\nas.test\\share\\project\\shots" },
+  ])("never follows a folder on $drive that links onto another share after signing", ({ folder }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const filePath = `${folder}\\a.png`;
+      const links: Record<string, string> = {};
+      const resolved: Array<string> = [];
+      const recordingFileSystem = FileSystem.FileSystem.of({
+        ...fs,
+        realPath: (target) => {
+          if (target.includes("shots")) resolved.push(target);
+          return Effect.succeed(target);
+        },
+      });
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const lstat = vi.mocked(NodeFSP.lstat).mockImplementation((async (target: string) => ({
+        isSymbolicLink: () => Object.hasOwn(links, target),
+        isFile: () => false,
+      })) as unknown as typeof NodeFSP.lstat);
+      yield* Effect.addFinalizer(() => Effect.sync(() => lstat.mockImplementation(native.lstat)));
+      const readlink = vi
+        .mocked(NodeFSP.readlink)
+        .mockImplementation((async (target: string) => links[target]) as typeof NodeFSP.readlink);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => readlink.mockImplementation(native.readlink)),
+      );
+      const signer = yield* AssetSigner.AssetSigner;
+      const payload = base64UrlEncode(
+        JSON.stringify({
+          version: 1,
+          kind: "media-file-exact",
+          filePath,
+          device: "1",
+          inode: "1",
+          expiresAt: (yield* Clock.currentTimeMillis) + 60_000,
+        }),
+      );
+      const token = `${payload}.${yield* signer.sign(payload)}`;
+      const request = resolveAsset(token, "a.png").pipe(
+        Effect.provideService(FileSystem.FileSystem, recordingFileSystem),
+        Effect.provide(NodePath.layerWin32),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+
+      yield* request;
+      expect(resolved).toEqual([filePath]);
+
+      resolved.length = 0;
+      links[folder] = "\\\\attacker.test\\share";
+      expect(yield* request).toBeNull();
+      expect(resolved).toEqual([]);
     }).pipe(Effect.provide(layerTest)),
   );
 
