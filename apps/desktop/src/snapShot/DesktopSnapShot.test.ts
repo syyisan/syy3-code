@@ -834,7 +834,9 @@ it.effect.each([
     });
     focusedWindowMock.mockReturnValue(undefined);
     allWindowsMock.mockReturnValue([]);
-    macCaptureMock.mockReset().mockResolvedValue({ source: { name: title }, png });
+    macCaptureMock
+      .mockReset()
+      .mockImplementation(async (active: unknown) => ({ active, source: { name: title }, png }));
     accessibilityProcessReadMock.mockReturnValueOnce({
       started: Promise.resolve(),
       result: Promise.resolve(undefined),
