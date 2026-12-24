@@ -18,6 +18,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
   applyAntigravityAcpModelSelection,
+  antigravityAuthMethodId,
   antigravityPermissionDisposition,
   antigravityServesT3Code,
   antigravitySessionMeta,
@@ -44,8 +45,8 @@ function makeModelRuntime(
 ) {
   const selections: string[] = [];
   const setModel = Effect.fn("AntigravityAcpSupportTest.setModel")(function* (model: string) {
-    if (failure) return yield* failure;
     selections.push(model);
+    if (failure) return yield* failure;
   });
   const setConfigOption = Effect.fn("AntigravityAcpSupportTest.setConfigOption")(function* (
     configId: string,
@@ -55,6 +56,7 @@ function makeModelRuntime(
     selections.push(
       `${configId}=${String(value)}${options?.allowUnlistedValue === true ? " (unlisted)" : ""}`,
     );
+    if (failure) return yield* failure;
     return { configOptions };
   });
   return {
@@ -74,6 +76,28 @@ describe("antigravityServesT3Code", () => {
     ["custom", true],
   ] as const)("%s → %s", (version, serves) => {
     expect(antigravityServesT3Code(version)).toBe(serves);
+  });
+});
+
+describe("antigravityAuthMethodId", () => {
+  const advertising = (...ids: ReadonlyArray<string>) =>
+    ({
+      protocolVersion: 1,
+      authMethods: ids.map((id) => ({ id, name: id })),
+    }) satisfies EffectAcpSchema.InitializeResponse;
+
+  it("signs Gemini Enterprise in through Google once the runtime drops oauth-business", () => {
+    const current = advertising("oauth-personal", "gemini-api-key", "agent-platform");
+    expect(antigravityAuthMethodId("oauth-business", current)).toBe("oauth-personal");
+    expect(antigravityAuthMethodId("agent-platform", current)).toBe("agent-platform");
+  });
+
+  it("keeps oauth-business on runtimes that still advertise it", () => {
+    const legacy = advertising("oauth-personal", "oauth-business", "gemini-api-key");
+    expect(antigravityAuthMethodId("oauth-business", legacy)).toBe("oauth-business");
+    expect(antigravityAuthMethodId("oauth-business", { protocolVersion: 1 })).toBe(
+      "oauth-business",
+    );
   });
 });
 
@@ -297,24 +321,35 @@ describe("applyAntigravityAcpModelSelection", () => {
     }),
   );
 
-  it.effect.each(["gemini-removed", "Gemini saved", "gemini-saved[reasoning=high]"])(
-    "rejects unavailable or non-native model ID %s without selecting a fallback",
-    (model) =>
-      Effect.gen(function* () {
-        const { runtime, selections } = makeModelRuntime();
-        const error = yield* applyAntigravityAcpModelSelection({
-          runtime,
-          model,
-          mapError: (cause) => cause,
-        }).pipe(Effect.flip);
+  it.effect("lets the agent decide on a model the live session does not list", () =>
+    Effect.gen(function* () {
+      const { runtime, selections } = makeModelRuntime();
+      const model = yield* applyAntigravityAcpModelSelection({
+        runtime,
+        model: "gemini-added-later",
+        mapError: (cause) => cause,
+      });
 
-        expect(error).toMatchObject({
-          _tag: "AcpRequestError",
-          code: -32602,
-          errorMessage: expect.stringContaining(`'${model}' is unavailable`),
-        });
-        expect(selections).toEqual([]);
-      }),
+      expect(model).toBe("gemini-added-later");
+      expect(selections).toEqual(["model=gemini-added-later (unlisted)"]);
+    }),
+  );
+
+  it.effect("reports the agent's refusal of an unlisted model without selecting a fallback", () =>
+    Effect.gen(function* () {
+      const refusal = EffectAcpErrors.AcpRequestError.invalidParams(
+        "Unknown model ID: gemini-removed",
+      );
+      const { runtime, selections } = makeModelRuntime([modelConfig], refusal);
+      const error = yield* applyAntigravityAcpModelSelection({
+        runtime,
+        model: "gemini-removed",
+        mapError: (cause) => cause,
+      }).pipe(Effect.flip);
+
+      expect(error).toBe(refusal);
+      expect(selections).toEqual(["model=gemini-removed (unlisted)"]);
+    }),
   );
 
   it.effect("accepts exact model IDs from grouped native options", () =>

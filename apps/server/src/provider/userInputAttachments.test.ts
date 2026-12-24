@@ -1672,6 +1672,29 @@ describe("question answer paths", () => {
       expect(progressExtracted).not.toContain("1%|#");
       expect(progressExtracted).toContain("Later cell survived");
       expect(progressExtracted).not.toContain("[Extracted text truncated");
+      // Models read this text, so it must not follow changes to how previews draw redraws.
+      const redrawPath = NodePath.join(config.attachmentsDir, "redraw.ipynb");
+      NodeFS.writeFileSync(
+        redrawPath,
+        JSON.stringify({
+          cells: [
+            {
+              cell_type: "code",
+              source: "",
+              outputs: [
+                {
+                  output_type: "stream",
+                  name: "stdout",
+                  text: "a\tb\r50%\n进度\rok\ne\u0301x\rab\nabc\rd\n",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(yield* Effect.promise(() => extractDocumentText(redrawPath, ".ipynb"))).toContain(
+        "Output:\n50%\nok\nabx\ndbc",
+      );
       const errorPath = NodePath.join(config.attachmentsDir, "limited-error.ipynb");
       NodeFS.writeFileSync(
         errorPath,

@@ -26,6 +26,7 @@ import * as Exit from "effect/Exit";
 import * as ChildProcess from "effect/process/ChildProcess";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -65,6 +66,141 @@ const cursorBackendUrl = await vi.hoisted(async () => {
 });
 
 const { Agent, ConfigurationError } = loadCursorSdk();
+
+const layerCursorTest = Layer.mergeAll(
+  NodeServices.layer,
+  IdAllocator.layer,
+  McpProviderSessions.layer,
+);
+
+const cursorRunResult = (status: "finished" | "cancelled", { id }: { readonly id: string }) => ({
+  id,
+  requestId: "native-request",
+  status,
+  model: { id: "composer-2.5" },
+  durationMs: 1,
+});
+
+/** One Cursor thread whose runs `onSend` scripts, fed by `emitDelta`. */
+const openCursorRunHarness = Effect.fnUntraced(function* (input: {
+  readonly onSend: (run: {
+    readonly agentId: string;
+    readonly runId: string;
+    readonly emitDelta: (update: InteractionUpdate) => Effect.Effect<void>;
+  }) => Effect.Effect<CursorAgentSdk.CursorAgentSdkRun>;
+}) {
+  const agentId = "native-cursor-agent";
+  const runId = "native-cursor-run";
+  const instanceId = ProviderInstanceId.make("cursor");
+  const threadId = ThreadId.make("cursor-run-harness-thread");
+  const modelSelection = { instanceId, model: "composer-2.5" };
+  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    cwd: process.cwd(),
+  });
+  const adapter = yield* makeCursorAdapterV2({ instanceId, environment: {} }).pipe(
+    Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+      assertComplete: Effect.void,
+      open: () =>
+        Effect.succeed({
+          agentId,
+          listMessages: Effect.succeed([]),
+          close: Effect.void,
+          send: ({ onDelta }) =>
+            input.onSend({
+              agentId,
+              runId,
+              emitDelta: (update) => (onDelta?.(update) ?? Effect.void).pipe(Effect.orDie),
+            }),
+        }),
+    }),
+    Effect.provide(TestProviderHost.layer({ cwd: process.cwd() })),
+  );
+  const runtime = yield* adapter.openSession({
+    threadId,
+    providerSessionId: ProviderSessionId.make("cursor-run-harness-session"),
+    modelSelection,
+    runtimePolicy,
+  });
+  const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+  const now = yield* DateTime.now;
+  const userMessage = (id: string, text: string) => ({
+    messageId: MessageId.make(id),
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    text,
+    attachments: [],
+  });
+  const startTurn = Effect.fnUntraced(function* (text: string) {
+    const terminal = yield* runtime.events.pipe(
+      Stream.filter((event) => event.type === "turn.terminal"),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+      Effect.forkChild({ startImmediately: true }),
+    );
+    const turnRunId = RunId.make("cursor-run-harness-run");
+    yield* runtime.startTurn({
+      threadId,
+      providerThread,
+      modelSelection,
+      runtimePolicy,
+      runId: turnRunId,
+      runOrdinal: 1,
+      providerTurnOrdinal: 1,
+      attemptId: RunAttemptId.make("cursor-run-harness-attempt"),
+      rootNodeId: NodeId.make("cursor-run-harness-root"),
+      appThread: {
+        id: threadId,
+        projectId: ProjectId.make("cursor-run-harness-project"),
+        createdBy: "user",
+        creationSource: "web",
+        title: "Cursor run harness",
+        providerInstanceId: instanceId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: providerThread.id,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+      message: userMessage("cursor-run-harness-message", text),
+    });
+    const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+      driver: CursorAgentSdk.CURSOR_PROVIDER,
+      nativeTurnId: runId,
+    });
+    return {
+      steer: (steerText: string) =>
+        runtime.steerTurn({
+          threadId,
+          runId: turnRunId,
+          providerThread,
+          providerTurnId,
+          message: userMessage("cursor-run-harness-steer", steerText),
+        }),
+      awaitTerminal: () => Fiber.join(terminal),
+    };
+  });
+  return {
+    thread: {
+      startTurn,
+      turn: Effect.fnUntraced(function* (text: string) {
+        const turn = yield* startTurn(text);
+        return { terminal: yield* turn.awaitTerminal() };
+      }),
+    },
+  };
+});
 
 describe("CursorAdapterV2", () => {
   it.effect.each([
@@ -653,6 +789,88 @@ describe("CursorAdapterV2", () => {
         Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
       ),
     ),
+  );
+
+  it.effect("stops a run that keeps repeating its answer without turn-ended", () =>
+    Effect.gen(function* () {
+      let cancelled = false;
+      const { thread } = yield* openCursorRunHarness({
+        onSend: ({ emitDelta, agentId, runId }) =>
+          Effect.succeed({
+            agentId,
+            runId,
+            // Cursor's SDK resumes from its checkpoint whenever the stream drops before turn-ended,
+            // so each pass is a new step with no tool, prompt or steer behind it.
+            wait: Effect.gen(function* () {
+              for (let stepId = 0; stepId < 10 && !cancelled; stepId++) {
+                yield* emitDelta({ type: "step-started", stepId });
+                yield* emitDelta({ type: "text-delta", text: "The work is done." });
+                yield* emitDelta({ type: "step-completed", stepId, stepDurationMs: 1 });
+              }
+              return cursorRunResult(cancelled ? "cancelled" : "finished", { id: runId });
+            }),
+            cancel: Effect.sync(() => {
+              cancelled = true;
+            }),
+          }),
+      });
+      const { terminal } = yield* thread.turn("hi");
+      assert.isTrue(cancelled, "the run repeated its answer until the SDK gave up");
+      assert.equal(terminal.status, "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerCursorTest)),
+  );
+
+  it.effect("lets a run continue past its answer after turn-ended, a tool call or a steer", () =>
+    Effect.gen(function* () {
+      let cancelled = false;
+      const answered = yield* Deferred.make<void>();
+      const steered = yield* Deferred.make<void>();
+      const { thread } = yield* openCursorRunHarness({
+        onSend: ({ emitDelta, agentId, runId }) => {
+          let stepId = 0;
+          const answerTwice = Effect.gen(function* () {
+            for (let pass = 0; pass < 2; pass++) {
+              yield* emitDelta({ type: "step-started", stepId });
+              yield* emitDelta({ type: "text-delta", text: "The work is done." });
+              yield* emitDelta({ type: "step-completed", stepId: stepId++, stepDurationMs: 1 });
+            }
+          });
+          const call = {
+            callId: "read",
+            modelCallId: "model-call",
+            toolCall: { type: "read" as const, args: { path: "a.ts" } },
+          };
+          return Effect.succeed({
+            agentId,
+            runId,
+            wait: Effect.gen(function* () {
+              yield* answerTwice;
+              yield* emitDelta({ type: "turn-ended" });
+              yield* answerTwice;
+              yield* emitDelta({ type: "tool-call-started", ...call });
+              yield* emitDelta({ type: "tool-call-completed", ...call });
+              yield* answerTwice;
+              yield* Deferred.succeed(answered, undefined);
+              yield* Deferred.await(steered);
+              yield* answerTwice;
+              yield* emitDelta({ type: "turn-ended" });
+              return cursorRunResult("finished", { id: runId });
+            }),
+            steer: () =>
+              Deferred.succeed(steered, undefined).pipe(Effect.as("complete_delivered" as const)),
+            cancel: Effect.sync(() => {
+              cancelled = true;
+            }),
+          });
+        },
+      });
+      const turn = yield* thread.startTurn("hi");
+      yield* Deferred.await(answered);
+      yield* turn.steer("One more thing.");
+      const terminal = yield* turn.awaitTerminal();
+      assert.isFalse(cancelled);
+      assert.equal(terminal.status, "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerCursorTest)),
   );
 
   it.effect("fails standalone SDK transport diagnostics and compacts with SDK summarize", () =>
@@ -2448,6 +2666,49 @@ describe("CursorAdapterV2", () => {
     ),
   );
 
+  it.effect("keeps saved Cursor Task steps without call IDs as separate child items", () =>
+    Effect.gen(function* () {
+      const savedRead = (path: string) => ({
+        type: "read" as const,
+        args: { path },
+        result: {
+          status: "success" as const,
+          value: { fileSize: 2, content: "{}", totalLines: 1 },
+        },
+      });
+      const { events, childThreadId } = yield* runCursorTaskTurn(
+        [],
+        [
+          { toolCall: { readToolCall: { args: { path: "one.json" }, result: { success: {} } } } },
+          { toolCall: { readToolCall: { args: { path: "two.json" }, result: { success: {} } } } },
+          { type: "toolCall", message: savedRead("three.json") },
+          { type: "toolCall", message: savedRead("four.json") },
+          {
+            toolCall: {
+              toolCallId: "1",
+              readToolCall: { args: { path: "five.json" }, result: { success: {} } },
+            },
+          },
+        ],
+      );
+      const itemIdsByTitle = new Map<string, string>();
+      for (const e of events) {
+        if (e.type === "turn_item.updated" && e.turnItem.threadId === childThreadId) {
+          if (e.turnItem.type === "dynamic_tool")
+            itemIdsByTitle.set(e.turnItem.title ?? "", e.turnItem.id);
+        }
+      }
+      assert.deepEqual([...itemIdsByTitle.keys()].toSorted(), [
+        "Read five.json",
+        "Read four.json",
+        "Read one.json",
+        "Read three.json",
+        "Read two.json",
+      ]);
+      assert.equal(new Set(itemIdsByTitle.values()).size, 5);
+    }).pipe(Effect.scoped, Effect.provide(layerCursorTest)),
+  );
+
   it.effect("keeps the last 256 KiB of streamed shell output when the result carries none", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2840,7 +3101,7 @@ describe("CursorAdapterV2", () => {
               delivery: "message_text",
               detail: "Background command completed (exit 0): sleep 6",
               notification: {
-                source: { kind: "command" },
+                source: { kind: "command", commandCount: 1 },
                 outcome: "completed",
                 summary: 'Command "sleep 6" finished (exit 0)',
                 detail: "sleep 6",
@@ -2852,7 +3113,7 @@ describe("CursorAdapterV2", () => {
               delivery: "message_text",
               detail: "Background command completed (exit 1): sleep 8\n\nOutput: /terminals/8.txt",
               notification: {
-                source: { kind: "command" },
+                source: { kind: "command", commandCount: 1 },
                 outcome: "failed",
                 summary: 'Command "sleep 8" failed (exit 1)',
                 detail: "sleep 8",
