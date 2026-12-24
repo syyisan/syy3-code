@@ -2346,6 +2346,7 @@ layer("GitLabPullRequestCli.layer", (it) => {
 
       const detail = yield* cli.getMergeRequestDetail({
         cwd: "/w",
+        host: "gitlab.example.test",
         repository: "acme/web",
         number: 7,
       });
@@ -2354,6 +2355,9 @@ layer("GitLabPullRequestCli.layer", (it) => {
         ["Pipeline", "success", "https://gitlab.com/bilal/web/-/pipelines/31"],
         ["deploy", "failure", "https://gitlab.com/bilal/web/-/pipelines/32"],
       ]);
+      expect(mockedExecute.mock.calls.map(([{ host }]) => host)).toEqual(
+        mockedExecute.mock.calls.map(() => "gitlab.example.test"),
+      );
     }),
   );
 
