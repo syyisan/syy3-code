@@ -16,7 +16,8 @@ vi.mock(import("~/state/assets"), async (original) => {
   const { Cause } = await import("effect");
   const createUrl = Atom.family((key: string) =>
     Atom.make(() => {
-      if (key.includes("missing.png")) return AsyncResult.failure(Cause.fail(new Error("missing")));
+      if (key.includes("missing.png"))
+        return AsyncResult.failure<never, never>(Cause.die("missing"));
       if (key.includes("pending.png")) return AsyncResult.initial(true);
       assetQuery.mints += 1;
       return AsyncResult.success({
