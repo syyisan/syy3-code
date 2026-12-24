@@ -227,11 +227,14 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#744 検索の索引の作り直しが要る上流の修正](upstream-ledger/syy3-744.md)
 - [#782 保存してあるターンの終わりを turn.terminal で決める](upstream-ledger/syy3-782.md)
 - [#791 引用へ移動した後の「最後へ移動」](upstream-ledger/syy3-791.md)
+- [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
+- [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
 - [#839 上流の `fix(server)` の修正](upstream-ledger/syy3-839.md)
 - [#840 入力の消失と、固まる・止まる不具合（区切り 1）](upstream-ledger/syy3-840-1.md)
 - [#841 プロバイダーと CLI の修正（区切り 1）](upstream-ledger/syy3-841.md)
 - [#841 F1 の区切り 1: プロバイダー・PR 一覧・CLI の修正](upstream-ledger/syy3-841-f1.md)
 - [#841 F1 の区切り 2: 画面・Cursor・GitHub・CLI の残り](upstream-ledger/syy3-841-f1-2.md)
+- [#841 性能の改善: 会話の操作のときの読み取り](upstream-ledger/syy3-841-p1.md)
 
 ## 台帳の書き方
 
