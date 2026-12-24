@@ -210,6 +210,15 @@ describe("codexFileCitationMarkdown", () => {
   });
 
   it.each(["/project/config", "file:///project/config", "/project/a b#1"])(
+    "opens an extensionless absolute citation without a line: %s",
+    (path) => {
+      expect(
+        resolveMarkdownFileLink(resolveCodexFileCitationLink({ path })?.href, "/project")?.position,
+      ).toEqual({ path: path.replace(/^file:\/\//, "") });
+    },
+  );
+
+  it.each(["/project/config", "file:///project/config", "/project/a b#1"])(
     "opens extensionless absolute citations outside known roots: %s",
     (path) => {
       const source = `:codex-file-citation{path="${path}" line_range_start="7"}`;
