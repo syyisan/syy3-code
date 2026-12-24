@@ -481,6 +481,14 @@ export function RenderedMarkdownFind(props: {
     activeIndex += search.active?.occurrence ?? 0;
   }
   const cannotStep = counting || total === 0;
+  // Without `rowText`, the counts come from the DOM, so nothing is known before the first of them.
+  const foundNothing =
+    searching && cannotStep && !counting && (indexes || search.measured.size > 0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Ends a search's request to scroll once its count finds nothing, so a match that a later edit adds does not move the view.
+  useEffect(() => {
+    if (foundNothing) pendingReveal.current = false;
+  }, [foundNothing]);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={handleKeyDown}>

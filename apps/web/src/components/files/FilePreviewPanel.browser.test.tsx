@@ -2057,6 +2057,38 @@ describe("rendered Markdown find", () => {
     await expect.element(input).not.toBeInTheDocument();
   });
 
+  it.each([
+    { from: "an edit", type: "" },
+    { from: "the reader's next search", type: "le" },
+  ])("scrolls to a first match only when it is not from an edit: $from", async ({ type }) => {
+    using _settings = setup();
+    using _style = withAppCss();
+    const name = type ? "find-typed.md" : "find-edited.md";
+    const show = (contents: string) => (
+      <div data-preview-panel-mode="inline">{sized(markdownPreview(false, contents, name))}</div>
+    );
+    const text = `# Start\n\n${"## Part\n\nPlain words fill this part of the file.\n\n".repeat(400)}`;
+    await using screen = await render(show(text));
+    await userEvent.click(screen.getByRole("heading", { name: "Start" }));
+    await userEvent.keyboard(FIND);
+    await userEvent.keyboard(type ? "need" : "needle");
+    const bar = screen.getByRole("search");
+    await expect.element(bar).toHaveTextContent("0/0");
+    await screen.rerender(show(`${text}## End\n\nneedle\n`));
+    await expect.element(bar).toHaveTextContent("1/1");
+    const scroller = screen.container.querySelector<HTMLElement>(".scrollbar-gutter-both")!;
+    if (type) {
+      await userEvent.keyboard(type);
+      await expect.element(screen.getByRole("heading", { name: "End" })).toBeInViewport();
+      expect(scroller.scrollTop).toBeGreaterThan(0);
+      return;
+    }
+    // A jump for the first edit would start before the second edit is counted.
+    await screen.rerender(show(`${text}## End\n\nneedle needle\n`));
+    await expect.element(bar).toHaveTextContent("1/2");
+    expect(scroller.scrollTop).toBe(0);
+  });
+
   it("leaves the find key alone outside the visible preview", async () => {
     using _settings = setup();
     using _style = withAppCss();
