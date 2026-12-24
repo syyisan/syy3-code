@@ -75,7 +75,7 @@ export const make = Effect.gen(function* () {
         const mode = resolveIdleCompaction(current, thread.providerInstanceId);
         if (
           !claudeInstance ||
-          mode === "off" ||
+          mode !== "beforeCacheExpires" ||
           !resolveProjectProviderInstanceEnabled(
             current,
             thread.projectId,
@@ -84,7 +84,6 @@ export const make = Effect.gen(function* () {
         )
           return;
         const nextRunMs = yield* nextScheduledRunMs(threadId, run.userMessageId);
-        if (mode !== "beforeCacheExpires" && nextRunMs === null) return;
         const activeProviderThreadIds =
           thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId];
         const records = yield* projections.getThreadRecords(
@@ -116,8 +115,7 @@ export const make = Effect.gen(function* () {
         );
         const recordsMode = resolveIdleCompaction(current, records.thread.providerInstanceId);
         if (
-          recordsMode === "off" ||
-          (recordsMode !== "beforeCacheExpires" && nextRunMs === null) ||
+          recordsMode !== "beforeCacheExpires" ||
           !resolveProjectProviderInstanceEnabled(
             current,
             records.thread.projectId,
@@ -143,7 +141,6 @@ export const make = Effect.gen(function* () {
         // this run's own native background work is still running.
         const compactNow =
           nextRunMs !== null && nextRunMs > window.endMs && !window.hasNativeBackgroundWork;
-        if (!compactNow && recordsMode !== "beforeCacheExpires") return;
         if (!compactNow && nowMs < window.startMs) {
           yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
           continue;

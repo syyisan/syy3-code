@@ -818,7 +818,14 @@ describe("IdleCompactionService", () => {
 
   it.effect.each([
     { label: "after the cache expires", nextRunInMs: 2 * 60 * MINUTE_MS, dispatches: 1 },
-    { label: "while the cache is warm", nextRunInMs: 30 * MINUTE_MS, dispatches: 0 },
+    // The timer for the cache expiry still waits.
+    { label: "while the cache is warm", nextRunInMs: 30 * MINUTE_MS, waits: true, dispatches: 0 },
+    {
+      label: "after the cache expires, unless idle threads wait for the user to return",
+      nextRunInMs: 2 * 60 * MINUTE_MS,
+      mode: "onReturn",
+      dispatches: 0,
+    },
     {
       label: "after expiry, but its checkpoint is still capturing",
       nextRunInMs: 2 * 60 * MINUTE_MS,
@@ -836,6 +843,7 @@ describe("IdleCompactionService", () => {
       label: "in a fresh session",
       nextRunInMs: 2 * 60 * MINUTE_MS,
       threadMode: "fresh_session",
+      waits: true,
       dispatches: 0,
     },
   ] as const)("compacts a scheduled run at once when its next run is $label", (test) =>
@@ -900,7 +908,10 @@ describe("IdleCompactionService", () => {
             Effect.succeed(new Map(data.messages.map((message) => [message.id, message]))),
         }),
         Layer.mock(ServerSettings.ServerSettingsService)({
-          getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, idleCompaction: "onReturn" }),
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            idleCompaction: "mode" in test ? test.mode : "beforeCacheExpires",
+          }),
         }),
         BackgroundCompactionService.layer,
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
@@ -934,8 +945,9 @@ describe("IdleCompactionService", () => {
       yield* Effect.gen(function* () {
         const service = yield* IdleCompactionService.make;
         yield* service.start();
-        yield* Deferred.await(done);
-      }).pipe(Effect.provide(dependencies), Effect.withTracer(tracer));
+        if ("waits" in test) yield* TestClock.adjust(0);
+        else yield* Deferred.await(done);
+      }).pipe(Effect.scoped, Effect.provide(dependencies), Effect.withTracer(tracer));
       expect(dispatches).toBe(test.dispatches);
     }),
   );
