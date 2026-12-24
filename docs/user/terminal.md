@@ -27,6 +27,31 @@ This setting belongs to the machine hosting the server, including when you
 connect from another device. It does not change provider-run commands or the
 shell used by automatic project setup and settle scripts.
 
+## Links that open a browser
+
+When a command in a terminal on a Linux host opens a web page, such as
+`gh auth login --web` or a dev server's `--open`:
+
+- **Desktop app on that host**: the page follows **Open links in**
+  (**Settings → Browser**), which picks your default browser (the default) or
+  a new tab in the thread's built-in browser.
+- **Other hosts**, such as a server started with `syy3code` on a headless or remote
+  machine: the page opens as a new tab in the thread's built-in browser, so you see
+  it on any connected client.
+
+Pages that aren't `http` or `https`, such as local files, open in the host's default
+browser. If the thread already has a tab on the same URL, that tab comes to the front.
+Terminals can have up to 5 tabs open in a thread and 16 on a host; past that, syy3code
+only prints the URL until you close some. syy3code also prints the URL in the terminal, unless the command hides that
+output, so you can open it yourself if no page appears.
+
+A `BROWSER` you set is kept, even an empty one. You can set it in your shell profile,
+in the environment that launches syy3code, or in a provider instance's environment.
+If a provider instance removes `BROWSER`, it stays removed. This is not available on
+Windows or macOS, or when the syy3code data folder path has spaces, quotes,
+or symbols such as `:`, `%`, `;`, or `&`. There,
+commands open pages as before.
+
 ## Terminal history
 
 Each terminal keeps up to 5,000 lines and 8 MiB of scrollback on its environment
