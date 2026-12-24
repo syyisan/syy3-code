@@ -434,8 +434,9 @@ choose **Link**, and pick the other machine or enter its address. The list
 holds the machines this app knows. If this
 app has an address for that machine and is connected to it with a session that
 manages access there, it makes the pairing code itself; otherwise paste one
-from that machine's **Settings → Sharing & access**. An address you type always
-needs a pasted code. From a terminal, use
+from that machine's **Settings → Sharing & access**. If the machine is saved here
+but offline, choose **Reconnect** first, or paste a code instead. An address you
+type always needs a pasted code. From a terminal, use
 `syy3code environment link <address> --pairing-code <code> --access <mode>`.
 
 To link many machines at once, choose **Link several…** (it appears once this
@@ -571,7 +572,7 @@ The thread continues there in a new worktree of the project with the same reposi
 
 If the other machine's branch is not checked out there and has commits this one lacks, the move is refused and nothing changes on either side. A thread whose folder is not a Git repository with at least one commit cannot move.
 
-Update syy3code on both machines before moving a thread with Git LFS files. Stage any renames, copies or deletions of LFS files before moving. Commit and push new or changed LFS content first. LFS files inside a submodule cannot move.
+Update syy3code on both machines before moving a thread with Git LFS files. Stage any renames, copies or deletions of LFS files before moving. Commit and push new or changed LFS content first, including files that a later unpushed commit removed. LFS files inside a submodule cannot move.
 
 Git LFS files arrive as pointers. To download their contents, the other machine needs Git LFS installed and a trusted LFS endpoint. If the agent cannot verify the endpoint, it will ask you to confirm it before downloading.
 

@@ -39,6 +39,7 @@ const namespacePrefixes: Record<string, string> = {
   "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0": "draw",
   "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0": "svg",
   "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0": "presentation",
+  "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0": "fo",
   "http://www.w3.org/1999/xlink": "xlink",
   "http://www.w3.org/1999/xhtml": "",
   "http://www.idpf.org/2007/opf": "",
@@ -155,20 +156,21 @@ function scriptNumber(script: "sup" | "sub", value: string): string | undefined 
   );
 }
 type OdsScript = "sup" | "sub" | null;
-// Calc saves raised and lowered text as spans with an automatic style: "super", "sub" or a signed
-// percentage; "0%" is the baseline.
+// OpenDocument writes raised and lowered text as "super", "sub" or a signed percentage; "0%" is the baseline.
+function odfScript(position: string): OdsScript {
+  if (position.startsWith("super")) return "sup";
+  if (position.startsWith("sub")) return "sub";
+  const shift = Number.parseFloat(position) || 0;
+  return shift > 0 ? "sup" : shift < 0 ? "sub" : null;
+}
+// Calc saves raised and lowered text as spans with an automatic style.
 function odsScripts(root: XmlNode): Map<string, OdsScript> {
   const scripts = new Map<string, OdsScript>();
   for (const style of find(root, "style:style", "office:body")) {
     const position = find(style, "style:text-properties")[0]?.attrs["style:text-position"]?.trim();
     const name = style.attrs["style:name"];
     if (!name || position === undefined || style.attrs["style:family"] !== "text") continue;
-    const shift = position.startsWith("super")
-      ? 1
-      : position.startsWith("sub")
-        ? -1
-        : Number.parseFloat(position) || 0;
-    scripts.set(name, shift > 0 ? "sup" : shift < 0 ? "sub" : null);
+    scripts.set(name, odfScript(position));
   }
   return scripts;
 }
@@ -323,16 +325,145 @@ async function epubHtml(node: XmlNode, archive: JSZip, base: string): Promise<st
   reserveMarkup(tag.length * 2 + spans.length + 5);
   return `<${tag}${spans}>${children}</${tag}>`;
 }
-async function odfHtml(
-  node: XmlNode,
-  archive: JSZip,
-  imageAlt = "",
-  inRepeatedRow = false,
-): Promise<string> {
-  if (node.name === "#text") return pipe(text(node), escape, boundedMarkup);
+type OdfFormat = {
+  readonly bold?: boolean | undefined;
+  readonly italic?: boolean | undefined;
+  readonly underline?: boolean | undefined;
+  readonly strike?: boolean | undefined;
+  readonly script?: OdsScript | undefined;
+};
+type OdfStyles = {
+  /** What a text or paragraph style sets, its parents included; undefined where it sets nothing. */
+  readonly format: (family: "text" | "paragraph", name: string | undefined) => OdfFormat;
+  /** The checkbox that a list style draws as its bullet on this level. */
+  readonly checkbox: (listStyle: string, level: number) => string | undefined;
+};
+// Real documents nest a few styles; the cap keeps a crafted chain from being walked for every style.
+const ODF_STYLE_MAX_PARENTS = 100;
+// `common` holds the named styles of styles.xml. A style's parent is always a named one, so an
+// automatic style of content.xml can share its parent's name.
+function odfStyles(content: XmlNode, common: XmlNode | null): OdfStyles {
+  const named = new Map<string, XmlNode>();
+  const automatic = new Map<string, XmlNode>();
+  const lists = new Map<string, XmlNode>();
+  const collect = (part: XmlNode, styles: Map<string, XmlNode>) => {
+    for (const style of find(part, "style:style", "office:body"))
+      if (style.attrs["style:name"])
+        styles.set(`${style.attrs["style:family"]}\n${style.attrs["style:name"]}`, style);
+    for (const list of find(part, "text:list-style", "office:body"))
+      if (list.attrs["style:name"]) lists.set(list.attrs["style:name"], list);
+  };
+  if (common) for (const part of find(common, "office:styles")) collect(part, named);
+  collect(content, automatic);
+
+  const formats = new Map<string, OdfFormat>();
+  const read = (family: string, key: string): OdfFormat => {
+    const found: Record<string, string> = {};
+    let style = automatic.get(key) ?? named.get(key);
+    for (let depth = 0; style && depth < ODF_STYLE_MAX_PARENTS; depth++) {
+      const properties = style.children.find((child) => child.name === "style:text-properties");
+      for (const [name, value] of Object.entries(properties?.attrs ?? {}))
+        found[name] ??= value.trim();
+      style = named.get(`${family}\n${style.attrs["style:parent-style-name"] ?? ""}`);
+    }
+    const flag = (value: string | undefined, off: string) => (value ? value !== off : undefined);
+    const weight = found["fo:font-weight"];
+    const position = found["style:text-position"];
+    return {
+      bold: weight ? /^(?:bold|[6-9]00)$/.test(weight) : undefined,
+      italic: flag(found["fo:font-style"], "normal"),
+      underline: flag(found["style:text-underline-style"], "none"),
+      strike: flag(found["style:text-line-through-style"], "none"),
+      script: position ? odfScript(position) : undefined,
+    };
+  };
+  return {
+    format: (family, name) => {
+      if (!name) return {};
+      const key = `${family}\n${name}`;
+      let format = formats.get(key);
+      if (!format) formats.set(key, (format = read(family, key)));
+      return format;
+    },
+    checkbox: (listStyle, level) => {
+      const bullet = lists
+        .get(listStyle)
+        ?.children.find(
+          (entry) =>
+            entry.name === "text:list-level-style-bullet" &&
+            entry.attrs["text:level"] === String(level),
+        )?.attrs["text:bullet-char"];
+      return bullet && /^[\u2610-\u2612]$/.test(bullet) ? bullet : undefined;
+    },
+  };
+}
+// What the text around a node passes down to it.
+type OdfContext = {
+  readonly styles: OdfStyles;
+  readonly imageAlt: string;
+  readonly inRepeatedRow: boolean;
+  readonly format: OdfFormat;
+  readonly heading: boolean;
+  readonly list: { readonly style: string; readonly level: number };
+};
+const NO_LIST = { style: "", level: 0 };
+const isOdfParagraph = (node: XmlNode) => node.name === "text:p" || node.name === "text:h";
+function odfContext(node: XmlNode, context: OdfContext): OdfContext {
+  const { styles } = context;
+  const list =
+    node.name === "text:list"
+      ? {
+          style: node.attrs["text:style-name"] || context.list.style,
+          level: context.list.level + 1,
+        }
+      : node.name === "text:list-item" || node.name === "text:list-header"
+        ? context.list
+        : // A list in a table cell, frame or note starts again at level 1.
+          NO_LIST;
+  let { format, heading } = context;
+  if (isOdfParagraph(node) || node.name === "text:span") {
+    const own = styles.format(
+      node.name === "text:span" ? "text" : "paragraph",
+      node.attrs["text:style-name"],
+    );
+    format = {
+      bold: own.bold ?? format.bold,
+      italic: own.italic ?? format.italic,
+      underline: own.underline ?? format.underline,
+      strike: own.strike ?? format.strike,
+      script: own.script === undefined ? format.script : own.script,
+    };
+    if (node.name !== "text:span") heading = node.name === "text:h";
+  } else if (node.name.startsWith("draw:") || node.name === "text:note-body") {
+    // Text in a frame or note is not formatted like the text it is anchored in.
+    format = {};
+    heading = false;
+  }
+  return { ...context, format, heading, list };
+}
+// Marks go around each piece of text, not around the span that sets them: an element cannot turn
+// off the underline or raised position of the one it is in, and a nested style can.
+function odfMarked(html: string, { format, heading }: OdfContext): string {
+  if (!html) return "";
+  let marked = html;
+  if (format.strike) marked = `<s>${marked}</s>`;
+  if (format.underline) marked = `<u>${marked}</u>`;
+  if (format.script) marked = `<${format.script}>${marked}</${format.script}>`;
+  if (format.italic) marked = `<em>${marked}</em>`;
+  // Headings are bold already, and <strong> would make them heavier.
+  if (heading)
+    return format.bold === false ? `<span data-odf-normal-weight>${marked}</span>` : marked;
+  return format.bold ? `<strong>${marked}</strong>` : marked;
+}
+async function odfHtml(node: XmlNode, archive: JSZip, context: OdfContext): Promise<string> {
+  const { imageAlt, inRepeatedRow } = context;
+  if (node.name === "#text") return boundedMarkup(odfMarked(escape(text(node)), context));
   if (node.name === "text:s" || node.name === "text:tab")
     return boundedMarkup(
-      `<span data-odf-whitespace>${node.name === "text:tab" ? "&#9;" : " ".repeat(repeat(node.attrs["text:c"], 100))}</span>`,
+      odfMarked(
+        `<span data-odf-whitespace>${node.name === "text:tab" ? "&#9;" : " ".repeat(repeat(node.attrs["text:c"], 100))}</span>`,
+        context,
+      ),
     );
   if (node.name === "text:line-break") return boundedMarkup("<br>");
   if (node.name === "draw:image") {
@@ -380,8 +511,12 @@ async function odfHtml(
     node.name === "table:table-row"
       ? Number(node.attrs["table:number-rows-repeated"]) > 1
       : inRepeatedRow;
-  for (const child of node.children)
-    children += await odfHtml(child, archive, childImageAlt, repeatedRow);
+  const childContext = {
+    ...odfContext(node, context),
+    imageAlt: childImageAlt,
+    inRepeatedRow: repeatedRow,
+  };
+  for (const child of node.children) children += await odfHtml(child, archive, childContext);
   const tags: Record<string, string> = {
     "text:p": "p",
     "text:h": "h2",
@@ -400,7 +535,13 @@ async function odfHtml(
       : tag === "td"
         ? repeat(node.attrs["table:number-columns-repeated"], TABLE_PREVIEW_MAX_COLUMNS)
         : 1;
-  let spans = "";
+  let attributes = "";
+  // An item that only holds a nested list has no line of its own to tick.
+  if (tag === "li" && node.children.some(isOdfParagraph)) {
+    const { style, level } = context.list;
+    const checkbox = context.styles.checkbox(node.attrs["text:style-override"] || style, level);
+    if (checkbox) attributes += ` data-odf-bullet="${checkbox}"`;
+  }
   // Spans on repeated cells or rows would multiply past the preview's table limits.
   if (tag === "td" && count === 1)
     for (const [name, attr, max] of [
@@ -409,9 +550,9 @@ async function odfHtml(
     ] as const) {
       const span = Number(node.attrs[attr]);
       if (max > 1 && Number.isSafeInteger(span) && span > 1)
-        spans += ` ${name}="${Math.min(span, max)}"`;
+        attributes += ` ${name}="${Math.min(span, max)}"`;
     }
-  const markup = `<${tag}${spans}>${children}</${tag}>`;
+  const markup = `<${tag}${attributes}>${children}</${tag}>`;
   reserveMarkup(count * markup.length - children.length);
   return markup.repeat(count);
 }
@@ -421,21 +562,25 @@ function repeat(value: string | undefined, max: number) {
     throw new PreviewError({ code: "repeated-content-invalid" });
   return Math.min(count, max);
 }
-async function readHiddenLayers(archive: JSZip): Promise<Set<string>> {
-  const hidden = new Set<string>();
-  const styles = await archive.file("styles.xml")?.async("string");
-  if (!styles) return hidden;
+// It decides only formatting, checkboxes and hidden objects, so a bad part must not fail the preview.
+async function readNamedStyles(archive: JSZip): Promise<XmlNode | null> {
+  const source = await archive.file("styles.xml")?.async("string");
+  if (!source) return null;
   try {
-    for (const layer of find(parseXml(styles), "draw:layer"))
-      if (
-        layer.attrs["draw:name"] &&
-        ["none", "printer"].includes(layer.attrs["draw:display"]?.trim() ?? "")
-      )
-        hidden.add(layer.attrs["draw:name"]);
+    return parseXml(source);
   } catch (cause) {
-    // It only decides hidden objects here, so a bad part must not fail the preview.
     if (!isPreviewError(cause) && !(cause instanceof RangeError)) throw cause;
+    return null;
   }
+}
+function hiddenLayers(styles: XmlNode): Set<string> {
+  const hidden = new Set<string>();
+  for (const layer of find(styles, "draw:layer"))
+    if (
+      layer.attrs["draw:name"] &&
+      ["none", "printer"].includes(layer.attrs["draw:display"]?.trim() ?? "")
+    )
+      hidden.add(layer.attrs["draw:name"]);
   return hidden;
 }
 
@@ -533,12 +678,21 @@ export async function openDocument(
   }
   const pages = kind === "odp" ? find(root, "draw:page") : find(root, "office:text");
   if (!pages.length || pages.length > 500) throw new PreviewError({ code: "odf-page-count" });
-  odfHiddenLayers = kind === "odp" ? await readHiddenLayers(archive) : new Set();
+  const namedStyles = await readNamedStyles(archive);
+  odfHiddenLayers = kind === "odp" && namedStyles ? hiddenLayers(namedStyles) : new Set();
+  const context: OdfContext = {
+    styles: odfStyles(root, namedStyles),
+    imageAlt: "",
+    inRepeatedRow: false,
+    format: {},
+    heading: false,
+    list: NO_LIST,
+  };
   const rendered = [];
   for (const page of pages) {
     rendered.push({
       title: page.attrs["draw:name"] || undefined,
-      html: await odfHtml(page, archive),
+      html: await odfHtml(page, archive, context),
     });
   }
   return { type: "document", navigation: kind === "odp" ? "slide" : "page", pages: rendered };

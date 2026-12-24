@@ -46,6 +46,10 @@ import {
   type ReactElement,
 } from "react";
 import { cn } from "../lib/utils";
+import {
+  preloadPullRequestDetailPanel,
+  preloadThreadPullRequestsPanel,
+} from "./chat/rightPanelSurfacePreload";
 import { revealThreadTerminal } from "../lib/revealThreadTerminal";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { threadPopoutWindow } from "../threadPopoutStore";
@@ -499,11 +503,14 @@ function PullRequestBadge({
   ) : (
     <a href={url} target="_blank" rel="noopener noreferrer" />
   );
+  const preloadTarget = opensList ? preloadThreadPullRequestsPanel : preloadPullRequestDetailPanel;
   const control = useRender({
     render,
     props: {
       render: element,
       "aria-label": presentation.label,
+      onPointerEnter: preloadTarget,
+      onFocus: preloadTarget,
       onPointerDown: (event: MouseEvent<HTMLElement>) => event.stopPropagation(),
       onClick,
     },
@@ -541,12 +548,14 @@ function ThreadLinkBadge({
   Icon,
   toneClassName,
   text,
+  capText = true,
   children,
 }: {
   control: ReactElement;
   Icon: ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
   toneClassName: string;
   text: string | number;
+  capText?: boolean | undefined;
   children: ReactNode;
 }) {
   return (
@@ -554,7 +563,7 @@ function ThreadLinkBadge({
       <TooltipTrigger render={control}>
         <span className={cn("contents font-normal text-xs tabular-nums", toneClassName)}>
           <Icon aria-hidden className="size-3 shrink-0" />
-          <span className="max-w-16 truncate">{text}</span>
+          <span className={cn("truncate", capText && "max-w-16")}>{text}</span>
         </span>
       </TooltipTrigger>
       <TooltipPopup
@@ -578,6 +587,7 @@ export function ThreadLinkedIssueBadgeControl({
   threadRef,
   issues,
   liveStatus = true,
+  capText,
   onOpenList,
   onActivate,
 }: {
@@ -587,6 +597,8 @@ export function ThreadLinkedIssueBadgeControl({
   issues: ReadonlyArray<ThreadIssueLink>;
   /** When false, the badge renders from `issues` without the live state lookup. */
   liveStatus?: boolean | undefined;
+  /** False shows the whole issue key; it is what tells neighbouring issues apart. */
+  capText?: boolean | undefined;
   onOpenList: () => void;
   /** Runs after a row click already opened the issue panel; the sidebar activates its thread then. */
   onActivate?: (() => void) | undefined;
@@ -612,6 +624,8 @@ export function ThreadLinkedIssueBadgeControl({
     render,
     props: {
       "aria-label": issueLabel,
+      onPointerEnter: preloadThreadPullRequestsPanel,
+      onFocus: preloadThreadPullRequestsPanel,
       onPointerDown: (event: MouseEvent<HTMLElement>) => event.stopPropagation(),
       onClick: (event: MouseEvent<HTMLElement>) => {
         event.preventDefault();
@@ -627,6 +641,7 @@ export function ThreadLinkedIssueBadgeControl({
       Icon={issueStatus?.Icon ?? IssueGlyph.issue}
       toneClassName={issueStatus?.toneClassName ?? "text-muted-foreground"}
       text={issueCount === 1 ? firstIssue.displayKey.replace(/^#/, "") : issueCount}
+      capText={capText}
     >
       <ThreadDetailsIssueRows
         links={issues}
@@ -724,6 +739,8 @@ function ThreadPullRequestMiniListItem({
           target="_blank"
           rel="noopener noreferrer"
           className="flex min-w-0 items-center gap-2 rounded-sm px-1 py-1 hover:bg-accent focus-visible:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          onPointerEnter={preloadPullRequestDetailPanel}
+          onFocus={preloadPullRequestDetailPanel}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => onOpenPullRequest(event, url)}
         >

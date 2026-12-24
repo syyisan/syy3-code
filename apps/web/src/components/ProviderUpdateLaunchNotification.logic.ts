@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
 import {
   defaultInstanceIdForDriver,
   PROVIDER_DISPLAY_NAMES,
@@ -14,7 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { msg } from "gt-react";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import { getActiveLocale, m, type MessageResolver } from "../i18n/messages";
 
 export type ProviderUpdateCandidate = ServerProvider & {
   readonly versionAdvisory: NonNullable<ServerProvider["versionAdvisory"]> & {
@@ -211,16 +212,7 @@ function formatProviderList(
   const names = providers.map(
     (provider) => PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver,
   );
-  if (names.length <= 1) return names.join("");
-  if (names.length === 2) {
-    return resolve(msg("{first} and {second}", { first: names[0], second: names[1] }));
-  }
-  return resolve(
-    msg("{items}, and {last}", {
-      items: names.slice(0, -1).join(", "),
-      last: names[names.length - 1],
-    }),
-  );
+  return formatConjunctionList(names, getActiveLocale(), resolve);
 }
 
 export interface ProviderUpdateRun {
@@ -236,7 +228,11 @@ export interface ProviderUpdateRun {
 
 export type ProviderUpdateRunOutcome =
   | { readonly status: "interrupted" }
-  | { readonly status: "updated"; readonly message: string | null }
+  | {
+      readonly status: "updated";
+      readonly driver: ProviderDriverKind;
+      readonly message: string | null;
+    }
   | { readonly status: "failed"; readonly line: string };
 
 export function getProviderUpdateRunOutcome(
@@ -258,11 +254,21 @@ export function getProviderUpdateRunOutcome(
   const updateState = provider?.updateState;
   const restartNotice = provider ? getProviderRestartNotice(provider) : null;
   return updateState?.status === "succeeded"
-    ? { status: "updated", message: restartNotice ? `${label}: ${restartNotice}` : null }
+    ? {
+        status: "updated",
+        driver: run.driver,
+        message: restartNotice ? `${label}: ${restartNotice}` : null,
+      }
     : {
         status: "failed",
         line: `${label}: ${updateState?.message ?? resolve(msg("Provider update did not finish."))}`,
       };
+}
+
+export function countUpdatedProviders(outcomes: ReadonlyArray<ProviderUpdateRunOutcome>) {
+  return new Set(
+    outcomes.flatMap((outcome) => (outcome.status === "updated" ? [outcome.driver] : [])),
+  ).size;
 }
 
 export function getProviderUpdateRunToastView(
@@ -290,19 +296,19 @@ export function getProviderUpdateRunToastView(
     ),
   ];
   if (failureLines.length === 0) {
+    const count = countUpdatedProviders(settled);
     return {
       type: "success",
       title:
-        settled.length === 1
+        count === 1
           ? resolve(msg("Provider updated"))
           : resolve(
               msg(
                 "{count, plural, one {{count} providers updated} other {{count} providers updated}}",
-                { count: settled.length },
+                { count },
               ),
             ),
-      description:
-        successMessages.join("\n") || getProviderUpdatedDescription(settled.length, resolve),
+      description: successMessages.join("\n") || getProviderUpdatedDescription(count, resolve),
     };
   }
   return {

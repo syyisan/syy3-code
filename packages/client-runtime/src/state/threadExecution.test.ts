@@ -1004,6 +1004,18 @@ describe("presentProviderGoal", () => {
       ).usage,
     ).toBe("1m / 1m tokens");
   });
+
+  it("writes millions with the locale's decimal mark", () => {
+    const usage = (locale: string) =>
+      presentProviderGoal(
+        { objective: "Ship the feature", status: "active", tokensUsed: 1_500_000 },
+        true,
+        undefined,
+        locale,
+      ).usage;
+    expect(usage("de-DE")).toBe("1,5m tokens");
+    expect(usage("en-US")).toBe("1.5m tokens");
+  });
 });
 
 describe("presentPendingBackgroundWork", () => {

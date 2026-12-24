@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   activeSortKeys,
   activeThreadSortKey,
+  createMemoizedSettledThreadSorter,
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
   planPinnedReorder,
@@ -59,6 +60,31 @@ describe("resolveSettledThreadTimestamp", () => {
         updatedAt: "2026-03-09T12:00:00.000Z",
       }),
     ).toBe("2026-03-09T12:00:00.000Z");
+  });
+});
+
+describe("createMemoizedSettledThreadSorter", () => {
+  const settled = (id: string, settledAt: string) => ({
+    id,
+    settledAt,
+    latestUserMessageAt: null,
+    latestRun: null,
+    updatedAt: settledAt,
+  });
+
+  it("reuses the last order only while the same threads arrive in the same order", () => {
+    const sort = createMemoizedSettledThreadSorter<ReturnType<typeof settled>>();
+    const older = settled("older", "2026-03-09T10:00:00.000Z");
+    const newer = settled("newer", "2026-03-09T11:00:00.000Z");
+    const first = sort([older, newer]);
+    expect(first).toEqual([newer, older]);
+    expect(sort([older, newer])).toBe(first);
+
+    const resettled = settled("older", "2026-03-09T12:00:00.000Z");
+    expect(sort([resettled, newer])).toEqual([resettled, newer]);
+    expect(sort([newer])).toEqual([newer]);
+    expect(sort([])).toEqual([]);
+    expect(sort([older, newer])).toEqual([newer, older]);
   });
 });
 

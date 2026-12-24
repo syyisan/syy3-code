@@ -14,6 +14,7 @@ import {
   getStoredCustomThemeCollection,
   replaceCustomThemeCollection,
   type ThemeDefinition,
+  type ThemeHalves,
 } from "../../themePalette";
 import { sourceControlIcon } from "../../sourceControlPresentation";
 import {
@@ -234,12 +235,18 @@ export function createThemeSearch(
   };
 }
 
+export interface InstalledThemesContext {
+  readonly updated: boolean;
+  /** Where an update moved the modes of themes that were installed under other ids. */
+  readonly movedIds?: ReadonlyMap<string, ThemeHalves>;
+}
+
 export function ThemeSearchSection({
   signal,
   onInstalled,
 }: {
   signal: AbortSignal;
-  onInstalled: (themes: ReadonlyArray<ThemeDefinition>, context: { updated: boolean }) => void;
+  onInstalled: (themes: ReadonlyArray<ThemeDefinition>, context: InstalledThemesContext) => void;
 }) {
   const messages = useMessages();
   const gt = useGT();
@@ -288,12 +295,12 @@ export function ThemeSearchSection({
     const installSignal = themeSearch.beginInstall();
     setInstallingId(extension.id);
     try {
-      const themes = await importOpenVsxThemeExtension(extension, installSignal);
+      const { themes, movedIds } = await importOpenVsxThemeExtension(extension, installSignal);
       if (!installSignal.aborted) {
         const imported = replaceCustomThemeCollection(extension.collectionId, themes, {
           expectedCollection: installedCollection,
         });
-        onInstalled(imported, { updated });
+        onInstalled(imported, { updated, movedIds });
       }
     } catch (cause) {
       if (!installSignal.aborted) {

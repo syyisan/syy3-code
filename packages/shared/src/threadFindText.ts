@@ -111,6 +111,55 @@ interface TextTree {
   readonly children?: ReadonlyArray<TextTree>;
 }
 
+// Fall back for Markdown, autolinks, directives, skill mentions and trimmed whitespace.
+// Pipes only need a fallback for possible table delimiters. A delimiter row starts with
+// whitespace, a colon, a dash or a pipe followed by optional spaces and a colon or dash.
+// Inline links need `](` and reference definitions need `]:` in the same message.
+const PLAIN_TEXT_DISQUALIFIER =
+  /[\u0000-\u0009\u000B-\u001F\u007F\uFEFF*~<\\@★\p{Sc}]|&(?:#|[a-z][a-z0-9]*;)|(?:^|\n)(?: |[#>=:]|\| *[:-]|[+-](?!\d)|\d{1,9}[.)](?:[ \n]|$))| (?=\n|$)|\][(:]|:[A-Za-z:]|\bwww\.|\b(?:mailto|xmpp):/iu;
+
+// A slash after a letter or digit (src/app.ts, 1/5) cannot start a bare absolute path.
+const UNSAFE_SLASH = /(?<![a-z0-9])\//i;
+
+// `_` between ASCII letters or digits cannot open or close emphasis, but GFM still autolinks
+// `www.` after it. Tested before code spans are unwrapped: "`a`_b" can open emphasis.
+const UNSAFE_UNDERSCORE = /(?<![a-z0-9])_|_(?![a-z0-9])|_www\./i;
+
+function plainTextThreadFindSegments(markdown: string, preserveBreaks: boolean): string[] | null {
+  // CommonMark treats CRLF as one line ending; a lone CR stays disqualified.
+  if (markdown.includes("\r")) markdown = markdown.replace(/\r\n/g, "\n");
+  if (markdown.includes("/") && UNSAFE_SLASH.test(markdown)) return null;
+  if (PLAIN_TEXT_DISQUALIFIER.test(markdown)) return null;
+  if (markdown.includes("_") && UNSAFE_UNDERSCORE.test(markdown)) return null;
+  if (markdown.includes("`")) {
+    // With only single backticks, `word` spans pair left to right and render as the word.
+    if (markdown.includes("``")) return null;
+    markdown = markdown.replace(/`(\w+)`/g, "$1");
+    if (markdown.includes("`")) return null;
+  }
+  let start = 0;
+  let end = markdown.length;
+  while (start < end && markdown[start] === "\n") start++;
+  while (end > start && markdown[end - 1] === "\n") end--;
+  if (start === end) return [];
+  const trimmed = markdown.slice(start, end);
+  const segments: string[] = [];
+  for (const paragraph of trimmed.split(/\n{2,}/)) {
+    if (!preserveBreaks) {
+      const normalized = paragraph.replace(/\n/g, " ");
+      if (normalized.trim()) segments.push(normalized);
+      continue;
+    }
+    const lines = paragraph.split("\n");
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index]!;
+      if (!line.trim()) continue;
+      segments.push(index === 0 ? line : ` ${line}`);
+    }
+  }
+  return segments;
+}
+
 function markdownThreadFindText(
   markdown: string,
   {
@@ -131,6 +180,8 @@ function markdownThreadFindText(
     windowsDrivePaths: boolean | undefined;
   },
 ): string[] {
+  const fast = plainTextThreadFindSegments(markdown, userMessage || lineBreaks);
+  if (fast !== null) return fast;
   const processor = userMessage
     ? userProcessor
     : lineBreaks

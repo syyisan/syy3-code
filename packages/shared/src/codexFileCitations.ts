@@ -21,6 +21,9 @@ function citationLabel(path: string): string {
 }
 
 const FILE_URL_PATTERN = /^file:\//i;
+const ABSOLUTE_OR_URI_PATH_PATTERN =
+  /^(?:[a-z]:[\\/]|[\\/]|[a-z][a-z\d+.-]*:\/\/|(?:file|sandbox):\/)/i;
+const COLON_BEFORE_SLASH_PATTERN = /^[^/]*:/;
 
 // File and sandbox URIs are already percent-encoded; every other citation path is literal.
 function decodeUriPath(path: string): string | null {
@@ -40,10 +43,16 @@ function markdownDestinationPath(path: string, isEncoded: boolean): string {
   if (/^\/\/[^/\\]+[\\/][^/\\]/.test(path)) {
     return `\\\\${destination.slice(2).replaceAll("/", "\\")}`;
   }
-  // Only disambiguate rejected relative paths; recognized links keep workspace lookup behavior.
-  return parseMarkdownFileLink(destination) || /^(?:[a-z][a-z\d+.-]*:|[\\/])/i.test(path)
-    ? destination
-    : `./${destination}`;
+  if (isEncoded || ABSOLUTE_OR_URI_PATH_PATTERN.test(path)) {
+    // A citation always names a file, so mark POSIX paths the link heuristic can't recognize.
+    return /^\/(?!\/)/.test(path) && !parseMarkdownFileLink(destination)
+      ? `file://${destination}`
+      : destination;
+  }
+  // Relative paths with a colon before the first slash look like URI schemes to HTML sanitizers.
+  return COLON_BEFORE_SLASH_PATTERN.test(path) || !parseMarkdownFileLink(destination)
+    ? `./${destination}`
+    : destination;
 }
 
 export function resolveCodexFileCitationLink(

@@ -309,6 +309,42 @@ describe("thread links", () => {
 });
 
 describe("hosted thread links", () => {
+  it("reads either thread route on an app origin, and nothing else there", () => {
+    const origins = ["https://t3.example.com:8443"];
+    const thread = { environmentId: "env-1", threadId: "thread-1" };
+    for (const path of ["/threads/env-1/thread-1", "/env-1/thread-1"]) {
+      expect(parseThreadLinkHref(`https://t3.example.com:8443${path}`, origins)).toEqual(thread);
+      expect(parseThreadLinkHref(`https://t3.example.com:8443${path}`)).toBeNull();
+      expect(parseThreadLinkHref(`https://t3.example.com:9443${path}`, origins)).toBeNull();
+      expect(parseThreadLinkHref(`https://t3.example.com:8443${path}?x=1`, origins)).toBeNull();
+    }
+    for (const path of ["/api/environment", "/settings/about", "/draft/draft-1", "/a/b/c"]) {
+      expect(parseThreadLinkHref(`https://t3.example.com:8443${path}`, origins)).toBeNull();
+    }
+  });
+
+  it.each([
+    "https://t3.example.com.evil.test/threads/env-1/thread-1",
+    "https://t3.example.com@evil.test/threads/env-1/thread-1",
+    "https://t3.ex\u0430mple.com/threads/env-1/thread-1",
+    "http://t3.example.com/threads/env-1/thread-1",
+    "https://[::2]:3773/threads/env-1/thread-1",
+    "https://evil.test/https://t3.example.com/threads/env-1/thread-1",
+    "javascript://t3.example.com/threads/env-1/thread-1",
+    "data:text/html,/threads/env-1/thread-1",
+  ])("does not take another host or scheme for the app's own: %s", (href) => {
+    expect(
+      parseThreadLinkHref(href, ["https://t3.example.com", "https://[::1]:3773", "", "null"]),
+    ).toBeNull();
+  });
+
+  it("reads a thread link on an app served from an IPv6 host", () => {
+    expect(parseThreadLinkHref("http://[::1]:3773/env-1/thread-1", ["http://[::1]:3773"])).toEqual({
+      environmentId: "env-1",
+      threadId: "thread-1",
+    });
+  });
+
   it("escapes every id character a sentence or path could claim, and reads it back", () => {
     const thread = ref("env.1", "thread:delegated/mcp%3A1.");
     const link = hostedThreadLink(thread);
