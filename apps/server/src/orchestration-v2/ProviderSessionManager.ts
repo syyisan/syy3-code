@@ -3364,10 +3364,14 @@ export const layerWithOptions = (
                     itemId: event.turnItem.id,
                   })
                 : Effect.void;
-            // Metadata can change while idle without extending the runtime's lifetime.
-            const metadataOnly =
-              event.type === "provider_session.updated" &&
-              event.providerSession.status === lastSessionStatus;
+            // Metadata can change, and an extension can post a notice, while idle without extending
+            // the runtime's lifetime.
+            const passive =
+              event.type === "provider_session.updated"
+                ? event.providerSession.status === lastSessionStatus
+                : event.type === "turn_item.updated" &&
+                  event.sessionScoped === true &&
+                  event.turnItem.type === "system_notice";
             if (event.type === "provider_session.updated") {
               lastSessionStatus = event.providerSession.status;
               if (lastSessionStatus === "stopped") stoppedByProvider = true;
@@ -3381,7 +3385,7 @@ export const layerWithOptions = (
                     event.runOrdinal,
                     entry.runtime,
                   )
-                : metadataOnly
+                : passive
                   ? Effect.void
                   : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
             ).pipe(

@@ -2575,6 +2575,77 @@ it.effect("ProviderSessionManagerV2 stops a session still opening when its layer
 );
 
 it.effect(
+  "ProviderSessionManagerV2 idles out a session whose extension keeps posting notices",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-idle-notices");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const observer = yield* runtime.subscribeEvents!;
+        const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+        assert.isDefined(queue);
+        for (const nativeItemId of ["first", "second"]) {
+          yield* TestClock.adjust("600 millis");
+          yield* Queue.offer(queue!, {
+            type: "turn_item.updated",
+            driver: CODEX_DRIVER,
+            sessionScoped: true,
+            turnItem: {
+              id: idAllocator.derive.turnItemFromProviderItem({
+                driver: CODEX_DRIVER,
+                nativeItemId,
+              }),
+              threadId,
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: nativeItemId,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "system_notice",
+              message: nativeItemId,
+              level: "info",
+            },
+          });
+          // Events are handled in order, so the notice is done once this one is delivered.
+          yield* Queue.offer(queue!, {
+            type: "provider_session.updated",
+            driver: CODEX_DRIVER,
+            providerSession: runtime.providerSession,
+          });
+          yield* observer.events.pipe(Stream.runHead);
+        }
+        assert.isNotEmpty((yield* projectionStore.getThreadProjection(threadId)).turnItems);
+        yield* TestClock.adjust("1 millis");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000 })));
+    }),
+);
+
+it.effect(
   "ProviderSessionManagerV2 projects idle extension statuses and rejects a retired runtime's updates",
   () =>
     Effect.gen(function* () {
