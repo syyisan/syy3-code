@@ -1,6 +1,5 @@
 import { AuthTerminalOperateScope, type EnvironmentId } from "@t3tools/contracts";
-import { isWildcardHost } from "@t3tools/shared/hostClassification";
-import { isLoopbackHost } from "@t3tools/shared/preview";
+import { isLoopbackHostname } from "@t3tools/shared/preview";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 
@@ -29,7 +28,7 @@ export function loopbackWebPort(url: string): number | null {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    if (!isLoopbackHost(parsed.hostname) && !isWildcardHost(parsed.hostname)) return null;
+    if (!isLoopbackHostname(parsed.hostname)) return null;
     return Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
   } catch {
     return null;

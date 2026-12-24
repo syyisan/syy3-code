@@ -35,6 +35,9 @@ describe("browser target resolver", () => {
     expect(
       resolveReachableExternalServerUrl(environmentId, "http://localhost:3000/docs?x=1#top"),
     ).toBe("http://192.168.1.25:3000/docs?x=1#top");
+    expect(resolveReachableExternalServerUrl(environmentId, "http://app.localhost:5173/")).toBe(
+      "http://192.168.1.25:5173/",
+    );
     expect(resolveReachableExternalServerUrl(environmentId, "http://[::]:8000/")).toBe(
       "http://192.168.1.25:8000/",
     );

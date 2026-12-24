@@ -90,6 +90,12 @@ const BARE_EMAIL_PATTERN = /^[^\s@:/?#\\]+@(?:[^\s@:/?#\\.]+\.)+\p{L}[^\s@:/?#\\
 const BARE_HOST_PORT_PATTERN = /^[^/?#:@]+:\d+(?:[/?#]|$)/;
 const URL_SCHEME_WITH_AUTHORITY_PATTERN = /^(?:[a-z][a-z\d+.-]*:\/\/|https?:\/)/i;
 const PROTOCOL_RELATIVE_AUTHORITY_PATTERN = /^\/\/[^/?#\\\s]/;
+// Input that may carry a password, a token or a local path, so it fails instead of reaching a search
+// engine: name:password@host, a query or fragment parameter, C:\dir, \\server\share, ~/dir, /dir/file.
+const PRIVATE_INPUT_PATTERN =
+  /^(?:[^\s@:/?#]+:[^\s@]*@\S|\S*[?#&][^\s=]*=\S|[a-z]:[\\/]|\\\\[^\s\\]|~[\\/]|\/[^/\s][^/]*\/)/i;
+// htps:/host or example.com:80a/path is a mistyped address, which can hold a token in its path.
+const MISTYPED_ADDRESS_PATTERN = /^[^\s/:@]*[a-z][^\s/:@]*:(?:\/|\d+[^\s/:\d][^\s/:]*\/)/i;
 const KNOWN_NON_WEB_SCHEMES: ReadonlySet<string> = new Set([
   "about:",
   "blob:",
@@ -165,6 +171,12 @@ export function resolveAddressBarInput(
     return normalizePreviewUrl(trimmed);
   const protocolRelative = PROTOCOL_RELATIVE_AUTHORITY_PATTERN.test(trimmed);
   const address = protocolRelative ? trimmed.slice(2) : trimmed;
+  const search = () => {
+    if (PRIVATE_INPUT_PATTERN.test(address) || MISTYPED_ADDRESS_PATTERN.test(address)) {
+      throw new PreviewUrlNormalizationError({ inputLength: rawInput.length, reason: "parse" });
+    }
+    return fillSearchUrlTemplate(searchUrlTemplate, trimmed);
+  };
   if (/\s/.test(address)) {
     // Text with spaces is a search unless it starts with localhost (or a .localhost subdomain) or
     // an IP address and a port, then a path, query or fragment. The port is optional for localhost
@@ -192,14 +204,14 @@ export function resolveAddressBarInput(
         });
       }
       // An unknown prefix such as "std::vector" or "re:invent" is text, not a scheme.
-      return fillSearchUrlTemplate(searchUrlTemplate, trimmed);
+      return search();
     }
     if (!protocolRelative && BARE_EMAIL_PATTERN.test(address)) {
       let loopback = false;
       try {
         loopback = isLoopbackHostname(new URL(`https://${address}`).hostname);
       } catch {}
-      if (!loopback) return fillSearchUrlTemplate(searchUrlTemplate, trimmed);
+      if (!loopback) return search();
     }
     const authority = address.split(/[/?#]/, 1)[0] ?? "";
     const host = authority.replace(/^[^@]*@/, "").replace(/:\d+$/, "");
@@ -210,11 +222,11 @@ export function resolveAddressBarInput(
       } catch {}
     }
   }
-  return fillSearchUrlTemplate(searchUrlTemplate, trimmed);
+  return search();
 }
 
 // RFC 6761 keeps every *.localhost name on loopback, and Chromium resolves them there.
-function isLoopbackHostname(hostname: string): boolean {
+export function isLoopbackHostname(hostname: string): boolean {
   return (
     isLocalLoopbackHost(hostname) ||
     isWildcardHost(hostname) ||

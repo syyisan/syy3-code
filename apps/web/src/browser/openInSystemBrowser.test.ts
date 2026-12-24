@@ -94,14 +94,17 @@ describe("openInSystemBrowser", () => {
     expect(state.readForwardLocality).not.toHaveBeenCalled();
   });
 
-  it("forwards a wildcard address that a remote server printed", async () => {
-    await openInSystemBrowser("http://[::]:8000/docs", remoteEnvironmentId);
+  it.each(["http://[::]:8000/docs", "http://app.localhost:8000/docs"])(
+    "forwards %s, which a remote server printed",
+    async (url) => {
+      await openInSystemBrowser(url, remoteEnvironmentId);
 
-    expect(state.forwardPort).toHaveBeenCalledWith(remoteEnvironmentId, 8000);
-    expect(state.openExternal).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(/^http:\/\/(?:localhost|127\.0\.0\.1):45000\/docs$/),
-    );
-  });
+      expect(state.forwardPort).toHaveBeenCalledWith(remoteEnvironmentId, 8000);
+      expect(state.openExternal).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/^http:\/\/(?:localhost|127\.0\.0\.1):45000\/docs$/),
+      );
+    },
+  );
 
   it("skips reading environment state for non-loopback URLs", async () => {
     await openInSystemBrowser("https://example.com/docs", remoteEnvironmentId);

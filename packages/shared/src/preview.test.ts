@@ -188,6 +188,42 @@ describe("resolveAddressBarInput", () => {
     );
   });
 
+  it.each([
+    "admin:secret@example.com",
+    "admin:secret@localhost:3000",
+    "admin:secret@intranet/a b",
+    "my_user:secret@intranet",
+    "//admin:secret@intranet",
+    "admin:se/cret@example.com",
+    String.raw`C:\Users\me\a.html`,
+    String.raw`C:\My Files\a.html`,
+    "c:/Users/me/a.html",
+    String.raw`\\server\share`,
+    "/home/me/a.html",
+    "/Users/me/My File.html",
+    "~/a.html",
+    "htps:/example.com/s3cret",
+    "https//example.com/?token=s3cret",
+    "example.com:80a/?token=s3cret",
+    "example.com:80a/s3cret",
+    "intranet/#access_token=s3cret",
+  ])("never sends a password, token or local path to a search engine: %s", (input) => {
+    expect(() => resolveAddressBarInput(input)).toThrow(PreviewUrlNormalizationError);
+  });
+
+  it.each([
+    "std::vector",
+    "re:invent",
+    "alice@example.com",
+    "site:example.com",
+    "a/b testing",
+    "C#",
+  ])("still searches for %s", (input) => {
+    expect(resolveAddressBarInput(input)).toBe(
+      `https://duckduckgo.com/?q=${encodeURIComponent(input)}`,
+    );
+  });
+
   it("still rejects empty input and unsupported schemes", () => {
     expect(() => resolveAddressBarInput("  ")).toThrow(PreviewUrlNormalizationError);
     expect(() => resolveAddressBarInput("ftp://example.com")).toThrow(PreviewUrlNormalizationError);
