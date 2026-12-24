@@ -1124,6 +1124,146 @@ describe("openEpub", () => {
     expect(page.assets).toEqual([]);
   });
 
+  it("loads local EPUB captions and the narration cues for the current chapter", async () => {
+    const archive = container()
+      .file(
+        "book.opf",
+        `<package><manifest>
+          <item id="chapter" href="book/chapter.xhtml" media-type="application/xhtml+xml" media-overlay="read"/>
+          <item id="read" href="overlays/chapter.smil" media-type="application/smil+xml"/>
+          <item id="captions" href="captions.xml" media-type="application/ttml+xml"/>
+          <item id="captions-dfxp" href="captions-dfxp.xml" media-type="application/ttaf+xml"/>
+          <item id="captions-ext" href="captions-ext.dfxp" media-type="application/xml"/>
+          <item id="clip" href="clip.mp4" media-type="video/mp4"/>
+        </manifest><spine><itemref idref="chapter"/></spine></package>`,
+      )
+      .file(
+        "book/chapter.xhtml",
+        `<html><body><p id="line-1">First line</p>
+          <video autoplay=""><track kind="captions" srclang="en" label="English" src="../captions.xml" default=""/>
+          <track kind="captions" srclang="fr" label="French" src="../captions-dfxp.xml"/>
+          <track kind="captions" srclang="es" label="Spanish" src="../captions-ext.dfxp"/>
+          <track kind="captions" src="https://example.test/remote.vtt"/>
+          <source src="../clip.mp4#t=00:01:00,00:02:00"/><source src="../clip.mp4#t=,120"/>
+          <source src="../clip.mp4#t=npt:2.5,4.25"/></video>
+        </body></html>`,
+      )
+      .file(
+        "captions.xml",
+        `<tt xmlns="http://www.w3.org/ns/ttml"><body><div begin="1s" timeContainer="seq">
+          <div><p begin="500ms" dur="2s">Tea &amp; coffee<br/>served.</p></div>
+          <p begin="500ms" end="2s">Thanks.</p>
+        </div></body></tt>`,
+      )
+      .file(
+        "captions-dfxp.xml",
+        `<tt xmlns="http://www.w3.org/2006/04/ttaf1"><body><div><p begin="0s" end="1.5s">Bonjour.</p></div></body></tt>`,
+      )
+      .file(
+        "captions-ext.dfxp",
+        `<tt xmlns="http://www.w3.org/2006/04/ttaf1"><body><div><p begin="1s" dur="1.5s">Hola.</p></div></body></tt>`,
+      )
+      .file(
+        "overlays/chapter.smil",
+        `<smil xmlns="http://www.w3.org/ns/SMIL"><body><seq>
+          <par><text src="../book/chapter.xhtml#line%2D1"/><audio src="../read.mp3" clipBegin="npt=2s" clipEnd="00:03.250"/></par>
+          <par><text src="../book/other.xhtml#skip"/><audio src="../read.mp3"/></par>
+          <par><text src="../book/chapter.xhtml#line-1"/><audio src="https://example.test/remote.mp3"/></par>
+        </seq></body></smil>`,
+      )
+      .file("read.mp3", new Uint8Array([255, 251, 16, 0]))
+      .file("clip.mp4", new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]));
+    const page = await (await openEpub(archive)).page(0);
+    try {
+      const tracks = page.html.match(/<track [^>]*>/g);
+      expect(tracks).toHaveLength(3);
+      expect(tracks?.[0]).toContain('kind="captions" srclang="en" label="English" default');
+      expect(tracks?.[1]).toContain('kind="captions" srclang="fr" label="French"');
+      expect(tracks?.[2]).toContain('kind="captions" srclang="es" label="Spanish"');
+      expect(page.html).toContain("<video controls playsinline>");
+      const captions = await Promise.all(
+        (tracks ?? []).map(async (track) => {
+          const response = await fetch(track.match(/src="([^"]+)"/)?.[1] ?? "");
+          return { type: response.headers.get("Content-Type"), text: await response.text() };
+        }),
+      );
+      expect(captions).toEqual([
+        {
+          type: "text/vtt",
+          text: "WEBVTT\n\n00:00:01.500 --> 00:00:03.500\nTea &amp; coffee\nserved.\n\n00:00:04.000 --> 00:00:05.500\nThanks.\n",
+        },
+        { type: "text/vtt", text: "WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nBonjour.\n" },
+        { type: "text/vtt", text: "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHola.\n" },
+      ]);
+      expect(page.html.match(/#t=[\d.,]+(?=")/g)).toEqual(["#t=60,120", "#t=0,120", "#t=2.5,4.25"]);
+      expect(page.narration).toEqual([
+        { src: page.assets.at(-1), begin: 2, end: 3.25, anchor: "line-1" },
+      ]);
+    } finally {
+      for (const url of page.assets) URL.revokeObjectURL(url);
+    }
+  });
+
+  it("keeps an EPUB video poster given as a data URL", async () => {
+    const jpeg = Buffer.from(
+      "ffd8ffe000104a46494600010100000100010000ffc0000b080001000101011100ffd9",
+      "hex",
+    ).toString("base64");
+    const archive = oneChapter()
+      .file("clip.mp4", new Uint8Array([0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70]))
+      .file(
+        "one.xhtml",
+        `<html><body><video src="clip.mp4" poster="data:image/jpeg;base64,${jpeg}"></video></body></html>`,
+      );
+    const page = await (await openEpub(archive)).page(0);
+    const poster = /poster="([^"]+)"/.exec(page.html)?.[1];
+    expect(poster).toBeDefined();
+    expect(page.assets).toContain(poster);
+    for (const url of page.assets) URL.revokeObjectURL(url);
+  });
+
+  it("keeps EPUB audio and video sources given as data URLs", async () => {
+    const wav = Buffer.from("524946462400000057415645", "hex").toString("base64");
+    const mp4 = Buffer.from("000000106674797069736f6d00000000", "hex").toString("base64");
+    const m4a = Buffer.from("00000010667479704d34412000000000", "hex").toString("base64");
+    const ogg = Buffer.from("4f67675300020000", "hex").toString("base64");
+    const webm = Buffer.from("1a45dfa39f42868101", "hex").toString("base64");
+    const mp3 = Buffer.from("49443303000000000000", "hex").toString("base64");
+    const mp3Frame = Buffer.from("fffb9000", "hex").toString("base64");
+    const webp = Buffer.from("524946462400000057454250", "hex").toString("base64");
+    const archive = oneChapter().file(
+      "one.xhtml",
+      `<html><body>
+          <audio id="direct" src="data:audio/wav;base64,${wav}"></audio>
+          <audio id="source"><source src="data:audio/x-wav;base64,${wav}" type="audio/wave"/><source src='data:audio/ogg; codecs="opus";base64,${ogg}'/><source src="data:audio/webm;base64,${webm}"/><source src="data:audio/mp3;base64,${mp3}"/><source src="data:audio/mpeg;base64,${mp3Frame}"/><source src="data:audio/x-m4a;base64,${m4a}"/><source src="data:audio/wav;base64,${webp}"/><source src="data:audio/wav;base64,${mp4}"/><source src="data:text/html;base64,PGI+eDwvYj4="/><source src="data:audio/wav,RIFF0000WAVE"/></audio>
+          <video id="clip" src="data:video/mp4;codecs=avc1.42E01E%2Cmp4a.40.2;base64,${mp4}"><source src="data:video/webm;base64,${webm}"/></video>
+        </body></html>`,
+    );
+    const page = await (await openEpub(archive)).page(0);
+    expect(page.assets).toHaveLength(9);
+    expect(page.html).toContain(`<audio id="direct" src="${page.assets[0]}" controls></audio>`);
+    expect(page.html).toContain(`<source type="audio/wav" src="${page.assets[1]}">`);
+    expect(page.html).toContain(
+      `<video id="clip" src="${page.assets[7]}" controls playsinline><source src="${page.assets[8]}"></video>`,
+    );
+    expect(page.html.match(/<source\b/g)).toHaveLength(7);
+    const types = await Promise.all(
+      page.assets.map(async (url) => (await fetch(url)).headers.get("Content-Type")),
+    );
+    expect(types).toEqual([
+      "audio/wav",
+      "audio/wav",
+      "audio/ogg",
+      "audio/webm",
+      "audio/mpeg",
+      "audio/mpeg",
+      "audio/mp4",
+      "video/mp4",
+      "video/webm",
+    ]);
+    for (const url of page.assets) URL.revokeObjectURL(url);
+  });
+
   it.each([
     ["percent-encoded", "My%20Book/book%201.opf", "My Book/book 1.opf", "My Book/one.xhtml"],
     ["literal percent", "My%20Book/book.opf", "My%20Book/book.opf", "My%20Book/one.xhtml"],

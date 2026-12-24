@@ -10,6 +10,14 @@
     max-width: 100%;
     height: auto;
   }
+  @media (max-width: 600px) {
+    :where(html:not([data-fixed])) :is(audio, video) {
+      max-width: 100%;
+    }
+    :where(html:not([data-fixed])) video {
+      height: auto;
+    }
+  }
 }
 html:where([data-image][data-fixed]),
 :where(html[data-image][data-fixed]) body {
@@ -31,4 +39,8 @@ html:where([data-image][data-fixed]),
   max-height: 100vh;
   height: auto;
   object-fit: contain;
+}
+:where(html[data-narration]) .t3-epub-narration-active {
+  outline: 2px solid #3195ac !important;
+  outline-offset: 2px;
 }

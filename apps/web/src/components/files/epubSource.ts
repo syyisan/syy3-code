@@ -13,7 +13,12 @@ export function epubSource(page: EpubPage, dark: boolean) {
           `<style media="${media.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;")}">${css}</style>`,
       )
       .join("") ?? "";
-  const attributes = [page.htmlAttrs, page.fixed && "data-fixed", page.imagePage && "data-image"]
+  const attributes = [
+    page.htmlAttrs,
+    page.fixed && "data-fixed",
+    page.imagePage && "data-image",
+    page.narration?.length && "data-narration",
+  ]
     .filter(Boolean)
     .join(" ");
   return previewHtml(template, {

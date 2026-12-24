@@ -21,6 +21,7 @@ import { useTheme } from "~/hooks/useTheme";
 import { FileSurfaceAction, FileSurfaceLoading } from "./fileSurfaceChrome";
 import type { EpubLocation, EpubPage, OfficeWorkerResult } from "./officePreviewProtocol";
 import { epubSource, prepareEpubDocument } from "./epubSource";
+import { EpubNarration } from "./EpubNarration";
 import { hasRightToLeftLetter, textDirection } from "~/textDirection";
 import { previewFailureText } from "./previewFailureMessages";
 
@@ -74,6 +75,9 @@ function ReadingFrame(props: {
   const srcDoc = epubSource(props.page, darkPage);
   return (
     <>
+      {props.page.narration?.length ? (
+        <EpubNarration cues={props.page.narration} frame={frame} />
+      ) : null}
       <div ref={container} className="min-h-0 flex-1 overflow-auto scrollbar-gutter-both">
         <div
           className={fixed ? "mx-auto" : "size-full"}

@@ -25,6 +25,7 @@
 
 - 本の HTML、SVG、MathML は、Worker の許可リストで作り直してから渡す。スクリプト、イベント属性、`iframe`、`embed`、`foreignObject`、SVG のアニメーション、フォームの送信先は通さない。
 - 表示する `iframe` は `allow-scripts` を付けず、`default-src 'none'` の CSP を持つ。`allow-same-origin` は、画像の `blob:` を読み、リンクと拡大を親の画面で扱うために付ける（ノートブックの出力と同じ）。
+- 音声と動画は自動で再生しない。1 件 24 MB、1 章の資源の合計 32 MB の上限は、フォントや画像と同じ。CSP には `media-src blob:` だけを足した。
 - 外部 URL は読み込まない。`http`、`https`、`mailto` のリンクだけ、利用者が押したときに新しい窓で開く。
 
 ## 区切り 1

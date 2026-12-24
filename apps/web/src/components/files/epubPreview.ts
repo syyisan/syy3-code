@@ -17,15 +17,16 @@ import {
 } from "./documentPreviewXml";
 import { officeXmlDecoder } from "./officeArchive";
 import { externalUrl } from "./office/links";
-import type { EpubLocation, EpubPage } from "./officePreviewProtocol";
+import { mediaFragment, mediaTime, ttmlCaptions } from "./epubMedia";
+import type { EpubLocation, EpubNarrationCue, EpubPage } from "./officePreviewProtocol";
 import { isPreviewError, PreviewError } from "./previewFailure";
 
 const htmlTags = new Set(
-  "a abbr acronym address article aside b bdi bdo big blockquote canvas caption center cite code col colgroup dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup i ins kbd li main mark nav ol p pre q rp rt ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead time tr tt u ul var".split(
+  "a abbr acronym address article aside audio b bdi bdo big blockquote canvas caption center cite code col colgroup dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup i ins kbd li main mark nav ol p pre q rp rt ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead time tr tt u ul var video".split(
     " ",
   ),
 );
-const voidTags = new Set(["br", "hr", "wbr", "img", "col", "input"]);
+const voidTags = new Set(["br", "hr", "wbr", "img", "col", "input", "source", "track"]);
 const formTags = new Set(
   "button datalist fieldset form input label legend meter optgroup option output progress select textarea".split(
     " ",
@@ -194,14 +195,75 @@ function normalizeImageMime(mime: string | undefined) {
     ? legacyImages[normalized]!
     : normalized;
 }
+const audiovisual: Record<string, string> = {
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  opus: "audio/ogg",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  ogv: "video/ogg",
+  wav: "audio/wav",
+};
+const legacyMedia: Record<string, string> = {
+  "audio/mp3": "audio/mpeg",
+  "audio/wave": "audio/wav",
+  "audio/x-wav": "audio/wav",
+  "audio/x-m4a": "audio/mp4",
+};
 const embeddedLegacy = {
   font: legacyFonts,
   raster: legacyImages,
+  media: legacyMedia,
 } as const;
 const embeddedTypes = {
   font: Object.values(fonts),
   raster: Object.values(images),
+  media: [...Object.values(audiovisual), "audio/webm"],
 } as const;
+function sniffMediaMime(
+  bytes: Uint8Array,
+  decoded: string,
+  expectedMime: string | undefined,
+): string | undefined {
+  if (bytes.length >= 12 && decoded.startsWith("RIFF") && decoded.slice(8, 12) === "WAVE")
+    return "audio/wav";
+  if (bytes.length >= 4 && decoded.startsWith("OggS")) {
+    if (expectedMime === "audio/ogg" || expectedMime === "video/ogg") return expectedMime;
+    return decoded.slice(0, 64).includes("\x80theora") ? "video/ogg" : "audio/ogg";
+  }
+  if (bytes.length >= 8 && decoded.slice(4, 8) === "ftyp") {
+    const boxSize = ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0;
+    if (boxSize >= 8 && boxSize <= bytes.length && boxSize % 4 === 0) {
+      if (expectedMime === "audio/mp4" || expectedMime === "video/mp4") return expectedMime;
+      return decoded.slice(8, 12) === "M4A " ? "audio/mp4" : "video/mp4";
+    }
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  )
+    return expectedMime === "audio/webm" ? "audio/webm" : "video/webm";
+  if (
+    (bytes.length >= 10 &&
+      decoded.startsWith("ID3") &&
+      bytes[3]! < 0xff &&
+      bytes[4]! < 0xff &&
+      ((bytes[6]! | bytes[7]! | bytes[8]! | bytes[9]!) & 0x80) === 0) ||
+    (bytes.length >= 4 &&
+      bytes[0] === 0xff &&
+      (bytes[1]! & 0xe0) === 0xe0 &&
+      (bytes[1]! & 0x18) !== 0x08 &&
+      (bytes[1]! & 0x06) !== 0 &&
+      (bytes[2]! & 0xf0) !== 0xf0 &&
+      (bytes[2]! & 0x0c) !== 0x0c)
+  )
+    return "audio/mpeg";
+  return undefined;
+}
 const xhtmlTypes = new Set(["application/xhtml+xml", "text/html"]);
 const tagName = (node: XmlNode) => {
   const { name } = node;
@@ -580,7 +642,10 @@ export async function openEpub(archive: JSZip) {
     find(packageRoot, "item").map((item) => [item.attrs.id?.trim(), item.attrs]),
   );
   const media = new Map<string, string>();
-  const spineSources = new Map<string, { path: string; mime: string } | null>();
+  const spineSources = new Map<
+    string,
+    { path: string; mime: string; narrationPath: string | null } | null
+  >();
   for (const [id, item] of manifest) {
     const path = localPath(archive, rootfile, item.href ?? "");
     const mime = normalizeImageMime(item["media-type"]);
@@ -590,7 +655,14 @@ export async function openEpub(archive: JSZip) {
         id &&
         (xhtmlTypes.has(mime) || mime === "image/svg+xml" || Object.values(images).includes(mime))
       ) {
-        spineSources.set(id, { path, mime });
+        const overlay = item["media-overlay"]
+          ? manifest.get(item["media-overlay"].trim())
+          : undefined;
+        const narrationPath =
+          overlay?.["media-type"] === "application/smil+xml"
+            ? localPath(archive, rootfile, overlay.href ?? "")
+            : null;
+        spineSources.set(id, { path, mime, narrationPath });
       }
     }
   }
@@ -748,7 +820,7 @@ export async function openEpub(archive: JSZip) {
   async function page(index: number): Promise<EpubPage & { assets: string[] }> {
     const chapter = chapters[index];
     if (!chapter) throw new PreviewError({ code: "epub-no-chapters" });
-    const { path, mime, fixed } = chapter;
+    const { path, mime, fixed, narrationPath } = chapter;
     let markupSize = 0;
     let inlinedSize = 0;
     let resourceSize = 0;
@@ -784,7 +856,7 @@ export async function openEpub(archive: JSZip) {
       return value;
     }
 
-    function embeddedAsset(source: string, kind: "raster" | "font"): string {
+    function embeddedAsset(source: string, kind: "raster" | "font" | "media"): string {
       const bare = source.split("#", 1)[0]!;
       const header =
         /^data:([\w.+-]+\/[\w.+-]+)?(?:;[ \t]*[\w.+-]+=(?:(?:[\w.+-]|%[0-9a-f]{2})+|"[^",;\\\r\n]*"))*;[ \t]*base64[ \t]*,/i.exec(
@@ -825,6 +897,7 @@ export async function openEpub(archive: JSZip) {
         mime = fontMimeBySignature.get(headerBytes.slice(0, 4));
       else if (kind === "raster" && previewImageSize(bytes))
         mime = rasterMimeByFirstByte[bytes[0]!];
+      else if (kind === "media") mime = sniffMediaMime(bytes, headerBytes, expectedMime);
       if (!mime || (expectedMime && expectedMime !== mime)) return "";
       const url = asset(bytes, mime);
       resources.set(cacheKey, url);
@@ -866,7 +939,13 @@ export async function openEpub(archive: JSZip) {
       const font =
         (type && Object.hasOwn(legacyFonts, type) ? legacyFonts[type] : undefined) ??
         (type && Object.values(fonts).includes(type) ? type : fontType);
-      const mimeType = raster ?? font;
+      const playback =
+        type && Object.values(audiovisual).includes(type)
+          ? type
+          : Object.hasOwn(audiovisual, ext)
+            ? audiovisual[ext]
+            : undefined;
+      const mimeType = raster ?? font ?? playback;
       const entry = mimeType && archive.file(target);
       if (!entry) return "";
       const bytes = new Uint8Array(await entry.async("arraybuffer"));
@@ -891,6 +970,66 @@ export async function openEpub(archive: JSZip) {
       const url = asset(bytes, mimeType);
       resources.set(cacheKey, url);
       return url;
+    }
+
+    async function captions(target: string | null) {
+      if (!target) return "";
+      const key = `caption:${target}`;
+      const cached = resources.get(key);
+      if (cached !== undefined) return cached;
+      resources.set(key, "");
+      const entry = archive.file(target);
+      if (!entry || ++resourceCount > 2048) return "";
+      const bytes = await entry.async("uint8array");
+      if (bytes.length > 1024 * 1024) return "";
+      const type = media.get(target);
+      const ext = extension(target);
+      let content;
+      if (
+        type === "application/ttml+xml" ||
+        type === "application/ttaf+xml" ||
+        ext === "ttml" ||
+        ext === "dfxp"
+      ) {
+        try {
+          content = ttmlCaptions(parseXml(officeXmlDecoder(bytes).decode(bytes)));
+        } catch (cause) {
+          if (!isPreviewError(cause) && !(cause instanceof RangeError)) throw cause;
+          return "";
+        }
+      } else {
+        content = new TextDecoder().decode(bytes);
+      }
+      if (!/^WEBVTT(?:[ \t\r\n]|$)/.test(content)) return "";
+      const url = asset(new TextEncoder().encode(content), "text/vtt");
+      resources.set(key, url);
+      return url;
+    }
+
+    async function narration() {
+      if (!narrationPath) return [];
+      const overlay = await optionalXml(narrationPath);
+      if (!overlay) return [];
+      const cues: EpubNarrationCue[] = [];
+      for (const par of find(overlay, "smil:par").slice(0, 4096)) {
+        const audio = par.children.find((child) => child.name === "smil:audio");
+        const target = par.children.find((child) => child.name === "smil:text")?.attrs.src;
+        const textPath = target?.split("#", 1)[0];
+        if (!textPath || localPath(archive, narrationPath, textPath) !== path || !audio) continue;
+        const begin = mediaTime(audio.attrs.clipBegin) ?? 0;
+        const end = mediaTime(audio.attrs.clipEnd);
+        if (end !== undefined && end <= begin) continue;
+        const src = await resource(localPath(archive, narrationPath, audio.attrs.src ?? ""));
+        if (!src) continue;
+        const anchor = target && resolve(narrationPath, target)?.anchor;
+        cues.push({
+          src,
+          begin,
+          ...(end === undefined ? {} : { end }),
+          ...(anchor ? { anchor } : {}),
+        });
+      }
+      return cues;
     }
 
     async function cssUrls(css: string, base: string) {
@@ -1016,7 +1155,13 @@ export async function openEpub(archive: JSZip) {
         }
         if (keys.length > 1) keys.sort((a, b) => order.get(a)! - order.get(b)!);
         for (const key of keys) {
-          const value = rawAttrs[key];
+          const value =
+            key === "type" && tagName(node) === "source"
+              ? rawAttrs.type?.replace(/^[^;]+/, (mime) => {
+                  const name = mime.trim().toLowerCase();
+                  return Object.hasOwn(legacyMedia, name) ? legacyMedia[name]! : mime;
+                })
+              : rawAttrs[key];
           if (value === undefined) continue;
           result += attr(key, value.includes("url(") ? await cssUrls(value, base) : value);
         }
@@ -1124,6 +1269,35 @@ export async function openEpub(archive: JSZip) {
         if (href?.startsWith("#") && !(tag === "use" && withoutCopies.has(base)))
           props += attr("href", href);
       }
+      if (namespace === undefined && (tag === "video" || tag === "audio" || tag === "source")) {
+        const href = (node.attrs.src ?? "").trim();
+        const embedded = /^data:/i.test(href);
+        const src = embedded
+          ? embeddedAsset(href, "media")
+          : await resource(localPath(archive, base, node.attrs.src ?? ""));
+        if (tag === "source" && !src) return "";
+        if (src) props += attr("src", src + mediaFragment(href));
+        if (tag !== "source") props += " controls" + attr("preload", node.attrs.preload);
+        if (tag !== "source" && node.attrs.loop !== undefined) props += " loop";
+        if (tag !== "source" && node.attrs.muted !== undefined) props += " muted";
+        if (tag === "video") {
+          props += " playsinline";
+          const posterHref = (node.attrs.poster ?? "").trim();
+          const posterEmbedded = /^data:/i.test(posterHref);
+          const poster = posterEmbedded
+            ? embeddedAsset(posterHref, "raster")
+            : await resource(localPath(archive, base, node.attrs.poster ?? ""));
+          if (poster)
+            props += attr("poster", poster + (posterEmbedded ? "" : urlFragment(posterHref)));
+        }
+      }
+      if (namespace === undefined && tag === "track") {
+        const src = await captions(localPath(archive, base, node.attrs.src ?? ""));
+        if (!src) return "";
+        props += attr("src", src);
+        for (const key of ["kind", "srclang", "label"]) props += attr(key, node.attrs[key]);
+        if (node.attrs.default !== undefined) props += " default";
+      }
       if (tag === "a") {
         const href = node.attrs.href ?? node.attrs["xlink:href"];
         const target = href && linkBase && base === path ? parseUrl(href, linkBase)?.href : href;
@@ -1228,7 +1402,9 @@ export async function openEpub(archive: JSZip) {
       };
     }
     try {
-      return { ...(await renderPage()), assets };
+      const page = await renderPage();
+      const cues = await narration();
+      return { ...page, ...(cues.length ? { narration: cues } : {}), assets };
     } catch (cause) {
       for (const url of assets) URL.revokeObjectURL(url);
       throw cause;
