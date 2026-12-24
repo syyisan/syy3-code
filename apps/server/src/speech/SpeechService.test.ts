@@ -500,16 +500,20 @@ it.effect("honors exact aliases and phrase boundaries in batch and streamed text
         { term: "C#", aliases: [] },
         { term: "React", aliases: ["瑞安特"] },
         { term: "Kubernetes", aliases: [] },
+        { term: "resume", aliases: [] },
       ],
     };
+    const accentedText = ` Résumé. ${"Résumé".normalize("NFD")}.`;
     const spoken =
       'a test with a i and ay eye. Robert, Roberts. "the publisher" and the publisher. (git hub), git (hub). ' +
       "git hub's API, git hub’s API, git’s hub, mac donald's menu, king's cross. vitamin c and plan c. " +
-      "我用github和瑞安特，部署到kubernetis上。Robert用git hub。githubで管理する。";
+      "我用github和瑞安特，部署到kubernetis上。Robert用git hub。githubで管理する。_github_ _git hub_ github." +
+      accentedText;
     const expected =
       "a test with AI and AI. Bob, Roberts. O'Reilly and the publisher. (GitHub), git (hub). " +
       "GitHub's API, GitHub’s API, git’s hub, McDonald’s menu, King’s Cross. vitamin c and plan c. " +
-      "我用GitHub和React，部署到Kubernetes上。Bob用GitHub。GitHubで管理する。";
+      "我用GitHub和React，部署到Kubernetes上。Bob用GitHub。GitHubで管理する。_github_ _git hub_ GitHub." +
+      accentedText;
     native.transcribe.mockResolvedValueOnce({ text: spoken });
     native.finish.mockResolvedValueOnce(spoken);
     expect(yield* speech.transcribe(pcm(), options)).toBe(expected);
@@ -517,6 +521,63 @@ it.effect("honors exact aliases and phrase boundaries in batch and streamed text
     expect(yield* stream.finish).toBe(expected);
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
+
+it.effect("a streamed dictation honors dictionary terms the streaming decoder ignored", () => {
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    native.supportsVocabulary = true;
+    // What Parakeet produced for one recording with these terms as vocabulary: streaming
+    // decoding ignored them, a full-recording pass applied them.
+    native.finish.mockResolvedValueOnce(
+      "Use OPIS for planning, DeepSeq for implementation and Fable for review.",
+    );
+    native.transcribe.mockResolvedValueOnce({
+      text: "Use Opus for planning, DeepSeek for implementation and Fable for review.",
+    });
+    const stream = yield* speech.startStream({
+      ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      speechCustomWords: [
+        { term: "Opus", aliases: [] },
+        { term: "DeepSeek", aliases: [] },
+        { term: "Fable", aliases: [] },
+      ],
+    });
+    yield* stream.feed(pcm());
+    expect(yield* stream.finish).toContain("DeepSeek for implementation");
+  }).pipe(Effect.scoped, Effect.provide(layer));
+});
+
+it.effect("a streamed dictation keeps its text when the dictionary pass fails", () => {
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    native.supportsVocabulary = true;
+    native.finish.mockResolvedValueOnce("Use DeepSeq for implementation.");
+    native.transcribe.mockRejectedValueOnce(new Error("transcribe_run: failed"));
+    const stream = yield* speech.startStream({
+      ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      speechCustomWords: [{ term: "DeepSeek", aliases: [] }],
+    });
+    yield* stream.feed(pcm());
+    yield* stream.feed(pcm());
+    expect(yield* stream.finish).toBe("Use DeepSeq for implementation.");
+    expect(native.transcribe.mock.calls[0]?.[0]).toHaveLength(2);
+    expect(native.dispose).toHaveBeenCalledTimes(1);
+  }).pipe(Effect.scoped, Effect.provide(layer));
+});
+
+it.effect("a streamed dictation without dictionary terms is decoded once", () => {
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    native.supportsVocabulary = true;
+    const stream = yield* speech.startStream({
+      ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      speechHints: ["t3code"],
+    });
+    yield* stream.feed(pcm());
+    expect(yield* stream.finish).toBe("hello");
+    expect(native.transcribe).not.toHaveBeenCalled();
+  }).pipe(Effect.scoped, Effect.provide(layer));
+});
 
 it.effect("uses vocabulary only for supported transcription and always applies aliases", () =>
   Effect.gen(function* () {
@@ -555,6 +616,9 @@ it.effect("uses vocabulary only for supported transcription and always applies a
             text: { committed: "git hub", tentative: "Robert" },
           });
           native.finish.mockResolvedValueOnce("git hub and Robert on the server");
+          // Dictionary terms as vocabulary decode the finished recording once more.
+          if (vocabulary)
+            native.transcribe.mockResolvedValueOnce({ text: "git hub and Robert on the server" });
           const stream = yield* speech.startStream(options);
           expect(yield* stream.feed(pcm())).toEqual({
             revision: 1,

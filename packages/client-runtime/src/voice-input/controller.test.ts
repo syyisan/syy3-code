@@ -313,7 +313,11 @@ describe("resolveTranscriptCommit", () => {
       "new text",
       "en-US",
     );
-    expect(result).toMatchObject({ kind: "commit", text: expected });
+    expect(result).toMatchObject({
+      kind: "commit",
+      text: expected,
+      selection: { start: 0, end: 0 },
+    });
   });
 
   it("keeps every citation when several were inserted while recording", () => {
@@ -346,6 +350,71 @@ describe("resolveTranscriptCommit", () => {
       resolveTranscriptCommit(captured, draft({ ownerKey: "other" }), "text", "en-US"),
     ).toEqual({
       kind: "stale",
+    });
+  });
+});
+
+describe("edits made while dictating", () => {
+  beforeEach(() => resetVoiceInputGlobalsForTests());
+
+  it.each([
+    ["a caret typed past the transcript", "hello world", 5, { start: 11, end: 11 }, 15],
+    ["a caret before the transcript", "hello world", 5, { start: 2, end: 2 }, 2],
+  ])("keeps %s where the person left it", (_case, text, spokenAt, selection, expected) => {
+    const captured = draft({ text, selection: { start: spokenAt, end: spokenAt } });
+    expect(
+      resolveTranscriptCommit(captured, draft({ text, selection }), "new", "en-US"),
+    ).toMatchObject({
+      kind: "commit",
+      text: "hello new world",
+      selection: { start: expected, end: expected },
+    });
+  });
+
+  it("reads the draft only after an unfinished composition settles", async () => {
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const waitForDraft = vi.fn(() => settled);
+    const harness = createHarness(
+      { waitForDraft },
+      draft({ text: "", selection: { start: 0, end: 0 } }),
+    );
+    await harness.controller.start();
+    const stopping = harness.controller.stop();
+    await vi.waitFor(() => expect(waitForDraft).toHaveBeenCalledOnce());
+    expect(harness.commits).toEqual([]);
+    harness.setDraft(draft({ text: "変換後", selection: { start: 3, end: 3 } }));
+    settle();
+    await stopping;
+    expect(harness.commits).toHaveLength(1);
+    expect(harness.commits[0]?.text).toContain("変換後");
+  });
+
+  it("drops the transcript when dictation is cancelled during a composition", async () => {
+    const waitForDraft = vi.fn(
+      (signal: AbortSignal) =>
+        new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve())),
+    );
+    const harness = createHarness({ waitForDraft });
+    await harness.controller.start();
+    const stopping = harness.controller.stop();
+    await vi.waitFor(() => expect(waitForDraft).toHaveBeenCalledOnce());
+    harness.controller.cancel();
+    await stopping;
+    expect(harness.commits).toEqual([]);
+  });
+});
+
+describe("select-all drafts", () => {
+  it("keeps the draft when its whole text was selected as dictation started", () => {
+    const text = "first dictation. second dictation.";
+    const captured = draft({ text, selection: { start: 0, end: text.length } });
+    expect(resolveTranscriptCommit(captured, captured, "third dictation", "en-US")).toEqual({
+      kind: "commit",
+      text: `${text} third dictation`,
+      selection: { start: text.length + 16, end: text.length + 16 },
     });
   });
 });

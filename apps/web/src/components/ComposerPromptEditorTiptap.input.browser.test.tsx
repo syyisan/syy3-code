@@ -38,6 +38,7 @@ import { act, fakeTimers, render } from "../../test/render";
 import { flatToMarkdown, pmToFlat, serializeEditorDoc } from "~/composer-rich-text-doc";
 import { isMacPlatform } from "~/lib/utils";
 import { registerCommands } from "~/shortcuts/dispatcher";
+import { useDictationShortcut } from "~/speech/useDictationShortcut";
 import {
   ComposerPromptEditorTiptap as ComposerPromptEditor,
   type ComposerPromptEditorHandle,
@@ -407,6 +408,97 @@ it.each([
     expect(serializeEditorDoc(editor.state.doc).value).toBe(declinedCapture ? "`word`" : "word");
   },
 );
+
+function RecordingComposer({ cancel }: { cancel: () => void }) {
+  useDictationShortcut({
+    keybindings: [],
+    speech: {
+      available: true,
+      state: { phase: "recording", error: null, errorAction: null },
+      start: async () => {},
+      stop: async () => {},
+      cancel,
+    },
+    disabled: false,
+    terminalOpen: false,
+    modelPickerOpen: false,
+  });
+  return composer("");
+}
+
+it("keeps dictation recording on an Escape the composing editor holds", async () => {
+  const cancel = vi.fn();
+  await using screen = await render(<RecordingComposer cancel={cancel} />);
+  const editor = editorIn(screen.container);
+  const pressEscape = () =>
+    act(async () => {
+      editor.view.dom.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          code: "Escape",
+          keyCode: 27,
+          isComposing: false,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  await act(async () => {
+    editor.view.focus();
+    editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
+  });
+  expect(editor.view.composing).toBe(true);
+  await pressEscape();
+  expect(cancel).not.toHaveBeenCalled();
+  await act(async () => {
+    editor.view.dom.dispatchEvent(new CompositionEvent("compositionend"));
+  });
+  await pressEscape();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
+it("places the requested range when a transcript lands, and waits out a composition", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const controlled = (value: string) => (
+    <ComposerPromptEditor
+      editorRef={editorRef}
+      value={value}
+      cursor={value.length}
+      richTextEnabled
+      contextRecords={new Map()}
+      skills={[]}
+      disabled={false}
+      placeholder=""
+      onChange={() => {}}
+      onPaste={() => {}}
+      onCommandKeyDown={() => false}
+    />
+  );
+  await using screen = await render(controlled("hello world"));
+  const editor = editorIn(screen.container);
+  await act(async () => {
+    editor.commands.focus("end");
+    editorRef.current?.requestSelectionRange("hello new world", { start: 10, end: 15 });
+  });
+  await screen.rerender(controlled("hello new world"));
+  expect(editorRef.current?.readSelectionRange()).toEqual({ start: 10, end: 15 });
+
+  const { signal } = new AbortController();
+  expect(editorRef.current?.waitForComposition(signal)).toBeUndefined();
+  await act(async () => {
+    editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
+  });
+  const settled = vi.fn();
+  const waiting = editorRef.current?.waitForComposition(signal)?.then(settled);
+  expect(waiting).toBeDefined();
+  await Promise.resolve();
+  expect(settled).not.toHaveBeenCalled();
+  await act(async () => {
+    editor.view.dom.dispatchEvent(new CompositionEvent("compositionend"));
+    await waiting;
+  });
+  expect(settled).toHaveBeenCalledOnce();
+});
 
 it.each([false, true])(
   "composes an umlaut without wrapping the preedit text (rich text: %s)",

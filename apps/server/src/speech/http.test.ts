@@ -11,6 +11,7 @@ import {
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   CloudSpeechError,
+  EnvironmentInternalError,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   SPEECH_MAX_OPTIONS_BYTES,
   TextGenerationError,
@@ -22,8 +23,11 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -37,6 +41,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { speechHttpApiLayer } from "./http.ts";
 
 const decodeSessionId = Schema.decodeUnknownSync(AuthSessionId);
+const decodeInternalError = Schema.decodeUnknownEffect(EnvironmentInternalError);
 
 const principalWith = (scopes: ReadonlySet<AuthEnvironmentScope>) =>
   Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
@@ -450,4 +455,76 @@ effectIt.effect("tells the client why transcript cleanup failed", () =>
     expect(response.ok).toBe(false);
     expect(yield* Effect.promise(() => response.text())).toContain(detail);
   }),
+);
+
+effectIt.effect(
+  "surfaces safe download failure detail on /api/voice/models/download and omits raw defects",
+  () =>
+    Effect.gen(function* () {
+      const tlsCause = new HttpClientError.HttpClientError({
+        reason: new HttpClientError.TransportError({
+          request: HttpClientRequest.get("https://huggingface.co/secret-org/model?token=secret"),
+          cause: new TypeError("fetch failed", {
+            cause: Object.assign(new Error("self signed certificate in certificate chain"), {
+              code: "SELF_SIGNED_CERT_IN_CHAIN",
+            }),
+          }),
+        }),
+      });
+      const rawCause = PlatformError.systemError({
+        _tag: "Unknown",
+        module: "FileSystem",
+        method: "writeFile",
+        cause: new Error("raw /secret/path defect"),
+      });
+      let cause: unknown = tlsCause;
+      const { handler, dispose } = HttpRouter.toWebHandler(
+        HttpApiBuilder.layer(HttpApi.make("environment").add(EnvironmentVoiceHttpApi)).pipe(
+          Layer.provide(speechHttpApiLayer),
+          Layer.provide(principal(AuthSettingsWriteScope)),
+          Layer.provide(
+            Layer.mock(SpeechService.SpeechService)({
+              downloadModel: () =>
+                Effect.suspend(
+                  () =>
+                    new SpeechService.SpeechOperationError({ operation: "model download", cause }),
+                ),
+            }),
+          ),
+          Layer.provide(dependencies),
+          Layer.provide(HttpServer.layerServices),
+          Layer.provide(NodeServices.layer),
+        ),
+        { disableLogger: true },
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(dispose));
+      const context = yield* Layer.build(NodeServices.layer);
+      const post = Effect.promise(() =>
+        handler(
+          new Request("http://localhost/api/voice/models/download", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ modelId: "handy-computer/parakeet-unified-en-0.6b-gguf" }),
+          }),
+          context,
+        ).then(async (response) => ({ status: response.status, body: await response.json() })),
+      );
+
+      const tls = yield* post;
+      expect(tls.status).toBe(500);
+      const tlsError = yield* decodeInternalError(tls.body);
+      expect(tlsError.detail).toContain("SELF_SIGNED_CERT_IN_CHAIN");
+      expect(tlsError.detail).toContain("NODE_EXTRA_CA_CERTS");
+      expect(tlsError.detail).not.toContain("token=secret");
+      expect(tlsError.message).toBe(tlsError.detail);
+
+      cause = rawCause;
+      const raw = yield* post;
+      expect(raw.status).toBe(500);
+      const rawError = yield* decodeInternalError(raw.body);
+      expect(rawError.detail).toBeUndefined();
+      expect(rawError.message).toBe(
+        "The environment failed to answer this request (internal_error).",
+      );
+    }),
 );
