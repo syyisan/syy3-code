@@ -327,6 +327,12 @@ const isTaskFolderError = Schema.is(TaskFolderError);
 export const taskFolderRefusal = (error: unknown) =>
   isTaskFolderError(error) && error.cause === undefined ? error.detail : undefined;
 
+export const leadsToShareRefusal = (worktreePath: string) =>
+  new TaskFolderError({
+    operation: "create",
+    detail: `${worktreePath} may lead onto another network share. Remove the link to restore the thread's worktree.`,
+  });
+
 /**
  * A caller's answer for who asked. Whether a person approved the command's text and whether
  * policy allows it are not the caller's to answer: this service checks both at every run.
@@ -2347,10 +2353,7 @@ const make = Effect.gen(function* () {
       ...taskFolder.repositories,
     ]) {
       if (!(yield* worktreeLeadsToShare(worktreePath, repositoryPath))) continue;
-      return yield* new TaskFolderError({
-        operation: "create",
-        detail: `${worktreePath} may lead onto another network share. Remove the link to restore the thread's worktree.`,
-      });
+      return yield* leadsToShareRefusal(worktreePath);
     }
     // A project that lays its own folder out rebuilds it; whatever is still missing after that
     // comes back as a plain checkout below.
