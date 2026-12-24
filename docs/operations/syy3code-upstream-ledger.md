@@ -7,6 +7,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#35 SQLite の読み取り、同期、Usage の高速化](upstream-ledger/syy3-35.md)
 - [#40 送信ショートカットと添付のパス挿入、他ホストの新規スレッドリンク](upstream-ledger/40.md)
 - [#41 オフラインになりやすいマシンを待たない同期](upstream-ledger/41.md)
+- [#42 `check:changed` の i18n 検査とコンパクト出力、開発用の設定](upstream-ledger/syy3-42.md)
 - [#43 複数の環境の検索から、サブエージェントと委譲されたスレッドを外す](upstream-ledger/syy3-43.md)
 - [#44 最近のスレッド検索履歴と未使用ナビ項目の非表示](upstream-ledger/44.md)
 - [#45: 音声認識モデルの手動アンロード](upstream-ledger/syy3-45.md)

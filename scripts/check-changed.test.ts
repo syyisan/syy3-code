@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { expect } from "vite-plus/test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Option from "effect/Option";
 import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
@@ -16,6 +17,8 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
+  changedInputCategories,
+  compactStepOutput,
   comparisonBase,
   defaultConcurrency,
   docReaderTests,
@@ -23,6 +26,7 @@ import {
   ignoredCheckInputs,
   runSteps,
   splitTests,
+  type InputCategoryDigests,
   type Step,
 } from "./check-changed.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
@@ -146,12 +150,15 @@ describe("check:changed", () => {
 
   it("runs the .github/scripts node:test files with node --test, not vitest", () => {
     assert.deepStrictEqual(
-      splitTests([
-        "apps/server/src/ws.test.ts",
-        ".github/scripts/ci-changes.test.cjs",
-        ".github\\scripts\\thread-transfer-report.test.cjs",
-        "scripts/check-changed.test.ts",
-      ]),
+      splitTests(
+        [
+          "apps/server/src/ws.test.ts",
+          ".github/scripts/ci-changes.test.cjs",
+          ".github\\scripts\\thread-transfer-report.test.cjs",
+          "scripts/check-changed.test.ts",
+        ],
+        "win32",
+      ),
       {
         vitestTests: ["apps/server/src/ws.test.ts", "scripts/check-changed.test.ts"],
         nodeTests: [
@@ -164,12 +171,15 @@ describe("check:changed", () => {
 
   it("passes each test once when git and the sibling scan spell it with different separators", () => {
     assert.deepStrictEqual(
-      splitTests([
-        "scripts/check-changed.test.ts",
-        NodePath.win32.join("scripts", "check-changed.test.ts"),
-        ".github/scripts/ci-changes.test.cjs",
-        NodePath.win32.join(".github", "scripts", "ci-changes.test.cjs"),
-      ]),
+      splitTests(
+        [
+          "scripts/check-changed.test.ts",
+          NodePath.win32.join("scripts", "check-changed.test.ts"),
+          ".github/scripts/ci-changes.test.cjs",
+          NodePath.win32.join(".github", "scripts", "ci-changes.test.cjs"),
+        ],
+        "win32",
+      ),
       {
         vitestTests: ["scripts/check-changed.test.ts"],
         nodeTests: [".github/scripts/ci-changes.test.cjs"],
@@ -415,6 +425,7 @@ function launcherFixture() {
     }),
   );
   write("packages/example/package.json", JSON.stringify({ name: "example" }));
+  write("packages/web/package.json", JSON.stringify({ name: "@t3tools/web" }));
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");
   write(
@@ -428,8 +439,28 @@ function launcherFixture() {
     import path from 'node:path';
     const args = process.argv.slice(2);
     fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
-    console.log('fixture stdout: ' + args[0]);
-    console.error('fixture stderr: ' + args[0]);
+    if (process.env.FORMAT_ADD_FILE && args[0] === 'fmt' && !args.includes('--check')) {
+      const dest = path.join(process.cwd(), process.env.FORMAT_ADD_FILE);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, 'export const concurrent = 1;\\n');
+    }
+    if (process.env.FORMAT_REWRITE && args[0] === 'fmt' && !args.includes('--check')) {
+      const target = args.at(-1);
+      fs.writeFileSync(path.join(process.cwd(), target), fs.readFileSync(path.join(process.cwd(), target), 'utf8') + '// formatted\\n');
+    }
+    if (process.env.MUTATE_STEP === args[0] && process.env.MUTATE_FILE) {
+      const dest = path.join(process.cwd(), process.env.MUTATE_FILE);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, 'export declare const generated: number;\\n');
+    }
+    if (process.env.NOISY_STEP === args[0]) {
+      for (let i = 1; i <= 50; i += 1) console.log('✓ ok line ' + i);
+      console.log('FAIL packages/example/foo.test.ts');
+      console.error('AssertionError: expected 1 to be 2');
+    } else {
+      console.log('fixture stdout: ' + args[0]);
+      console.error('fixture stderr: ' + args[0]);
+    }
     process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
   `,
   );
@@ -473,12 +504,26 @@ function launcherFixture() {
     root,
     source,
     write,
-    run(failStep = "") {
-      return NodeChildProcess.spawnSync(process.execPath, ["scripts/check-changed.ts", "HEAD"], {
-        cwd: root,
-        encoding: "utf8",
-        env: { ...env, TEMP: NodeOS.tmpdir(), RECORDS: records, FAIL_STEP: failStep },
-      });
+    run(
+      failStep = "",
+      extraArgs: ReadonlyArray<string> = [],
+      extraEnv: Record<string, string> = {},
+    ) {
+      return NodeChildProcess.spawnSync(
+        process.execPath,
+        ["scripts/check-changed.ts", ...extraArgs, "HEAD"],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...env,
+            TEMP: NodeOS.tmpdir(),
+            RECORDS: records,
+            FAIL_STEP: failStep,
+            ...extraEnv,
+          },
+        },
+      );
     },
     calls: (): Array<{ args: Array<string>; cwd: string }> =>
       NodeFS.readdirSync(records).map((file) =>
@@ -489,6 +534,21 @@ function launcherFixture() {
     },
   };
 }
+
+it("invalidates cached checks for same-size tracked binary edits", () => {
+  using project = launcherFixture();
+  const run = () => {
+    const result = project.run("", ["--compact"]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    return result.stdout;
+  };
+
+  project.write(project.source, "a\0b");
+  expect(run()).toContain("cache: updated");
+  expect(run()).toContain("cache: hit");
+  project.write(project.source, "a\0c");
+  expect(run()).toContain("cache: updated");
+});
 
 it("checks changed source paths through the Windows launcher", () => {
   using project = launcherFixture();
@@ -524,6 +584,48 @@ it("lints an Astro component and runs knip when only it changed", () => {
   expect(commands).toContainEqual(["exec", "knip", "--exports"]);
 });
 
+it.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "checks untracked files whose names Git quotes",
+  () => {
+    using project = launcherFixture();
+    const quoted = 'packages/example/say "hi".test.ts';
+    project.write(quoted, "export const value = 1;\n");
+    const result = project.run();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(project.calls().find(({ args }) => args[0] === "lint")?.args).toContain(quoted);
+  },
+);
+
+it("runs the surviving sibling test of a deleted source", () => {
+  using project = launcherFixture();
+  const sibling = project.source.replace(/\.ts$/, ".test.ts");
+  project.write(sibling, "export const value = 1;\n");
+  NodeChildProcess.execFileSync("git", ["add", "."], { cwd: project.root, env });
+  NodeChildProcess.execFileSync("git", ["commit", "-m", "sibling test"], {
+    cwd: project.root,
+    env,
+    stdio: "pipe",
+  });
+  NodeFS.rmSync(NodePath.join(project.root, project.source));
+  const result = project.run();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(project.calls().find(({ args }) => args[0] === "test")?.args).toContain(sibling);
+});
+
+it("checks the i18n catalogs once a client app is affected", () => {
+  using project = launcherFixture();
+  const i18n = () => project.calls().filter(({ args }) => args.join(" ") === "run i18n:check");
+  project.write(project.source, "export const value = 2;\n");
+  const unrelated = project.run();
+  expect(unrelated.status, unrelated.stdout + unrelated.stderr).toBe(0);
+  expect(i18n()).toEqual([]);
+
+  project.write("packages/web/src/i18n/translations/de.json", "{}\n");
+  const result = project.run("run");
+  expect(i18n()).toEqual([{ args: ["run", "i18n:check"], cwd: project.root }]);
+  expect(result.stdout).toContain("FAIL  i18n");
+});
+
 it.each(["install", "lint"])("reports a failing %s step with its output", (step) => {
   using project = launcherFixture();
   project.write(project.source, "export const value = 2;\n");
@@ -544,6 +646,135 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
   expect(result.stdout + result.stderr).toContain(`fixture stderr: ${step}`);
   expect(result.stdout).toContain(step === "install" ? "FAIL  unused patches" : "FAIL  lint");
   if (step === "lint") expect(result.stdout).toContain("pass  unused patches");
+  expect(
+    NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
+  ).toBe(false);
+});
+
+it("extracts the first diagnostic line in compactStepOutput and handles non-diagnostic walls", () => {
+  const short = "line 1\nline 2\n";
+  expect(compactStepOutput(short, 10)).toBe("line 1\nline 2");
+
+  const withAnsiDiag = [
+    "stderr | passing test logged Error: expected transient",
+    ...Array.from({ length: 12 }, (_, i) => `✓ pass ${i + 1}`),
+    "\u001b[31mFAIL\u001b[0m packages/example/foo.test.ts",
+    "AssertionError: expected true to be false",
+    ...Array.from({ length: 10 }, (_, i) => `detail ${i + 1}`),
+  ].join("\n");
+  const focused = compactStepOutput(withAnsiDiag, 6);
+  expect(focused).toContain("earlier lines omitted");
+  expect(focused).toContain("FAIL");
+  expect(focused).toContain("AssertionError: expected true to be false");
+  expect(focused).toContain("more lines omitted; rerun without --compact for full output");
+
+  const plain = Array.from({ length: 20 }, (_, i) => `output ${i + 1}`).join("\n");
+  const split = compactStepOutput(plain, 6);
+  expect(split).toContain("output 1");
+  expect(split).toContain("output 20");
+  expect(split).toContain("14 lines omitted");
+});
+
+it("names changed cache categories", () => {
+  const base: InputCategoryDigests = {
+    tracked: "a",
+    untracked: "a",
+    generated: "a",
+    declarations: "a",
+    env: "a",
+    install: "a",
+  };
+  expect(changedInputCategories(base, { ...base, declarations: "b", generated: "b" })).toEqual([
+    "generated files",
+    "declarations",
+  ]);
+});
+
+it("--compact omits passing step output, shows failing diagnostics, preserves exit code, and reports cache status", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+
+  const failed = project.run("lint", ["--compact"], { NOISY_STEP: "lint" });
+  expect(failed.status, failed.stdout + failed.stderr).toBe(1);
+  expect(failed.stdout).not.toContain("fixture stdout: fmt");
+  expect(failed.stdout).not.toContain("> vp format");
+  expect(failed.stdout).toContain("> vp lint  FAIL");
+  expect(failed.stdout).toContain("FAIL packages/example/foo.test.ts");
+  expect(failed.stdout).toContain("AssertionError: expected 1 to be 2");
+  expect(failed.stdout).toContain("earlier lines omitted");
+  expect(failed.stdout).toContain("pass  format");
+  expect(failed.stdout).toContain("FAIL  lint");
+
+  const passed = project.run("", ["--compact"]);
+  expect(passed.status, passed.stdout + passed.stderr).toBe(0);
+  expect(passed.stdout).not.toContain("fixture stdout:");
+  expect(passed.stdout).toContain("check:changed summary");
+  expect(passed.stdout).toContain("  cache: updated");
+
+  const cached = project.run("", ["--compact"]);
+  expect(cached.status, cached.stdout + cached.stderr).toBe(0);
+  expect(cached.stdout).toContain("Nothing changed since the last passing run.");
+  expect(cached.stdout).toContain("  cache: hit");
+});
+
+it("--format formats changed files before running checks and caches the post-format state", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+
+  const formatted = project.run("", ["--format"], { FORMAT_REWRITE: "1" });
+  expect(formatted.status, formatted.stdout + formatted.stderr).toBe(0);
+  const fmtCalls = project.calls().filter(({ args }) => args[0] === "fmt");
+  expect(fmtCalls.map(({ args }) => args)).toContainEqual([
+    "fmt",
+    "--no-error-on-unmatched-pattern",
+    project.source,
+  ]);
+  expect(fmtCalls.map(({ args }) => args)).toContainEqual([
+    "fmt",
+    "--check",
+    "--no-error-on-unmatched-pattern",
+    project.source,
+  ]);
+  expect(formatted.stdout).toContain("pass  format");
+  expect(formatted.stdout).toContain("  cache: updated");
+  expect(formatted.stdout).not.toContain("pass not cached");
+  expect(NodeFS.readFileSync(NodePath.join(project.root, project.source), "utf8")).toContain(
+    "// formatted",
+  );
+
+  // Subsequent run hits the cache written for the formatted file.
+  const second = project.run("", ["--format"]);
+  expect(second.status, second.stdout + second.stderr).toBe(0);
+  expect(second.stdout).toContain("  cache: hit");
+});
+
+it("--format rebuilds the check plan after formatting so concurrent edits are checked before caching", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  const added = "packages/example/added-during-format.ts";
+
+  const result = project.run("", ["--format", "--compact"], { FORMAT_ADD_FILE: added });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const lintCall = project.calls().find(({ args }) => args[0] === "lint");
+  expect(lintCall?.args).toContain(added);
+  const checkFmtCall = project
+    .calls()
+    .find(({ args }) => args[0] === "fmt" && args.includes("--check"));
+  expect(checkFmtCall?.args).toContain(added);
+});
+
+it("reports which input category changed when files mutate during a passing run", () => {
+  using project = launcherFixture();
+  project.write(".gitignore", "node_modules/\nrecords/\ndist/\n");
+  project.write(project.source, "export const value = 2;\n");
+
+  const mutated = project.run("", ["--compact"], {
+    MUTATE_STEP: "lint",
+    MUTATE_FILE: "dist/generated.d.ts",
+  });
+  expect(mutated.status, mutated.stdout + mutated.stderr).toBe(0);
+  expect(mutated.stdout).toContain("pass not cached: declarations changed during the run");
+  expect(mutated.stdout).not.toContain("  cache: updated");
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
