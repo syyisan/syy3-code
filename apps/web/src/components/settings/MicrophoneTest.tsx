@@ -11,6 +11,7 @@ import workletUrl from "../../speech/pcmWorklet.ts?worker&url";
 import { VoiceWaveform } from "../chat/VoiceInputPill";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { useAdvancedSettingsOpen } from "./AdvancedSettings";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
@@ -199,6 +200,15 @@ export function MicrophoneTest({
     discard();
     setError(null);
   };
+
+  const advancedOpen = useAdvancedSettingsOpen();
+  const stopWhenHidden = useStableCallback(() => {
+    if (capture.current) cancel();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the microphone when the fold hides the Stop button
+  useEffect(() => {
+    if (!advancedOpen) stopWhenHidden();
+  }, [advancedOpen, stopWhenHidden]);
 
   const control =
     phase === "recording" || phase === "starting" ? (

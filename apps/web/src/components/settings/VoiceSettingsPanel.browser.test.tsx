@@ -396,6 +396,8 @@ it("tests the selected model after download and preserves its transcript across 
     return fetch(input, init);
   });
   const transcript = "Keep this transcript.";
+  let phase: "idle" | "recording" = "idle";
+  const cancel = vi.fn();
   using _scope = vi.mocked(useEnvironmentScope).mockReturnValue(true);
   using _locale = vi.mocked(useFormattingLocale).mockReturnValue("ar-EG");
   await vi.mocked(useVoiceTranscriptionDestination).withImplementation(
@@ -421,7 +423,7 @@ it("tests the selected model after download and preserves its transcript across 
             cancelDownload: async () => {},
             startRecording: async () => {},
           },
-          state: { phase: "idle", error: null, errorAction: null },
+          state: { phase, error: null, errorAction: null },
           preview: null,
           levelSource: null,
           recordingStartedAt: null,
@@ -437,15 +439,16 @@ it("tests the selected model after download and preserves its transcript across 
           stop: async () => {},
           prewarm: () => {},
           bindRecording: () => ({ stop: async () => {}, cancel: () => {} }),
-          cancel: () => {},
+          cancel,
           skipPostProcessing: () => {},
         }),
         async () => {
-          await using screen = await render(
+          const panel = () => (
             <SettingsScopeProvider search={{}} onChange={() => {}}>
               <VoiceSettingsPanel />
-            </SettingsScopeProvider>,
+            </SettingsScopeProvider>
           );
+          await using screen = await render(panel());
           await expect.element(screen.getByText(/٠ MB/).first()).toBeVisible();
           const testModel = screen.getByRole("button", { name: "Test model", exact: true });
           const download = screen.getByRole("button", { name: "Download", exact: true });
@@ -499,6 +502,14 @@ it("tests the selected model after download and preserves its transcript across 
               screen.container.querySelector('[aria-label="Test transcript"]')?.textContent,
             ).toBe(transcript),
           );
+
+          // The fold hides the stop button, so closing it stops the recording.
+          const advanced = screen.getByRole("button", { name: "Advanced", exact: true });
+          phase = "recording";
+          await screen.rerender(panel());
+          expect(cancel).not.toHaveBeenCalled();
+          await userEvent.click(advanced);
+          await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
         },
       );
     },
@@ -1067,6 +1078,30 @@ it("records from the first connected microphone in the saved order", async () =>
   await expect
     .element(screen.getByRole("button", { name: "Forget System default" }))
     .not.toBeInTheDocument();
+});
+
+it("releases the microphone when Advanced closes during a microphone test", async () => {
+  await using context = new AsyncDisposableStack();
+  const audio = context.adopt(new AudioContext(), (value) => value.close());
+  const { stream } = audio.createMediaStreamDestination();
+  using _microphone = vi.spyOn(navigator.mediaDevices, "getUserMedia").mockResolvedValue(stream);
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  const advanced = screen.getByRole("button", { name: "Advanced", exact: true });
+  await userEvent.click(advanced);
+  await userEvent.click(screen.getByRole("button", { name: "Record", exact: true }));
+  await expect.element(screen.getByRole("button", { name: "Stop recording" })).toBeEnabled();
+  expect(stream.getTracks().map((track) => track.readyState)).toEqual(["live"]);
+
+  await userEvent.click(advanced);
+  await vi.waitFor(() =>
+    expect(stream.getTracks().map((track) => track.readyState)).toEqual(["ended"]),
+  );
+  await userEvent.click(advanced);
+  await expect.element(screen.getByRole("button", { name: "Record", exact: true })).toBeVisible();
 });
 
 it("keeps right-to-left dictionary entries and text fields in their own direction", async () => {
