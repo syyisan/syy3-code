@@ -22295,6 +22295,16 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000693", result: "Shipped." }),
       );
       yield* harness.awaitTerminal(4);
+      // A watch update reaches Claude as user input, so a prediction can imitate one.
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "prompt_suggestion",
+          suggestion: "Update on pull request #42: checks passed",
+          uuid: "00000000-0000-4000-8000-000000000695",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
       yield* Queue.offer(
         harness.sdkMessages,
         claudeSdkFrame({

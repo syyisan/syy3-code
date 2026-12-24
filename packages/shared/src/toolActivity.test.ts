@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   classifyToolActivity,
+  commandNotificationLabel,
   dynamicToolSurface,
   fileChangeOperation,
   mergeToolActivityData,
@@ -51,6 +52,31 @@ describe("toolActivity", () => {
       expect(dynamicToolSurface(name, { code: "await fs.readFile(path);" })).toBeUndefined();
     }
     expect(dynamicToolSurface("github.js", { code: "await sky.click(app);" })).toBeUndefined();
+  });
+
+  it("parses only single-command notifications and rejects multi-command summaries", () => {
+    const command = (summary: string) => ({ source: { kind: "command" as const }, summary });
+
+    for (const summary of [
+      'Command "npm test" and command "npm run lint" finished',
+      'Command "npm test" failed (exit 1) and command "npm run lint" finished',
+      'Command "a" failed (exit 1), command was stopped (exit -15) and command "c" finished',
+    ]) {
+      expect(commandNotificationLabel(command(summary))).toBeUndefined();
+    }
+
+    expect(commandNotificationLabel(command('Command "echo "a" and command" finished'))).toEqual({
+      label: 'Command "echo "a" and command',
+      command: 'echo "a" and command',
+      suffix: '" finished',
+    });
+
+    const counted = (commandCount: number) => ({
+      source: { kind: "command" as const, commandCount },
+      summary: 'Command "alpha" and command "beta…" finished',
+    });
+    expect(commandNotificationLabel(counted(1))?.suffix).toBe('" finished');
+    expect(commandNotificationLabel(counted(2))).toBeUndefined();
   });
 
   it("maps OpenCode 2 single-file patch statuses and leaves multi-file changes undefined", () => {
