@@ -6177,7 +6177,6 @@
   "4333d220c55ba5e4": "Workspace query failed.",
   "422c1671dfcfe474": "''{path}'' does not exist.",
   "20194b81e50497ad": "Unable to load folder.",
-  "4d36ce6cf7741341": "Preparing file download…",
   "0d50b5bfe7151ece": "Could not download file",
   "0061fff77e36bd4f": "Could not reach the server.",
   "04dfdd46e3dd4a2e": "Something went wrong. Try again.",
@@ -14157,5 +14156,6 @@
   ],
   "9eed6b8050b41f7a": "Nothing loaded so far matches it. Load more pull requests to search older ones, or try fewer words.",
   "c0bfb4787415f8b3": "Context merged back. Your next message will include it.",
-  "6df97d753d16fa67": "{hidden, plural, one {{hidden} hidden} other {{hidden} hidden}}"
+  "6df97d753d16fa67": "{hidden, plural, one {{hidden} hidden} other {{hidden} hidden}}",
+  "295bd730779b047f": "Downloading file…"
 }

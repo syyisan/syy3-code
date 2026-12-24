@@ -6175,7 +6175,6 @@
   "4333d220c55ba5e4": "Falló la consulta al espacio de trabajo.",
   "422c1671dfcfe474": "''{path}'' no existe.",
   "20194b81e50497ad": "No se puede cargar la carpeta.",
-  "4d36ce6cf7741341": "Preparando la descarga del archivo…",
   "0d50b5bfe7151ece": "No se pudo descargar el archivo",
   "0061fff77e36bd4f": "No se pudo acceder al servidor.",
   "04dfdd46e3dd4a2e": "Algo salió mal. Vuelve a intentarlo.",
@@ -14139,5 +14138,6 @@
   ],
   "9eed6b8050b41f7a": "Ninguna pull request cargada hasta ahora coincide. Carga más pull requests para buscar en las más antiguas o prueba con menos palabras.",
   "c0bfb4787415f8b3": "Contexto fusionado de vuelta. Tu próximo mensaje lo incluirá.",
-  "6df97d753d16fa67": "{hidden, plural, one {{hidden} oculto} other {{hidden} ocultos}}"
+  "6df97d753d16fa67": "{hidden, plural, one {{hidden} oculto} other {{hidden} ocultos}}",
+  "295bd730779b047f": "Descargando el archivo…"
 }

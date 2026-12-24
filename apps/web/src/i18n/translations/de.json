@@ -6176,7 +6176,6 @@
   "4333d220c55ba5e4": "Abfrage des Arbeitsbereichs fehlgeschlagen.",
   "422c1671dfcfe474": "''{path}'' existiert nicht.",
   "20194b81e50497ad": "Ordner kann nicht geladen werden.",
-  "4d36ce6cf7741341": "Dateidownload wird vorbereitet…",
   "0d50b5bfe7151ece": "Datei konnte nicht heruntergeladen werden",
   "0061fff77e36bd4f": "Der Server ist nicht erreichbar.",
   "04dfdd46e3dd4a2e": "Etwas ist schiefgelaufen. Versuche es erneut.",
@@ -14144,5 +14143,6 @@
   ],
   "9eed6b8050b41f7a": "Bisher passt keiner der geladenen Pull Requests. Lade weitere Pull Requests, um ältere zu durchsuchen, oder versuche weniger Wörter.",
   "c0bfb4787415f8b3": "Kontext zurückgeführt. Deine nächste Nachricht enthält ihn.",
-  "6df97d753d16fa67": "{hidden, plural, one {{hidden} ausgeblendet} other {{hidden} ausgeblendet}}"
+  "6df97d753d16fa67": "{hidden, plural, one {{hidden} ausgeblendet} other {{hidden} ausgeblendet}}",
+  "295bd730779b047f": "Datei wird heruntergeladen…"
 }

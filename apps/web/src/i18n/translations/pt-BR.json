@@ -6175,7 +6175,6 @@
   "4333d220c55ba5e4": "Falha na consulta ao workspace.",
   "422c1671dfcfe474": "''{path}'' não existe.",
   "20194b81e50497ad": "Não foi possível carregar a pasta.",
-  "4d36ce6cf7741341": "Preparando o download do arquivo…",
   "0d50b5bfe7151ece": "Não foi possível baixar o arquivo",
   "0061fff77e36bd4f": "Não foi possível acessar o servidor.",
   "04dfdd46e3dd4a2e": "Algo deu errado. Tente novamente.",
@@ -14143,5 +14142,6 @@
   ],
   "9eed6b8050b41f7a": "Nenhum pull request carregado até agora corresponde. Carregue mais pull requests para pesquisar os mais antigos ou tente menos palavras.",
   "c0bfb4787415f8b3": "Contexto mesclado de volta. Sua próxima mensagem vai incluí-lo.",
-  "6df97d753d16fa67": "{hidden, plural, one {{hidden} oculto} other {{hidden} ocultos}}"
+  "6df97d753d16fa67": "{hidden, plural, one {{hidden} oculto} other {{hidden} ocultos}}",
+  "295bd730779b047f": "Baixando o arquivo…"
 }

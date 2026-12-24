@@ -5,6 +5,7 @@ import { useFileDownload } from "./useFileDownload";
 
 const state = vi.hoisted(() => ({
   canRead: true,
+  hostEnvironmentId: null as string | null,
   createUrl: vi.fn(async () => ({
     _tag: "Success",
     value: { relativeUrl: "/api/assets/t/a.zip" },
@@ -21,6 +22,10 @@ vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
   useEnvironmentScope: () => state.canRead,
   readPreparedConnection: () => ({ httpBaseUrl: "https://host.example/" }) as never,
+}));
+vi.mock(import("~/state/primaryEnvironment"), async (original) => ({
+  ...(await original()),
+  readHostEnvironmentId: () => state.hostEnvironmentId,
 }));
 vi.mock("~/state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => state.createUrl }));
 vi.mock("../media/mediaContent", () => ({ downloadMedia: state.download }));
@@ -55,10 +60,11 @@ it.each([
   { name: "a quick failure shows only the error", waitMs: 299, fails: true, shown: [undefined] },
   { name: "a slow save closes its progress", waitMs: 300, fails: false, shown: [], closed: 1 },
   { name: "a slow failure replaces its progress", waitMs: 300, fails: true, shown: ["progress"] },
-])("$name", async ({ waitMs, fails, shown, closed = 0 }) => {
+])("on this computer, $name", async ({ waitMs, fails, shown, closed = 0 }) => {
   vi.useFakeTimers();
   using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
   state.canRead = true;
+  state.hostEnvironmentId = environmentId;
   state.toasts.add.mockClear();
   state.toasts.close.mockClear();
   const transfer = Promise.withResolvers<void>();
@@ -78,4 +84,19 @@ it.each([
     ...shown.map((id) => expect.objectContaining({ id, type: "error", description: "offline" })),
   ]);
   expect(state.toasts.close.mock.calls).toEqual(closed ? [["progress"]] : []);
+});
+
+it("shows progress for another computer's file as soon as you click", async () => {
+  state.canRead = true;
+  state.hostEnvironmentId = "this-computer";
+  state.toasts.add.mockClear();
+  state.toasts.close.mockClear();
+  const transfer = Promise.withResolvers<void>();
+  state.download.mockImplementationOnce(() => transfer.promise);
+
+  useFileDownload(environmentId)!("/repo", "a.zip");
+  expect(state.toasts.add.mock.calls).toEqual([[expect.objectContaining({ type: "loading" })]]);
+
+  transfer.resolve();
+  await vi.waitFor(() => expect(state.toasts.close.mock.calls).toEqual([["progress"]]));
 });

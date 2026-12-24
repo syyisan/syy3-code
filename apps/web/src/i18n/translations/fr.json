@@ -6176,7 +6176,6 @@
   "4333d220c55ba5e4": "Échec de la requête sur l’espace de travail.",
   "422c1671dfcfe474": "''{path}'' n’existe pas.",
   "20194b81e50497ad": "Impossible de charger le dossier.",
-  "4d36ce6cf7741341": "Préparation du téléchargement du fichier…",
   "0d50b5bfe7151ece": "Impossible de télécharger le fichier",
   "0061fff77e36bd4f": "Impossible de joindre le serveur.",
   "04dfdd46e3dd4a2e": "Une erreur s’est produite. Réessayez.",
@@ -14143,5 +14142,6 @@
   ],
   "9eed6b8050b41f7a": "Aucune pull request chargée jusqu’ici ne correspond. Chargez plus de pull requests pour chercher dans les plus anciennes, ou essayez moins de mots.",
   "c0bfb4787415f8b3": "Contexte fusionné. Votre prochain message l’inclura.",
-  "6df97d753d16fa67": "{hidden, plural, one {{hidden} masqué} other {{hidden} masqués}}"
+  "6df97d753d16fa67": "{hidden, plural, one {{hidden} masqué} other {{hidden} masqués}}",
+  "295bd730779b047f": "Téléchargement du fichier…"
 }
