@@ -81,6 +81,7 @@ it("paints only matches near the viewport plus the active one, in a row with mor
       query="e"
       activeRowId="row"
       activeOccurrence={count - 1}
+      navigationId={0}
       onActiveRange={onActiveRange}
     />,
   );
@@ -124,6 +125,7 @@ it("paints every match near the viewport when cells lay text out in a different 
       query="e"
       activeRowId={null}
       activeOccurrence={0}
+      navigationId={0}
       onActiveRange={() => {}}
     />,
   );
@@ -148,6 +150,7 @@ it("skips a hidden block's matches without measuring each one", async () => {
       query="e"
       activeRowId={null}
       activeOccurrence={0}
+      navigationId={0}
       onActiveRange={() => {}}
     />,
   );
@@ -157,10 +160,13 @@ it("skips a hidden block's matches without measuring each one", async () => {
 
 it("registers a row's matches only while it is near the viewport, and again after its text changes", async () => {
   using timeline = mountTimeline(
-    `<div data-timeline-row-id="near"><div data-thread-find-text>e e e</div></div>
-     <div style="height: 5000px"></div>
-     <div data-timeline-row-id="far"><div data-thread-find-text>e e</div></div>`,
+    `<div data-list style="height: 100%; overflow: auto">
+       <div data-timeline-row-id="near"><div data-thread-find-text>e e e</div></div>
+       <div style="height: 5000px"></div>
+       <div data-timeline-row-id="far"><div data-thread-find-text>e e</div></div>
+     </div>`,
   );
+  const list = timeline.container.querySelector("[data-list]")!;
   const [near, far] = [...timeline.container.querySelectorAll("[data-thread-find-text]")];
   const onActiveRange = vi.fn<(range: Range | null) => void>();
   await using _screen = await render(
@@ -169,6 +175,7 @@ it("registers a row's matches only while it is near the viewport, and again afte
       query="e"
       activeRowId="far"
       activeOccurrence={1}
+      navigationId={0}
       onActiveRange={onActiveRange}
     />,
   );
@@ -179,7 +186,7 @@ it("registers a row's matches only while it is near the viewport, and again afte
   near!.append(" e");
   await vi.waitFor(() => expect(paintedIn(near!)).toBe(4));
 
-  timeline.container.scrollTop = timeline.container.scrollHeight;
+  list.scrollTop = list.scrollHeight;
   await vi.waitFor(() => expect([paintedIn(near!), paintedIn(far!)]).toEqual([0, 1]));
 });
 
@@ -194,6 +201,7 @@ it("paints a row's matches once the hidden wrapper around it is revealed", async
       query="e"
       activeRowId={null}
       activeOccurrence={0}
+      navigationId={0}
       onActiveRange={() => {}}
     />,
   );
@@ -201,4 +209,48 @@ it("paints a row's matches once the hidden wrapper around it is revealed", async
 
   timeline.container.querySelector("#wrap")!.removeAttribute("hidden");
   await vi.waitFor(() => expect(paintedIn(text)).toBe(2));
+});
+
+it("opens a folded match when find navigates to it, and leaves a fold the user closes closed", async () => {
+  using timeline = mountTimeline(
+    `<div data-timeline-row-id="row"><div hidden="until-found"><div data-thread-find-text>needle needle</div></div></div>`,
+  );
+  const fold = timeline.container.querySelector("[hidden]")!;
+  let reveals = 0;
+  fold.addEventListener("beforematch", () => {
+    reveals++;
+    fold.removeAttribute("hidden");
+  });
+  const onActiveRange = vi.fn<(range: Range | null) => void>();
+  const highlights = (navigationId: number, activeOccurrence: number) => (
+    <Highlights
+      container={timeline.container}
+      query="needle"
+      activeRowId="row"
+      activeOccurrence={activeOccurrence}
+      navigationId={navigationId}
+      onActiveRange={onActiveRange}
+    />
+  );
+  const shown = () => vi.waitFor(() => expect(onActiveRange.mock.lastCall?.[0]).toBeTruthy());
+  const collapseStays = async () => {
+    const calls = onActiveRange.mock.calls.length;
+    fold.setAttribute("hidden", "until-found");
+    await vi.waitFor(() => expect(onActiveRange.mock.calls.length).toBeGreaterThan(calls));
+    expect(fold.hasAttribute("hidden")).toBe(true);
+  };
+  await using screen = await render(highlights(0, 0));
+  await shown();
+  await collapseStays();
+
+  await screen.rerender(highlights(1, 1));
+  await shown();
+  // Stepping to another match inside the open fold does not let it reopen after a collapse.
+  await screen.rerender(highlights(2, 0));
+  await shown();
+  await collapseStays();
+
+  await screen.rerender(highlights(3, 0));
+  await shown();
+  expect(reveals).toBe(3);
 });
