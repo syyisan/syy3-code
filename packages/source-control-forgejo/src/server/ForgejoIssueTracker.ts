@@ -318,8 +318,12 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
       target: Target,
       operation: string,
       names: ReadonlyArray<string>,
+      /** Labels already on the issue. Theirs may be the organization's label of a repository's name. */
+      current: ReadonlyArray<{ readonly id: number; readonly name: string }> = [],
     ) {
       const ids = new Map<string, number>();
+      const kept = current.filter((label) => names.includes(label.name));
+      for (const label of kept) ids.set(label.name, label.id);
       let seen = 0;
       for (let page = 1; ids.size < new Set(names).size && page <= MAX_PAGES; page++) {
         const next = yield* readPage(
@@ -332,7 +336,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
         );
         seen += next.rows.length;
         for (const label of next.rows) {
-          if (names.includes(label.name)) ids.set(label.name, label.id);
+          if (names.includes(label.name) && !ids.has(label.name)) ids.set(label.name, label.id);
         }
         if (next.nextCursor === null) break;
       }
@@ -347,7 +351,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
       if (names.some((name) => !ids.has(name))) {
         return yield* refused(operation, "Forgejo found no label by one of the names given.");
       }
-      return [...ids.values()];
+      return [...new Set([...kept.map((label) => label.id), ...ids.values()])];
     });
 
     /** `/comments` takes no page and answers with every comment, so the pages are cut here. */
@@ -612,7 +616,14 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
         Effect.all([
           issueTarget("update", input),
           // Resolved before anything is written, so an unknown label changes nothing.
-          input.labels === undefined ? Effect.void : labelIds(input, "update", input.labels),
+          input.labels === undefined
+            ? Effect.void
+            : issueTarget("update", input).pipe(
+                Effect.flatMap(({ path }) => getIssue(input, "update", path)),
+                Effect.flatMap((issue) =>
+                  labelIds(input, "update", input.labels ?? [], issue.labels ?? []),
+                ),
+              ),
         ]).pipe(
           Effect.flatMap(([{ path }, labels]) =>
             Effect.all([

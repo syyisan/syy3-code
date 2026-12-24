@@ -355,6 +355,7 @@ describe("ForgejoIssueTracker", () => {
         calls.push([input.method ?? "GET", input.path, input.body]);
         const [route] = input.path.split("?");
         if (route === "user") return { stdout: encode({ login: "julius" }) };
+        if (route === "repos/acme/web/issues/42") return { stdout: encode(ISSUE) };
         if (route === "repos/acme/web/issues/42/comments") {
           return {
             stdout: encode(
@@ -394,7 +395,7 @@ describe("ForgejoIssueTracker", () => {
         api.update!({ ...target, title: "Renamed", labels: ["bug", "missing"] }),
       );
       expect(error.reason).toBe("failed");
-      expect(calls.map(([method]) => method)).toEqual(["GET", "GET", "GET"]);
+      expect(calls.map(([method]) => method)).toEqual(["GET", "GET", "GET", "GET"]);
     }),
   );
 
@@ -621,6 +622,7 @@ describe("ForgejoIssueTracker", () => {
           const key = /page=\d+/.exec(input.path)?.[0] ?? "";
           return { stdout: encode(pages[key] ?? []), stderr: "x-total-count: 5\n" };
         }
+        if (route === "repos/acme/web/issues/42") return { stdout: encode(ISSUE) };
         if (route === "orgs/acme/labels") {
           return input.path.endsWith("page=1")
             ? {
@@ -643,6 +645,41 @@ describe("ForgejoIssueTracker", () => {
     }),
   );
 
+  it.effect(
+    "keeps the organization label an issue has over the repository's of the same name",
+    () =>
+      Effect.gen(function* () {
+        const writes: Array<unknown> = [];
+        const api = yield* tracker((input) => {
+          const [route] = input.path.split("?");
+          if (route === "repos/acme/web/issues/42") {
+            return { stdout: encode({ ...ISSUE, labels: [{ id: 99, name: "shared" }] }) };
+          }
+          if (route === "repos/acme/web/labels") {
+            return {
+              stdout: encode([
+                { id: 3, name: "shared" },
+                { id: 5, name: "new" },
+              ]),
+            };
+          }
+          if (route === "orgs/acme/labels") {
+            return { stdout: encode([{ id: 99, name: "shared" }]) };
+          }
+          writes.push(input.body);
+          return { stdout: "{}" };
+        });
+        yield* api.update!({
+          cwd: "/w",
+          host: "forgejo.test",
+          scope: "acme/web",
+          key: "42",
+          labels: ["shared", "new"],
+        });
+        expect(writes).toEqual([{ labels: [99, 5] }]);
+      }),
+  );
+
   it.effect("reads organization labels from the owner when the scope carries a mount path", () =>
     Effect.gen(function* () {
       const writes: Array<readonly [string, string, unknown]> = [];
@@ -652,6 +689,7 @@ describe("ForgejoIssueTracker", () => {
           return { stdout: encode([{ id: 101, name: "org-only" }]) };
         }
         if (route === "repos/forgejo/acme/web/labels") return { stdout: "[]" };
+        if (route === "repos/forgejo/acme/web/issues/42") return { stdout: encode(ISSUE) };
         writes.push([input.method ?? "GET", input.path, input.body]);
         return { stdout: "{}" };
       });
@@ -678,6 +716,7 @@ describe("ForgejoIssueTracker", () => {
         ] as const) {
           const api = yield* tracker((input) => {
             const [route] = input.path.split("?");
+            if (route === "repos/alice/web/issues/42") return { stdout: encode(ISSUE) };
             if (route === "orgs/alice/labels") {
               return new ForgejoCli.ForgejoCliError({
                 command: "fj",
