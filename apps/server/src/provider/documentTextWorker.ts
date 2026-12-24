@@ -6,7 +6,6 @@ import * as NodeUtil from "node:util";
 import { characterEntities } from "character-entities";
 import { SaxesParser } from "saxes";
 import * as Yauzl from "yauzl";
-import { terminalOutputCollapseRedraws } from "@t3tools/shared/terminalOutput";
 
 const MAX_INPUT = 16 * 1024 * 1024;
 const MAX_EXPANDED = 32 * 1024 * 1024;
@@ -378,6 +377,22 @@ async function readArchiveParts(zip: Yauzl.ZipFile, extension: string) {
 
 const NOTEBOOK_CELL_TYPES = ["code", "markdown", "raw"];
 
+// Agents read this text, so it stays apart from `terminalOutputCollapseRedraws`, whose result
+// follows how previews draw tabs and wide glyphs.
+function lastFrame(line: string): string {
+  let row = "";
+  for (const frame of line.split("\r").reverse())
+    // A cut through a surrogate pair blanks the glyph's other half, as a terminal does.
+    if (frame.length > row.length) row += frame.slice(row.length).replace(/^[\udc00-\udfff]/u, " ");
+  return row;
+}
+
+function collapseRedraws(text: string): string {
+  return /\r(?!\n)/.test(text)
+    ? text.replaceAll("\r\n", "\n").split("\n").map(lastFrame).join("\n")
+    : text;
+}
+
 function* notebook(source: string): Generator<string, void> {
   const book: unknown = JSON.parse(source);
   if (!book || typeof book !== "object" || !("cells" in book) || !Array.isArray(book.cells))
@@ -392,7 +407,7 @@ function* notebook(source: string): Generator<string, void> {
   function outputText(value: unknown, stream = false): string {
     // Notebook fragments can split a terminal escape sequence or a CRLF pair.
     const plain = NodeUtil.stripVTControlCharacters([...lines(value)].join(""));
-    return stream ? terminalOutputCollapseRedraws(plain) : plain;
+    return stream ? collapseRedraws(plain) : plain;
   }
   for (const [index, cell] of book.cells.entries()) {
     if (index >= 10_000) throw new Truncation("Notebook cell limit");
