@@ -1,11 +1,11 @@
 import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
+import { isMacPlatform } from "@t3tools/shared/keybindings";
 import {
   countThreadSearchOccurrences,
   findThreadSearchOccurrences,
 } from "@t3tools/shared/threadSearch";
-import { isMacPlatform, isWindowsPlatform } from "../../lib/utils";
-import { SELECTION_MULTI_CLICK_INTERVAL_MS } from "../../lib/selectionActions";
-import { collectWrappedTerminalLinkLine, extractTerminalLinks } from "../../terminal-links";
+import { defaultGhosttyHost, type GhosttyHost, resolveGhosttyHost } from "./host";
+import { collectWrappedTerminalLinkLine, extractTerminalLinks } from "./links";
 import {
   GHOSTTY_CELL_WIDE,
   GhosttyTerminalCore,
@@ -15,8 +15,6 @@ import {
   type GhosttySnapshot,
   type GhosttyTheme,
 } from "./core";
-import { isBroadcastMasking, subscribeBroadcastMask } from "../../broadcastMask";
-import { maskGhosttySnapshot } from "./broadcast";
 import {
   cssColor,
   measureGhosttyCell,
@@ -26,12 +24,6 @@ import {
   type GhosttyCellMetrics,
 } from "./renderer";
 import symbolsFontUrl from "./fonts/SymbolsNerdFontMono-Regular.woff2?url";
-import { isMonospaceFamily } from "../../appearanceFonts";
-import { observeResize } from "../../lib/observeResize";
-import { isPressMove } from "../../lib/pressPointer";
-import { msg } from "gt-react";
-import { m } from "../../i18n/messages";
-import { subscribeI18n } from "../../i18n/runtime";
 
 const DEFAULT_TERMINAL_FONT_SIZE = 12;
 const MIN_TERMINAL_FONT_SIZE = 6;
@@ -104,16 +96,17 @@ function uncheckedTerminalFontFamily(family?: string): string {
     : `${custom}, ${TERMINAL_GLYPH_FALLBACKS}`;
 }
 
-function terminalFontFamily(family?: string): string {
+function terminalFontFamily(host: GhosttyHost, family?: string): string {
   // Quote non-ident names ("3270 Nerd Font", "M+ 1m"): an unquoted one makes
   // the whole canvas font string invalid and the assignment silently no-ops.
   const custom = family === undefined ? "" : quoteTerminalFontFamilies(family);
   if (custom.length === 0) return DEFAULT_TERMINAL_FONT_FAMILY;
-  if (!isMonospaceFamily(custom)) return DEFAULT_TERMINAL_FONT_FAMILY;
+  if (!host.isMonospaceFamily(custom)) return DEFAULT_TERMINAL_FONT_FAMILY;
   return uncheckedTerminalFontFamily(custom);
 }
 
 async function loadTerminalFontFamily(
+  host: GhosttyHost,
   fonts: FontFaceSet,
   family: string | undefined,
   size: number,
@@ -131,7 +124,7 @@ async function loadTerminalFontFamily(
       ),
     );
   } catch {}
-  return (environment?.resolve ?? terminalFontFamily)(family);
+  return environment?.resolve ? environment.resolve(family) : terminalFontFamily(host, family);
 }
 
 function terminalFontSize(size?: number): number {
@@ -429,6 +422,8 @@ export function applyTerminalCopyEvent(
   return { preventDefault: true, claimWriteFallback: true };
 }
 
+const isWindowsPlatform = (platform: string): boolean => /^win(dows)?/i.test(platform);
+
 function isTerminalPasteShortcut(
   event: Pick<KeyboardEvent, "altKey" | "code" | "ctrlKey" | "key" | "metaKey" | "shiftKey">,
   platform = navigator.platform,
@@ -495,7 +490,7 @@ function isTerminalPrimaryPress(event: Pick<MouseEvent, "button" | "ctrlKey">): 
 }
 
 type TerminalMouseAction = "press" | "release" | "motion";
-type TerminalPress = Parameters<typeof isPressMove>[0];
+type TerminalPress = Parameters<GhosttyHost["isPressMove"]>[0];
 const MODIFIER_KEYS = new Set([
   "Alt",
   "AltGraph",
@@ -614,10 +609,11 @@ const TERMINAL_LINK_DRAG_THRESHOLD_PX = 4;
 export function advanceTerminalSelectionClickSequence(
   previous: TerminalSelectionClickSequence | null,
   event: Pick<PointerEvent, "clientX" | "clientY" | "timeStamp">,
+  multiClickIntervalMs = defaultGhosttyHost.selectionMultiClickIntervalMs,
 ): TerminalSelectionClickSequence {
   const repeats =
     previous !== null &&
-    event.timeStamp - previous.time <= SELECTION_MULTI_CLICK_INTERVAL_MS &&
+    event.timeStamp - previous.time <= multiClickIntervalMs &&
     Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <=
       TERMINAL_LINK_DRAG_THRESHOLD_PX;
   return {
@@ -663,6 +659,11 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onLinkHover?: (text: string | null, ...fallbackTexts: string[]) => void;
   /** The host must prevent the default menu; native Paste cannot reach a canvas terminal. */
   readonly onContextMenu?: (event: MouseEvent) => void;
+  /**
+   * The app's resize batching, labels, font probe and screen mask; omitted fields use the defaults.
+   * Required, because a surface without the app's mask would draw the text broadcast mode hides.
+   */
+  readonly host: Partial<GhosttyHost>;
 }
 
 export class GhosttyTerminalSurface {
@@ -682,6 +683,7 @@ export class GhosttyTerminalSurface {
   private readonly context: CanvasRenderingContext2D;
   private readonly core: GhosttyTerminalCore;
   private readonly options: GhosttyTerminalSurfaceOptions;
+  private readonly host: GhosttyHost;
   private visible: boolean;
   private hasSize = false;
   private metrics: GhosttyCellMetrics;
@@ -691,7 +693,7 @@ export class GhosttyTerminalSurface {
   private fontEpoch = 0;
   private pendingFontEpoch: number | null = null;
   private readonly stopObservingResize: () => void;
-  private readonly stopObservingBroadcast: () => void;
+  private readonly stopObservingMask: () => void;
   private readonly scrollbarThumb: HTMLDivElement;
   private snapshot: GhosttySnapshot | null = null;
   // Scrollback search reads the entire terminal. Selection and scrolling do
@@ -831,6 +833,7 @@ export class GhosttyTerminalSurface {
     this.mouseAnyEventTracking = core.isMouseAnyEventTracking();
     this.metrics = metrics;
     this.options = options;
+    this.host = resolveGhosttyHost(options.host);
     this.visible = options.visible ?? true;
     this.theme = options.theme;
     this.fontFamily = fontFamily;
@@ -842,8 +845,8 @@ export class GhosttyTerminalSurface {
     this.watchDevicePixelRatio();
     this.reducedMotionMedia?.addEventListener("change", this.onReducedMotionChange);
     mount.ownerDocument.fonts.addEventListener("loadingdone", this.onFontsLoaded);
-    this.stopObservingResize = observeResize(mount, () => this.fit());
-    this.stopObservingBroadcast = subscribeBroadcastMask(() => {
+    this.stopObservingResize = this.host.observeResize(mount, () => this.fit());
+    this.stopObservingMask = this.host.subscribeMask(() => {
       this.forceFullRender = true;
       this.requestRender();
     });
@@ -853,6 +856,7 @@ export class GhosttyTerminalSurface {
     mount: HTMLElement,
     options: GhosttyTerminalSurfaceOptions,
   ): Promise<GhosttyTerminalSurface> {
+    const host = resolveGhosttyHost(options.host);
     const canvas = document.createElement("canvas");
     canvas.className = "block size-full cursor-text";
     canvas.style.touchAction = "pan-x pinch-zoom";
@@ -880,8 +884,9 @@ export class GhosttyTerminalSurface {
       "absolute inset-x-px top-0 rounded-[3px] bg-[var(--app-scrollbar-thumb)] transition-[background-color] duration-[120ms] ease-[ease-out] group-hover:bg-[var(--app-scrollbar-thumb-hover)] group-focus-visible:bg-[var(--app-scrollbar-thumb-hover)]";
     scrollbar.append(scrollbarThumb);
     const updateAccessibleNames = () => {
-      input.setAttribute("aria-label", m(msg("Terminal input")));
-      scrollbar.setAttribute("aria-label", m(msg("Terminal scrollback")));
+      const labels = host.labels();
+      input.setAttribute("aria-label", labels.input);
+      scrollbar.setAttribute("aria-label", labels.scrollback);
     };
     updateAccessibleNames();
     // Keep output available in browse mode without announcing every streaming write.
@@ -912,7 +917,7 @@ export class GhosttyTerminalSurface {
     if (!context) throw new Error("Canvas 2D is unavailable");
     context.fillStyle = `rgb(${options.theme.background.r}, ${options.theme.background.g}, ${options.theme.background.b})`;
     context.fillRect(0, 0, canvas.width, canvas.height);
-    const stopObservingI18n = subscribeI18n(updateAccessibleNames);
+    const stopObservingI18n = host.subscribeLabels(updateAccessibleNames);
     try {
       const fontSize = terminalFontSize(options.font?.size);
       try {
@@ -920,6 +925,7 @@ export class GhosttyTerminalSurface {
         await ensureTerminalSymbolsFont(mount.ownerDocument);
       } catch {}
       const fontFamily = await loadTerminalFontFamily(
+        host,
         mount.ownerDocument.fonts,
         options.font?.family,
         fontSize,
@@ -1037,6 +1043,7 @@ export class GhosttyTerminalSurface {
     const epoch = ++this.fontEpoch;
     this.pendingFontEpoch = epoch;
     const fontFamily = await loadTerminalFontFamily(
+      this.host,
       this.mount.ownerDocument.fonts,
       font.family,
       fontSize,
@@ -1073,7 +1080,7 @@ export class GhosttyTerminalSurface {
     if (this.disposed) return;
     // Explicit loads validate and apply the newest request; ignore their events for the old face.
     if (this.pendingFontEpoch !== null) return;
-    const fontFamily = terminalFontFamily(this.requestedFontFamily);
+    const fontFamily = terminalFontFamily(this.host, this.requestedFontFamily);
     if (fontFamily !== this.fontFamily) {
       this.fontFamily = fontFamily;
       this.applyFontMetrics();
@@ -1386,7 +1393,7 @@ export class GhosttyTerminalSurface {
     this.disposed = true;
     this.clearHoveredLink();
     this.stopObservingResize();
-    this.stopObservingBroadcast();
+    this.stopObservingMask();
     this.stopObservingI18n();
     this.mount.ownerDocument.fonts.removeEventListener("loadingdone", this.onFontsLoaded);
     this.dprMedia?.removeEventListener("change", this.onDevicePixelRatioChange);
@@ -1865,8 +1872,7 @@ export class GhosttyTerminalSurface {
     }
     if (event.button === 1 && isMiddleClickPastePlatform()) {
       // Keep pointerdown uncancelled so compatibility mousedown activates the split pane.
-      this.middleClickHandled =
-        window.desktopBridge?.getPrimaryPasteEnabled?.() !== false && this.pasteTerminalSelection();
+      this.middleClickHandled = this.host.primaryPasteEnabled() && this.pasteTerminalSelection();
       return;
     }
     if (!isTerminalPrimaryPress(event)) return;
@@ -1902,6 +1908,7 @@ export class GhosttyTerminalSurface {
     this.selectionClickSequence = advanceTerminalSelectionClickSequence(
       this.selectionClickSequence,
       event,
+      this.host.selectionMultiClickIntervalMs,
     );
     return this.selectionClickSequence.count;
   }
@@ -1960,7 +1967,9 @@ export class GhosttyTerminalSurface {
     }
     const press = this.canvasPress;
     const pressId =
-      press !== null && this.canvas.hasPointerCapture(press.pointerId) && isPressMove(press, event)
+      press !== null &&
+      this.canvas.hasPointerCapture(press.pointerId) &&
+      this.host.isPressMove(press, event)
         ? press.pointerId
         : null;
     if (pressId !== null && this.linkActivationPointerId === pressId) {
@@ -2338,7 +2347,7 @@ export class GhosttyTerminalSurface {
     if (
       this.scrollbarPress === null ||
       this.scrollbarState === null ||
-      !isPressMove(this.scrollbarPress, event)
+      !this.host.isPressMove(this.scrollbarPress, event)
     ) {
       return;
     }
@@ -2612,9 +2621,7 @@ export class GhosttyTerminalSurface {
     this.refreshHoveredLink();
     renderGhosttySnapshot({
       context: this.context,
-      snapshot: isBroadcastMasking()
-        ? maskGhosttySnapshot(this.snapshot, this.core)
-        : this.snapshot,
+      snapshot: this.host.maskSnapshot(this.snapshot, this.core),
       metrics: this.metrics,
       fontSize: this.fontSize,
       fontFamily: this.fontFamily,
