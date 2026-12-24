@@ -412,6 +412,7 @@ const cleanupFixture = (
     let storedWorktreePaths: string[] = [worktree];
     let projectRoots = [repo];
     let editBeforeRemoval = false;
+    let onCheckpointRefsListed: Effect.Effect<void> = Effect.void;
     let pendingSettleThreadIds: ReadonlyArray<string> = [];
     let openSessionCwd: string | null = null;
     let sessionLive = true;
@@ -448,7 +449,10 @@ const cleanupFixture = (
             // Inject the edit after cleanup's inspections, just before removal checks status.
             if (editBeforeRemoval && input.args.includes("--porcelain"))
               yield* fs.writeFileString(`${worktree}/tracked.txt`, "late edit\n");
-            return yield* git.execute(input);
+            const result = yield* git.execute(input);
+            if (input.operation === "StorageCleanup.listCheckpointRefs")
+              yield* onCheckpointRefsListed;
+            return result;
           }),
         statusDetailsLocal: (...args) => {
           fullStatusCalls++;
@@ -635,6 +639,10 @@ const cleanupFixture = (
         }),
       editBeforeRemoval: () => {
         editBeforeRemoval = true;
+      },
+      threadCommands,
+      setOnCheckpointRefsListed: (hook: Effect.Effect<void>) => {
+        onCheckpointRefsListed = hook;
       },
       setPendingSettleScripts: (threadIds: ReadonlyArray<string>) => {
         pendingSettleThreadIds = threadIds;
@@ -1057,6 +1065,47 @@ describe("checkpoint ref cleanup", () => {
         const kept = ["active", "deleted-ancestor", "fork"];
         expect(yield* remaining("checkpoints")).toEqual(kept);
         expect(yield* remaining("checkpoint_scopes")).toEqual(kept);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live.each([
+    { change: "restored", deletedAt: null },
+    { change: "restored and deleted again", deletedAt: DateTime.formatIso(at(1)) },
+  ])("keeps the checkpoints of a thread $change while its refs were listed", ({ deletedAt }) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, addThread, listRefs, threadCommands, setOnCheckpointRefsListed } =
+          yield* checkpointCleanupFixture();
+        const id = ThreadId.make("deleted");
+        const refs = yield* addThread(id, { deleted: true });
+        // The restore holds the thread's lock far longer than an unlocked cleanup needs to
+        // decide what is still deleted.
+        const restore = Effect.gen(function* () {
+          for (let turn = 0; turn < 500; turn++) {
+            yield* sql`SELECT 1`;
+            yield* Effect.yieldNow;
+          }
+          yield* sql`
+            UPDATE orchestration_v2_projection_threads SET deleted_at = ${deletedAt}
+            WHERE thread_id = ${id}
+          `;
+        });
+        const scope = yield* Effect.scope;
+        setOnCheckpointRefsListed(
+          Effect.gen(function* () {
+            const locked = yield* Deferred.make<void>();
+            yield* threadCommands
+              .withLock(id, Deferred.succeed(locked, undefined).pipe(Effect.andThen(restore)))
+              .pipe(Effect.orDie, Effect.forkIn(scope));
+            yield* Deferred.await(locked);
+          }),
+        );
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual(refs.toSorted());
+        expect(
+          yield* sql`SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes`,
+        ).toHaveLength(1);
       }).pipe(Effect.provide(Sqlite.layerMemory)),
     ),
   );

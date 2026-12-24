@@ -606,7 +606,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }),
     );
 
-    it.effect("stops deleting when another folder takes the path partway", () =>
+    it.effect.each([
+      { when: "partway", after: 1 },
+      { when: "before the last deletion", after: 2 },
+    ])("stops deleting when another folder takes the path $when", ({ after }) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -631,7 +634,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
               .pipe(
                 Effect.andThen(
                   Effect.suspend(() =>
-                    ++removals > 1
+                    ++removals !== after
                       ? Effect.void
                       : fs
                           .rename(retired, path.join(outer, "moved"))
@@ -647,7 +650,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         yield* Effect.flatten(retireAntigravityHostTempDirs(tempRoot)).pipe(
           Effect.provideService(FileSystem.FileSystem, swapping),
         );
-        expect(removals).toBe(1);
+        expect(removals).toBe(after);
         expect((yield* fs.readDirectory(retired)).toSorted()).toEqual([
           "a.dll",
           "b.dll",
