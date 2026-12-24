@@ -28,12 +28,11 @@ vi.mock(import("./CommandOutputPanel"), async (importOriginal) => {
   };
 });
 
+const commandOutputResult = (result: AsyncResult.AsyncResult<CommandOutputView, never>) =>
+  Atom.make(result);
 const commandOutput = (text: string) =>
-  Atom.make<AsyncResult.AsyncResult<CommandOutputView, never>>(
-    AsyncResult.success({
-      output: { ...EMPTY_TERMINAL_OUTPUT, text },
-      running: true,
-    }),
+  commandOutputResult(
+    AsyncResult.success({ output: { ...EMPTY_TERMINAL_OUTPUT, text }, running: true }),
   );
 let commandOutputAtom = commandOutput("");
 vi.mock(import("../../state/orchestration"), async (importOriginal) => {
@@ -369,7 +368,7 @@ it("offers Details for a task the line already shows only when the line is cut o
 });
 
 it("offers Details when the command's output cannot load", async () => {
-  commandOutputAtom = Atom.make<AsyncResult.AsyncResult<CommandOutputView, never>>(
+  commandOutputAtom = commandOutputResult(
     AsyncResult.failure(Cause.die(new Error("Connection lost"))),
   );
   useRealOutputPanel = true;
