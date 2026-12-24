@@ -25,13 +25,18 @@ import { useEnvironmentScope } from "../../state/session";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { AppRouteModal } from "../AppRouteModal";
 import { toastManager } from "../ui/toast";
-import { SettingsScopeProvider } from "./SettingsScopeContext";
+import {
+  SettingsScopeProvider,
+  useOptionalSettingsScope,
+  useSettingsScope,
+} from "./SettingsScopeContext";
 import { SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 
 vi.mock(import("../../speech/useEnvironmentSpeechInput"), { spy: true });
 vi.mock(import("../../state/session"), { spy: true });
 vi.mock(import("~/i18n/I18nProvider"), { spy: true });
+vi.mock(import("./SettingsScopeContext"), { spy: true });
 
 // The real connection runtime authorizes relay requests with a signed-in cloud session.
 vi.mock("../../connection/runtime", async () => {
@@ -1028,4 +1033,22 @@ it("names a cloud provider together with the environment it runs through", async
   await expect
     .element(screen.getByRole("combobox", { name: "Transcribe with" }))
     .toHaveTextContent("OpenAI via unavailable environment");
+});
+
+it("shows the cleanup model as loading until the environment's settings arrive", async () => {
+  __setClientSettingsForTests(getClientSettings());
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => chooseTranscriptCleanup(false));
+  chooseTranscriptCleanup(true);
+  using _scope = vi.mocked(useSettingsScope).mockImplementation(() => ({
+    ...useOptionalSettingsScope()!,
+    configPending: true,
+  }));
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  await expect.element(screen.getByText("Loading…")).toBeVisible();
+  await expect.element(screen.getByText("Connect an environment first.")).not.toBeInTheDocument();
 });
