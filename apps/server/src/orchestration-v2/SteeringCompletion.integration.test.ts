@@ -742,6 +742,132 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
 });
 
 it.effect.each([
+  { status: "completed", background: false },
+  { status: "completed", background: true },
+  { status: "interrupted", background: false },
+] as const)(
+  "a turn that reports only its $status terminal ends once, and hands over (background: $background)",
+  ({ status, background }) =>
+    Effect.gen(function* () {
+      const { events, started, interrupted, layer, startFirstTurn } =
+        yield* nextTurnSelectionHarness(`terminal-only-${status}-${background}`);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        const turnId = ProviderTurnId.make(`provider-turn:${first.attemptId}`);
+        const saw = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+          orchestrator.streamDomainEvents.pipe(
+            Stream.filter(predicate),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+        const terminal = (providerTurnId: ProviderTurnId) =>
+          Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: first.providerThread.id,
+            providerTurnId,
+            runOrdinal: first.runOrdinal,
+            status,
+            failure: null,
+            threadDisposition: "reusable",
+          });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("next"),
+          threadId,
+          messageId: MessageId.make("message:next"),
+          text: "next",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        // The end of a turn this run does not own is not its end.
+        const replied = yield* saw((event) => event.type === "turn-item.updated");
+        yield* terminal(ProviderTurnId.make("provider-turn:someone-else"));
+        if (background) {
+          yield* Queue.offer(events, {
+            type: "background_work.updated",
+            driver,
+            providerTurnId: turnId,
+            pending: true,
+          });
+        }
+        const now = yield* DateTime.now;
+        yield* Queue.offer(events, {
+          type: "turn_item.updated",
+          driver,
+          turnItem: {
+            id: TurnItemId.make("turn-item:reply"),
+            threadId,
+            runId: first.runId,
+            nodeId: first.rootNodeId,
+            providerThreadId: first.providerThread.id,
+            providerTurnId: turnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 101,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "assistant_message",
+            messageId: MessageId.make("message:reply"),
+            text: "still working",
+            streaming: false,
+          },
+        });
+        yield* Fiber.join(replied);
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+        const during = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          during.runs.map((run) => run.status),
+          ["running", "queued"],
+        );
+        assert.equal(during.providerTurns[0]?.status, "running");
+        assert.lengthOf(started, 1);
+
+        const ended = yield* saw(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === first.runId &&
+            event.payload.status === status,
+        );
+        yield* terminal(turnId);
+        yield* Fiber.join(ended);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const turn = after.providerTurns.find((candidate) => candidate.id === turnId);
+        assert.equal(turn?.status, status);
+        assert.isNotNull(turn?.completedAt);
+        if (status === "completed") {
+          yield* worker.drain();
+          yield* orchestrator.resumeQueuedRuns;
+          yield* worker.drain();
+          assert.deepEqual(
+            started.map((candidate) => candidate.message.text),
+            ["first", "next"],
+          );
+        }
+        // Leaving the session stops the turns still running there, not one that ended.
+        yield* sessions.detach({
+          threadId,
+          providerSessionId: after.providerThreads[0]!.providerSessionId!,
+        });
+        assert.notInclude(interrupted, turnId);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect.each([
   { notice: "delegated task question", goal: null, steers: true },
   { notice: "delegated task question", goal: null, steers: false, summary: "/review is ready" },
   { notice: "background command", goal: "active", steers: true },
