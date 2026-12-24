@@ -89,12 +89,19 @@ describe("GhosttyTerminalSurface visibility", () => {
       width = 300;
       height = 150;
       value = "";
+      selectionStart = 0;
+      selectionEnd = 0;
       textContent = "";
       className = "";
+      id = "";
       children: TerminalTestElement[] = [];
       private readonly captures = new Set<number>();
 
       setAttribute() {}
+      setSelectionRange(start: number, end: number) {
+        this.selectionStart = start;
+        this.selectionEnd = end;
+      }
       append(...children: TerminalTestElement[]) {
         for (const child of children) child.parentElement = this;
       }
@@ -624,7 +631,7 @@ describe("GhosttyTerminalSurface visibility", () => {
     vi.stubGlobal("navigator", { platform: "Linux x86_64" });
     const harness = createHarness();
     const pending = harness.create();
-    harness.mount.children[1]?.focus();
+    harness.mount.children.find((child) => child.className === "t3-ghostty-input")?.focus();
     const surface = await pending;
 
     surface.write("\x1b[?1004h");
