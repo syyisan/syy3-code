@@ -28,7 +28,8 @@ local server.
 Environments use their machine's name. To rename one on every device, choose **Rename…** from its
 menu in **Settings → Environments**, or run `syy3code environment name "Big Box"` on the host
 (`--reset` goes back to the machine name). Connected devices show the new name right away. An
-environment on an older syy3code cannot be renamed until you update it.
+environment on an older syy3code cannot be renamed until you update it. After the update, the
+server's own name replaces any name you gave it on a single device.
 
 ### Scripts and agents
 

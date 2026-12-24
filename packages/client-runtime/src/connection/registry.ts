@@ -95,6 +95,15 @@ export class PlatformEnvironmentRemovalError extends Schema.TaggedError<Platform
   }
 }
 
+export interface ConnectionRegisterOptions {
+  readonly knownAddressOnly?: boolean;
+  /**
+   * The server supports `environmentName`, so its reported name replaces the saved one. Otherwise a
+   * saved environment keeps its name, and a server that does support it renames it on connect.
+   */
+  readonly serverNamed?: boolean;
+}
+
 export class EnvironmentRegistry extends Context.Service<
   EnvironmentRegistry,
   {
@@ -106,12 +115,12 @@ export class EnvironmentRegistry extends Context.Service<
     /**
      * Succeeds with `false` and changes nothing when the environment is
      * platform-managed, since the host owns that entry. With `knownAddressOnly`, it fails like
-     * `assertKnownAddress`, checked under the environment's lease. Every route takes the
-     * registration's label, the name its server reported.
+     * `assertKnownAddress`, checked under the environment's lease. Every route of an
+     * environment shows one name; `serverNamed` says whose.
      */
     readonly register: (
       registration: ConnectionRegistration,
-      options?: { readonly knownAddressOnly?: boolean },
+      options?: ConnectionRegisterOptions,
     ) => Effect.Effect<boolean, Persistence.ConnectionPersistenceError | ConnectionBlockedError>;
     /**
      * Fails when the route would add a new address to a saved user environment. Pairing that does
@@ -576,13 +585,11 @@ export const make = Effect.gen(function* () {
 
   const register = Effect.fn("EnvironmentRegistry.register")(function* (
     registration: ConnectionRegistration,
-    options?: { readonly knownAddressOnly?: boolean },
+    options?: ConnectionRegisterOptions,
   ) {
     const registered = connectionRegistrationCatalogEntry(registration);
     const environmentId = registered.target.environmentId;
     const incoming: ConnectionRoute = { target: registered.target, profile: registered.profile };
-    // A registration's label is the name the server reported.
-    const reported = registered.target.label;
     return yield* withLeaseLock(
       environmentId,
       Effect.gen(function* () {
@@ -606,7 +613,14 @@ export const make = Effect.gen(function* () {
           if (next.addressesChanged) {
             yield* forgetRoutingTrust(environmentId, "register-connection");
           }
-          entry = entryWithLabel(next.entry, reported);
+          // A server that cannot be renamed reports only its machine name, so taking it would lose
+          // the name saved on this device for good.
+          const takesReportedName =
+            options?.serverNamed === true || incoming.target._tag === "RelayConnectionTarget";
+          entry = entryWithLabel(
+            next.entry,
+            (takesReportedName ? registered : previous).target.label,
+          );
         }
         yield* registrations.register(registration, persistedRoutes(entry));
         yield* Ref.update(persistedEnvironmentIds, (current) =>
