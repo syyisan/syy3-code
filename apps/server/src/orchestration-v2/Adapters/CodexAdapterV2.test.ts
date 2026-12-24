@@ -6503,95 +6503,124 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  /** The notices one turn shows, latest version of each, after its hooks print these warnings. */
+  const hookWarningNotices = Effect.fnUntraced(function* (
+    runs: ReadonlyArray<ReadonlyArray<string>>,
+  ) {
+    const nativeThreadId = "hook-warning-thread";
+    const nativeTurnId = "hook-warning-turn";
+    const transcript = makeCodexReplayTranscript({
+      scenario: "codex-hook-warning",
+      entries: [
+        ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" }),
+        ...runs.map((warnings) => ({
+          type: "emit_inbound" as const,
+          label: "hook/completed",
+          frame: {
+            method: "hook/completed",
+            // Shape verbatim from codex-cli 0.174.0 for a hook printing {"systemMessage": ...}.
+            params: {
+              threadId: nativeThreadId,
+              turnId: nativeTurnId,
+              run: {
+                id: "user-prompt-submit:0:/workspace/.codex/hooks.json",
+                eventName: "userPromptSubmit",
+                handlerType: "command",
+                executionMode: "sync",
+                scope: "turn",
+                sourcePath: "/workspace/.codex/hooks.json",
+                source: "project",
+                displayOrder: 0,
+                status: "completed",
+                statusMessage: null,
+                startedAt: 1782622440,
+                completedAt: 1782622440,
+                durationMs: 16,
+                entries: warnings.map((text) => ({ kind: "warning", text })),
+              },
+            },
+          },
+        })),
+        {
+          type: "emit_inbound",
+          label: "turn/completed",
+          frame: {
+            method: "turn/completed",
+            params: {
+              threadId: nativeThreadId,
+              turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+            },
+          },
+        },
+      ],
+    });
+    const harness = yield* makeCodexReplayHarness(transcript);
+    yield* harness.runtime.startTurn(
+      makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("hook-warning-attempt"),
+        text: "work",
+      }),
+    );
+    yield* harness.firstTerminal;
+    assert.equal(harness.terminalEvents()[0]?.status, "completed");
+    const notices = new Map<string, string>();
+    for (const event of harness.events) {
+      if (event.type === "turn_item.updated" && event.turnItem.type === "system_notice") {
+        notices.set(event.turnItem.id, event.turnItem.message);
+      }
+    }
+    return [...notices.values()];
+  });
+  const layerHookWarnings = Layer.mergeAll(
+    IdAllocator.layer,
+    McpProviderSessions.layer,
+    NodeServices.layer,
+    NodeCrypto.layer,
+  );
+
   // regression (upstream `51192`): a UserPromptSubmit hook's systemMessage warning never reached the chat
-  it.effect("shows a completed hook's warning as a system notice", () =>
+  it.effect("shows a completed hook's warning as a system notice, without control characters", () =>
     Effect.gen(function* () {
-      const nativeThreadId = "hook-warning-thread";
-      const nativeTurnId = "hook-warning-turn";
-      const transcript = makeCodexReplayTranscript({
-        scenario: "codex-hook-warning",
-        entries: [
-          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" }),
-          {
-            type: "emit_inbound",
-            label: "hook/completed",
-            frame: {
-              method: "hook/completed",
-              // Shape verbatim from codex-cli 0.174.0 for a hook printing {"systemMessage": ...}.
-              params: {
-                threadId: nativeThreadId,
-                turnId: nativeTurnId,
-                run: {
-                  id: "user-prompt-submit:0:/workspace/.codex/hooks.json",
-                  eventName: "userPromptSubmit",
-                  handlerType: "command",
-                  executionMode: "sync",
-                  scope: "turn",
-                  sourcePath: "/workspace/.codex/hooks.json",
-                  source: "project",
-                  displayOrder: 0,
-                  status: "completed",
-                  statusMessage: null,
-                  startedAt: 1782622440,
-                  completedAt: 1782622440,
-                  durationMs: 16,
-                  entries: [
-                    { kind: "warning", text: "Test hook warning" },
-                    {
-                      kind: "warning",
-                      text: "\u001b[1m\u001b[38;2;166;227;161m[catellect]\u001b[0m \u001b[1mmain*\u001b[0m +25 -1 ?3",
-                    },
-                  ],
-                },
-              },
-            },
-          },
-          {
-            type: "emit_inbound",
-            label: "turn/completed",
-            frame: {
-              method: "turn/completed",
-              params: {
-                threadId: nativeThreadId,
-                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
-              },
-            },
-          },
+      const notices = yield* hookWarningNotices([
+        [
+          "Test hook warning",
+          "\u001b[1m\u001b[38;2;166;227;161m[catellect]\u001b[0m \u001b[1mmain*\u001b[0m +25 -1 ?3",
+          "\u001b]0;title\u0007a\u0000b\bc\u0007 \u202Efdp\u202C\u2066.exe\u2069\r\n\tnext",
         ],
-      });
-      const harness = yield* makeCodexReplayHarness(transcript);
-      yield* harness.runtime.startTurn(
-        makeCodexTestTurnInput({
-          threadId: harness.threadId,
-          providerThread: harness.providerThread,
-          now: yield* DateTime.now,
-          attemptId: RunAttemptId.make("hook-warning-attempt"),
-          text: "work",
-        }),
+      ]);
+      assert.deepEqual(notices, [
+        "Test hook warning\n[catellect] main* +25 -1 ?3\nabc fdp.exe\n\tnext",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerHookWarnings)),
+  );
+
+  it.effect("bounds the notices a hook that warns on every tool can add to a turn", () =>
+    Effect.gen(function* () {
+      const same = yield* hookWarningNotices(Array.from({ length: 30 }, () => ["Same warning"]));
+      assert.deepEqual(same, ["Same warning (×30)"]);
+    }).pipe(Effect.scoped, Effect.provide(layerHookWarnings)),
+  );
+
+  it.effect("folds a turn's further distinct hook warnings into one notice", () =>
+    Effect.gen(function* () {
+      const distinct = yield* hookWarningNotices(
+        Array.from({ length: 30 }, (_, index) => [`Warning ${index + 1}`]),
       );
-      yield* harness.firstTerminal;
-      const notices = harness.events.flatMap((event) =>
-        event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
-          ? [`${event.turnItem.title}\n${event.turnItem.message}`]
-          : [],
-      );
-      assert.isTrue(
-        // Colour codes are stripped (upstream `55308`).
-        notices.some((notice) => notice.includes("Test hook warning\n[catellect] main* +25 -1 ?3")),
-        `expected a notice carrying the hook warning, got ${JSON.stringify(notices)}`,
-      );
-      assert.equal(harness.terminalEvents()[0]?.status, "completed");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+      assert.deepEqual(distinct, [
+        ...Array.from({ length: 10 }, (_, index) => `Warning ${index + 1}`),
+        "Warning 30",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerHookWarnings)),
+  );
+
+  it.effect("cuts a long hook warning short", () =>
+    Effect.gen(function* () {
+      const [notice] = yield* hookWarningNotices([["x".repeat(50_000)]]);
+      assert.equal(notice, `${"x".repeat(2_000)}...`);
+    }).pipe(Effect.scoped, Effect.provide(layerHookWarnings)),
   );
 
   // regression: #45895 with no effort selected, Codex fell back to config.toml's effort (`none`)
