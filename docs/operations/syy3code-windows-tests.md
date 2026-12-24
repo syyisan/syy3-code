@@ -26,7 +26,7 @@ Chromium は Windows で、接続ごとにランダムなローカルポート�
 
 `apps/server` のテストは、ファイルごとの実行時間（[shardWeights.json](../../apps/server/src/testUtils/shardWeights.json)）を見て、各シャードの合計がそろうように分ける。Windows はプロセスの起動が遅く、Git を使うテストが Linux の数倍かかるので、時間は OS ごとに持つ。
 
-ファイルが増えたり重くなったりすると、割り振りが偏る。いちばん長い `Windows test server`（または `Test Server`）が短いものの 1.3 倍を超えたら、成功した `CI` と `Windows PR tests` の実行を 2〜3 回分ずつ渡して作り直す。片方の OS だけ渡すと、もう片方はそのまま残る。
+ファイルが増えたり重くなったりすると、割り振りが偏る。ランナーの速さは回ごとに 1.5 倍ほど違うので、1 回の偏りでは判断しない。何回か見て、同じ番号の `Windows test server`（または `Test Server`）がいつも長ければ、成功した `CI` と `Windows PR tests` の実行を 2〜3 回分ずつ渡して作り直す。片方の OS だけ渡すと、もう片方はそのまま残る。
 
 ```sh
 gh run list --status success --workflow ci.yml
