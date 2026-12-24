@@ -1303,10 +1303,10 @@ const make = Effect.fn("makeHostResources")(function* () {
     const memoryPsi = linux ? serverMemoryPsi || (yield* readFile("/proc/pressure/memory")) : "";
     const cpuPsi = linux ? yield* readFile("/proc/pressure/cpu") : "";
     // Host I/O PSI counts threads idling on io_uring (e.g. Ghostty) as stalled with the disk idle.
-    const ioCgroup = agents === undefined ? serverCgroupPath : `${CGROUP_ROOT}${agents.slice}`;
+    const ioCgroup = agents === undefined ? serverCgroupPath : `${root}${agents.slice}`;
     const ioPsi = linux
       ? (ioCgroup === null ? "" : yield* readFile(`${ioCgroup}/io.pressure`)) ||
-        (yield* readFile(`${CGROUP_ROOT}/io.pressure`)) ||
+        (yield* readFile(`${root}/io.pressure`)) ||
         (yield* readFile("/proc/pressure/io"))
       : "";
     const agentsPsi =
