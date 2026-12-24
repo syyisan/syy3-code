@@ -92,10 +92,12 @@ export function LauncherEntrySettingsRow() {
   return (
     <SettingsRow
       {...searchableSetting("launcher-entry")}
-      description={resolve(launcherEntryDescription(state))}
+      description={
+        <span className="wrap-anywhere">{resolve(launcherEntryDescription(state))}</span>
+      }
       control={
         available && (added || state.otherEntryPath === null) ? (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {added && state.opensOtherApp !== null ? (
               <Button size="sm" variant="outline" disabled={pending} onClick={() => run("add")}>
                 <T>Use this copy</T>
