@@ -235,13 +235,16 @@ function ThreadRowContext({
 
 function CommandPaletteResultContent({
   item,
-  descriptionBelow = item.descriptionBelow,
+  descriptionBelow = false,
 }: {
   item: CommandPaletteActionItem | CommandPaletteSubmenuItem;
-  descriptionBelow?: boolean | undefined;
+  descriptionBelow?: boolean;
 }) {
   const inlineDescription =
-    item.description && !item.threadContentMatch && !item.matchHint && !descriptionBelow
+    item.description &&
+    !item.threadContentMatch &&
+    !item.matchHint &&
+    !(descriptionBelow || item.descriptionBelow)
       ? item.description
       : null;
   const secondLine = inlineDescription ? null : item.threadContentMatch ? (
