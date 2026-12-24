@@ -2064,7 +2064,7 @@ it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
                   ? processOutput("", { exitCode: ChildProcessSpawner.ExitCode(2) })
                   : processOutput(
                       input.cwd === "/upstream-only"
-                        ? "upstream\thttp://forgejo.local:3000/maria/project.git (fetch) [blob:none]\nother\thttp://forgejo.local:3000/maria/other.git (fetch) [blob:none]\nunrelated\thttp://other.local:3000/maria/project.git (fetch) [blob:none]"
+                        ? "up\u00a0stream\thttp://forgejo.local:3000/maria/project.git (fetch) [blob:none]\noth\u00a0er\thttp://forgejo.local:3000/maria/other.git (fetch) [blob:none]\nunrelated\thttp://other.local:3000/maria/project.git (fetch) [blob:none]"
                         : "origin\thttp://forgejo.local:3000/maria/project.git (fetch)\nother\thttp://forgejo.local:3000/maria/other.git (fetch)\nunrelated\thttp://other.local:3000/maria/project.git (fetch)",
                     ),
               );

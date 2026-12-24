@@ -49,6 +49,7 @@ import {
   decodeAwardEmojiJson,
   decodeBranchJson,
   decodeCommitDiffRefsJson,
+  decodeCancelRefusalJson,
   decodeCommitsJson,
   decodeDiffRefsJson,
   decodeRevertTargetJson,
@@ -1061,14 +1062,12 @@ function colourLabels(
 function actionArgs(
   action: PullRequestAction,
   mergeMethod: PullRequestMergeMethod | undefined,
-  mergeTrainsEnabled = false,
 ): ReadonlyArray<string> {
   switch (action) {
     case "merge":
       return [
         "merge",
-        // Merge trains only enqueue through auto-merge; an immediate merge is refused or skips the train.
-        mergeTrainsEnabled ? "--auto-merge=true" : "--auto-merge=false",
+        "--auto-merge=false",
         "--yes",
         ...(mergeMethod === "squash" ? ["--squash"] : []),
       ];
@@ -1286,46 +1285,54 @@ export const make = Effect.gen(function* () {
           }).pipe(Effect.map((result) => ({ result, legacy: true })));
         },
       }),
-      Effect.flatMap(({ result, legacy }) => {
-        // Returning no cursor for byte-truncated JSON would lose subsequent pages.
-        if (result.stdoutTruncated) {
-          return Effect.fail(
-            new GitLabMergeRequestReadError({
+      Effect.flatMap(
+        Effect.fnUntraced(function* ({ result, legacy }) {
+          // Returning no cursor for byte-truncated JSON would lose subsequent pages.
+          if (result.stdoutTruncated) {
+            return yield* new GitLabMergeRequestReadError({
               command: "glab",
               cwd: input.cwd,
               operation: "getMergeRequestDiff",
               cause: new Error(
                 `Page ${input.page} of the merge request diff was too large to read.`,
               ),
-            }),
-          );
-        }
-        const decoded = (legacy ? decodeMergeRequestChangesJson : decodeMergeRequestDiffsJson)(
-          result.stdout.trim(),
-        );
-        if (!Result.isSuccess(decoded)) {
-          return Effect.fail(
-            new GitLabMergeRequestReadError({
+            });
+          }
+          const decode = legacy ? decodeMergeRequestChangesJson : decodeMergeRequestDiffsJson;
+          const raw = result.stdout.trim();
+          let decoded = decode(raw);
+          if (!Result.isSuccess(decoded)) {
+            return yield* new GitLabMergeRequestReadError({
               command: "glab",
               cwd: input.cwd,
               operation: "getMergeRequestDiff",
               cause: decoded.failure,
-            }),
-          );
-        }
-        const patch = decoded.success.patch;
-        // Counted before decoding, so a page whose files all failed to decode still moves on
-        // rather than pointing the reader back at the page it just read.
-        const morePages = !legacy && decoded.success.rawCount >= diffPageSize(input.commit);
-        return Effect.succeed({
-          // Terminate slices so a hunkless header cannot run into the next slice.
-          patch: patch.length === 0 ? patch : patch.replace(/\n?$/, "\n"),
-          truncated: decoded.success.truncated,
-          nextCursor: morePages ? String(input.page + 1) : null,
-          withheldPaths: decoded.success.withheldPaths,
-          legacy,
-        });
-      }),
+            });
+          }
+          // A commit's diff has no per-file counts to compare with.
+          if (decoded.success.unclearPaths.length > 0 && input.commit === undefined) {
+            const stats = yield* orWhenUnanswered(mergeRequestFileStats(input), {
+              files: [],
+              truncated: true,
+            });
+            const changed = stats.files.filter((file) => file.additions + file.deletions > 0);
+            const rechecked = decode(raw, new Set(changed.map((file) => file.path)));
+            if (Result.isSuccess(rechecked)) decoded = rechecked;
+          }
+          const patch = decoded.success.patch;
+          // Counted before decoding, so a page whose files all failed to decode still moves on
+          // rather than pointing the reader back at the page it just read.
+          const morePages = !legacy && decoded.success.rawCount >= diffPageSize(input.commit);
+          return {
+            // Terminate slices so a hunkless header cannot run into the next slice.
+            patch: patch.length === 0 ? patch : patch.replace(/\n?$/, "\n"),
+            truncated: decoded.success.truncated,
+            nextCursor: morePages ? String(input.page + 1) : null,
+            withheldPaths: decoded.success.withheldPaths,
+            legacy,
+          };
+        }),
+      ),
     );
 
   /** Reads diff pages only until every header is found, for the files ranged comments sit on. */
@@ -1664,6 +1671,82 @@ export const make = Effect.gen(function* () {
             );
       }),
     );
+
+  type MergeInput = Parameters<GitLabPullRequestCli["Service"]["runMergeRequestAction"]>[0];
+
+  /** The default messages that carry agent credits, rewritten; one that needs no change is absent. */
+  const messagesWithoutAgentCredits = Effect.fnUntraced(function* (input: MergeInput) {
+    if (input.removeAgentCreditsOnMerge !== true) return {};
+    const messages = yield* graphqlRead({
+      cwd: input.cwd,
+      host: input.host,
+      operation: "getMergeMessages",
+      query: MERGE_MESSAGES_GRAPHQL_QUERY,
+      variables: { fullPath: input.repository, iid: String(input.number) },
+      decode: decodeMergeMessagesJson,
+    });
+    const rewritten = (message: string | null) => {
+      if (message === null) return undefined;
+      const cleaned = removeAgentCredits(message);
+      // glab drops an empty message, which would bring the credits back.
+      const next = cleaned.trim() === "" ? (messages.title ?? message) : cleaned;
+      return next === message ? undefined : next;
+    };
+    const squashes = input.mergeMethod === "squash" || messages.squashOnMerge;
+    return {
+      merge: rewritten(messages.merge),
+      squash: squashes ? rewritten(messages.squash) : undefined,
+    };
+  });
+
+  // The merge train API takes no commit message, so credits it would keep cannot be removed.
+  const refuseAgentCreditsOnTrain = Effect.fnUntraced(function* (input: MergeInput) {
+    const { merge, squash } = yield* messagesWithoutAgentCredits(input);
+    if (merge === undefined && squash === undefined) return;
+    return yield* new GitLabMutationRefusedError({
+      command: "glab",
+      cwd: input.cwd,
+      operation: "runMergeRequestAction",
+      reasons: ["a merge train cannot remove the agent credits from the commit message"],
+    });
+  });
+
+  // `glab mr merge --auto-merge` merges at once when the pipeline has passed or there is none,
+  // which skips the train. This endpoint only ever adds to the train.
+  const joinMergeTrain = Effect.fnUntraced(function* (
+    input: MergeInput & { readonly sha: string },
+  ) {
+    const join = (whenReady: boolean) =>
+      api({
+        cwd: input.cwd,
+        host: input.host,
+        path: `projects/${projectPath(input.repository)}/merge_trains/merge_requests/${input.number}`,
+        method: "POST",
+        stdin: JSON.stringify({
+          sha: input.sha,
+          ...(input.mergeMethod === "squash" ? { squash: true } : {}),
+          // GitLab before 17.11 knows only the second name.
+          ...(whenReady ? { auto_merge: true, when_pipeline_succeeds: true } : {}),
+        }),
+      });
+    const refused = (error: GitLabCli.GitLabCliError) =>
+      error._tag === "GitLabCliCommandError" && isVcsProcessExitError(error.cause);
+    yield* join(true).pipe(
+      // Older GitLab refuses to wait for a pipeline that has already passed; it takes the merge
+      // request onto the train directly. A timeout is not a refusal, so it is not sent again.
+      Effect.catchIf(refused, () => join(false)),
+      Effect.catchIf(refused, () =>
+        Effect.fail(
+          new GitLabMutationRefusedError({
+            command: "glab",
+            cwd: input.cwd,
+            operation: "runMergeRequestAction",
+            reasons: ["it could not join the merge train, so it was not merged"],
+          }),
+        ),
+      ),
+    );
+  });
 
   // Reading a merge request is what makes GitLab work out its conflicts, so the first answer can
   // come before the result. GitLab can leave it unchecked for someone who cannot merge, so only a
@@ -2978,12 +3061,37 @@ export const make = Effect.gen(function* () {
         // this module writes with.
         if (input.action === "delete-branch") return yield* deleteSourceBranch(input);
         if (input.action === "disable-auto-merge") {
-          const result = yield* api({
-            cwd: input.cwd,
-            host: input.host,
-            path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/cancel_merge_when_pipeline_succeeds`,
-            method: "POST",
-          });
+          const cancel = (endpoint: string) =>
+            api({
+              cwd: input.cwd,
+              host: input.host,
+              path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/${endpoint}`,
+              method: "POST",
+            });
+          const refused = (reason: string) =>
+            new GitLabMutationRefusedError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "runMergeRequestAction",
+              reasons: [reason],
+            });
+          const exitedWith =
+            (kind: "not-found" | "command-failed") => (error: GitLabCli.GitLabCliError) =>
+              error._tag === "GitLabCliCommandError" &&
+              isVcsProcessExitError(error.cause) &&
+              error.cause.failureKind === kind;
+          const result = yield* cancel("cancel_auto_merge").pipe(
+            // GitLab before 19.5 has only this endpoint.
+            Effect.catchIf(exitedWith("not-found"), () =>
+              cancel("cancel_merge_when_pipeline_succeeds"),
+            ),
+            Effect.catchIf(exitedWith("command-failed"), () =>
+              Effect.fail(refused("auto-merge is not on, or you may not turn it off")),
+            ),
+          );
+          // The older endpoint answers 201 even when it canceled nothing.
+          const refusal = decodeCancelRefusalJson(result.stdout.trim());
+          if (refusal !== null) return yield* refused(refusal);
           // The other actions run `glab mr`, which prints prose rather than the merge request.
           const decoded = decodeMergeRequestDetailJson(result.stdout.trim());
           if (Result.isFailure(decoded)) return;
@@ -3003,13 +3111,11 @@ export const make = Effect.gen(function* () {
             host: input.host,
             args: ["mr", subcommand, String(input.number), "--repo", input.repository, ...flags],
           });
-        const [subcommand, ...flags] = actionArgs(
-          input.action,
-          input.mergeMethod,
-          input.mergeTrainsEnabled,
-        );
+        const [subcommand, ...flags] = actionArgs(input.action, input.mergeMethod);
         if (input.action === "merge" || input.action === "enable-auto-merge") {
-          if (input.mergeMethod === "rebase") {
+          const joinsTrain = input.mergeTrainsEnabled === true;
+          const rebases = input.mergeMethod === "rebase";
+          if (rebases) {
             // GitLab's rebase takes no SHA, so the reviewed head is checked just before it.
             if (input.expectedHeadSha !== undefined) {
               const current = yield* getDiffRefs(input);
@@ -3022,40 +3128,26 @@ export const make = Effect.gen(function* () {
                 });
               }
             }
+            if (joinsTrain) yield* refuseAgentCreditsOnTrain(input);
             // A rebase changes the source SHA, so wait for it before reading the merge guard.
             yield* executeMr("rebase");
           }
           const refs = yield* getDiffRefs(input);
           // After a rebase, the head checked above is replaced by its rebased commits.
-          flags.push(
-            "--sha",
-            input.mergeMethod === "rebase" ? refs.headSha : (input.expectedHeadSha ?? refs.headSha),
-          );
-          if (input.removeAgentCreditsOnMerge === true) {
-            // Read after the SHA guard, so a push since then fails the merge instead of
-            // merging commits whose credits these messages don't cover.
-            const messages = yield* graphqlRead({
-              cwd: input.cwd,
-              host: input.host,
-              operation: "getMergeMessages",
-              query: MERGE_MESSAGES_GRAPHQL_QUERY,
-              variables: { fullPath: input.repository, iid: String(input.number) },
-              decode: decodeMergeMessagesJson,
-            });
-            // glab drops an empty message, which would bring the credits back.
-            const clean = (message: string) => {
-              const cleaned = removeAgentCredits(message);
-              return cleaned.trim() === "" ? (messages.title ?? message) : cleaned;
-            };
-            const merge = messages.merge === null ? null : clean(messages.merge);
-            if (merge !== null && merge !== messages.merge) flags.push("--message", merge);
-            const squashes = input.mergeMethod === "squash" || messages.squashOnMerge;
-            const squash = messages.squash === null || !squashes ? null : clean(messages.squash);
-            if (squash !== null && squash !== messages.squash) {
-              // glab takes a squash message only alongside --squash, which changes nothing here.
-              if (!flags.includes("--squash")) flags.push("--squash");
-              flags.push("--squash-message", squash);
-            }
+          const sha = rebases ? refs.headSha : (input.expectedHeadSha ?? refs.headSha);
+          if (joinsTrain) {
+            if (!rebases) yield* refuseAgentCreditsOnTrain(input);
+            return yield* joinMergeTrain({ ...input, sha });
+          }
+          flags.push("--sha", sha);
+          // Read after the SHA guard, so a push since then fails the merge instead of
+          // merging commits whose credits these messages don't cover.
+          const { merge, squash } = yield* messagesWithoutAgentCredits(input);
+          if (merge !== undefined) flags.push("--message", merge);
+          if (squash !== undefined) {
+            // glab takes a squash message only alongside --squash, which changes nothing here.
+            if (!flags.includes("--squash")) flags.push("--squash");
+            flags.push("--squash-message", squash);
           }
         }
         yield* executeMr(subcommand!, ...flags);

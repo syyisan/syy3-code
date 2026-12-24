@@ -522,6 +522,11 @@ export const hostOf = (value: string) =>
     .replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
     .replace(/\/.*$/, "");
 
+// A name, a tab and the URL. Partial clones append the promisor filter, e.g. `[blob:none]`.
+const REMOTE_LINE = /^[^\t]+\t(\S+) \((?:fetch|push)\)(?: \[[^\]]+\])?$/;
+// `//host/path` and `file://host/path` name a host, so neither is local here.
+const LOCAL_REMOTE = /^(?:\/(?!\/)|\.{1,2}(?:\/|$)|file:\/\/\/|[a-z]:\\)/i;
+
 /** @public */
 export const make = Effect.gen(function* () {
   const { process } = yield* SourceControlHost.SourceControlHost;
@@ -543,9 +548,16 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.map((result) =>
           result.stdout.split("\n").some((line) => {
-            // Git puts a tab before the URL; the name can hold Unicode whitespace.
-            const remote = parseGitRemoteHost(line.split("\t")[1]?.split(" ")[0] ?? "");
-            return remote !== null && remote.hostname !== defaultHostname;
+            if (line === "") return false;
+            // A checkout's config may be hostile, so a line that cannot be read counts as another host.
+            const url = REMOTE_LINE.exec(line)?.[1];
+            if (url === undefined) return true;
+            if (LOCAL_REMOTE.test(url)) return false;
+            const remote = parseGitRemoteHost(url);
+            if (remote === null) return true;
+            return /^https?:/i.test(url)
+              ? remote.host !== defaultGitLabHost
+              : remote.hostname !== defaultHostname;
           }),
         ),
         Effect.orElseSucceed(() => true),

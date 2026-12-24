@@ -770,7 +770,11 @@ describe("merge request reads", () => {
       Effect.provide(
         Layer.mock(GitLabPullRequestCli.GitLabPullRequestCli)({
           getMergeRequestDetail: () =>
-            Effect.sync(() => ({ ...detail, autoMergeEnabled: merges.length > 0 })),
+            Effect.sync(() => ({
+              ...detail,
+              headSha: "queued-head",
+              autoMergeEnabled: merges.length > 0,
+            })),
           getProjectMergeCapabilities: settings,
           runMergeRequestAction: (input) =>
             Effect.sync(() => {
@@ -781,18 +785,38 @@ describe("merge request reads", () => {
     );
   const mergeSettings = { merge: true, squash: true, rebase: false };
 
-  it.effect("puts a merge request on the merge train once, however often it is merged", () =>
+  it.effect.each(["merge", "enable-auto-merge"] as const)(
+    "puts a merge request on the merge train once, however often it is asked to %s",
+    (action) =>
+      Effect.gen(function* () {
+        const merges: Array<boolean | undefined> = [];
+        const provider = yield* trainProvider(merges, () =>
+          Effect.succeed({ ...mergeSettings, mergeTrainsEnabled: true }),
+        );
+
+        const first = yield* provider.runAction({ ...reference, action });
+        const second = yield* provider.runAction({ ...reference, action });
+
+        expect(first).toMatchObject({ state: "open", autoMergeEnabled: true });
+        expect(second).toMatchObject({ state: "open", autoMergeEnabled: true });
+        expect(merges).toEqual([true]);
+      }),
+  );
+
+  it.effect("refuses a merge request on the train whose head is not the reviewed one", () =>
     Effect.gen(function* () {
       const merges: Array<boolean | undefined> = [];
       const provider = yield* trainProvider(merges, () =>
         Effect.succeed({ ...mergeSettings, mergeTrainsEnabled: true }),
       );
+      const merge = (expectedHeadSha: string) =>
+        provider.runAction({ ...reference, action: "merge", expectedHeadSha });
 
-      const first = yield* provider.runAction({ ...reference, action: "merge" });
-      const second = yield* provider.runAction({ ...reference, action: "merge" });
+      yield* merge("queued-head");
+      expect(yield* merge("queued-head")).toMatchObject({ autoMergeEnabled: true });
+      const error = yield* Effect.flip(merge("newer-head"));
 
-      expect(first).toMatchObject({ state: "open", autoMergeEnabled: true });
-      expect(second).toMatchObject({ state: "open", autoMergeEnabled: true });
+      expect(error.detail).toBe("GitLab refused it: the head is now queued-head, not newer-head");
       expect(merges).toEqual([true]);
     }),
   );
