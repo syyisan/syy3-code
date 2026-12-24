@@ -2490,6 +2490,45 @@ it.effect("routes a hosted reference to another repository through a project on 
   }),
 );
 
+it.effect("lookups that overlap in one sweep wait for the same project read", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let identityReads = 0;
+    const resolved = project({
+      id: "web",
+      title: "web",
+      workspaceRoot: "/web",
+      repository: "acme/web",
+    });
+    const service = yield* makeService({
+      projects: [project({ id: "web", title: "web", workspaceRoot: "/web" })],
+      providers: [fakePullRequestProvider(SourceControlProviderKind.make("github"), {})],
+      resolveRepositoryIdentity: () =>
+        Effect.suspend(() => {
+          identityReads += 1;
+          return Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(resolved.repositoryIdentity ?? null),
+          );
+        }),
+    });
+    const lookup = service.addressedProject("web" as ProjectId);
+    const lookups = yield* service
+      .withSharedProjectReads(Effect.all([lookup, lookup], { concurrency: "unbounded" }))
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* Deferred.succeed(release, undefined);
+
+    const found = yield* Fiber.join(lookups);
+    assert.deepStrictEqual(
+      found.map((entry) => entry?.id),
+      ["web", "web"],
+    );
+    assert.strictEqual(identityReads, 1);
+  }),
+);
+
 it.effect("an uncached summary reaches the host despite a cached read in another project", () =>
   Effect.gen(function* () {
     const caller = project({
