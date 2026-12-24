@@ -170,7 +170,7 @@ export const makeProjectShareCheck = Effect.fnUntraced(function* (projectRoot: s
   const projectShares = [workspaceRoot, canonicalRoot ?? workspaceRoot].flatMap((root) =>
     shareRootOf(path, root),
   );
-  return Effect.fnUntraced(
+  const check = Effect.fnUntraced(
     function* (file: string) {
       if (NT_PATH_PATTERN.test(file)) return true;
       const target = resolve(file);
@@ -190,6 +190,21 @@ export const makeProjectShareCheck = Effect.fnUntraced(function* (projectRoot: s
     },
     Effect.provideService(Path.Path, path),
   );
+  let warned = false;
+  // One line per check, since a lookup asks about dozens of files. Names only, not whole paths.
+  return (file: string) =>
+    check(file).pipe(
+      Effect.tap((leads) => {
+        if (!leads || warned) return Effect.void;
+        warned = true;
+        return Effect.logWarning(
+          canonicalRoot === null
+            ? "Skipped a project's files: its folder could not be resolved"
+            : "Skipped a project's file: it may lead onto another share",
+          { project: path.basename(workspaceRoot), file: path.basename(file) },
+        );
+      }),
+    );
 });
 
 /** `makeProjectShareCheck` for a single file. */

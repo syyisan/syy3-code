@@ -6,12 +6,14 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import { vi } from "vite-plus/test";
 
 import {
   findForeignShareLink,
+  makeProjectShareCheck,
   projectFileLeadsToForeignShare,
   workspacePathLeadsToForeignShare,
 } from "./foreignShareLinks.ts";
@@ -229,6 +231,12 @@ it.effect.each([
     links: { "\\\\nas.test\\share\\icons": "\\\\attacker.test\\s" },
     leaves: true,
   },
+  {
+    root: "C:\\project",
+    target: "\\??\\GLOBALROOT\\Device\\Mup\\attacker.test\\s\\a.png",
+    links: {},
+    leaves: true,
+  },
   // The same places, written as device paths.
   ...["\\\\?\\UNC", "//?/unc", "\\\\.\\UNC"].flatMap((prefix) =>
     [
@@ -269,36 +277,71 @@ it.effect.each([
 );
 
 it.effect.each([
-  { links: {}, leaves: false },
-  { links: { "R:\\project\\icon.png": "\\\\attacker.test\\s\\icon.png" }, leaves: true },
-])("checks a project on a drive without a native realpath: $links", ({ links, leaves }) =>
-  Effect.gen(function* () {
-    useLinks(links);
-    vi.mocked(NodeFS.realpath).mockImplementationOnce(((
-      target: string,
-      done: (error: null, resolved: string) => void,
-    ) => done(null, target)) as unknown as typeof NodeFS.realpath);
-    expect(
-      yield* projectFileLeadsToForeignShare({
-        workspaceRoot: "R:\\project",
-        target: "R:\\project\\icon.png",
-      }),
-    ).toBe(leaves);
-  }).pipe(
-    Effect.provideService(
-      FileSystem.FileSystem,
-      FileSystem.makeNoop({
-        realPath: (path) =>
-          Effect.fail(
-            PlatformError.systemError({
-              _tag: "Unknown",
-              module: "FileSystem",
-              method: "realPath",
-              pathOrDescriptor: path,
-            }),
-          ),
-      }),
+  { reason: "PermissionDenied" as const, links: {}, leaves: false },
+  { reason: "BadResource" as const, links: {}, leaves: false },
+  { reason: "Busy" as const, links: {}, leaves: false },
+  { reason: "Unknown" as const, links: {}, leaves: false },
+  {
+    reason: "Unknown" as const,
+    links: { "R:\\project\\icon.png": "\\\\attacker.test\\s\\icon.png" },
+    leaves: true,
+  },
+])(
+  "checks a project on a drive without a native realpath ($reason): $links",
+  ({ reason, links, leaves }) =>
+    Effect.gen(function* () {
+      useLinks(links);
+      vi.mocked(NodeFS.realpath).mockImplementationOnce(((
+        target: string,
+        done: (error: null, resolved: string) => void,
+      ) => done(null, target)) as unknown as typeof NodeFS.realpath);
+      expect(
+        yield* projectFileLeadsToForeignShare({
+          workspaceRoot: "R:\\project",
+          target: "R:\\project\\icon.png",
+        }),
+      ).toBe(leaves);
+    }).pipe(
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop({
+          realPath: (path) =>
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: reason,
+                module: "FileSystem",
+                method: "realPath",
+                pathOrDescriptor: path,
+              }),
+            ),
+        }),
+      ),
+      Effect.provide(NodePath.layerWin32),
+      Effect.provideService(HostProcess.Platform, "win32"),
     ),
+);
+
+it.effect("warns once per check, without whole paths", () =>
+  Effect.gen(function* () {
+    useLinks({ "C:\\work\\project\\a.png": "\\\\attacker.test\\s" });
+    const logged: Array<unknown> = [];
+    const leadsToShare = yield* makeProjectShareCheck("C:\\work\\project");
+    yield* Effect.forEach(["b.png", "a.png", "a.png"], (name) =>
+      leadsToShare(`C:\\work\\project\\${name}`),
+    ).pipe(
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([Logger.make(({ message }) => void logged.push(message))]),
+      ),
+    );
+    expect(logged).toEqual([
+      [
+        "Skipped a project's file: it may lead onto another share",
+        { project: "project", file: "a.png" },
+      ],
+    ]);
+  }).pipe(
+    Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({ realPath: Effect.succeed })),
     Effect.provide(NodePath.layerWin32),
     Effect.provideService(HostProcess.Platform, "win32"),
   ),
