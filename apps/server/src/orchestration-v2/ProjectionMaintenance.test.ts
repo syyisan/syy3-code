@@ -581,6 +581,7 @@ it.effect("a deleted thread keeps only its tombstone", () =>
 it.effect("a thread is written back only after a purge already running has ended", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const sql = yield* SqlClient.SqlClient;
     const now = yield* DateTime.now;
     const thread = makeThread(ThreadId.make("thread:purge-replaced"), now);
     yield* writeThread(thread, now);
@@ -608,13 +609,78 @@ it.effect("a thread is written back only after a purge already running has ended
         }),
       )
       .pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
+    // Far more turns than an unlocked replacement needs to purge the thread and write.
+    for (let turn = 0; turn < 500; turn++) {
+      yield* sql`SELECT 1`;
+      yield* Effect.yieldNow;
+    }
     assert.isFalse(wrote);
     yield* Deferred.succeed(resume, undefined);
     yield* Fiber.join(purge);
     assert.isTrue(Option.isSome(yield* Fiber.join(replace)));
     assert.isTrue(wrote);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect.each(["restored", "restored, forked, and deleted again"] as const)(
+  "a sweep keeps a waiting thread that is %s meanwhile",
+  (change) =>
+    Effect.gen(function* () {
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threads = ["thread:sweep-a", "thread:sweep-b"].map((id) =>
+        makeThread(ThreadId.make(id), now),
+      );
+      for (const thread of threads) {
+        yield* writeThread(thread, now);
+        yield* deleteThread(thread, now);
+      }
+      const rowCounts = Effect.forEach(threads, (thread) => contentRowCount(thread.id));
+      const whole = yield* rowCounts;
+      assert.isTrue(whole.every((count) => count > 0));
+
+      let waiting: OrchestrationV2AppThread | undefined;
+      const changeWaiting = Effect.gen(function* () {
+        if (waiting !== undefined) return;
+        const counts = yield* rowCounts;
+        if (counts.every((count, index) => count === whole[index])) return;
+        const thread = threads[counts.findIndex((count, index) => count === whole[index])]!;
+        waiting = thread;
+        const restored = threadCreated(thread, now);
+        yield* sink.write({
+          events: [{ ...restored, id: EventId.make(`event:sweep:${thread.id}:restored`) }],
+        });
+        if (change === "restored") return;
+        const fork: OrchestrationV2AppThread = {
+          ...makeThread(ThreadId.make("thread:sweep-fork"), now),
+          forkedFrom: { type: "run", threadId: thread.id, runId: RunId.make("run:sweep") },
+        };
+        yield* sink.write({
+          events: [{ ...threadCreated(fork, now), id: EventId.make("event:sweep:fork") }],
+        });
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(`event:sweep:${thread.id}:deleted-again`),
+              type: "thread.deleted",
+              threadId: thread.id,
+              providerInstanceId,
+              occurredAt: now,
+              payload: { ...thread, deletedAt: now, updatedAt: now },
+            },
+          ],
+        });
+      }).pipe(Effect.orDie);
+
+      assert.isAbove((yield* maintenance.pruneEventStore(changeWaiting)).purgedRowCount, 0);
+
+      assert.isDefined(waiting);
+      assert.deepEqual(
+        yield* rowCounts,
+        threads.map((thread, index) => (thread === waiting ? whole[index] : 0)),
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
 
 // A held queue's retry stays pending for minutes and does nothing to a deleted thread.

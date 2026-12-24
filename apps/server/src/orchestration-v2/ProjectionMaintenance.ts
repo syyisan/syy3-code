@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -485,11 +485,11 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       for (const { thread_id: threadId } of threads) {
         purged += yield* purgeLock.withPermit(
           Effect.gen(function* () {
-            const deleted = yield* sql`
-              SELECT 1 FROM orchestration_v2_projection_threads
-              WHERE thread_id = ${threadId} AND deleted_at IS NOT NULL
-            `;
-            return deleted.length === 0 ? 0 : yield* purgeThread(threadId, betweenPages);
+            // While earlier threads were purged, this one may have come back and gained a fork.
+            const current = yield* purgeableThreads(ThreadId.make(threadId));
+            return current.some((thread) => thread.thread_id === threadId)
+              ? yield* purgeThread(threadId, betweenPages)
+              : 0;
           }),
         );
       }
