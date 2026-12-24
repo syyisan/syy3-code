@@ -7,6 +7,7 @@ import {
   type ModelSelection,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
   ProjectId,
@@ -1161,6 +1162,185 @@ it.live.each(accountSwitchModes)(
         assert.deepEqual(messages, ["first", "second", "third"]);
       }).pipe(Effect.provide(ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry)));
     }),
+);
+
+it.live("messages queued before and after another account compacts share one new session", () =>
+  Effect.gen(function* () {
+    const name = "queued-past-compaction";
+    const cwd = yield* checkpointWorkspace(name);
+    const threadId = ThreadId.make(`thread:${name}`);
+    const compactingId = ProviderInstanceId.make("codex-shadow-account");
+    const state = yield* Ref.make<RestartAdapterState>({
+      activeTurn: null,
+      opened: [],
+      started: [],
+      closedSessionCount: 0,
+      failedReplacementOpen: true,
+    });
+    const reported = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+    const adapters = [providerInstanceId, compactingId].map((instanceId) => {
+      const base = makeRestartAdapter(state, exclusiveCapabilities, instanceId);
+      return instanceId === providerInstanceId
+        ? base
+        : ({
+            ...base,
+            openSession: (input) =>
+              base.openSession(input).pipe(
+                Effect.map((session) => ({
+                  ...session,
+                  events: Stream.merge(session.events, Stream.fromQueue(reported)),
+                })),
+              ),
+          } satisfies ProviderAdapter.ProviderAdapterV2["Service"]);
+    });
+    const layerRegistry = Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
+      get: (instanceId) =>
+        Effect.succeed(adapters.find((adapter) => adapter.instanceId === instanceId)!),
+      list: () => Effect.succeed([providerInstanceId, compactingId]),
+      getMetadata: (instanceId) =>
+        Effect.succeed({
+          driver,
+          continuationKey: `codex:home:/${instanceId}`,
+          enabled: true,
+          capabilities: exclusiveCapabilities,
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const selection = { ...initialSelection, model: "complete" };
+      const saw = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(predicate),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      const runCompleted = saw(
+        (event) => event.type === "run.updated" && event.payload.status === "completed",
+      );
+      const send = (
+        text: string,
+        modelSelection: ModelSelection,
+        type: "start_immediately" | "queue_after_active",
+      ) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${name}:${text}`),
+          threadId,
+          messageId: MessageId.make(`${name}:${text}`),
+          text,
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      const read = orchestrator.getThreadProjection(threadId);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${name}:create`),
+        threadId,
+        projectId: ProjectId.make(`project:${name}`),
+        title: name,
+        modelSelection: selection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const firstCompleted = yield* runCompleted;
+      yield* send("first", selection, "start_immediately");
+      yield* worker.drain();
+      yield* Fiber.join(firstCompleted);
+      yield* worker.drain();
+      const originalId = (yield* read).thread.activeProviderThreadId;
+
+      const running = yield* saw(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      );
+      yield* send(
+        "second",
+        { instanceId: compactingId, model: initialSelection.model },
+        "start_immediately",
+      );
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      const { input: compacting, providerTurnId } = (yield* Ref.get(state)).activeTurn!;
+
+      yield* send("before", selection, "queue_after_active");
+      // It reserved the session the other account is about to compact past.
+      assert.equal((yield* read).runs.at(-1)?.providerThreadId, originalId);
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`event:${name}:compaction`),
+            type: "turn-item.updated",
+            threadId,
+            runId: compacting.runId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`${name}:compaction`),
+              threadId,
+              runId: compacting.runId,
+              nodeId: compacting.rootNodeId,
+              providerThreadId: compacting.providerThread.id,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1_000,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "compaction",
+              driver,
+            },
+          },
+        ],
+      });
+      yield* send("after", selection, "queue_after_active");
+
+      const secondCompleted = yield* runCompleted;
+      yield* Queue.offer(reported, {
+        type: "turn.terminal",
+        driver,
+        providerThreadId: compacting.providerThread.id,
+        providerTurnId,
+        runOrdinal: compacting.runOrdinal,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      });
+      yield* Fiber.join(secondCompleted);
+      yield* worker.drain();
+      for (const _queued of ["before", "after"]) {
+        const completed = yield* runCompleted;
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+        yield* Fiber.join(completed);
+        yield* worker.drain();
+      }
+
+      const { runs, providerThreads } = yield* read;
+      assert.deepEqual(
+        runs.map((run) => run.status),
+        ["completed", "completed", "completed", "completed"],
+      );
+      const [before, after] = runs.slice(2).map((run) => run.providerThreadId);
+      assert.notEqual(before, originalId);
+      assert.equal(after, before);
+      assert.equal(
+        providerThreads.find((providerThread) => providerThread.id === before)?.providerInstanceId,
+        providerInstanceId,
+      );
+    }).pipe(Effect.provide(ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry)));
+  }),
 );
 
 // Thread IDs hold colons, which Windows file names cannot.
