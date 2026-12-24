@@ -4267,56 +4267,60 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  const reportUnconfirmedSteer = Effect.fn("Orchestrator.reportUnconfirmedSteer")(
-    function* (input: {
-      readonly threadId: ThreadId;
-      readonly item: OrchestrationV2TurnItem;
-      readonly run: OrchestrationV2Run;
-      readonly message: OrchestrationV2ConversationMessage;
-      readonly end: "Stop" | "its turn ended";
-    }) {
-      const { threadId, item, run, message, end } = input;
-      const now = yield* DateTime.now;
-      const event = {
-        type: "turn-item.updated" as const,
-        threadId,
-        runId: run.id,
-        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: now,
-      };
-      yield* writeSystemEvents([
-        {
-          ...event,
-          payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
-        },
-        {
-          ...event,
-          payload: {
-            id: idAllocator.derive.runSignalTurnItem({
-              runId: run.id,
-              signal: `unread-steer:${message.id}`,
-            }),
-            threadId,
+  const unconfirmedSteerEvents = (input: {
+    readonly threadId: ThreadId;
+    readonly item: OrchestrationV2TurnItem;
+    readonly run: OrchestrationV2Run;
+    readonly message: Pick<OrchestrationV2ConversationMessage, "id" | "text">;
+    readonly end: "Stop" | "its turn ended";
+    readonly now: DateTime.Utc;
+  }) => {
+    const { threadId, item, run, message, end, now } = input;
+    const event = {
+      type: "turn-item.updated" as const,
+      threadId,
+      runId: run.id,
+      ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: now,
+    };
+    return [
+      {
+        ...event,
+        payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
+      },
+      {
+        ...event,
+        payload: {
+          id: idAllocator.derive.runSignalTurnItem({
             runId: run.id,
-            nodeId: item.nodeId,
-            providerThreadId: item.providerThreadId ?? null,
-            providerTurnId: item.providerTurnId ?? null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: item.ordinal,
-            type: "system_notice" as const,
-            status: "completed" as const,
-            title: "Steer delivery not confirmed",
-            message: `The agent did not confirm reading your steer before ${end}. It may not have been delivered. Resend it if needed: "${message.text}"`,
-            startedAt: now,
-            completedAt: now,
-            updatedAt: now,
-          },
+            signal: `unread-steer:${message.id}`,
+          }),
+          threadId,
+          runId: run.id,
+          nodeId: item.nodeId,
+          providerThreadId: item.providerThreadId ?? null,
+          providerTurnId: item.providerTurnId ?? null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: item.ordinal,
+          type: "system_notice" as const,
+          status: "completed" as const,
+          title: "Steer delivery not confirmed",
+          message: `The agent did not confirm reading your steer before ${end}. It may not have been delivered. Resend it if needed: "${message.text}"`,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
         },
-      ]);
-    },
-  );
+      },
+    ];
+  };
+
+  const reportUnconfirmedSteer = Effect.fn("Orchestrator.reportUnconfirmedSteer")(function* (
+    input: Omit<Parameters<typeof unconfirmedSteerEvents>[0], "now">,
+  ) {
+    yield* writeSystemEvents(unconfirmedSteerEvents({ ...input, now: yield* DateTime.now }));
+  });
 
   // A steer retired without an answer or given up after its retries may have reached the agent,
   // so it is reported, not resent.
@@ -8779,13 +8783,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.deletedAt !== null ||
         (stoppedFollowUp && !launchNotice)
       ) {
+        const now = yield* DateTime.now;
+        const item = yield* projectionStore
+          .getTurnItem({
+            threadId: command.threadId,
+            itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+          })
+          .pipe(mapDispatchError(command));
+        if (source !== undefined && item !== null && item.runId === source.id) {
+          // Nothing sends this message again, so its item must not look delivered or still waiting.
+          if (stoppedFollowUp && item.type === "user_message" && item.status !== "cancelled") {
+            yield* Effect.forEach(
+              unconfirmedSteerEvents({
+                threadId: command.threadId,
+                item,
+                run: source,
+                message: { id: command.messageId, text: command.text },
+                end: "Stop",
+                now,
+              }),
+              emit(events, command),
+              { discard: true },
+            );
+            return;
+          }
+          if (launchNotice && isUnreadSteer(item)) {
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "turn-item.updated",
+              threadId: command.threadId,
+              runId: source.id,
+              ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+              providerInstanceId: source.providerInstanceId,
+              occurredAt: now,
+              payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+            });
+            return;
+          }
+        }
         yield* emit(
           events,
           command,
         )({
           type: "thread.metadata-updated",
           threadId: command.threadId,
-          occurredAt: yield* DateTime.now,
+          occurredAt: now,
           payload: projection.thread,
         });
         return;

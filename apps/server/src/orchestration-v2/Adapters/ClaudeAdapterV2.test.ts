@@ -9863,9 +9863,93 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           },
         })
         .pipe(Effect.result);
-      assert.equal(steer._tag, "Failure");
+      assert.equal(
+        steer._tag === "Failure" ? steer.failure._tag : steer._tag,
+        "ProviderAdapterSteerDeclinedError",
+      );
       assert.lengthOf(harness.offeredMessages, 1);
     }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("declines a steer whose process ends while a subagent moves to the background", () =>
+    Effect.gen(function* () {
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const backgrounding = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        backgroundTasks: () =>
+          Deferred.succeed(backgrounding, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(true),
+          ),
+        close: (queue) =>
+          Queue.shutdown(queue).pipe(Effect.andThen(Deferred.succeed(release, undefined))),
+      });
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-steer-process-ended"),
+        text: "Audit with a subagent.",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(input);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "task_started",
+          task_id: "process-ended-task",
+          tool_use_id: "process-ended-tool",
+          description: "Audit",
+          subagent_type: "general-purpose",
+          is_backgrounded: false,
+          task_type: "local_agent",
+          prompt: "Audit.",
+          uuid: "00000000-0000-4000-8000-000000063850",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      const providerTurnId = idAllocator.derive.providerTurn({
+        driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+        nativeTurnId: `turn:${input.attemptId}`,
+      });
+      const pending = yield* harness.runtime
+        .steerTurn({
+          threadId: harness.threadId,
+          runId: input.runId,
+          providerThread: harness.providerThread,
+          providerTurnId,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("steer-process-ended"),
+            text: "How is it going?",
+            attachments: [],
+          },
+        })
+        .pipe(Effect.result, Effect.forkScoped);
+      yield* Deferred.await(backgrounding);
+      yield* harness.runtime.interruptTurn({
+        providerThread: harness.providerThread,
+        providerTurnId,
+      });
+      const steer = yield* Fiber.join(pending);
+      assert.equal(
+        steer._tag === "Failure" ? steer.failure._tag : steer._tag,
+        "ProviderAdapterSteerDeclinedError",
+      );
+      assert.lengthOf(harness.offeredMessages, 1);
+    }).pipe(
+      Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
