@@ -2106,7 +2106,7 @@ it.effect("stops new reads after a rate limit while leaving manual actions avail
       service.runAction({ ...reference, action: "merge", expectedHeadSha: headSha }),
     );
 
-    assert.include(pinned.message, "paused due to a rate limit");
+    assert.include(pinned.message, "paused until the rate limit resets");
     assert.strictEqual(listCalls, 1);
     assert.strictEqual(actionCalls, 1);
     assert.lengthOf(first.errors, 1);
