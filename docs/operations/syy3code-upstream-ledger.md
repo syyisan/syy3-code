@@ -241,6 +241,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#841 性能の改善: 会話の操作のときの読み取り](upstream-ledger/syy3-841-p1.md)
 - [#841 性能の改善: Git の状態、PR、issue](upstream-ledger/syy3-841-p2.md)
 - [#841 性能の改善: プロバイダー、起動、デバイス](upstream-ledger/syy3-841-p3.md)
+- [#841 性能の改善: 画面、停止、配布](upstream-ledger/syy3-841-p4.md)
 - [#841 プロバイダーと CLI の修正（区切り 1）](upstream-ledger/syy3-841.md)
 - [#841 F1 の区切り 1: プロバイダー・PR 一覧・CLI の修正](upstream-ledger/syy3-841-f1.md)
 - [#841 F1 の区切り 2: 画面・Cursor・GitHub・CLI の残り](upstream-ledger/syy3-841-f1-2.md)
