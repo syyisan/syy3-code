@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Runs on its own thread while Chromium blocks the main one, so no Effect runtime can exist.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - runs on its own thread while Chromium blocks the main one, so no Effect runtime can exist.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";

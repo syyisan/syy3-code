@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - drives the worker the way the blocked main process does.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
