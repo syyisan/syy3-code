@@ -847,15 +847,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("drops a removed custom instance's per-project overrides only", () =>
+  it.effect("drops a removed custom instance's per-project overrides and tool approvals only", () =>
     Effect.sync(() => {
       const gone = ProviderInstanceId.make("codex_work");
       const kept = ProviderInstanceId.make("codex_home");
       const project = ProjectId.make("project-a");
+      const approvalFor = (instanceId: ProviderInstanceId) =>
+        ({ projectId: project, instanceId, server: "t3-code", tool: "delegate_task" }) as const;
       const next = ServerSettingsModule.applyProviderInstanceMutation(
         {
           ...DEFAULT_SERVER_SETTINGS,
           providerInstances: { [gone]: { driver: ProviderDriverKind.make("codex") } },
+          codexMcpToolApprovals: [approvalFor(gone), approvalFor(kept)],
           projectSettingsOverrides: {
             [project]: {
               providerInstances: { [gone]: { enabled: false }, [kept]: { enabled: false } },
@@ -867,12 +870,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual(next.projectSettingsOverrides[project]?.providerInstances, {
         [kept]: { enabled: false },
       });
+      assert.deepEqual(next.codexMcpToolApprovals, [approvalFor(kept)]);
 
       const builtIn = ProviderInstanceId.make("codex");
       const reset = ServerSettingsModule.applyProviderInstanceMutation(
         {
           ...DEFAULT_SERVER_SETTINGS,
           providerInstances: { [builtIn]: { driver: ProviderDriverKind.make("codex") } },
+          codexMcpToolApprovals: [approvalFor(builtIn)],
           projectSettingsOverrides: {
             [project]: { providerInstances: { [builtIn]: { enabled: false } } },
           },
@@ -882,6 +887,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual(reset.projectSettingsOverrides[project]?.providerInstances, {
         [builtIn]: { enabled: false },
       });
+      assert.deepEqual(reset.codexMcpToolApprovals, [approvalFor(builtIn)]);
     }),
   );
 
