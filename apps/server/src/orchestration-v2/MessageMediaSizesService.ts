@@ -105,6 +105,11 @@ function awaitsMediaSizes(event: OrchestrationV2DomainEvent): event is SizedTurn
   }
 }
 
+// Interrupting only drops the wait for a file operation, which would free the permit early. An
+// interrupted reply therefore stops between two images, never inside one.
+const readImageSize = (input: Parameters<typeof readLocalImageDimensions>[0]) =>
+  Effect.uninterruptible(readLocalImageDimensions(input));
+
 const readMessageMediaSizes = Effect.fn("MessageMediaSizes.readMessage")(function* (
   threadId: ThreadId,
   markdown: string,
@@ -112,7 +117,7 @@ const readMessageMediaSizes = Effect.fn("MessageMediaSizes.readMessage")(functio
 ) {
   const entries: Array<readonly [string, OrchestrationV2MessageMediaSizes[string]]> = [];
   for (const [key, filePath] of messageImageFiles(markdown, workspaceRoot)) {
-    const size = yield* readLocalImageDimensions({ threadId, path: filePath, workspaceRoot });
+    const size = yield* readImageSize({ threadId, path: filePath, workspaceRoot });
     if (size !== null) entries.push([key, size]);
   }
   return entries.length === 0 ? undefined : Object.fromEntries(entries);
@@ -135,7 +140,7 @@ const withMediaSizes = Effect.fn("MessageMediaSizes.withMediaSizes")(function* (
   // The clients' own rule for a viewed path, which also refuses most network paths.
   const source = classifyMarkdownImageSource(viewedImageMarkdownSource(viewedPath), workspaceRoot);
   if (source._tag !== "WorkspaceFile") return null;
-  const viewedImageDimensions = yield* readLocalImageDimensions({
+  const viewedImageDimensions = yield* readImageSize({
     threadId: item.threadId,
     path: source.path,
     workspaceRoot,
@@ -166,8 +171,6 @@ export const make = Effect.gen(function* () {
       if (workspaceRoot === null) return;
       // Opening a file cannot be interrupted, so the read is detached and only its wait times out.
       const read = yield* withMediaSizes(event.payload, workspaceRoot).pipe(
-        // Interrupting only drops the wait for a file operation, which would free the permit early.
-        Effect.uninterruptible,
         reading.withPermits(1),
         Effect.forkDetach,
       );

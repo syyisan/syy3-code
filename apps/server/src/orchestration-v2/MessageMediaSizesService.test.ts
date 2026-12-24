@@ -320,6 +320,25 @@ it.effect("starts no second read while one is stuck past its deadline", () =>
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.effect("reads no further image of a reply whose sizes came too late", () =>
+  Effect.gen(function* () {
+    const t = yield* setup;
+    const second = t.path.join(t.root, "second.png");
+    const other = t.path.join(t.root, "other.png");
+    for (const file of [second, other]) yield* t.fileSystem.writeFile(file, PNG_3X2);
+    const release = yield* Deferred.make<void>();
+    t.holds.set(t.image, release);
+    yield* t.store(reply(threadA, "late", "![shot](./shot.png) ![second](./second.png)"));
+    assert.equal(yield* Queue.take(t.lookups), t.image);
+    yield* TestClock.adjust("2 seconds");
+    yield* t.store(reply(threadB, "next", "![other](./other.png)"));
+    yield* Deferred.succeed(release, undefined);
+    let looked = yield* Queue.take(t.lookups);
+    while (looked === t.image) looked = yield* Queue.take(t.lookups);
+    assert.equal(looked, other);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.effect("keeps one folder check at a time when the disk stops answering", () =>
   Effect.gen(function* () {
     const t = yield* setup;
