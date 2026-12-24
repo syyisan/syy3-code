@@ -415,11 +415,22 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       // Snapshots can reset the cursor; completion markers change the sync status.
       flushDeltas();
       if (item.kind === "synchronized") {
+        // Events the server filtered out of a replay send no rows, so its marker names how far
+        // the replay went. Without it the next resume replays that range again, or reloads.
+        const verifiedThrough =
+          waiting && !receivedAuthoritativeSnapshot && !snapshotRequired
+            ? item.throughSequence
+            : undefined;
         waiting = false;
         if (Option.isSome(next.snapshot)) {
           synchronized = true;
+          const snapshot = next.snapshot.value;
           next = {
             ...next,
+            snapshot:
+              verifiedThrough !== undefined && verifiedThrough > snapshot.snapshotSequence
+                ? Option.some({ ...snapshot, snapshotSequence: verifiedThrough })
+                : next.snapshot,
             status: "live",
             error: Option.none(),
             // A cache resume that caught up is as current as a snapshot for generation readers.
