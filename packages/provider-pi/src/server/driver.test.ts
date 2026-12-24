@@ -216,7 +216,10 @@ it.layer(layerTest)("PiDriver workspace discovery", (it) => {
       yield* instance.snapshot.refresh;
       assert.isNotEmpty(launches);
       for (const launch of launches) {
-        assert.include([launch.command, ...launch.args].join(" "), "/home/pi-user/bin/pi");
+        assert.include(
+          [launch.command, ...launch.args].join(" ").replaceAll("\\", "/"),
+          "/home/pi-user/bin/pi",
+        );
       }
     }),
   );
