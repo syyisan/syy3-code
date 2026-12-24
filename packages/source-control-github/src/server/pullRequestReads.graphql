@@ -84,6 +84,104 @@ fragment CheckContext on StatusCheckRollupContext {
   }
 }
 
+fragment PullRequestOverviewFields on PullRequest {
+  number
+  title
+  url
+  body
+  state
+  isDraft
+  mergeable
+  reviewDecision
+  additions
+  deletions
+  changedFiles
+  createdAt
+  updatedAt
+  mergedAt
+  mergeCommit {
+    oid
+  }
+  mergedBy {
+    login
+    avatarUrl
+    ... on User {
+      name
+    }
+  }
+  closedAt
+  headRefName
+  baseRefName
+  headRefOid
+  isCrossRepository
+  maintainerCanModify
+  headRepositoryOwner {
+    login
+  }
+  # The source branch's own repository and ref, which is what deleting the branch needs: write
+  # there, and a branch still to delete.
+  headRepository {
+    nameWithOwner
+    viewerPermission
+  }
+  headRef {
+    id
+  }
+  author {
+    login
+    avatarUrl
+    ... on User {
+      id
+      name
+    }
+  }
+  autoMergeRequest {
+    mergeMethod
+  }
+  # Merge queue checks run on a commit of the queue's own, so a pull request the queue drops
+  # can keep a green head. Only this event says it left without merging.
+  mergeQueueRemovals: timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT])
+    @include(if: $mergeQueue) {
+    nodes {
+      ... on RemovedFromMergeQueueEvent {
+        id
+        createdAt
+        reason
+      }
+    }
+  }
+  viewerCanUpdate
+  viewerDidAuthor
+  reviewRequests(first: $requestedReviewers) {
+    nodes {
+      requestedReviewer {
+        ... on User {
+          login
+          name
+        }
+        ... on Bot {
+          login
+        }
+        # A team's name and avatar are nullable differently from a person's, so they travel
+        # under their own aliases. `combinedSlug` is the `org/slug` a reviewer row shows.
+        ... on Team {
+          slug
+          combinedSlug
+          teamName: name
+          teamAvatarUrl: avatarUrl
+        }
+      }
+    }
+  }
+  labels(first: 100) {
+    nodes {
+      name
+      color
+      description
+    }
+  }
+}
+
 # The detail of a pull request with the viewer's standing on it. Pull refs let the comparison
 # (`$headRef` is `refs/pull/<number>/head`) share this read without first resolving a fork branch.
 query PullRequestCore(
@@ -103,106 +201,12 @@ query PullRequestCore(
     autoMergeAllowed
     viewerPermission
     pullRequest(number: $number) {
-      number
-      title
-      url
-      body
-      state
-      isDraft
-      mergeable
+      ...PullRequestOverviewFields
       mergeStateStatus
-      reviewDecision
-      additions
-      deletions
-      changedFiles
-      createdAt
-      updatedAt
-      mergedAt
-      mergeCommit {
-        oid
-      }
-      mergedBy {
-        login
-        avatarUrl
-        ... on User {
-          name
-        }
-      }
-      closedAt
-      headRefName
-      baseRefName
-      headRefOid
-      isCrossRepository
-      maintainerCanModify
-      headRepositoryOwner {
-        login
-      }
-      # The source branch's own repository and ref, which is what deleting the branch needs: write
-      # there, and a branch still to delete.
-      headRepository {
-        nameWithOwner
-        viewerPermission
-      }
-      headRef {
-        id
-      }
-      author {
-        login
-        avatarUrl
-        ... on User {
-          id
-          name
-        }
-      }
-      autoMergeRequest {
-        mergeMethod
-      }
-      # Merge queue checks run on a commit of the queue's own, so a pull request the queue drops
-      # can keep a green head. Only this event says it left without merging.
-      mergeQueueRemovals: timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT])
-        @include(if: $mergeQueue) {
-        nodes {
-          ... on RemovedFromMergeQueueEvent {
-            id
-            createdAt
-            reason
-          }
-        }
-      }
-      viewerCanUpdate
-      viewerDidAuthor
       viewerCanUpdateBranch
       baseRef {
         compare(headRef: $headRef) {
           behindBy
-        }
-      }
-      reviewRequests(first: $requestedReviewers) {
-        nodes {
-          requestedReviewer {
-            ... on User {
-              login
-              name
-            }
-            ... on Bot {
-              login
-            }
-            # A team's name and avatar are nullable differently from a person's, so they travel
-            # under their own aliases. `combinedSlug` is the `org/slug` a reviewer row shows.
-            ... on Team {
-              slug
-              combinedSlug
-              teamName: name
-              teamAvatarUrl: avatarUrl
-            }
-          }
-        }
-      }
-      labels(first: 100) {
-        nodes {
-          name
-          color
-          description
         }
       }
       commits(last: 1) {
@@ -226,6 +230,43 @@ query PullRequestCore(
   }
 }
 
+# GitHub resolves a document's fields one after another. These two and PullRequestCheckContexts
+# split PullRequestCore so its slow groups, the merge state and the checks, load side by side.
+query PullRequestOverview(
+  $owner: String!
+  $name: String!
+  $number: Int!
+  $headRef: String!
+  $requestedReviewers: Int!
+  $mergeQueue: Boolean!
+) {
+  repository(owner: $owner, name: $name) {
+    mergeCommitAllowed
+    squashMergeAllowed
+    rebaseMergeAllowed
+    autoMergeAllowed
+    viewerPermission
+    pullRequest(number: $number) {
+      ...PullRequestOverviewFields
+      baseRef {
+        compare(headRef: $headRef) {
+          behindBy
+        }
+      }
+    }
+  }
+}
+
+query PullRequestMergeState($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid
+      mergeStateStatus
+      viewerCanUpdateBranch
+    }
+  }
+}
+
 # Every check context of the head commit, a page at a time, for a rollup past one page.
 query PullRequestCheckContexts(
   $owner: String!
@@ -234,13 +275,31 @@ query PullRequestCheckContexts(
   $required: Boolean!
   $deployments: Boolean!
   $after: String
+  $workflowRuns: Boolean!
 ) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      state
       headRefOid
       commits(last: 1) {
         nodes {
           commit {
+            # A run has no check runs until its jobs start, so the rollup can lack it. 15368 is GitHub
+            # Actions on github.com; unfiltered, other apps' suites can triple the time of this read.
+            checkSuites(first: 100, filterBy: { appId: 15368 }) @include(if: $workflowRuns) {
+              totalCount
+              nodes {
+                status
+                conclusion
+                workflowRun {
+                  id
+                  url
+                  workflow {
+                    name
+                  }
+                }
+              }
+            }
             statusCheckRollup {
               contexts(first: 100, after: $after) {
                 nodes {
