@@ -436,7 +436,7 @@ const resolveCanonicalWorkspaceFileForRequest = (input: {
     Effect.orElseSucceed(() => null),
   );
 
-const HEADER_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+export const HEADER_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
 const readImageDimensionsFromOpenFile = (filePath: string, file: OpenMediaFile) =>
   readMediaFileHeader(filePath, file, IMAGE_DIMENSIONS_HEADER_BYTES).pipe(
@@ -543,6 +543,39 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
       imageDimensions: opened.dimensions,
     };
   },
+);
+
+/**
+ * The pixel size of an image a finished message or tool call names, or null. Refuses every file
+ * `issueAssetUrl` would refuse a client asking for the same path, and reads no more of the rest.
+ */
+export const readLocalImageDimensions = Effect.fn("AssetAccess.readLocalImageDimensions")(
+  function* (input: {
+    readonly threadId: ThreadId;
+    readonly path: string;
+    readonly workspaceRoot: string;
+  }) {
+    const path = yield* Path.Path;
+    const requestedPath = expandHomePath(
+      yield* toHostDrivePath(input.path),
+      yield* HostProcess.HomeDirectory,
+    );
+    if (
+      !path.isAbsolute(requestedPath) ||
+      !HEADER_IMAGE_EXTENSIONS.has(path.extname(requestedPath).toLowerCase())
+    ) {
+      return null;
+    }
+    const finalized = yield* finalizeAbsoluteMediaFileAsset({
+      requestedPath,
+      // As for a client's request, the project root only vouches for a network path.
+      workspaceRoot: isNetworkPath(input.path) ? input.workspaceRoot : undefined,
+      resource: { _tag: "media-file", threadId: input.threadId, path: input.path },
+      expiresAt: 0,
+    });
+    return finalized.imageDimensions;
+  },
+  Effect.orElseSucceed(() => null),
 );
 
 const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileAsset")(
