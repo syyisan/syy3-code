@@ -5348,7 +5348,7 @@ it.layer(
         assert.strictEqual(status.status, "ready");
         assert.strictEqual(status.auth.status, "authenticated");
         assert.strictEqual(status.usageLimits, undefined);
-      }),
+      }).pipe(Effect.provide(layerMockSpawner(() => ({ stdout: "2.1.0\n", stderr: "", code: 0 })))),
     );
 
     it.effect("adds models Claude Code reports that the catalog does not know", () =>
