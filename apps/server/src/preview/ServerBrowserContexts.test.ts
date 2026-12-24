@@ -387,9 +387,14 @@ describe("ServerBrowserContexts", () => {
   it("cleans up a browser whose launch finishes during shutdown and rejects future work", async () => {
     const browser = makeBrowser();
     const launch = Promise.withResolvers<Browser>();
-    launches.launch.mockReturnValue(launch.promise);
+    const launching = Promise.withResolvers<void>();
+    launches.launch.mockImplementation(() => {
+      launching.resolve();
+      return launch.promise;
+    });
     const pool = new ServerBrowserContexts(options());
     const opening = expect(pool.contextFor("default", "agent")).rejects.toThrow("closed");
+    await launching.promise;
     const closing = pool.close();
     launch.resolve(browser as unknown as Browser);
     await Promise.all([opening, closing]);
