@@ -136,6 +136,7 @@ export function AssistantCitationCommentEditor({
             size="xs"
             disabled={speech.preparing || (commentTooLong && !speech.blocksSubmission)}
             onPointerDown={(event) => event.preventDefault()}
+            data-citation-save=""
             onClick={submit}
           >
             {commentTooLong

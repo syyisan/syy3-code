@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { isReasoningControl } from "@t3tools/client-runtime/model-traits";
 import { type CustomModelDefinition, normalizeCustomModelSlug } from "@t3tools/shared/model";
+import { foldSearchText } from "@t3tools/shared/path";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import type { MessageResolver } from "../../i18n/messages";
@@ -180,13 +181,13 @@ export function ProviderModelsSection({
   ).length;
   const flagMissingReasoning = models.some(hasReasoningControl);
   const showFilter = models.length > FILTER_THRESHOLD;
-  const normalizedFilter = filter.trim().toLowerCase();
+  const normalizedFilter = foldSearchText(filter.trim());
   const isFiltering = showFilter && normalizedFilter.length > 0;
   const visibleModels = isFiltering
     ? displayModels.filter(
         (model) =>
-          model.name.toLowerCase().includes(normalizedFilter) ||
-          model.slug.toLowerCase().includes(normalizedFilter),
+          foldSearchText(model.name).includes(normalizedFilter) ||
+          foldSearchText(model.slug).includes(normalizedFilter),
       )
     : displayModels;
 
@@ -404,10 +405,10 @@ export function ProviderModelsSection({
         {driverKind !== "antigravity" && !isAdding ? (
           <Button
             type="button"
-            size="xs"
+            size="xs-multiline"
             variant="ghost-muted"
             // The ghost padding would inset the label from the column edge the toggles align to.
-            className="-me-2 ml-auto"
+            className="-me-2 ml-auto max-w-full"
             onClick={() => setIsAdding(true)}
           >
             <PlusIcon className="size-3" />

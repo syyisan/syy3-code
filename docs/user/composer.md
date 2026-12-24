@@ -82,9 +82,9 @@ A slash command such as `/compact` or `/context` waits for the current turn to
 finish, because a command steered into a turn would replace the agent's task.
 Sending a queued command now moves it to the front of the queue. [Goal](#goals)
 commands are the exception: some can stop the current turn.
-If a turn ends before the agent answers a steer, the chat shows **Steer delivery not
-confirmed** with your text. syy3code does not send it again, because the agent may already
-have read it; resend it if it is still needed.
+If a turn ends before the agent answers a steer, or the steer could not be
+sent, the chat shows **Steer delivery not confirmed** with your text when the turn ends.
+syy3code does not send it again, because the agent may already have read it; resend it if it is still needed.
 If your **Send shortcut** requires `Cmd+Enter` or `Ctrl+Enter`, that shortcut uses
 your default follow-up behavior; add **Shift** to use the opposite action. This
 applies only to multiline messages when you choose the multiline send option.
@@ -148,7 +148,7 @@ Leaving reasoning level or service tier unset uses the provider's own configurat
 ## Quote an assistant response
 
 On web and desktop, select text within one assistant response or an expanded proposed plan and choose
-**Cite in composer**. You can add a comment about the quote and write instructions
+**Cite** in the toolbar next to the selection. You can add a comment about the quote and write instructions
 around it.
 
 Select the quote in a draft or sent message to return to its source. If the source
@@ -329,6 +329,11 @@ composer when it is empty, and is discarded otherwise.
 Type `/` for commands or `$` to add a skill from the selected environment and
 provider. On mobile, both are also available before starting a thread on
 **New task**.
+
+Type `:skill-name` to use the same skill picker as a text expander on web, desktop, or mobile.
+Choosing a local skill inserts its instructions into your draft, without the YAML metadata. Edit or
+remove the text before sending; the skill file stays available for reuse. Unreadable or truncated
+files leave your draft unchanged. Remote-only skills still use `$`.
 
 The slash menu also includes skills unless you turn off **Settings → Chat →
 Show skills in slash menu**, under Advanced. Only skills enabled for the provider are listed.

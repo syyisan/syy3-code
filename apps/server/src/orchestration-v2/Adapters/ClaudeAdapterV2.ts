@@ -7,6 +7,7 @@ import {
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
 import {
+  commandDescription,
   dynamicToolTitle,
   formatReadToolLabel,
   formatSearchToolLabel,
@@ -4656,6 +4657,13 @@ const decodeClaudeFileEditResult = Schema.decodeUnknownOption(
   }),
 );
 
+function claudeFileOperation(tool: string, output: ClaudeNativeToolOutput) {
+  if (tool === "edit" || tool === "multiedit" || tool === "notebookedit") return "edit";
+  if (tool !== "write" || output.type !== "structured_tool_use_result") return undefined;
+  const type = field(output.value, "type");
+  return type === "create" ? "create" : type === "update" ? "edit" : undefined;
+}
+
 function claudeFileChangeText(output: ClaudeNativeToolOutput): string {
   const result =
     output.type === "structured_tool_use_result"
@@ -5595,13 +5603,15 @@ function providerFailureFromResult(
           message.result.startsWith(
             "API Error: Request rejected (429) · All credentials for model ",
           )
-            ? (/^API Error: Request rejected \(429\) · All credentials for model [^\s()]+ are cooling down \(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)/.exec(
+            ? (/^API Error: Request rejected \(429\) · All credentials for model [^\s()]+ are cooling down(?: via provider [^\s()]+)? \((?:reset|retry) after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)/.exec(
                 message.result,
               ) ??
-                /^API Error: Request rejected \(429\) · All credentials for model [^\s()]+ are cooling down \(last error: [\s\S]*\) \(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)$/.exec(
+                /^API Error: Request rejected \(429\) · All credentials for model [^\s()]+ are cooling down(?: via provider [^\s()]+)? \(last error: [\s\S]*\) \((?:reset|retry) after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)$/.exec(
                   message.result,
                 ))
-            : /\(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)/.exec(message.result),
+            : /\((?:reset|retry) after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)/.exec(
+                message.result,
+              ),
           receivedAt,
         )
       : undefined;
@@ -8538,6 +8548,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ...itemBase,
                   type: "command_execution",
                   input: commandInputFromClaudeTool(input.toolName, input.toolInput),
+                  ...commandDescription(nativeToolInput),
                   ...(outputText.length === 0 ? {} : { output: outputText }),
                   ...(exitCode === undefined ? {} : { exitCode }),
                 }
@@ -8546,6 +8557,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     ...itemBase,
                     type: "file_change",
                     fileName: fileNameFromClaudeTool(input.toolName, input.toolInput),
+                    operation: claudeFileOperation(
+                      input.classification.normalizedName,
+                      input.output,
+                    ),
                     ...(outputText.length === 0 ? {} : { diffStr: outputText }),
                   }
                 : itemType === "web_search"
@@ -13033,6 +13048,35 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             (message.subtype === "model_refusal_fallback" ||
               (message.subtype === "informational" && message.level !== "info"))
           ) {
+            if (
+              message.subtype === "model_refusal_fallback" &&
+              message.scope !== "local" &&
+              input.replayed !== true
+            ) {
+              const slug = (id: string) =>
+                resolveClaudeReportedModelSlug(modelCatalog, id.trim().replace(/\[1m\]$/i, ""));
+              const from = slug(message.original_model);
+              const to = slug(message.fallback_model);
+              const selection = context.input.modelSelection;
+              if (from && to && from !== to && from === slug(liveQuery.selection.apiModelId)) {
+                // The CLI switched but kept its effort and settings: the next turn applies the thread's.
+                liveQuery.selection = {
+                  ...compileClaudeModelSelection(
+                    { ...selection, model: to },
+                    yield* routedCatalogFor(liveQuery),
+                  ),
+                  queryIdentity: "",
+                };
+                yield* emitProviderEvent({
+                  type: "thread_model_selection.updated",
+                  driver: CLAUDE_PROVIDER,
+                  threadId: context.input.threadId,
+                  instanceId: selection.instanceId,
+                  modelChange: { from, to },
+                  changes: [],
+                });
+              }
+            }
             context.assistant.noticeTexts.add(message.content);
             // A Stop hook's systemMessage arrives as a passive notice after every turn.
             // Warnings and notices that prevent continuation explain a blocked turn.

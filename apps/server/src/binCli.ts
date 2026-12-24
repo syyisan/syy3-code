@@ -48,6 +48,7 @@ import { serviceCommand } from "./cli/service.ts";
 import { servicePreflightCommand } from "./cli/servicePreflight.ts";
 import { themeCommand } from "./cli/theme.ts";
 import { triageCommand } from "./cli/triage.ts";
+import { usageCommand } from "./cli/usage.ts";
 import { isServerRunning } from "./cli/serverStop.ts";
 import { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
@@ -102,6 +103,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       browserCommand,
       projectCommand,
       threadCommand,
+      usageCommand,
       importHistoryCommand,
       workflowCommand,
       upCommand,

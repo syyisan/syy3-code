@@ -6143,13 +6143,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     THEN json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
                     ELSE 0 END
                 UNION
-                -- A steer cut before its provider answered has no pending item left to find it by.
+                -- A steer cut before its provider answered, or given up, has no pending item left to find it by.
                 SELECT steer.thread_id
                 FROM orchestration_v2_effect_outbox AS steer
                   INDEXED BY orchestration_v2_effect_outbox_claim_idx
                 JOIN orchestration_v2_projection_threads AS thread
                   ON thread.thread_id = steer.thread_id
-                WHERE steer.status = 'cancelled'
+                WHERE steer.status IN ('cancelled', 'failed')
                   AND steer.effect_type = 'provider-turn.steer'
                   AND thread.deleted_at IS NULL
               `;
@@ -6511,19 +6511,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
 
-    // Each turn start on a long thread decodes the same run rows again. The last read's rows stay
+    // Each turn start on a long thread decodes the same run rows again. Recent reads' rows stay
     // decoded by their exact JSON, so only new or changed rows decode; bounded to cap memory.
+    // Each read refreshes only its first 1024 rows, so a longer thread cannot evict its own hits.
     const reuseTurnStartRows = <A, E>(decode: (json: string) => Effect.Effect<A, E>) => {
-      let previous = new Map<string, A>();
+      const cached = new Map<string, A>();
       const read = (json: string): Effect.Effect<A, E> => {
-        const decoded = previous.get(json);
+        const decoded = cached.get(json);
         return decoded === undefined ? decode(json) : Effect.succeed(decoded);
       };
       return (threadId: ThreadId) => (rows: ReadonlyArray<PayloadRow>) =>
         Effect.map(decodeRows(read, threadId)(rows), (values) => {
-          previous = new Map();
           for (const [index, row] of rows.slice(0, 1024).entries()) {
-            if (row.payload_json.length <= 2048) previous.set(row.payload_json, values[index]!);
+            if (row.payload_json.length > 2048) continue;
+            cached.delete(row.payload_json);
+            cached.set(row.payload_json, values[index]!);
+          }
+          for (const json of cached.keys()) {
+            if (cached.size <= 1024) break;
+            cached.delete(json);
           }
           return values;
         });

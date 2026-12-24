@@ -2,9 +2,14 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { mFallback } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
 import {
   resolveViewedImageAsset,
+  summarizeToolGroup,
+  workEntryCommandDescription,
+  workEntryFileLabel,
   resolveWorkEntryToolPresentation,
   toolItemForDisplay,
   type WorkLogPresentationEntry,
@@ -296,5 +301,82 @@ describe("resolveViewedImageAsset", () => {
       resolveViewedImageAsset("file:///repo/my%20shot.png", { threadId: ThreadId.make("thread") })
         ?.resource.path,
     ).toBe("/repo/my shot.png");
+  });
+});
+
+describe("summarizeToolGroup follow-on clauses", () => {
+  const entry = (id: string, itemType: "command_execution" | "file_search", title: string) =>
+    ({
+      id,
+      createdAt: "2026-11-27T00:00:00.000Z",
+      label: title,
+      tone: "tool",
+      itemType,
+      toolTitle: title,
+      toolLifecycleStatus: "completed",
+    }) satisfies WorkLogPresentationEntry;
+  const german: Record<string, string> = {
+    "Ran 1 command": "1 Befehl ausgeführt",
+    "Searched code 1 time": "Code 1-mal durchsucht",
+  };
+  const resolve: MFunctionType = (message, options) => {
+    const english = mFallback(message, options);
+    return (german[String(english)] ?? english) as typeof english;
+  };
+  const entries = [
+    entry("cmd", "command_execution", "ls"),
+    entry("find", "file_search", "Searched files"),
+  ];
+
+  it("keeps German nouns capitalized after the first clause", () => {
+    expect(summarizeToolGroup(entries, resolve, "de-DE").summary).toBe(
+      "1 Befehl ausgeführt and Code 1-mal durchsucht",
+    );
+    expect(summarizeToolGroup(entries, resolve).summary).toBe(
+      "1 Befehl ausgeführt and code 1-mal durchsucht",
+    );
+  });
+});
+
+describe("provider-reported activity labels", () => {
+  const entry = (
+    payload: Record<string, unknown>,
+    toolLifecycleStatus: WorkLogPresentationEntry["toolLifecycleStatus"],
+  ): WorkLogPresentationEntry => ({
+    id: "entry",
+    createdAt: "2026-12-17T00:00:00.000Z",
+    label: "Tool",
+    tone: "tool",
+    ...(toolLifecycleStatus === undefined ? {} : { toolLifecycleStatus }),
+    structuredPayload: payload as unknown as OrchestrationV2TurnItem,
+  });
+
+  it("names a file the turn created apart from one it edited", () => {
+    const label = (
+      payload: Record<string, unknown>,
+      status: WorkLogPresentationEntry["toolLifecycleStatus"],
+    ) => workEntryFileLabel(entry({ type: "file_change", ...payload }, status), mFallback, "a.ts");
+    expect(label({ operation: "create" }, "completed")).toBe("Created a.ts");
+    expect(label({ operation: "edit" }, "inProgress")).toBe("Editing a.ts");
+    expect(label({ operation: "create" }, "failed")).toBe("Failed to create a.ts");
+    expect(label({ changes: [{ operation: "add", path: "a.ts" }] }, "completed")).toBe(
+      "Created a.ts",
+    );
+    expect(label({ operation: "delete" }, "completed")).toBeUndefined();
+    expect(label({}, "completed")).toBeUndefined();
+  });
+
+  it("shows the provider's description of a command with its status", () => {
+    const label = (
+      description: string | undefined,
+      status: WorkLogPresentationEntry["toolLifecycleStatus"],
+    ) =>
+      workEntryCommandDescription(
+        entry({ type: "command_execution", input: "pwd", description }, status),
+        mFallback,
+      );
+    expect(label("Show the folder", "completed")).toBe("Show the folder");
+    expect(label("Show the folder", "inProgress")).toBe("Running · Show the folder");
+    expect(label(undefined, "completed")).toBeUndefined();
   });
 });

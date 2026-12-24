@@ -47,6 +47,7 @@ import { PierreEntryIcon } from "../chat/PierreEntryIcon";
 import { GuestMessageName, guestBubbleClassName } from "../chat/guestMessageStyle";
 import type { MessagesTimelineHistoryControls } from "../chat/MessagesTimeline";
 import { ReadOnlyThreadTimeline } from "../chat/ReadOnlyThreadTimeline";
+import { OwnerMessageAuthorContext } from "../chat/TimelineRowParts";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { getDisplayModelName, getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import type { TimelineRow } from "../chat/timelineRowContext";
@@ -448,6 +449,7 @@ function GuestThread({
   readonly awaitingRowIds: GuestStreamState["awaitingRowIds"];
   readonly historyControls: MessagesTimelineHistoryControls | undefined;
 }) {
+  const gt = useGT();
   // Files load through the guest route.
   const [attachmentUrls] = useState(() => createGuestAttachmentUrls(shareId));
   // Expanded rows read detail and command output through the guest routes.
@@ -462,7 +464,9 @@ function GuestThread({
     ),
   );
   return (
-    <>
+    <OwnerMessageAuthorContext
+      value={gt("Owner", { $context: "author of the thread owner's messages, on the guest page" })}
+    >
       <header className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-2.5">
         <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h1>
         <ExpiryLabel expiresAt={expiresAt} />
@@ -498,7 +502,7 @@ function GuestThread({
           )}
         </ReadOnlyThreadTimeline>
       </HostImageUrlContext>
-    </>
+    </OwnerMessageAuthorContext>
   );
 }
 
@@ -624,6 +628,7 @@ function GuestComposer({
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nextFileKey = useRef(0);
+  const textEdits = useRef(0);
   const { resolvedTheme } = useTheme();
   const addFiles = (added: ReadonlyArray<File>) => {
     if (added.length === 0) return;
@@ -643,6 +648,7 @@ function GuestComposer({
     if ((trimmed === "" && files.length === 0) || sending) return;
     setSending(true);
     const sentFiles = files;
+    const sentTextEdit = textEdits.current;
     const form = new FormData();
     form.append("shareId", shareId);
     form.append("text", trimmed);
@@ -656,13 +662,18 @@ function GuestComposer({
     // Keep anything typed or attached while the request was in flight.
     if (failure === null) {
       onSent();
-      setText((current) => (current.trim() === trimmed ? "" : current));
+      if (textEdits.current === sentTextEdit) setText("");
       setFiles((current) => current.filter((staged) => !sentFiles.includes(staged)));
     }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    // Same as the app composer: Enter sends, Shift+Enter adds a line, IME composition is left alone.
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    // Same as the app composer: Enter sends, Shift/Alt+Enter and IME composition are left alone.
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.nativeEvent.isComposing
+    ) {
       event.preventDefault();
       void send();
     }
@@ -734,7 +745,10 @@ function GuestComposer({
         rows={2}
         maxLength={GUEST_MESSAGE_MAX_LENGTH}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          textEdits.current += 1;
+          setText(event.target.value);
+        }}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         className="max-h-60 min-h-12 w-full resize-none bg-transparent text-sm outline-none field-sizing-content placeholder:text-placeholder"

@@ -31,6 +31,7 @@ import {
   useState,
   type ComponentProps,
   type ReactElement,
+  useRef,
 } from "react";
 import * as DateTime from "effect/DateTime";
 import { Atom, AsyncResult } from "effect/reactivity";
@@ -42,8 +43,11 @@ import { environmentProjects } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
+import { observeResize } from "~/lib/observeResize";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
 import { MessagesTimeline } from "./MessagesTimeline";
+import { ScrollToEndButton } from "./TimelineOverlays";
+import { useTimelineFollow } from "./useTimelineFollow";
 import { V2LifecycleRow } from "./V2LifecycleRow";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../../lib/workspaceFocus";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
@@ -56,6 +60,7 @@ import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { THOUGHT_PREVIEW_MAX_LENGTH, thoughtPreviewMarkdown } from "./TimelineWorkEntryRow.logic";
 import { wordsHast } from "~/markdown/wordsHast";
 import { TimelineRowCtx } from "./timelineRowContext";
+import { TimelineMinimap } from "./TimelineMinimap";
 import { searchableMessageSegments } from "@t3tools/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import { collectThreadFindRanges } from "./threadFindHighlights";
@@ -297,6 +302,89 @@ it("opens Edit on the first destination prompt and only offers a conversation re
 });
 
 describe("MessagesTimeline work rows", () => {
+  it.each([
+    { during: "at rest", streaming: false },
+    { during: "during a smooth follow", streaming: true },
+  ])(
+    "stays at the end when a shorter question reveals an unmeasured earlier reply $during",
+    async ({ streaming }) => {
+      setup();
+      const props = baseProps();
+      const runId = RunId.make("active");
+      const entries = [
+        message("Run the checks.", {}, "earlier-prompt"),
+        message("Previous result.\n\n".repeat(36), { role: "assistant" }, "earlier-reply"),
+        message("Start another run.", { runId }, "prompt"),
+        ...Array.from({ length: 12 }, (_, i) =>
+          message(`Checking ${i}.`, { role: "assistant", runId }, `check-${i}`),
+        ),
+        work("question", {
+          runId,
+          label: "Input requested",
+          itemType: "user_input_request",
+          tone: "tool",
+        }),
+        message("Still working.", { role: "assistant", runId }, "last"),
+      ];
+      const timeline = (inset: number, timelineEntries = entries) => (
+        <div style={{ height: 748, width: 900, display: "flex", flexDirection: "column" }}>
+          <MessagesTimeline
+            {...props}
+            timelineEntries={timelineEntries}
+            isWorking
+            runningRunId={runId}
+            awaitingUser="input"
+            contentInsetEndAdjustment={inset}
+          />
+        </div>
+      );
+      await using screen = await render(timeline(500));
+      const viewport = props.listRef.current!.getScrollableNode()!;
+      const distance = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+      await vi.waitFor(() => {
+        expect(screen.container.textContent).toContain("Still working.");
+        expect(viewport.scrollTop).toBeGreaterThan(0);
+        expect(distance()).toBeLessThanOrEqual(1);
+      });
+      let shown = entries;
+      if (streaming) {
+        using scrollTo = vi.spyOn(viewport, "scrollTo");
+        shown = [
+          ...entries,
+          message("Next line.\n\n".repeat(3), { role: "assistant", runId }, "next"),
+        ];
+        await screen.rerender(timeline(500, shown));
+        await vi.waitFor(
+          () =>
+            expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" })),
+          { interval: 1 },
+        );
+      }
+
+      // Scroll events run before the frame's layout and end pin, so they also see positions that
+      // never paint. A probe that resizes every frame reads after Legend's resize observers instead.
+      const shortfalls: number[] = [];
+      const probe = document.body.appendChild(document.createElement("div"));
+      probe.style.cssText = "position: fixed; height: 1px;";
+      probe.animate([{ width: "1px" }, { width: "1000px" }], { duration: 5_000 });
+      const painted = new ResizeObserver(() => {
+        if (viewport.textContent.includes("Previous result.")) shortfalls.push(distance());
+      });
+      onTestFinished(() => {
+        painted.disconnect();
+        probe.remove();
+      });
+      painted.observe(probe);
+
+      await screen.rerender(timeline(275, shown));
+      await vi.waitFor(() => {
+        expect(shortfalls.length).toBeGreaterThan(2);
+        expect(distance()).toBeLessThanOrEqual(1);
+      });
+      expect(Math.max(...shortfalls)).toBeLessThanOrEqual(1);
+    },
+  );
+
   it("settles an expanded group whose scrollHeight rounds 1px above its clientHeight", async () => {
     // Under 105% page zoom the rows' fractional height made Chromium report 313/312 for a
     // content-sized group (and 313/288 without the allowance). Pin that rounding here.
@@ -480,6 +568,150 @@ describe("MessagesTimeline work rows", () => {
       />,
     );
     await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+  });
+
+  it("keeps a turn the reader expanded open when the next run starts", async () => {
+    const readRunId = RunId.make("read-run");
+    const nextRunId = RunId.make("next-run");
+    const settled = { startedAt: CREATED_AT, completedAt: CREATED_AT };
+    const entries = [
+      message("Check the services", { runId: readRunId }, "prompt"),
+      message("Interim findings", { role: "assistant", runId: readRunId }, "interim"),
+      work("work-step", { runId: readRunId, label: "Ran check", tone: "tool" }),
+      work("work-test", { runId: readRunId, label: "Ran tests", tone: "tool" }),
+      message("Done", { role: "assistant", runId: readRunId }, "final"),
+    ];
+    const props = {
+      ...baseProps(),
+      latestRun: { runId: readRunId, status: "completed" as const, ...settled },
+    };
+    await using screen = await renderElement(
+      <MessagesTimeline {...props} timelineEntries={entries} />,
+    );
+    await click(screen.button(/^Worked for/));
+    expect(screen.text()).toContain("Interim findings");
+
+    await screen.rerender(
+      <MessagesTimeline
+        {...props}
+        isWorking
+        runningRunId={nextRunId}
+        latestRun={{
+          runId: nextRunId,
+          status: "running",
+          startedAt: CREATED_AT,
+          completedAt: null,
+        }}
+        timelineEntries={[...entries, message("Follow-up", { runId: nextRunId }, "follow-up")]}
+      />,
+    );
+
+    expect(screen.text()).toContain("Follow-up");
+    expect(screen.text()).toContain("Interim findings");
+  });
+
+  it("pins the live end immediately when the timeline narrows or shrinks during a turn", async () => {
+    const props = { ...baseProps(), isWorking: true };
+    const runId = RunId.make("live-run");
+    const container = document.createElement("div");
+    container.style.cssText =
+      "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
+    const wrappedParagraph =
+      "Narrowing the chat column during an active turn rewraps every mounted paragraph onto more lines and pushes the latest output below the viewport unless end pinning snaps instead of smooth scrolling. ".repeat(
+        8,
+      );
+    const reply = (id: string) =>
+      message(`${wrappedParagraph}\n\n${wrappedParagraph}`, { role: "assistant", runId }, id);
+    const entries = [
+      ...Array.from({ length: 6 }, (_, index) =>
+        message(`Earlier context ${index}: ${wrappedParagraph}`, {}, `context-${index}`),
+      ),
+      reply("progress"),
+    ];
+    // The app shell subscribes to the shared resize observer before any list mounts, so it is
+    // notified before Legend measures the resized viewport and rewrapped rows.
+    const shell = document.body.appendChild(document.createElement("div"));
+    onTestFinished(() => shell.remove());
+    onTestFinished(observeResize(shell, () => {}));
+    await using screen = await render(<MessagesTimeline {...props} timelineEntries={entries} />, {
+      container,
+    });
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const distanceFromEnd = () =>
+      viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    using scrollTo = vi.spyOn(viewport, "scrollTo");
+    const pinnedEnd = (behavior: ScrollBehavior) =>
+      vi.waitFor(() => {
+        expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ behavior }));
+        expect(distanceFromEnd()).toBeLessThan(2);
+      });
+
+    // Read after Legend's resize observers and their microtasks, before the frame paints.
+    const distanceAfterResize = (change: () => void) =>
+      new Promise<number>((resolve) => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          resolve(distanceFromEnd());
+        });
+        observer.observe(viewport);
+        change();
+      });
+
+    // Start a smooth streaming pin, then narrow the viewport while it is running.
+    await screen.rerender(
+      <MessagesTimeline {...props} timelineEntries={[...entries, reply("first")]} />,
+    );
+    await vi.waitFor(() =>
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" })),
+    );
+    expect(
+      await distanceAfterResize(() => {
+        container.style.width = "380px";
+      }),
+    ).toBeLessThan(2);
+    await pinnedEnd("instant");
+
+    // Normal streaming growth with a steady viewport still scrolls smoothly.
+    await screen.rerender(
+      <MessagesTimeline
+        {...props}
+        timelineEntries={[...entries, reply("first"), reply("second")]}
+      />,
+    );
+    await pinnedEnd("smooth");
+
+    // Shrinking height (terminal drawer) pins immediately, including concurrent row growth
+    // and while scrollToOffset temporarily clears Legend's isFollowingEnd.
+    const newestRow = viewport.querySelectorAll<HTMLElement>("[data-timeline-row-id]");
+    const lastRow = newestRow[newestRow.length - 1]!;
+    expect(
+      await distanceAfterResize(() => {
+        lastRow.style.paddingBottom = "180px";
+        container.style.height = "300px";
+      }),
+    ).toBeLessThan(2);
+    expect(
+      await distanceAfterResize(() => {
+        void props.listRef.current!.scrollToOffset({
+          offset: viewport.scrollHeight - viewport.clientHeight,
+          animated: false,
+        });
+        expect(props.listRef.current!.getState().isFollowingEnd).toBe(false);
+        container.style.width = "320px";
+      }),
+    ).toBeLessThan(2);
+
+    // A reader scrolled up in history is never pulled back to the end on resize.
+    viewport.scrollTop = 0;
+    await vi.waitFor(() => expect(props.listRef.current!.getState().isFollowingEnd).toBe(false));
+    scrollTo.mockClear();
+    expect(
+      await distanceAfterResize(() => {
+        container.style.width = "640px";
+      }),
+    ).toBeGreaterThan(500);
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it.each(["delegated", "legacy", "missing"] as const)(
@@ -1867,6 +2099,31 @@ describe("MessagesTimeline citations", () => {
       .toBeVisible();
   });
 
+  it("keeps the selection until a side chat takes it", async () => {
+    let started = false;
+    const asked: string[] = [];
+    await using screen = await renderTimeline(
+      [message("the cited answer", { role: "assistant" }, "cited")],
+      {
+        onAskAssistantTextInSideChat: (citation) => {
+          asked.push(citation.text);
+          return started;
+        },
+      },
+    );
+    await userEvent.tripleClick(screen.getByText("the cited answer"));
+    const ask = page.getByRole("button", { name: "Ask in side chat" });
+    await userEvent.click(ask);
+    expect(window.getSelection()?.toString()).toContain("the cited answer");
+    await expect.element(ask).toBeVisible();
+
+    started = true;
+    await userEvent.click(ask);
+    await expect.element(ask).not.toBeInTheDocument();
+    expect(window.getSelection()?.toString()).toBe("");
+    expect(asked).toEqual(["the cited answer", "the cited answer"]);
+  });
+
   it("lands a citation present at mount under StrictMode", async () => {
     await using _screen = await renderElement(
       <StrictMode>
@@ -2036,6 +2293,96 @@ describe("MessagesTimeline citations", () => {
     );
     await expect.element(screen.getByText("the cited answer")).toBeVisible();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  function CitationFollowTimeline({
+    entries,
+    routeThreadKey,
+    citationRequest,
+  }: {
+    entries: Entry[];
+    routeThreadKey: string;
+    citationRequest: NonNullable<TimelineProps["citationRequest"]> | null;
+  }) {
+    const [staticProps] = useState(baseProps);
+    const listRef = useRef<LegendListRef | null>(null);
+    const [, setTimelineAnchor] = useState<{
+      readonly threadKey: string | null;
+      readonly messageId: MessageId | null;
+    }>({ threadKey: routeThreadKey, messageId: null });
+    const follow = useTimelineFollow({
+      legendListRef: listRef,
+      composerTimelineInset: 0,
+      routeThreadKey,
+      activeThreadKey: routeThreadKey,
+      isServerThread: false,
+      serverProjection: null,
+      threadStatus: "live",
+      activeActivityRun: null,
+      activeRunningTurnId: null,
+      timelineEntries: entries,
+      timelineAnchorMessageId: null,
+      setTimelineAnchor,
+    });
+    return (
+      <div className="relative flex h-80 w-[640px] flex-col">
+        <MessagesTimeline
+          {...staticProps}
+          listRef={listRef}
+          routeThreadKey={routeThreadKey}
+          displayThreadKey={routeThreadKey}
+          timelineEntries={entries}
+          citationRequest={citationRequest}
+          citationHistory={{ _tag: "found" }}
+          liveFollowEnabled={follow.timelineLiveFollowEnabled}
+          onIsAtEndChange={follow.onIsAtEndChangeStable}
+          onViewportAttach={follow.attachTimelineViewport}
+        />
+        {follow.showScrollToBottom ? (
+          <ScrollToEndButton
+            summary={null}
+            bottom={4}
+            onScrollToEnd={() => follow.scrollToEnd(true)}
+          />
+        ) : null}
+      </div>
+    );
+  }
+
+  it("shows Scroll to end when opening a remembered scrolled-up thread", async () => {
+    setup();
+    const routeThreadKey = `environment-local:thread-remount-${Math.random().toString(36).slice(2)}`;
+    const entries = Array.from({ length: 16 }, (_, index) => [
+      message(`Question ${index}`, {}, `remount-user-${index}`),
+      message(`Answer ${index}`, { role: "assistant" }, `remount-assistant-${index}`),
+    ]).flat();
+    rememberTimelinePosition(
+      routeThreadKey,
+      { rowId: "entry-remount-user-4", offsetWithinRow: 0, scrollOffset: 0, atEnd: false },
+      false,
+    );
+    await using screen = await renderElement(
+      <CitationFollowTimeline
+        entries={entries}
+        routeThreadKey={routeThreadKey}
+        citationRequest={null}
+      />,
+    );
+    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    await vi.waitFor(() => {
+      const row = screen.container.querySelector('[data-timeline-row-id="entry-remount-user-4"]');
+      expect(row).not.toBeNull();
+      expect(
+        Math.abs(row!.getBoundingClientRect().top - viewport.getBoundingClientRect().top),
+      ).toBeLessThanOrEqual(2);
+      expect(screen.button("Next turn")).not.toBeDisabled();
+    });
+    await expect.element(screen.getByRole("button", { name: "Scroll to end" })).toBeVisible();
+
+    viewport.scrollTop = viewport.scrollHeight;
+    await expect
+      .element(screen.getByRole("button", { name: "Scroll to end" }))
+      .not.toBeInTheDocument();
   });
 });
 
@@ -2790,6 +3137,10 @@ describe("MessagesTimeline thread find", () => {
     await vi.waitFor(() => {
       const [match] = CSS.highlights.get("t3-thread-find-active") ?? [];
       if (!(match instanceof Range)) throw new Error("Missing active match range");
+      // The find ::highlight rules match only under this marker.
+      expect(
+        match.startContainer.parentElement?.closest("[data-thread-find-highlights]"),
+      ).not.toBeNull();
       expect(match.startContainer.parentElement?.closest("td")).toBe(viewport.querySelector("td"));
       expect(match.getBoundingClientRect().left).toBeGreaterThanOrEqual(clip.left - 1);
     });
@@ -3619,4 +3970,41 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
     expect(row).not.toBeNull();
     expect(row?.textContent).toContain("git status");
   });
+});
+it("keeps the selected minimap turn on assistive activation without pointer coordinates", async () => {
+  const onSelect = vi.fn();
+  const items = Array.from({ length: 4 }, (_, index) => ({
+    id: `turn-${index}`,
+    rowIndex: index,
+    userText: `Prompt ${index + 1}`,
+    assistantText: null,
+  }));
+  const ref = createRef<{
+    setCurrentIndex(index: number | null): void;
+    setAtEnd(atEnd: boolean): void;
+    step(direction: "previous" | "next"): boolean;
+  }>();
+  await using screen = await render(
+    <div style={{ position: "relative", height: "240px", width: "200px" }}>
+      <TimelineMinimap
+        ref={ref}
+        hasPersistentGutter
+        hitStrip={{ left: 0, width: 24 }}
+        items={items}
+        stripMap={new Map()}
+        onWheel={() => {}}
+        onSelect={onSelect}
+      />
+    </div>,
+    { router: false },
+  );
+  const button = screen.container.querySelector<HTMLButtonElement>(
+    'button[aria-label^="Jump to message"]',
+  )!;
+  await act(() => ref.current?.setCurrentIndex(2));
+  await act(() => button.focus());
+  // The accessibility API dispatches activation with no pointer coordinates.
+  await act(() => button.click());
+  expect(onSelect).toHaveBeenLastCalledWith(items[2]);
+  expect(document.activeElement).toBe(button);
 });

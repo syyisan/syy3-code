@@ -8581,6 +8581,74 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("follows a session refusal fallback to the model the CLI switched to", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({ close: Queue.shutdown });
+        const now = yield* DateTime.now;
+        const turn = (ordinal: number, model: string) =>
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make(`attempt-refusal-fallback:${ordinal}`),
+            text: `Request ${ordinal}`,
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+            modelSelection: { instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID, model },
+          });
+        const fallback = (scope: "session" | "local") =>
+          ({
+            type: "system",
+            subtype: "model_refusal_fallback",
+            trigger: "refusal",
+            direction: "retry",
+            scope,
+            original_model: "claude-opus-5-5",
+            fallback_model: "claude-opus-4-8",
+            request_id: null,
+            content: "Switched to Claude Opus 4.8",
+            uuid: `00000000-0000-4000-8000-00000000000${scope === "local" ? 1 : 2}`,
+            session_id: WAKE_NATIVE_SESSION,
+          }) satisfies SDKMessage;
+        const finish = Effect.fnUntraced(function* (uuid: string) {
+          yield* harness.offerAndWait(makeResultFrame({ uuid, result: "Done." }));
+          yield* Queue.take(harness.terminalReceipts);
+        });
+        const modelChanges = () =>
+          harness.events.flatMap((event) =>
+            event.type === "thread_model_selection.updated" ? [event.modelChange] : [],
+          );
+
+        yield* harness.runtime.startTurn(turn(1, "claude-opus-5-5"));
+        yield* harness.offerAndWait(fallback("local"));
+        yield* finish("00000000-0000-4000-8000-000000000c01");
+        assert.deepEqual(modelChanges(), []);
+
+        yield* harness.runtime.startTurn(turn(2, "claude-opus-5-5"));
+        yield* harness.offerAndWait(fallback("session"));
+        yield* finish("00000000-0000-4000-8000-000000000c02");
+        assert.deepEqual(modelChanges(), [{ from: "claude-opus-5-5", to: "claude-opus-4-8" }]);
+
+        yield* harness.runtime.startTurn(turn(3, "claude-opus-4-8"));
+        assert.lengthOf(harness.processQueues, 1);
+        assert.deepEqual(harness.liveSelectionChanges, [
+          { model: "claude-opus-4-8" },
+          { effortLevel: "high", fastMode: false, ultracode: null },
+        ]);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("sends the model id Claude Code reported for the selected catalog model", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -12042,6 +12110,46 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       proxy: true,
       result:
         "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (reset after 1m) (last error: All credentials for model upstream are cooling down (reset after 1h))",
+    },
+    {
+      status: 429,
+      cooldown: "short retry after",
+      seconds: 256,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later. (retry after 4m16s)",
+    },
+    {
+      status: 429,
+      cooldown: "short retry after without duration",
+      seconds: 0,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later. (retry after unknown)",
+    },
+    {
+      status: 429,
+      cooldown: "retry after last error",
+      seconds: 7706,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (retry after 2h8m26s)",
+    },
+    {
+      status: 429,
+      cooldown: "retry before last error",
+      seconds: 60,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down via provider anthropic (retry after 1m) (last error: rate_limit_error (retry after 1h))",
+    },
+    {
+      status: 429,
+      cooldown: "nested retry",
+      seconds: 0,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (last error: rate_limit_error (retry after 1h))",
     },
     {
       status: 429,
@@ -19651,9 +19759,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       assert.deepEqual(
         fileChange?.type === "turn_item.updated" && fileChange.turnItem.type === "file_change"
-          ? { diffStr: fileChange.turnItem.diffStr }
+          ? { diffStr: fileChange.turnItem.diffStr, operation: fileChange.turnItem.operation }
           : undefined,
-        { diffStr: testCase.diffStr },
+        {
+          diffStr: testCase.diffStr,
+          operation: testCase.toolName === "Write" ? "create" : "edit",
+        },
       );
     }).pipe(
       Effect.provide(

@@ -308,6 +308,42 @@ describe("bounded binary previews", () => {
     }
   });
 
+  it("opens archive folders at the top of their list", async () => {
+    const zip = new JSZip();
+    for (let i = 0; i < 60; i++) {
+      zip.file(`root-${String(i).padStart(2, "0")}.txt`, "root");
+      zip.file(`z/inner-${String(i).padStart(2, "0")}.txt`, "inner");
+    }
+    const src = URL.createObjectURL(await zip.generateAsync({ type: "blob" }));
+    try {
+      await using screen = await render(
+        <div className="flex h-[300px] flex-col">
+          <BinaryViewer src={src} name="deep.zip" kind="archive" />
+        </div>,
+      );
+      const list = () => screen.container.querySelector("tbody")!.closest<HTMLElement>("div")!;
+      const button = (name: string) =>
+        [...screen.container.querySelectorAll<HTMLButtonElement>("tbody button")].find(
+          (candidate) => candidate.textContent === name,
+        )!;
+      await vi.waitFor(() => expect(button("z")).toBeDefined(), 10_000);
+      list().scrollTop = list().scrollHeight;
+      expect(list().scrollTop).toBeGreaterThan(0);
+      await act(() => button("z").click());
+      await vi.waitFor(() => expect(button("inner-00.txt")).toBeDefined());
+      expect(list().scrollTop).toBe(0);
+      list().scrollTop = list().scrollHeight;
+      expect(list().scrollTop).toBeGreaterThan(0);
+      await act(() =>
+        screen.container.querySelector<HTMLButtonElement>('[aria-label="Parent folder"]')!.click(),
+      );
+      expect(button("z")).toBeDefined();
+      expect(list().scrollTop).toBe(0);
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  });
+
   it("keeps the archive listing after a dismissed member fails to open", async () => {
     const size = ARCHIVE_ENTRY_MAX_BYTES + 512;
     const header = new Uint8Array(512);
@@ -2184,19 +2220,21 @@ it("copies every row of the selected ODS sheet after Select All, including rows 
       target.element().dispatchEvent(event);
       return event.clipboardData!.getData("text/plain").split(/\r?\n/);
     };
-    await vi.waitFor(async () =>
+    // Each try renders, clicks and copies, which can pass the default 1 s on a busy CI machine.
+    const wait = { timeout: 10_000 };
+    await vi.waitFor(async () => {
       // The signed number stays a number; text that a spreadsheet would run as a formula is quoted.
       expect(await copySheet("Shipment 1")).toEqual([
         ...shipments,
         "-12.50",
         "'+3",
         "Final shipment",
-      ]),
-    );
+      ]);
+    }, wait);
     await screen.getByRole("button", { name: "Next sheet", exact: true }).click();
-    await vi.waitFor(async () =>
-      expect(await copySheet("Returned crate")).toEqual(["Returned crate"]),
-    );
+    await vi.waitFor(async () => {
+      expect(await copySheet("Returned crate")).toEqual(["Returned crate"]);
+    }, wait);
   } finally {
     URL.revokeObjectURL(src);
   }

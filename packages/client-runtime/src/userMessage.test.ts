@@ -6,6 +6,7 @@ import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContex
 import {
   resolveUserMessageFileCards,
   resolveUserMessageGrouping,
+  resolveUserMessageDelivery,
   resolveUserMessagePresentation,
 } from "./userMessage.ts";
 
@@ -232,5 +233,22 @@ describe("resolveUserMessagePresentation", () => {
         scheduledTaskId: "task:daily-audit",
       });
     }
+  });
+});
+
+describe("resolveUserMessageDelivery", () => {
+  const delivery = (
+    intent: "steer" | "turn_start",
+    status: "pending" | "completed" | "failed" | "cancelled",
+    continuesSteer = false,
+  ) => resolveUserMessageDelivery({ intent, status, continuesSteer });
+
+  it("labels a steer with its state, and an ordinary message only when it was not sent", () => {
+    expect(delivery("steer", "pending")).toEqual({ isSteer: true, state: "unread" });
+    expect(delivery("steer", "completed")).toEqual({ isSteer: true, state: "delivered" });
+    expect(delivery("steer", "completed", true)).toBeNull();
+    expect(delivery("steer", "cancelled", true)).toEqual({ isSteer: true, state: "cancelled" });
+    expect(delivery("turn_start", "failed")).toEqual({ isSteer: false, state: "failed" });
+    expect(delivery("turn_start", "cancelled")).toBeNull();
   });
 });

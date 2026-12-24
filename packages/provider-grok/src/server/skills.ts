@@ -13,8 +13,12 @@ import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import { grokProbeEnvironment } from "./probeEnvironment.ts";
 
 const GROK_SKILLS_PROBE_TIMEOUT_MS = 4_000;
-// The composer's chip rule, anchored to the message start, so `$25` never names a skill.
-const LEADING_SKILL_MENTION = new RegExp(`^\\s*${SKILL_MENTION_PATTERN.source}`, "u");
+// The composer's chip rule, anchored to the message start, so `$25` never names a skill. Chips may
+// touch punctuation or emphasis, but text after `/name` would become its arguments, so those stay prose.
+const LEADING_SKILL_MENTION = new RegExp(
+  `^(?=\\s*\\p{Sc})\\s*${SKILL_MENTION_PATTERN.source}(?=\\s|$)`,
+  "u",
+);
 
 /** A message opening with a mention, such as `deploy` and ` ship it` for `$deploy ship it`. */
 export function leadingGrokSkillMention(

@@ -59,8 +59,10 @@ export function markdownImageCopy(alt: string, src: string, title: string | unde
     title === undefined
       ? ""
       : ` "${title.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replace(CHARACTER_REFERENCE, "\\&")}"`;
+  // A title needs a destination before it, and an empty one is only written as `<>`.
+  const destination = src === "" && titleSuffix ? "<>" : markdownDestination(src);
   // A raw line break in alt or title would end the paragraph or start a new block once pasted back.
-  return `![${escapedAlt}](${markdownDestination(src)}${titleSuffix})`.replace(
+  return `![${escapedAlt}](${destination}${titleSuffix})`.replace(
     /[\r\n]/g,
     (lineBreak) => `&#${lineBreak.charCodeAt(0)};`,
   );

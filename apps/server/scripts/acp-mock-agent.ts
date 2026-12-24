@@ -1426,6 +1426,16 @@ const program = Effect.gen(function* () {
             rawInput: { pattern: "needle", path: "src" },
             rawOutput: "src/a.ts:3:const needle = 1;\nsrc/b.ts:9:needle();",
           },
+          // ripgrep prints no filename when its target is one file.
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "structured-search-single-file",
+            title: "Grep",
+            kind: "search",
+            status: "completed",
+            rawInput: { pattern: "name", path: "package.json" },
+            rawOutput: '2:  "name": "t3",\n3:  "version": "0.0.0",\n',
+          },
           {
             sessionUpdate: "tool_call_update",
             toolCallId: "structured-search-query-no-output",
@@ -1497,6 +1507,32 @@ const program = Effect.gen(function* () {
             status: "completed",
             rawInput: { command: "cat probe.txt" },
             rawOutput: { commandLine: "cat probe.txt", exitCode: 0, combinedOutput: "after\n" },
+          },
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "codex-shell-streams",
+            title: "Run npm test",
+            kind: "execute",
+            status: "completed",
+            rawInput: { command: "npm test" },
+            rawOutput: {
+              stdout: "compiled 3 files\n",
+              stderr: "error TS2304: Cannot find name 'x'\n",
+              aggregated_output: "compiled 3 files\nerror TS2304: Cannot find name 'x'\n",
+              exit_code: 2,
+            },
+          },
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "content-shell",
+            title: "Run false",
+            kind: "execute",
+            status: "failed",
+            rawInput: { command: "false" },
+            rawOutput: { exit_code: 1 },
+            content: [
+              { type: "content", content: { type: "text", text: "boom: permission denied" } },
+            ],
           },
           {
             sessionUpdate: "tool_call_update",

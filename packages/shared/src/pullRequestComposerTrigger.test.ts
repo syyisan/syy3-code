@@ -23,6 +23,8 @@ describe("detectPullRequestComposerTrigger", () => {
     ["see #12", 4, "#", "12"],
     ["after !5", 6, "!", "5"],
     ["#crash", 0, "#", "crash"],
+    ["Thanks (@ju)", 8, "@", "ju"],
+    ["(cc @ju)", 4, "@", "ju"],
   ])("finds the trigger in %j", (text, rangeStart, sigil, query) => {
     const cursor = rangeStart + 1 + query.length;
     expect(detectPullRequestComposerTrigger(text, cursor, GITLAB)).toEqual({
@@ -43,6 +45,8 @@ describe("detectPullRequestComposerTrigger", () => {
     ["C#", 2],
     ["![image", "![image".length],
     ["## Heading", 2],
+    ["(jane@example.com)", 17],
+    ["(see #12)", 8],
   ])("ignores %j", (text, cursor) => {
     expect(detectPullRequestComposerTrigger(text, cursor, GITLAB)).toBeNull();
   });
@@ -58,23 +62,32 @@ describe("detectPullRequestComposerTrigger", () => {
 });
 
 describe("insertPullRequestCompletion", () => {
-  it.each(["", "\nnext line", "\r\nnext line"])(
-    "replaces the partial token and adds a space before %j",
-    (suffix) => {
-      const text = `thanks @ju${suffix}`;
-      const trigger = detectPullRequestComposerTrigger(text, "thanks @ju".length, GITLAB)!;
-      expect(insertPullRequestCompletion(text, trigger, "@julius")).toEqual({
-        text: `thanks @julius ${suffix}`,
-        cursor: "thanks @julius ".length,
-      });
-    },
-  );
+  it.each([
+    ["", "thanks @julius ", "thanks @julius ".length, false],
+    ["\nnext line", "thanks @julius \nnext line", "thanks @julius ".length, false],
+    ["\r\nnext line", "thanks @julius \r\nnext line", "thanks @julius ".length, false],
+    // Past a skipped space the caret is off the token, so returning to it reopens the list.
+    [" )", "thanks @julius )", "thanks @julius ".length, false],
+    [")", "thanks @julius)", "thanks @julius".length, true],
+  ])("replaces the partial token before %j", (suffix, inserted, cursor, stillTriggers) => {
+    const text = `thanks @ju${suffix}`;
+    const trigger = detectPullRequestComposerTrigger(text, "thanks @ju".length, GITLAB)!;
+    expect(insertPullRequestCompletion(text, trigger, "@julius")).toEqual({
+      text: inserted,
+      cursor,
+      stillTriggers,
+    });
+  });
 
   it("reuses the space that already follows and moves past it", () => {
     const text = "#1 please look";
     const trigger = detectPullRequestComposerTrigger(text, 2, GITLAB)!;
     const inserted = insertPullRequestCompletion(text, trigger, "#123");
-    expect(inserted).toEqual({ text: "#123 please look", cursor: "#123 ".length });
+    expect(inserted).toEqual({
+      text: "#123 please look",
+      cursor: "#123 ".length,
+      stillTriggers: false,
+    });
     expect(detectPullRequestComposerTrigger(inserted.text, inserted.cursor, GITLAB)).toBeNull();
   });
 });

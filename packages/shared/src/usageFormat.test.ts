@@ -5,6 +5,8 @@ import type { UsageSource } from "@t3tools/contracts";
 import {
   formatDateTimeShort,
   formatHourShort,
+  formatPercent,
+  formatRelativeHourShort,
   formatTokens,
   makeWindow,
   usageSourceMessages,
@@ -167,6 +169,32 @@ describe("hourly usage formatting", () => {
     expect(formatHourShort(instant, "UTC", false, "es")).toBe("18:00");
   });
 
+  it("uses ISO day keys when Intl formats Canadian dates month first", () => {
+    const DateTimeFormat = Intl.DateTimeFormat;
+    using _legacyFormat = vi
+      .spyOn(Intl, "DateTimeFormat")
+      .mockImplementation(function (locale, options) {
+        return new DateTimeFormat(locale === "en-CA" ? "en-US" : locale, options);
+      });
+
+    const now = new Date(2026, 7, 11, 12, 37);
+    expect(makeWindow(2, now)).toMatchObject({
+      sinceDay: "2026-08-10",
+      untilDay: "2026-08-11",
+    });
+    expect(makeWindow(1, now, "hour")).toMatchObject({
+      sinceDay: "2026-08-10",
+      untilDay: "2026-08-11",
+    });
+    expect(
+      formatRelativeHourShort(
+        "2026-08-11T00:00:00Z",
+        "2026-08-11T08:00:00Z",
+        "America/Los_Angeles",
+      ),
+    ).toBe("5 PM yesterday");
+  });
+
   it("builds an exact minute-aligned 24-hour request", () => {
     const window = makeWindow(1, new Date("2026-08-11T12:37:42.123Z"), "hour");
 
@@ -192,7 +220,30 @@ describe("hourly usage formatting", () => {
   });
 });
 
+describe("percent formatting", () => {
+  it("keeps a share short of the whole below 100%", () => {
+    expect(formatPercent(0.9996)).toBe(">99.9%");
+    expect(formatPercent(0.999)).toBe("99.9%");
+    expect(formatPercent(1)).toBe("100.0%");
+    expect(formatPercent(0)).toBe("0.0%");
+    expect(formatPercent(0.0004)).toBe("<0.1%");
+  });
+
+  it("follows the requested locale", () => {
+    expect(formatPercent(0.125, 1, "en")).toBe("12.5%");
+    expect(formatPercent(0.125, 1, "fr")).toMatch(/^12,5\s%$/);
+    expect(formatPercent(0.0004, 1, "fr")).toMatch(/^<0,1\s%$/);
+    expect(formatPercent(0.9996, 1, "de")).toMatch(/^>99,9\s%$/);
+  });
+});
+
 describe("token formatting", () => {
+  it("rounds halfway values up in every unit", () => {
+    expect(
+      [2_665, 2_675, 10_350, 100_500, 10_350_000, 999_500, -10_350].map((n) => formatTokens(n)),
+    ).toEqual(["2.67K", "2.68K", "10.4K", "101K", "10.4M", "1M", "-10.4K"]);
+  });
+
   it("moves to the next unit when rounding reaches it", () => {
     expect(formatTokens(999_999)).toBe("1M");
     expect(formatTokens(999_999_999)).toBe("1B");

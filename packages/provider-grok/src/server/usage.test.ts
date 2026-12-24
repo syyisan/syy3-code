@@ -129,6 +129,13 @@ describe("parseGrokLine", () => {
     expect(records[0]?.reportedCostUsd).toBe(1);
   });
 
+  it("keeps turn usage when per-model entries contain only zero counters", () => {
+    const modelUsage = { "grok-4.5": { inputTokens: 0, outputTokens: 0 } };
+    expect(parseGrokLine(turnCompleted({ modelUsage }))).toEqual(
+      parseGrokLine(turnCompleted({ modelUsage: null })),
+    );
+  });
+
   it("falls back to a generic grok model when modelUsage is absent", () => {
     const records = parseGrokLine(turnCompleted({ modelUsage: null }));
 
@@ -245,24 +252,9 @@ describe("parseGrokLine", () => {
     expect(copied?.dedupeKey).toBe(first?.dedupeKey);
   });
 
-  it("ignores non-turn lines and empty usage", () => {
+  it("ignores non-turn lines", () => {
     expect(parseGrokLine(JSON.stringify({ method: "session/update", params: {} }))).toEqual([]);
     expect(parseGrokLine("not json")).toEqual([]);
-    expect(
-      parseGrokLine(
-        turnCompleted({
-          modelUsage: {
-            "grok-4.5-build": {
-              inputTokens: 0,
-              outputTokens: 0,
-              cachedReadTokens: 0,
-              reasoningTokens: 0,
-              costUsdTicks: 0,
-            },
-          },
-        }),
-      ),
-    ).toEqual([]);
   });
 
   it("falls back to the outer unix-seconds timestamp when agent meta is missing", () => {
