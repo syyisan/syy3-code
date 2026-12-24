@@ -635,7 +635,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
                       ? Effect.void
                       : fs
                           .rename(retired, path.join(outer, "moved"))
-                          .pipe(Effect.andThen(seed(retired)), Effect.asVoid),
+                          .pipe(
+                            Effect.andThen(seed(retired)),
+                            Effect.provideService(Path.Path, path),
+                            Effect.asVoid,
+                          ),
                   ),
                 ),
               ),
