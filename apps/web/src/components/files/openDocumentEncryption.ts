@@ -54,7 +54,10 @@ async function inflate(compressed: Uint8Array<ArrayBuffer>, size: number) {
 export async function unlockOpenDocument(archive: JSZip, password?: string) {
   const source = await archive.file("META-INF/manifest.xml")?.async("uint8array");
   if (!source?.length) return;
-  const xml = parseXml(officeXmlDecoder(source).decode(source));
+  const manifestXml = officeXmlDecoder(source).decode(source);
+  // The preview does not need the manifest otherwise, so a damaged one must not stop it.
+  if (!manifestXml.includes("encryption-data")) return;
+  const xml = parseXml(manifestXml);
   const parts = find(xml, manifest + "file-entry").flatMap((entry) => {
     const encryption = find(entry, manifest + "encryption-data")[0];
     if (!encryption) return [];

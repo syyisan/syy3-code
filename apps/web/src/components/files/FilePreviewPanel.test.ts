@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - reads a binary test fixture.
 import * as NodeFS from "node:fs";
 import JSZip from "jszip";
 import { openRtf, openNotebook, openDocument } from "./extendedDocumentPreview";
@@ -978,5 +979,31 @@ describe("unlockOpenDocument", () => {
     await expect(unlockOpenDocument(await load(), "wrong")).rejects.toMatchObject({
       code: "password-incorrect",
     });
+  });
+
+  it.each([
+    ["AES-GCM", "http://www.w3.org/2009/xmlenc11#aes256-gcm", "PBKDF2"],
+    [
+      "Argon2id",
+      "http://www.w3.org/2001/04/xmlenc#aes256-cbc",
+      "urn:org:documentfoundation:names:experimental:office:manifest:argon2id",
+    ],
+  ])("says that %s is unsupported before asking for a password", async (_name, cipher, key) => {
+    const archive = new JSZip().file(
+      "META-INF/manifest.xml",
+      `<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">
+        <m:file-entry m:full-path="encrypted-package" m:size="1"><m:encryption-data>
+          <m:algorithm m:algorithm-name="${cipher}" m:initialisation-vector="AA=="/>
+          <m:key-derivation m:key-derivation-name="${key}" m:iteration-count="1" m:salt="AA=="/>
+        </m:encryption-data></m:file-entry></m:manifest>`,
+    );
+    await expect(unlockOpenDocument(archive)).rejects.toMatchObject({
+      code: "encryption-unsupported",
+    });
+  });
+
+  it("leaves a document without encryption alone when its manifest is damaged", async () => {
+    const archive = new JSZip().file("META-INF/manifest.xml", "<manifest");
+    await expect(unlockOpenDocument(archive)).resolves.toBeUndefined();
   });
 });

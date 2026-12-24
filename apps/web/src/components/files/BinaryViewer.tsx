@@ -174,11 +174,11 @@ export default function BinaryViewer(props: {
       }
       if (timerRef.current) clearTimeout(timerRef.current);
       setBusy(false);
+      if (result.type !== "error") handleLoad();
       if (result.type === "password") {
         setIncorrectPassword(result.incorrect);
         return;
       }
-      if (result.type !== "error") handleLoad();
       if (result.type === "error") setError(previewFailureText(result));
       else if (result.type === "archive") setArchive(result);
       else if (result.type === "entry") setEntry(result);

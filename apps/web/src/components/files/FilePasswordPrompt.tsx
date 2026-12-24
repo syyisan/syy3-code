@@ -35,6 +35,9 @@ export function FilePasswordPrompt(props: {
             aria-label={gt("File password")}
             aria-describedby={status}
             autoComplete="off"
+            data-1p-ignore
+            data-lpignore="true"
+            data-bwignore
             autoFocus={props.incorrect}
             required
           />

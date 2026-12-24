@@ -95,11 +95,11 @@ export default function OfficeViewer(props: {
     worker.addEventListener("message", (event: MessageEvent<OfficeWorkerResult>) => {
       if (controller.signal.aborted) return;
       clearTimeout(timer);
+      if (event.data.type !== "error") handleLoad();
       if (event.data.type === "password") {
         setIncorrectPassword(event.data.incorrect);
         return;
       }
-      if (event.data.type !== "error") handleLoad();
       if (event.data.type === "error") failure(new Error(previewFailureText(event.data)));
       else if ("bytes" in event.data) {
         setPrepared(event.data);

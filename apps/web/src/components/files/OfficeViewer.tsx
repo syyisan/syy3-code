@@ -160,12 +160,12 @@ function ExtendedOfficeViewer(props: {
     worker.addEventListener("message", (event: MessageEvent<OfficeWorkerResult>) => {
       if (controller.signal.aborted) return;
       const result = event.data;
+      if (result.type !== "error") handleLoad();
       if (result.type === "password") {
         if (timerRef.current) clearTimeout(timerRef.current);
         setIncorrectPassword(result.incorrect);
         return;
       }
-      if (result.type !== "error") handleLoad();
       if (result.type === "error") fail(previewFailureText(result));
       else if (result.type === "epub") {
         if (timerRef.current) clearTimeout(timerRef.current);
