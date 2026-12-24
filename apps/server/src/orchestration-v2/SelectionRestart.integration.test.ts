@@ -470,54 +470,70 @@ it.live.each(["pooled", "exclusive"] as const)(
         mode === "pooled" ? pooledCapabilities : exclusiveCapabilities,
       );
       const handoffToolId = TurnItemId.make(`turn-item:workspace-handoff:${mode}:tool`);
+      let handoffTurn: ProviderAdapter.ProviderAdapterV2TurnInput | undefined;
       // A session that closes on detach is never asked to interrupt: Claude's cannot answer.
       // Its turn is inside the handoff's own tool call, which the closed session never ends.
-      const adapter: ProviderAdapter.ProviderAdapterV2["Service"] =
-        mode === "pooled"
-          ? base
-          : {
-              ...base,
-              openSession: (input) =>
+      const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+        ...base,
+        openSession: (input) =>
+          Effect.gen(function* () {
+            const session = yield* base.openSession(input);
+            const toolEvents = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+            const offerTool = (
+              turn: ProviderAdapter.ProviderAdapterV2TurnInput,
+              status: "running" | "interrupted",
+            ) =>
+              DateTime.now.pipe(
+                Effect.flatMap((now) =>
+                  Queue.offer(toolEvents, {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: {
+                      id: handoffToolId,
+                      type: "dynamic_tool",
+                      threadId: turn.threadId,
+                      runId: turn.runId,
+                      nodeId: turn.rootNodeId,
+                      providerThreadId: turn.providerThread.id,
+                      providerTurnId: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 1,
+                      status,
+                      title: "t3_worktree_handoff",
+                      toolName:
+                        mode === "exclusive"
+                          ? "mcp__t3-code__t3_worktree_handoff"
+                          : "t3-code.t3_worktree_handoff",
+                      input: { branch: "repro-handoff" },
+                      output: null,
+                      startedAt: now,
+                      completedAt: status === "running" ? null : now,
+                      updatedAt: now,
+                    },
+                  }),
+                ),
+              );
+            return {
+              ...session,
+              events: Stream.merge(session.events, Stream.fromQueue(toolEvents)),
+              startTurn: (turn) =>
                 Effect.gen(function* () {
-                  const session = yield* base.openSession(input);
-                  const toolEvents =
-                    yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-                  return {
-                    ...session,
-                    events: Stream.merge(session.events, Stream.fromQueue(toolEvents)),
-                    startTurn: (turn) =>
-                      Effect.gen(function* () {
-                        yield* session.startTurn(turn);
-                        const now = yield* DateTime.now;
-                        yield* Queue.offer(toolEvents, {
-                          type: "turn_item.updated",
-                          driver,
-                          turnItem: {
-                            id: handoffToolId,
-                            type: "dynamic_tool",
-                            threadId: turn.threadId,
-                            runId: turn.runId,
-                            nodeId: turn.rootNodeId,
-                            providerThreadId: turn.providerThread.id,
-                            providerTurnId: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
-                            nativeItemRef: null,
-                            parentItemId: null,
-                            ordinal: 1,
-                            status: "running",
-                            title: "t3_worktree_handoff",
-                            toolName: "t3-code.t3_worktree_handoff",
-                            input: {},
-                            output: null,
-                            startedAt: now,
-                            completedAt: null,
-                            updatedAt: now,
-                          },
-                        });
-                      }),
-                    interruptTurn: () => Effect.die("an exclusive handoff must not interrupt"),
-                  };
+                  yield* session.startTurn(turn);
+                  if (handoffTurn !== undefined) return;
+                  handoffTurn = turn;
+                  yield* offerTool(turn, "running");
                 }),
+              interruptTurn: (interrupt) =>
+                mode === "exclusive"
+                  ? Effect.die("an exclusive handoff must not interrupt")
+                  : Effect.gen(function* () {
+                      if (handoffTurn !== undefined) yield* offerTool(handoffTurn, "interrupted");
+                      yield* session.interruptTurn(interrupt);
+                    }),
             };
+          }),
+      };
       const layerRegistry = ProviderAdapterRegistry.layerSingle(adapter);
 
       const projection = yield* Effect.gen(function* () {
@@ -644,13 +660,11 @@ it.live.each(["pooled", "exclusive"] as const)(
         ),
         "an intentional workspace handoff must not project an interrupt result or a failure",
       );
-      if (mode === "exclusive") {
-        // regression: #39410 the handoff's tool call stayed running after its session closed.
-        assert.equal(
-          projection.turnItems.find((item) => item.id === handoffToolId)?.status,
-          "interrupted",
-        );
-      }
+      // regression: #39410 the handoff's tool call stayed running after its session closed.
+      assert.equal(
+        projection.turnItems.find((item) => item.id === handoffToolId)?.status,
+        "completed",
+      );
       assert.deepEqual(
         (yield* Ref.get(state)).started.map((turn) => turn.cwd),
         [cwd, handoffCwd],
