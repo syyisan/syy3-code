@@ -37,7 +37,13 @@ describe("ImageChipButton", () => {
   it("keeps the upload status in its accessible label", async () => {
     await using screen = await render(
       <AppAtomRegistryProvider>
-        <ImageChipButton name="photo.png" size="1 KB" suffix="upload failed" onClick={() => {}} />
+        <ImageChipButton
+          name="photo.png"
+          previewUrl={undefined}
+          size="1 KB"
+          suffix="upload failed"
+          onClick={() => {}}
+        />
       </AppAtomRegistryProvider>,
     );
     await expect
