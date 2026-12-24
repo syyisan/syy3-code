@@ -6240,24 +6240,23 @@ const launchNoticeHarness = Effect.fn("launchNoticeHarness")(function* (
     true,
     undefined,
     (turn) =>
-      Effect.sync(() => requeuedIfUnread.push(turn.requeuedIfUnread)).pipe(
-        Effect.andThen(
-          options.refusesSteer === "fails"
-            ? new ProviderAdapter.ProviderAdapterSteerRunError({
-                driver,
-                providerThreadId: turn.providerThread.id,
-                providerTurnId: turn.providerTurnId,
-                cause: "connection reset",
-              })
-            : options.refusesSteer === "declines"
-              ? new ProviderAdapter.ProviderAdapterSteerDeclinedError({
-                  driver,
-                  providerThreadId: turn.providerThread.id,
-                  providerTurnId: turn.providerTurnId,
-                })
-              : Effect.void,
-        ),
-      ),
+      Effect.gen(function* () {
+        requeuedIfUnread.push(turn.requeuedIfUnread);
+        const refusal = {
+          driver,
+          providerThreadId: turn.providerThread.id,
+          providerTurnId: turn.providerTurnId,
+        };
+        if (options.refusesSteer === "fails") {
+          return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
+            ...refusal,
+            cause: "connection reset",
+          });
+        }
+        if (options.refusesSteer === "declines") {
+          return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError(refusal);
+        }
+      }),
     [],
     true,
     {
