@@ -219,6 +219,13 @@ Use a thread's Git actions to commit, push, and create a pull request. syy3code 
 messages, review titles, and descriptions from your changes. Descriptions also draw on the work in
 the thread, including the checks it ran.
 
+To hide the Git actions row on web and desktop, right-click the thread details card or open
+**Settings → Appearance → Thread details**, and turn off **Git actions**.
+
+Select **Cancel** during **Push** or **Commit & push** to stop it. Completed commits stay, and a push
+the remote already accepted is not undone, so the push may already have finished. You can push again
+afterwards.
+
 An existing fork PR can appear beside the branch even if you pushed without setting an upstream.
 If its badge is missing because several remotes hold that branch, set the branch's upstream to
 the intended remote with `git branch --set-upstream-to=<remote>/<branch>`.
