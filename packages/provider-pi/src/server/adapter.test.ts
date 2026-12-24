@@ -551,6 +551,7 @@ const makeAdapter = Effect.fnUntraced(function* (
   continuationRequests?: PiAdapterV2Options["continuationRequests"],
   driverKind?: ProviderDriverKind,
   subagentToolName?: string,
+  displayName?: string,
 ) {
   const spawner =
     forkFake === undefined
@@ -595,6 +596,7 @@ const makeAdapter = Effect.fnUntraced(function* (
     ...(driverKind === undefined ? {} : { driverKind }),
     ...(subagentToolName === undefined ? {} : { subagentToolName }),
     ...(continuationRequests === undefined ? {} : { continuationRequests }),
+    ...(displayName === undefined ? {} : { displayName }),
   }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 });
 
@@ -5227,6 +5229,54 @@ describe("PiAdapterV2", () => {
     progress: ids.map((id) => ompMember(id, "pending")),
     async: { state: "running", jobId: ids[0], type: "task" },
   });
+
+  it.effect.each([
+    { displayName: undefined, provider: "Pi", article: "a Pi" },
+    { displayName: "OMP", provider: "OMP", article: "an OMP" },
+  ])("names $provider in session errors", ({ displayName, provider, article }) =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const adapter = yield* makeAdapter(
+        fake,
+        "",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        displayName,
+      );
+      const open = (interactionMode: "default" | "plan") =>
+        adapter.openSession({
+          threadId: THREAD_ID,
+          providerSessionId: SESSION_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy: { ...runtimePolicy, interactionMode },
+          backgroundCompaction: Effect.succeed(false),
+        });
+      const planError = yield* open("plan").pipe(Effect.flip);
+      assert.include(planError.message, `${provider} does not support dedicated Plan mode`);
+
+      const runtime = yield* open("default");
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const registerError = yield* runtime
+        .ensureThread({
+          threadId: ThreadId.make("thread:other"),
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        })
+        .pipe(Effect.flip);
+      assert.include(
+        JSON.stringify(registerError),
+        `Cannot register ${article} thread while a turn is active`,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
 
   it.effect("settles a wake OMP ran on its own from session_settled", () =>
     Effect.gen(function* () {

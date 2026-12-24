@@ -119,7 +119,10 @@ function normalizePiBuiltInEqualsArguments(args: ReadonlyArray<string>): Readonl
   });
 }
 
-export function resolvePiLaunchArgs(launchArgs: string): PiLaunchArgsResolution {
+export function resolvePiLaunchArgs(
+  launchArgs: string,
+  displayName = "Pi",
+): PiLaunchArgsResolution {
   // Pi treats equals-form tokens as extension flags; split only known built-ins.
   const args = normalizePiBuiltInEqualsArguments(tokenizeCliArgs(launchArgs));
   let hasProvider = false;
@@ -131,19 +134,19 @@ export function resolvePiLaunchArgs(launchArgs: string): PiLaunchArgsResolution 
     if (reserved !== undefined) {
       return {
         ok: false,
-        message: `Pi launch argument '${reserved}' is controlled by ${APP_NAME} and cannot be overridden.`,
+        message: `${displayName} launch argument '${reserved}' is controlled by ${APP_NAME} and cannot be overridden.`,
       };
     }
     if (arg === "--") {
       return {
         ok: false,
-        message: "Pi launch arguments cannot include positional prompts.",
+        message: `${displayName} launch arguments cannot include positional prompts.`,
       };
     }
     if (PI_ARGUMENTS_WITH_VALUES.has(arg)) {
       const value = args[index + 1];
       if (value === undefined) {
-        return { ok: false, message: `Pi launch argument '${arg}' requires a value.` };
+        return { ok: false, message: `${displayName} launch argument '${arg}' requires a value.` };
       }
       if (arg === "--provider") hasProvider = true;
       if (arg === "--model") hasModel = true;
@@ -165,15 +168,21 @@ export function resolvePiLaunchArgs(launchArgs: string): PiLaunchArgsResolution 
       continue;
     }
     if (arg.startsWith("-")) {
-      return { ok: false, message: `Pi launch argument '${arg}' is not supported by ${APP_NAME}.` };
+      return {
+        ok: false,
+        message: `${displayName} launch argument '${arg}' is not supported by ${APP_NAME}.`,
+      };
     }
     return {
       ok: false,
-      message: `Pi launch arguments cannot include positional prompt '${arg}'.`,
+      message: `${displayName} launch arguments cannot include positional prompt '${arg}'.`,
     };
   }
   if (hasProvider && !hasModel) {
-    return { ok: false, message: "Pi launch argument '--provider' requires '--model'." };
+    return {
+      ok: false,
+      message: `${displayName} launch argument '--provider' requires '--model'.`,
+    };
   }
   return { ok: true, args };
 }

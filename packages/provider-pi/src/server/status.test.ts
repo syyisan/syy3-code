@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { ProviderDriverKind } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -12,6 +13,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { PI_FLAVOR } from "./flavor.ts";
 import { checkPiProviderStatus } from "./status.ts";
 
 const encoder = new TextEncoder();
@@ -166,6 +168,13 @@ const piDiscoverySpawner = (
       );
     }),
   );
+
+const OMP_FLAVOR = {
+  ...PI_FLAVOR,
+  driverKind: ProviderDriverKind.make("omp"),
+  displayName: "OMP",
+  binaryName: "omp",
+};
 
 const settings = {
   enabled: true,
@@ -331,6 +340,30 @@ describe("PiProvider", () => {
       assert.equal(snapshot.auth.status, "authenticated");
       if (row.message === undefined) assert.isUndefined(snapshot.message);
       else assert.include(snapshot.message ?? "", row.message);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("reports OMP's unavailable model without running Pi's credential check", () =>
+    Effect.gen(function* () {
+      // This spawner dies on any `auth` command.
+      const spawner = yield* piDiscoverySpawner(
+        { models: [{ provider: "anthropic", id: "claude-sonnet-4" }] },
+        undefined,
+        Effect.void,
+        { version: "19.8.14", state: { model: { provider: "openai", id: "gpt-5" } } },
+      );
+      const snapshot = yield* checkPiProviderStatus(
+        settings,
+        {},
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR,
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+      assert.equal(
+        snapshot.message,
+        "OMP default (openai/gpt-5) uses openai, which has no available models in OMP. Choose another model, or check that provider's setup and the OMP launch arguments.",
+      );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

@@ -13,6 +13,10 @@ export interface PiFlavor {
   readonly subagentToolName?: string;
 }
 
+/** The display name with its indefinite article: "a Pi", "an OMP". */
+export const withArticle = (displayName: string) =>
+  `${/^[AEIOU]/i.test(displayName) ? "an" : "a"} ${displayName}`;
+
 export const PI_FLAVOR: PiFlavor = {
   driverKind: ProviderDriverKind.make("pi"),
   displayName: "Pi",

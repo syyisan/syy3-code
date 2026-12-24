@@ -94,7 +94,7 @@ import {
   PI_T3_SERVICE_TIER_COMMAND,
 } from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
-import { PI_FLAVOR, type PiFlavor } from "./flavor.ts";
+import { PI_FLAVOR, type PiFlavor, withArticle } from "./flavor.ts";
 
 export const PI_PROVIDER = ProviderDriverKind.make("pi");
 const PI_DRIVER_KIND = PI_PROVIDER;
@@ -116,8 +116,8 @@ const PI_IDLE_CACHE_WARMING_MS = 30 * 60_000;
 const MAX_EXTENSION_STATUSES = 32;
 const MAX_EXTENSION_STATUS_KEY_LENGTH = 256;
 const MAX_EXTENSION_STATUS_TEXT_LENGTH = 4096;
-const PI_UNSOLICITED_ACTIVITY_ERROR =
-  "Pi started agent work outside an active T3 turn. The session was stopped to prevent invisible tool execution.";
+const unsolicitedActivityError = (displayName: string) =>
+  `${displayName} started agent work outside an active T3 turn. The session was stopped to prevent invisible tool execution.`;
 const SETTLE_PROBE_MAX_ATTEMPTS = 3;
 const SETTLE_PROBE_RETRY_DELAY = Duration.millis(100);
 // pi-subagents batches an idle parent's completion wake for up to 1 s by default.
@@ -226,6 +226,8 @@ export interface PiAdapterV2Options {
   readonly gateway?: PiGatewaySource;
   readonly linkedToInferenceServer?: boolean;
   readonly driverKind?: ProviderDriverKind;
+  /** Names the CLI in user-facing messages; Pi when absent. */
+  readonly displayName?: string;
   readonly defaultBinary?: string;
   /** Tool name projecting subagent cards; pi-subagents uses "subagent", OMP uses "task". */
   readonly subagentToolName?: string;
@@ -508,6 +510,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
   options: PiAdapterV2Options,
 ) {
   const PI_PROVIDER = options.driverKind ?? PI_DRIVER_KIND;
+  const displayName = options.displayName ?? PI_FLAVOR.displayName;
+  const aProvider = withArticle(displayName);
+  const AProvider = `A${aProvider.slice(1)}`;
   const defaultBinary = options.defaultBinary ?? "pi";
   const subagentToolName = options.subagentToolName ?? "subagent";
   // OMP's `task` tool ships OMP-shaped details: progress[] updates, output results,
@@ -547,7 +552,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
     ) {
       if (input.runtimePolicy.interactionMode === "plan")
-        return yield* protocolError("Pi does not support dedicated Plan mode");
+        return yield* protocolError(`${displayName} does not support dedicated Plan mode`);
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
@@ -568,7 +573,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const extensionPath = yield* provideCacheFs(
         materializePiT3McpExtension(host.paths.providerStatusCacheDir),
       );
-      const resolvedLaunchArgs = resolvePiLaunchArgs(options.settings.launchArgs);
+      const resolvedLaunchArgs = resolvePiLaunchArgs(options.settings.launchArgs, displayName);
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
       }
@@ -624,6 +629,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const stopper = createScopeStopper(agentScope, scopeUnit);
           yield* Effect.addFinalizer(() => stopper.stop());
           const connection = yield* makePiRpcConnection({
+            displayName,
             command: scopedLaunch.command,
             args: scopedLaunch.args,
             cwd,
@@ -783,17 +789,17 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           if (pendingPromptResponsesDrained !== null)
             yield* Deferred.fail(
               pendingPromptResponsesDrained,
-              protocolError("Pi session closed while awaiting prompt acknowledgment"),
+              protocolError(`${displayName} session closed while awaiting prompt acknowledgment`),
             );
           if (extensionStatusReset !== null)
             yield* Deferred.fail(
               extensionStatusReset.ready,
-              protocolError("Pi session closed during status reset"),
+              protocolError(`${displayName} session closed during status reset`),
             );
           if (rollbackBarrier !== null)
             yield* Deferred.fail(
               rollbackBarrier,
-              protocolError("Pi session closed during rollback"),
+              protocolError(`${displayName} session closed during rollback`),
             );
         }),
       );
@@ -1143,7 +1149,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const lifecycleRequest = Effect.fn("PiAdapter.lifecycleRequest")(
         function* (record: PiRpcRecord) {
           if (extensionStatusReset !== null)
-            return yield* protocolError("A Pi session lifecycle request is already pending");
+            return yield* protocolError(
+              `${AProvider} session lifecycle request is already pending`,
+            );
           const reset = {
             previous: sessionEntity.extensionStatuses ?? [],
             touched: new Set<string>(),
@@ -1155,7 +1163,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (
               !(yield* Queue.offer(connection.events, { type: "t3.extension_status_reset", reset }))
             )
-              return yield* protocolError("Pi transport closed during status reset");
+              return yield* protocolError(`${displayName} transport closed during status reset`);
             yield* Deferred.await(reset.ready);
             const result = yield* request(record, PI_SESSION_TIMEOUT_MS);
             if (recordField(result, "cancelled") === true) {
@@ -2226,7 +2234,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 turn,
                 `queue-cleared:${turn.providerTurn.id}`,
                 [
-                  `Stop cleared ${cleared.length} queued ${cleared.length === 1 ? "message" : "messages"} Pi had not read:`,
+                  `Stop cleared ${cleared.length} queued ${cleared.length === 1 ? "message" : "messages"} ${displayName} had not read:`,
                   // Image-only messages come back as empty text.
                   ...cleared.filter((text) => text.length > 0),
                 ]
@@ -2428,7 +2436,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
         const emittedAt = yield* DateTime.now;
         const nativeItemId = `extension-error:${turn.providerTurn.id}:${turn.nextItemOrdinal}`;
-        const extensionName = piExtensionDisplayName(recordString(event, "extensionPath"));
+        const extensionName = piExtensionDisplayName(
+          recordString(event, "extensionPath"),
+          displayName,
+        );
         const extensionEvent = recordString(event, "event");
         const detail = recordString(event, "error")?.trim();
         const message = [
@@ -2796,7 +2807,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             if (turn === null) {
               unsolicitedActivityDetected = true;
-              yield* updateProviderSession("error", PI_UNSOLICITED_ACTIVITY_ERROR);
+              yield* updateProviderSession("error", unsolicitedActivityError(displayName));
               yield* connection.terminate;
               return;
             }
@@ -2901,7 +2912,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             if (recordString(message, "stopReason") === "error" && turn.failure === null) {
               turn.failure = makeProviderFailure({
-                message: recordString(message, "errorMessage") ?? "Pi reported a model error.",
+                message:
+                  recordString(message, "errorMessage") ?? `${displayName} reported a model error.`,
                 class: "provider_error",
               });
             }
@@ -2964,7 +2976,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 return;
               }
               const errorMessage =
-                recordString(event, "errorMessage") ?? "Pi context compaction failed.";
+                recordString(event, "errorMessage") ?? `${displayName} context compaction failed.`;
               yield* emitCompaction(turn, compaction, "failed", {
                 summary: errorMessage.slice(0, 1_000),
               });
@@ -3006,7 +3018,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             );
             const retryDelayMs = Math.max(0, Math.trunc(recordNumber(event, "delayMs") ?? 0));
             const failure = makeProviderFailure({
-              message: recordString(event, "errorMessage") ?? "Pi provider request failed.",
+              message:
+                recordString(event, "errorMessage") ?? `${displayName} provider request failed.`,
               class: "provider_error",
               retryable: true,
             });
@@ -3046,7 +3059,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               return;
             }
             const failure = makeProviderFailure({
-              message: recordString(event, "finalError") ?? "Pi auto-retry failed.",
+              message: recordString(event, "finalError") ?? `${displayName} auto-retry failed.`,
               class: "provider_error",
               retryable: false,
             });
@@ -3142,7 +3155,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               }
               if (!compactTurn.compactionCancelled) {
                 compactTurn.failure = makeProviderFailure({
-                  message: recordString(event, "error") ?? "Pi compact failed.",
+                  message: recordString(event, "error") ?? `${displayName} compact failed.`,
                   class: "provider_error",
                 });
                 if (state !== null) yield* finalizeTurn(state);
@@ -3239,7 +3252,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   : null;
             if (failedTurn !== null) {
               const failure = makeProviderFailure({
-                message: recordString(event, "error") ?? "Pi rejected the prompt.",
+                message: recordString(event, "error") ?? `${displayName} rejected the prompt.`,
                 class: "provider_error",
               });
               if (failedTurn.adoptedWake && command === "prompt") {
@@ -3411,17 +3424,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               if (pendingPromptResponsesDrained !== null)
                 yield* Deferred.fail(
                   pendingPromptResponsesDrained,
-                  protocolError("Pi transport closed while awaiting prompt acknowledgment"),
+                  protocolError(
+                    `${displayName} transport closed while awaiting prompt acknowledgment`,
+                  ),
                 );
               if (extensionStatusReset !== null)
                 yield* Deferred.fail(
                   extensionStatusReset.ready,
-                  protocolError("Pi transport closed during status reset"),
+                  protocolError(`${displayName} transport closed during status reset`),
                 );
               if (rollbackBarrier !== null)
                 yield* Deferred.fail(
                   rollbackBarrier,
-                  protocolError("Pi transport closed during rollback"),
+                  protocolError(`${displayName} transport closed during rollback`),
                 );
               pendingWake = null;
               // The process is gone along with every background job: settle the runs
@@ -3433,7 +3448,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   ? null
                   : makeProviderFailure({
                       cause,
-                      message: "Pi process exited unexpectedly.",
+                      message: `${displayName} process exited unexpectedly.`,
                       class: "transport_error",
                     });
                 yield* finalizeTurn(state, false);
@@ -3441,7 +3456,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 yield* cancelPendingPrompts(yield* DateTime.now);
               }
               if (unsolicitedActivityDetected) {
-                yield* updateProviderSession("error", PI_UNSOLICITED_ACTIVITY_ERROR);
+                yield* updateProviderSession("error", unsolicitedActivityError(displayName));
                 yield* Queue.end(events);
               } else if (stopRequested || idle) {
                 yield* updateProviderSession("stopped", null);
@@ -3449,7 +3464,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               } else {
                 yield* updateProviderSession(
                   "error",
-                  interrupted ? "Pi process was stopped." : "Pi process exited unexpectedly.",
+                  interrupted
+                    ? `${displayName} process was stopped.`
+                    : `${displayName} process exited unexpectedly.`,
                 );
                 yield* Queue.fail(
                   events,
@@ -3496,6 +3513,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         return yield* Effect.scoped(
           Effect.gen(function* () {
             const forkConnection = yield* makePiRpcConnection({
+              displayName,
               command: options.settings.binaryPath || defaultBinary,
               args: [...forkLaunch.args, "--fork", sourceFile],
               cwd,
@@ -3513,6 +3531,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                     boundary,
                     providerThreadCreatedAt,
                     forkConnection.request({ type: "get_entries" }),
+                    protocolError,
+                    displayName,
                   );
             if (beforeEntry !== null) {
               const result = yield* forkConnection.request({
@@ -3520,13 +3540,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 entryId: beforeEntry,
               });
               if (recordField(result, "cancelled") === true) {
-                return yield* protocolError("A Pi extension cancelled the session fork");
+                return yield* protocolError(`${AProvider} extension cancelled the session fork`);
               }
             }
             const state = yield* forkConnection.request({ type: "get_state" });
             const file = recordString(state, "sessionFile");
             if (file === undefined || file === sourceFile) {
-              return yield* protocolError("Pi fork did not create a distinct session file");
+              return yield* protocolError(
+                `${displayName} fork did not create a distinct session file`,
+              );
             }
             return file;
           }),
@@ -3540,7 +3562,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           Effect.gen(function* () {
             if (payload !== undefined) {
               if (nativeCompacting || compactionsAtCopy !== nativeCompactions) {
-                return yield* protocolError("Pi compacted by itself since the copy was taken");
+                return yield* protocolError(
+                  `${displayName} compacted by itself since the copy was taken`,
+                );
               }
               preparedMayBeInstalled = true;
             }
@@ -3556,7 +3580,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const disposition = recordString(result, "disposition");
             if (disposition !== undefined && disposition !== "handled") {
               return yield* protocolError(
-                "T3 Code's Pi extension did not take the prepared compaction",
+                `T3 Code's ${displayName} extension did not take the prepared compaction`,
               );
             }
             if (payload === undefined) preparedMayBeInstalled = false;
@@ -3588,7 +3612,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             state.providerThread.nativeThreadRef?.nativeId !== sessionFile
           ) {
             return yield* protocolError(
-              "Pi is not running this session, so it cannot compact a copy of it",
+              `${displayName} is not running this session, so it cannot compact a copy of it`,
             );
           }
           const live = yield* request({ type: "get_state" });
@@ -3597,14 +3621,16 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const modelId = recordString(liveModel, "id");
           const thinkingLevel = recordString(live, "thinkingLevel");
           if (recordString(live, "sessionFile") !== sessionFile) {
-            return yield* protocolError("Pi moved to another session file");
+            return yield* protocolError(`${displayName} moved to another session file`);
           }
           if (provider === undefined || modelId === undefined) {
-            return yield* protocolError("Pi has no model to compact with");
+            return yield* protocolError(`${displayName} has no model to compact with`);
           }
           const modelKey = `${provider}/${modelId}`;
           if (copyUnsupportedModels.has(modelKey)) {
-            return yield* protocolError(`Pi cannot load ${modelKey} without extensions`);
+            return yield* protocolError(
+              `${displayName} cannot load ${modelKey} without extensions`,
+            );
           }
           let handed = false;
           const compactionsAtCopy = nativeCompactions;
@@ -3636,6 +3662,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               disableTools: true,
             });
             const copy = yield* makePiRpcConnection({
+              displayName,
               command: options.settings.binaryPath || "pi",
               args: [...launch.args, "--extension", hook, "--session-dir", dir, "--fork", snapshot],
               cwd,
@@ -3690,7 +3717,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               tokensBefore === undefined ||
               estimatedTokensAfter === undefined
             ) {
-              return yield* protocolError("Pi did not compact the copy", result);
+              return yield* protocolError(`${displayName} did not compact the copy`, result);
             }
             if (!(yield* backgroundCompactionEnabled)) {
               return yield* protocolError("Background compaction turned off");
@@ -3702,7 +3729,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               recordString(now, "sessionFile") !== sessionFile ||
               `${recordString(nowModel, "provider")}/${recordString(nowModel, "id")}` !== modelKey
             ) {
-              return yield* protocolError("Pi changed session or model while the copy compacted");
+              return yield* protocolError(
+                `${displayName} changed session or model while the copy compacted`,
+              );
             }
             handed = true;
             yield* handPreparedCompaction(
@@ -3747,7 +3776,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 ? cause
                 : new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: PI_PROVIDER,
-                    detail: "Pi could not compact a copy of the session",
+                    detail: `${displayName} could not compact a copy of the session`,
                     cause,
                   }),
             ),
@@ -3838,9 +3867,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           publish = true,
         ) {
           if (rollbackBarrier !== null)
-            return yield* protocolError("Cannot register a Pi thread during rollback");
+            return yield* protocolError(`Cannot register ${aProvider} thread during rollback`);
           if (threadState !== null && threadState.activeTurn !== null) {
-            return yield* protocolError("Cannot register a Pi thread while a turn is active");
+            return yield* protocolError(
+              `Cannot register ${aProvider} thread while a turn is active`,
+            );
           }
           if (pendingWake !== null) {
             const state = threadState;
@@ -3854,7 +3885,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             )
               return state.providerThread;
             return yield* protocolError(
-              "Cannot switch Pi threads while native work is awaiting a turn",
+              `Cannot switch ${displayName} threads while native work is awaiting a turn`,
             );
           }
           const existing = threadInput.existingProviderThread;
@@ -3876,7 +3907,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           if (!alreadyOnResumeFile && (resumeId != null || needsNewSession)) {
             if (pendingWake !== null) {
               return yield* protocolError(
-                "Cannot switch Pi threads while native work is awaiting a turn",
+                `Cannot switch ${displayName} threads while native work is awaiting a turn`,
               );
             }
             lastNativeThreadId = resumeId ?? lastNativeThreadId;
@@ -3922,7 +3953,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               ),
             );
             if (recordField(result, "cancelled") === true) {
-              return yield* protocolError("A Pi extension cancelled the session switch");
+              return yield* protocolError(`${AProvider} extension cancelled the session switch`);
             }
             stateData = undefined;
           }
@@ -3948,7 +3979,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             return yield* protocolError("get_state returned no persisted sessionFile", stateData);
           }
           if (needsNewSession && nativeId === lastNativeThreadId) {
-            return yield* protocolError("Pi did not create a distinct session file");
+            return yield* protocolError(`${displayName} did not create a distinct session file`);
           }
           lastNativeThreadId = nativeId;
           const createdAt = yield* DateTime.now;
@@ -3996,7 +4027,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           } else {
             if (pendingWake !== null) {
               return yield* protocolError(
-                "Cannot switch Pi threads while native work is awaiting a turn",
+                `Cannot switch ${displayName} threads while native work is awaiting a turn`,
               );
             }
             threadState = {
@@ -4023,7 +4054,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           Effect.acquireUseRelease(
             Effect.suspend(() => {
               if (registrationInProgress)
-                return protocolError("Cannot register a Pi thread during registration");
+                return protocolError(`Cannot register ${aProvider} thread during registration`);
               registrationInProgress = true;
               return Effect.void;
             }),
@@ -4083,7 +4114,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const parsed = resolvePiModelSlug(modelSelection.model, discoveredModels);
           if (parsed === null) {
             return yield* protocolError(
-              `Pi model '${modelSelection.model}' must use provider/model format`,
+              `${displayName} model '${modelSelection.model}' must use provider/model format`,
             );
           }
           const selectedModel = yield* request(
@@ -4125,7 +4156,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const disposition = recordString(result, "disposition");
           if (disposition !== undefined && disposition !== "handled") {
             return yield* protocolError(
-              `${APP_NAME}'s Pi extension did not apply the service tier`,
+              `${APP_NAME}'s ${displayName} extension did not apply the service tier`,
             );
           }
           serviceTierMayBeSet = serviceTier !== null;
@@ -4273,30 +4304,32 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         startTurn: Effect.fn("PiAdapter.startTurn")(
           function* (turnInput) {
             if (turnInput.runtimePolicy.interactionMode === "plan")
-              return yield* protocolError("Pi does not support dedicated Plan mode");
+              return yield* protocolError(`${displayName} does not support dedicated Plan mode`);
             if (registrationInProgress)
-              return yield* protocolError("Cannot start a Pi turn during registration");
+              return yield* protocolError(`Cannot start ${aProvider} turn during registration`);
             if (rollbackBarrier !== null)
-              return yield* protocolError("Cannot start a Pi turn during rollback");
+              return yield* protocolError(`Cannot start ${aProvider} turn during rollback`);
             const state = threadState;
             if (state === null) {
-              return yield* protocolError("Pi session has no registered thread");
+              return yield* protocolError(`${displayName} session has no registered thread`);
             }
             while (true) {
               if (state.activeTurn !== null) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: PI_PROVIDER,
-                  detail: `Pi provider thread ${turnInput.providerThread.id} already has an active turn`,
+                  detail: `${displayName} provider thread ${turnInput.providerThread.id} already has an active turn`,
                   reason: "previous_turn_active",
                 });
               }
               if (closed || stopRequested)
-                return yield* protocolError("Cannot start a Pi turn after session closure");
+                return yield* protocolError(`Cannot start ${aProvider} turn after session closure`);
               if (pendingPromptResponsesDrained === null) break;
               yield* Deferred.await(pendingPromptResponsesDrained);
             }
             if (!isLiveSessionOf(state, turnInput.providerThread.nativeThreadRef?.nativeId)) {
-              return yield* protocolError("Pi turn requested for a different native session");
+              return yield* protocolError(
+                `${displayName} turn requested for a different native session`,
+              );
             }
             // Fork adoption uses the orchestrator-allocated row; preserve that identity in later updates.
             const continuation =
@@ -4391,12 +4424,16 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   rollbackBarrier !== null ||
                   !isLiveSessionOf(state, turnInput.providerThread.nativeThreadRef?.nativeId)
                 ) {
-                  return yield* protocolError("Pi turn ownership changed before it could start");
+                  return yield* protocolError(
+                    `${displayName} turn ownership changed before it could start`,
+                  );
                 }
                 if (pendingPromptResponsesDrained !== null) return pendingPromptResponsesDrained;
                 const wake = pendingWake?.state === state ? pendingWake : null;
                 if (wake !== null && wake.state.providerThread.appThreadId !== turnInput.threadId) {
-                  return yield* protocolError("Pi native wake belongs to a different app thread");
+                  return yield* protocolError(
+                    `${displayName} native wake belongs to a different app thread`,
+                  );
                 }
                 pendingWake = null;
                 state.providerThread = {
@@ -4486,7 +4523,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           function* (steerInput: ProviderAdapter.ProviderAdapterV2SteerInput) {
             const turn = threadState?.activeTurn ?? null;
             if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
-              return yield* protocolError(`Pi turn ${steerInput.providerTurnId} is not active`);
+              return yield* protocolError(
+                `${displayName} turn ${steerInput.providerTurnId} is not active`,
+              );
             }
             const compactCommand = parsePiCompactCommand(steerInput.message.text);
             const payload =
@@ -4501,7 +4540,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             yield* sessionEventPermit.withPermits(1)(
               Effect.gen(function* () {
                 if (threadState?.activeTurn !== turn) {
-                  return yield* protocolError(`Pi turn ${steerInput.providerTurnId} is not active`);
+                  return yield* protocolError(
+                    `${displayName} turn ${steerInput.providerTurnId} is not active`,
+                  );
                 }
                 if (compactCommand !== null) {
                   turn.manualCompactInFlight = true;
@@ -4549,7 +4590,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               return;
             }
             if (turn === null || turn.providerTurn.id !== interruptInput.providerTurnId) {
-              return yield* protocolError(`Pi turn ${interruptInput.providerTurnId} is not active`);
+              return yield* protocolError(
+                `${displayName} turn ${interruptInput.providerTurnId} is not active`,
+              );
             }
             turn.interrupted = true;
             if (
@@ -4608,7 +4651,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const pending = pendingPrompts.get(String(requestInput.requestId));
             if (pending === undefined) {
               return yield* protocolError(
-                `No pending Pi extension request ${requestInput.requestId}`,
+                `No pending ${displayName} extension request ${requestInput.requestId}`,
               );
             }
             const answeredAt = yield* DateTime.now;
@@ -4619,7 +4662,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               pendingPrompts.delete(String(requestInput.requestId));
               yield* cancelPrompt(pending, answeredAt);
               return yield* protocolError(
-                `Pi extension request ${requestInput.requestId} has expired`,
+                `${displayName} extension request ${requestInput.requestId} has expired`,
               );
             }
             let response = piUiResponse(pending, requestInput.decision, requestInput.answers);
@@ -4694,7 +4737,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const wantedNativeId = snapshotInput.providerThread.nativeThreadRef?.nativeId;
             if (state === null || wantedNativeId == null || boundNativeId !== wantedNativeId) {
               return yield* protocolError(
-                "Pi snapshot requested for a thread this session does not host",
+                `${displayName} snapshot requested for a thread this session does not host`,
               );
             }
             // get_messages contains only the active branch; get_entries would leak abandoned branches into handoffs.
@@ -4754,7 +4797,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         rollbackThread: Effect.fn("PiAdapter.rollbackThread")(
           function* (rollbackInput) {
             if (registrationInProgress)
-              return yield* protocolError("Cannot roll back a Pi thread during registration");
+              return yield* protocolError(
+                `Cannot roll back ${aProvider} thread during registration`,
+              );
             // A fresh runtime (restart or idle release) must load the persisted session before forking.
             // Unpublished: the rollback service persists the returned snapshot.
             if (
@@ -4773,18 +4818,20 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             const state = threadState;
             if (state === null) {
-              return yield* protocolError("Pi session has no registered thread");
+              return yield* protocolError(`${displayName} session has no registered thread`);
             }
             if (state.providerThread.id !== rollbackInput.providerThread.id) {
               return yield* protocolError(
-                "Pi rollback requested for a thread this session does not host",
+                `${displayName} rollback requested for a thread this session does not host`,
               );
             }
             if (state.activeTurn !== null) {
-              return yield* protocolError("Cannot roll back while a Pi turn is active");
+              return yield* protocolError(`Cannot roll back while ${aProvider} turn is active`);
             }
             if (pendingWake !== null) {
-              return yield* protocolError("Cannot roll back while native Pi work awaits a turn");
+              return yield* protocolError(
+                `Cannot roll back while native ${displayName} work awaits a turn`,
+              );
             }
             const boundary = piForkBoundary(rollbackInput);
             if (boundary.type === "nothing") {
@@ -4794,6 +4841,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               boundary,
               rollbackInput.providerThread.createdAt,
               request({ type: "get_entries" }),
+              protocolError,
+              displayName,
             );
             return yield* Effect.acquireUseRelease(
               sessionEventPermit.withPermits(1)(
@@ -4808,7 +4857,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                     stopRequested
                   )
                     return yield* protocolError(
-                      "Pi rollback ownership changed before its fork could start",
+                      `${displayName} rollback ownership changed before its fork could start`,
                     );
                   const barrier = yield* Deferred.make<
                     void,
@@ -4822,7 +4871,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 Effect.gen(function* () {
                   const forkData = yield* lifecycleRequest({ type: "fork", entryId: forkEntryId });
                   if (recordField(forkData, "cancelled") === true)
-                    return yield* protocolError("A Pi extension cancelled the session fork");
+                    return yield* protocolError(
+                      `${AProvider} extension cancelled the session fork`,
+                    );
                   const forkState = yield* request({ type: "get_state" }).pipe(
                     Effect.onError(() =>
                       Effect.sync(() => {
@@ -4833,7 +4884,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   const forkSessionFile = recordString(forkState, "sessionFile");
                   if (forkSessionFile === undefined) {
                     threadState = null;
-                    return yield* protocolError("Pi fork did not return a persisted session file");
+                    return yield* protocolError(
+                      `${displayName} fork did not return a persisted session file`,
+                    );
                   }
                   const entriesData = yield* request({ type: "get_entries" }).pipe(
                     Effect.orElseSucceed(() => undefined),
@@ -4844,14 +4897,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                     type: "t3.rollback_barrier",
                     barrier,
                   });
-                  if (!queued) return yield* protocolError("Pi transport closed during rollback");
+                  if (!queued)
+                    return yield* protocolError(`${displayName} transport closed during rollback`);
                   yield* Deferred.await(barrier);
                   return yield* sessionEventPermit.withPermits(1)(
                     Effect.gen(function* () {
                       if (pendingWake !== null) {
                         yield* stopPendingWake(pendingWake);
                         return yield* protocolError(
-                          "Native Pi work started while rollback was changing the session",
+                          `Native ${displayName} work started while rollback was changing the session`,
                         );
                       }
                       if (
@@ -4861,7 +4915,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                         stopRequested
                       )
                         return yield* protocolError(
-                          "Pi rollback ownership changed during its fork",
+                          `${displayName} rollback ownership changed during its fork`,
                         );
                       lastNativeThreadId = forkSessionFile;
                       appliedModel = null;
@@ -4900,18 +4954,18 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         forkThread: Effect.fn("PiAdapter.forkThread")(
           function* (forkInput) {
             if (threadState?.activeTurn != null) {
-              return yield* protocolError("Cannot fork while a Pi turn is active");
+              return yield* protocolError(`Cannot fork while ${aProvider} turn is active`);
             }
             const source = forkInput.sourceProviderThread;
             const currentFile = source.nativeThreadRef?.nativeId;
             if (currentFile == null)
-              return yield* protocolError("Pi fork source has no session file");
+              return yield* protocolError(`${displayName} fork source has no session file`);
             const sourceTurns = (forkInput.sourceProviderTurns ?? []).filter(
               (turn) => turn.providerThreadId === source.id,
             );
             const target = sourceTurns.find((turn) => turn.id === forkInput.providerTurnId);
             if (forkInput.providerTurnId !== undefined && target === undefined) {
-              return yield* protocolError("Pi fork target turn is missing");
+              return yield* protocolError(`${displayName} fork target turn is missing`);
             }
             const targetFile = target?.nativeThreadRef?.nativeId ?? undefined;
             const boundary: PiForkBoundary =
@@ -5137,6 +5191,8 @@ function piForkEntry<E>(
   boundary: Exclude<PiForkBoundary, { type: "nothing" }>,
   providerThreadCreatedAt: DateTime.Utc,
   readEntries: Effect.Effect<unknown, E>,
+  protocolError: (detail: string) => ProviderAdapter.ProviderAdapterProtocolError,
+  displayName: string,
 ): Effect.Effect<string, E | ProviderAdapter.ProviderAdapterProtocolError> {
   if (boundary.type === "entry") return Effect.succeed(boundary.entryId);
   return readEntries.pipe(
@@ -5148,10 +5204,9 @@ function piForkEntry<E>(
           : piUncapturedForkEntry(listing, boundary, providerThreadCreatedAt);
       return entryId === undefined
         ? Effect.fail(
-            new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: PI_PROVIDER,
-              detail: `Pi turn ${boundary.turn.ordinal} has no captured session-tree entry and none was found in the session tree`,
-            }),
+            protocolError(
+              `${displayName} turn ${boundary.turn.ordinal} has no captured session-tree entry and none was found in the session tree`,
+            ),
           )
         : Effect.succeed(entryId);
     }),
@@ -5259,13 +5314,13 @@ function piSubagentOutput(result: unknown, preferOutput = false): string {
   return "";
 }
 
-function piExtensionDisplayName(extensionPath: string | undefined): string {
-  if (extensionPath === undefined) return "Pi extension";
+function piExtensionDisplayName(extensionPath: string | undefined, displayName: string): string {
+  if (extensionPath === undefined) return `${displayName} extension`;
   const segments = extensionPath.replace(/\\/g, "/").split("/").filter(Boolean);
   const fileName = segments.at(-1)?.replace(/\.[^.]+$/, "") ?? "";
   // Pi loads a directory extension from its index file; the folder names it.
   const name = fileName === "index" ? (segments.at(-2) ?? fileName) : fileName;
-  return name.length === 0 ? "Pi extension" : name;
+  return name.length === 0 ? `${displayName} extension` : name;
 }
 
 function piThreadSnapshot(
@@ -5452,6 +5507,7 @@ export function createPiAdapterV2Driver(options: {
           environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
           linkedToInferenceServer: input.inferenceServerId !== undefined,
           driverKind: flavor.driverKind,
+          displayName: flavor.displayName,
           defaultBinary: flavor.binaryName,
           ...(flavor.subagentToolName === undefined
             ? {}
