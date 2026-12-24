@@ -3211,8 +3211,11 @@ it.effect("a linked question outlives a restart there, and its answer brings the
             status,
             responseCapability:
               capability === "live"
-                ? { type: "live", providerSessionId: ProviderSessionId.make("session:box") }
-                : { type: "message" },
+                ? {
+                    type: "live" as const,
+                    providerSessionId: ProviderSessionId.make("session:box"),
+                  }
+                : { type: "message" as const },
             createdAt: now,
             resolvedAt: status === "resolved" ? now : null,
           },
