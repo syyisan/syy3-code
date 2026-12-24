@@ -2466,14 +2466,14 @@ describe("EnvironmentRegistry routes", () => {
     () =>
       Effect.gen(function* () {
         const storageAvailable = yield* Deferred.make<void>();
-        const firstSnapshotProcessed = yield* Deferred.make<void>();
-        const snapshotsProcessed = yield* Deferred.make<void>();
+        const firstSaveFailed = yield* Deferred.make<void>();
         const httpBaseUrl = "https://devbox.tail1234.ts.net/";
         const snapshot = {
           version: 1,
           type: "snapshot",
           config: {
             availableEditors: [],
+            environment: { label: RELAY_TARGET.label, capabilities: {} },
             directEndpoints: [{ kind: "tailnet", httpBaseUrl }],
           } as unknown as ServerConfig,
         } satisfies ServerConfigStreamEvent;
@@ -2482,34 +2482,42 @@ describe("EnvironmentRegistry routes", () => {
             Effect.flatMap((available) =>
               available
                 ? Effect.void
-                : Effect.fail(
-                    new ConnectionTransientError({
-                      reason: "remote-unavailable",
-                      detail: "Temporary storage failure",
-                    }),
+                : Deferred.succeed(firstSaveFailed, undefined).pipe(
+                    Effect.andThen(
+                      Effect.fail(
+                        new ConnectionTransientError({
+                          reason: "remote-unavailable",
+                          detail: "Temporary storage failure",
+                        }),
+                      ),
+                    ),
                   ),
             ),
           ),
           configEvents: Stream.concat(
             Stream.make(snapshot),
             Stream.fromEffect(
-              Deferred.succeed(firstSnapshotProcessed, undefined).pipe(
-                Effect.andThen(Deferred.await(storageAvailable)),
+              Deferred.await(storageAvailable).pipe(
                 Effect.as({
                   ...snapshot,
                   config: { ...snapshot.config, availableEditors: ["file-manager"] },
                 } satisfies ServerConfigStreamEvent),
               ),
             ),
-          ).pipe(Stream.ensuring(Deferred.succeed(snapshotsProcessed, undefined))),
+          ),
         });
         yield* Effect.gen(function* () {
           const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
           yield* registry.start;
-          yield* Deferred.await(firstSnapshotProcessed);
+          yield* Deferred.await(firstSaveFailed);
           expect(yield* Ref.get(harness.storedTargets)).toEqual([RELAY_TARGET]);
           yield* Deferred.succeed(storageAvailable, undefined);
-          yield* Deferred.await(snapshotsProcessed);
+          yield* SubscriptionRef.changes(registry.entries).pipe(
+            Stream.filter(
+              (entries) => entries.get(RELAY_TARGET.environmentId)?.alternateRoutes?.length === 1,
+            ),
+            Stream.runHead,
+          );
           const routes = routesOf(
             yield* Ref.get(harness.storedTargets),
             RELAY_TARGET.environmentId,

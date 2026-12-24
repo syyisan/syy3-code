@@ -216,7 +216,12 @@ import {
 } from "./ws.ts";
 
 const snapshotConfig = (fields: Partial<ServerConfig>) =>
-  ({ availableEditors: [], settings: {}, ...fields }) as unknown as ServerConfig;
+  ({
+    availableEditors: [],
+    settings: {},
+    environment: { label: "Test" },
+    ...fields,
+  }) as unknown as ServerConfig;
 
 const settingsUpdated = (settings: object): ServerConfigStreamEvent => ({
   version: 1,
@@ -344,19 +349,13 @@ it.effect("sends the scratch folder once a Git check that missed the snapshot re
 
 it.effect("a rename resends the snapshot with the new name, once", () =>
   Effect.gen(function* () {
-    let label = "machine";
+    const labels = ["machine", "Big Box", "Big Box"];
     const events = yield* withLateConfigDiscovery(
       snapshotConfig({
-        environment: { label } as ServerConfig["environment"],
+        environment: { label: "machine" } as ServerConfig["environment"],
         remoteOpenStatus: { resolved: true, unavailableReasons: [] },
       }),
-      Stream.make("machine", "Big Box", "Big Box").pipe(
-        Stream.map((next) => {
-          label = next;
-          return settingsUpdated({ environmentName: next });
-        }),
-        Stream.rechunk(1),
-      ),
+      Stream.fromIterable(labels.map((environmentName) => settingsUpdated({ environmentName }))),
       {
         resolveAvailableEditors: () => Effect.succeed([]),
         resolveFileManagerRevealKind: () => Effect.undefined,
@@ -367,7 +366,7 @@ it.effect("a rename resends the snapshot with the new name, once", () =>
       },
       { resolve: () => Effect.succeed([]) },
       Effect.succeedNone,
-      Effect.sync(() => label),
+      Effect.sync(() => labels.shift() ?? "machine"),
     ).pipe(Stream.runCollect);
 
     assert.deepEqual(
