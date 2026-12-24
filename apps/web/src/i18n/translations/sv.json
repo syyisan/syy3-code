@@ -5827,6 +5827,7 @@
   "7b59c33b71a30c4a": "{start}–{end} av {total}",
   "64f827cea3a00075": "Nästa rader",
   "1075d98b9f496359": "{count, plural, one {{formatted} kolumn} other {{formatted} kolumner}}",
+  "80e0f2d19b37db16": "{count, plural, one {[blob: {count} byte]} other {[blob: {count} byte]}}",
   "79321f7e39f66a3e": "… kolumner",
   "5bda64bd514640e3": "Arkivposter",
   "9d4119a99c21a0ed": "Förhandsvisningen är begränsad till den första 1 MB.",

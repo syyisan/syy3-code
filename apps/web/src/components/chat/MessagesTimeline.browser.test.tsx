@@ -2926,6 +2926,41 @@ describe("MessagesTimeline attachments", () => {
     },
   );
 
+  it("sizes a lone message image's frame to a short image", async () => {
+    const src = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><rect width="100" height="40"/></svg>')}`;
+    stubbedAsset.url = src;
+    onTestFinished(() => {
+      stubbedAsset.url = "";
+    });
+    await using screen = await renderTimeline(
+      [
+        message(
+          "",
+          {
+            role: "user",
+            attachments: [
+              {
+                type: "image",
+                id: "attachment-short",
+                name: "short.svg",
+                mimeType: "image/svg+xml",
+                sizeBytes: 100,
+                previewUrl: src,
+              },
+            ],
+          },
+          "short-image",
+        ),
+      ],
+      baseProps(),
+    );
+    await vi.waitFor(() => {
+      const image = screen.container.querySelector<HTMLImageElement>('img[alt="short.svg"]')!;
+      const { width, height } = image.getBoundingClientRect();
+      expect([width, height]).toEqual([100, 40]);
+    });
+  });
+
   it.each(["pause", "error"])("unpins audio after %s", async (event) => {
     const NativeObserver = IntersectionObserver;
     using _observer = stubGlobal(

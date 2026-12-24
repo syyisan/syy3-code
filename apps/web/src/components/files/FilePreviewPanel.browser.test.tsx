@@ -1660,6 +1660,35 @@ it.each([
   if (truncated) await expect.element(screen.getByText("beta body")).toBeVisible();
 });
 
+it("draws a notebook's saved SVG and shows its text when it cannot be drawn", async () => {
+  const image = (svg: string, fallback: string) => ({
+    kind: "image" as const,
+    text: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+    fallback,
+  });
+  const cells = [
+    {
+      kind: "code" as const,
+      source: "",
+      outputs: [
+        image(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>',
+          "Drawn label",
+        ),
+        image("<svg><g/></svg>", "Undrawable label"),
+      ],
+    },
+  ];
+  await using screen = await render(
+    <NotebookPreview notebook={{ type: "notebook", language: "python", cells }} />,
+  );
+  await expect.element(screen.getByText("Undrawable label")).toBeVisible();
+  const images = [...screen.container.querySelectorAll("img")];
+  expect(images).toHaveLength(1);
+  await vi.waitFor(() => expect(images[0]!.naturalWidth).toBe(40));
+  expect(screen.container.textContent).not.toContain("Drawn label");
+});
+
 it("selects only notebook content on Cmd/Ctrl+A", async () => {
   using _style = withAppCss();
   const baseCells = [
