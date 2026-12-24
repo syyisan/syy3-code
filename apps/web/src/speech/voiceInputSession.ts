@@ -82,8 +82,9 @@ export type VoiceInputSessionActivity = {
 };
 
 type SessionKey = {
-  /** Null is Apple Speech, which transcribes on this Mac without an environment. */
-  readonly prepared: PreparedConnection | null;
+  /** Apple Speech, which transcribes on this Mac without an environment. */
+  readonly onDevice: boolean;
+  /** Names one consent to one destination, so it identifies the environment across reconnects. */
   readonly grantId: string;
   readonly cloudProvider: CloudSpeechProvider | undefined;
   readonly cloudModel: CloudSpeechModelId | undefined;
@@ -130,6 +131,7 @@ export class VoiceInputSession {
   private readonly listeners = new Set<() => void>();
   private readonly activityListeners = new Set<() => void>();
   private disposed = false;
+  private prepared: PreparedConnection | null = null;
   private limitTimer: ReturnType<typeof setTimeout> | undefined;
   private onSpeechStatus: ((status: EnvironmentSpeechStatus) => void) | undefined;
 
@@ -188,17 +190,20 @@ export class VoiceInputSession {
         if (!this.disposed) void this.controller.interruptRecording(message, null, code);
       },
     };
-    const platform = key.prepared
-      ? createBrowserVoiceInputPlatform({
+    const currentConnection = () => this.prepared;
+    const platform = key.onDevice
+      ? createAppleSpeechVoiceInputPlatform(platformInput)
+      : createBrowserVoiceInputPlatform({
           ...platformInput,
-          prepared: key.prepared,
+          get prepared() {
+            return currentConnection();
+          },
           cloudProvider: key.cloudProvider,
           cloudModel: key.cloudModel,
           onText: (preview) => {
             if (!this.disposed) this.publishActivity({ ...this.activity, preview });
           },
-        })
-      : createAppleSpeechVoiceInputPlatform(platformInput);
+        });
     const postProcess: NonNullable<VoiceInputControllerDependencies["postProcess"]> = (
       transcript,
       options,
@@ -289,6 +294,11 @@ export class VoiceInputSession {
 
   get state(): VoiceInputState {
     return this.controller.currentState;
+  }
+
+  /** A dropped connection is null; the recording goes on and is sent over the next one. */
+  connect(prepared: PreparedConnection | null): void {
+    this.prepared = prepared;
   }
 
   get ownerKey(): string | null {
@@ -427,7 +437,7 @@ export function hasActiveVoiceInputMatching(predicate: (ownerKey: string) => boo
 
 function sameKey(session: VoiceInputSession, key: SessionKey): boolean {
   return (
-    session.key.prepared === key.prepared &&
+    session.key.onDevice === key.onDevice &&
     session.key.grantId === key.grantId &&
     session.key.cloudProvider === key.cloudProvider &&
     session.key.cloudModel === key.cloudModel
@@ -472,17 +482,21 @@ export function useRetainedVoiceInputSession(input: {
   readonly cloudProvider?: CloudSpeechProvider | undefined;
   readonly cloudModel?: CloudSpeechModelId | undefined;
 }): VoiceInputSession | null {
-  const { grantId, cloudProvider, cloudModel } = input;
-  const prepared = input.onDevice ? null : input.prepared;
-  const ready = (input.onDevice === true || prepared !== null) && grantId !== null;
+  const { prepared, grantId, cloudProvider, cloudModel } = input;
+  const onDevice = input.onDevice === true;
+  // `onDevice` is false, not absent, when the person chose Apple Speech and this Mac lacks it.
+  const ready = grantId !== null && input.onDevice !== false;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retains the shared recording session for this destination while mounted
   useEffect(() => {
     if (!ready || !grantId || typeof navigator === "undefined") return;
-    return retainVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
-  }, [ready, prepared, grantId, cloudProvider, cloudModel]);
-  return useSyncExternalStore(subscribeRegistry, () =>
-    ready && grantId ? findSession({ prepared, grantId, cloudProvider, cloudModel }) : null,
+    return retainVoiceInputSession({ onDevice, grantId, cloudProvider, cloudModel });
+  }, [ready, onDevice, grantId, cloudProvider, cloudModel]);
+  const session = useSyncExternalStore(subscribeRegistry, () =>
+    ready && grantId ? findSession({ onDevice, grantId, cloudProvider, cloudModel }) : null,
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the shared session the environment's latest connection, so a reconnect does not end its recording
+  useEffect(() => session?.connect(prepared), [session, prepared]);
+  return session;
 }
 
 const IDLE_SNAPSHOT: VoiceInputSessionSnapshot = {

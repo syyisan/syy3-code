@@ -198,31 +198,35 @@ vi.mock("./appleSpeech", () => ({
 vi.mock("./browserVoiceInput", () => ({
   createAppleSpeechVoiceInputPlatform: (
     input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "prepared">,
-  ) => mockPlatform("apple-speech", input),
+  ) => mockPlatform(() => "apple-speech", input),
   createBrowserVoiceInputPlatform: (input: Parameters<typeof createBrowserVoiceInputPlatform>[0]) =>
-    mockPlatform(input.prepared.environmentId, input),
+    mockPlatform(() => {
+      if (!input.prepared) throw new Error("The environment is not connected.");
+      return input.prepared.environmentId;
+    }, input),
 }));
 
 function mockPlatform(
-  environmentId: string,
+  readEnvironmentId: () => string,
   input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "prepared">,
 ) {
-  mocks.platforms.push(environmentId);
   return {
     recorder: {
-      uri: `blob:${environmentId}`,
+      uri: "blob:recording",
       prepareToRecordAsync: async () => {
-        mocks.microphoneRequests.push(environmentId);
+        mocks.microphoneRequests.push(readEnvironmentId());
       },
       record() {},
       stop: async () => {},
     },
     transcriber: {
       prepare: async () => {
+        mocks.platforms.push(readEnvironmentId());
         mocks.recordingOptions.push(input.getTranscriptionOptions());
         return {
           locale: "en",
           transcribe: async () => {
+            const environmentId = readEnvironmentId();
             mocks.transcribeCalls.push(
               input.cloudProvider
                 ? `${[input.cloudProvider, (input as { cloudModel?: string }).cloudModel].filter(Boolean).join(":")} via ${environmentId}`
@@ -294,6 +298,8 @@ function Probe(props: {
   readonly ownerKey?: string;
   readonly persistent?: boolean;
   readonly allowDraftEdits?: boolean;
+  readonly disabled?: boolean;
+  readonly startDisabled?: boolean;
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
@@ -302,6 +308,8 @@ function Probe(props: {
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
     allowDraftEdits: props.allowDraftEdits,
+    disabled: props.disabled,
+    startDisabled: props.startDisabled,
     persistentDraft: props.persistent
       ? {
           readStoredText: () => mocks.storedDraft,
@@ -516,6 +524,45 @@ it.each([
   await vi.waitFor(() => expect(mocks.storedDraft).toBe("Earlier text dictated"));
   expect(mocks.transcribeCalls).toEqual([onDevice ? "apple-speech" : "env-a"]);
   expect(mocks.committed).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["comes back before it ends", false],
+  ["is still down when it ends", true],
+])("keeps a recording whose environment connection %s", async (_name, stopWhileOffline) => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  mocks.connected.delete("env-a");
+  await screen.rerender(<Probe startDisabled />);
+  expect(mocks.voice.state.phase).toBe("recording");
+  expect(mocks.voice.available).toBe(true);
+  if (stopWhileOffline) {
+    await act(() => mocks.voice.stop());
+    expect(mocks.voice.state).toMatchObject({ phase: "error", errorAction: "retry" });
+    await act(() => mocks.voice.start());
+    expect(mocks.committed).not.toHaveBeenCalled();
+  }
+  mocks.connected.add("env-a");
+  mocks.prepared.delete("env-a");
+  await screen.rerender(<Probe />);
+  await act(() => (stopWhileOffline ? mocks.voice.start() : mocks.voice.stop()));
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
+  expect(mocks.transcribeCalls).toEqual(["env-a"]);
+  expect(mocks.microphoneRequests).toEqual(["env-a"]);
+  expect(toastManager.add).not.toHaveBeenCalled();
+});
+
+it("starts nothing while the draft's environment is offline, and stops once it takes no text", async () => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe startDisabled />);
+  await act(() => mocks.voice.start());
+  expect(mocks.microphoneRequests).toEqual([]);
+  await screen.rerender(<Probe />);
+  await act(() => mocks.voice.start());
+  await screen.rerender(<Probe disabled />);
+  expect(mocks.voice.state.phase).toBe("idle");
+  expect(mocks.transcribeCalls).toEqual([]);
 });
 
 it("finishes an off-screen recording with the keyboard while Settings is open", async () => {

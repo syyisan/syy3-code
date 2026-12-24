@@ -99,7 +99,10 @@ type HookInput = {
   readonly projectId?: ProjectId | null | undefined;
   readonly projectName?: string | null | undefined;
   readonly ownerKey: string;
+  /** The draft can no longer take text, so its recording is abandoned. */
   readonly disabled?: boolean | undefined;
+  /** Blocks a new recording but keeps the running one, for a draft whose environment is offline. */
+  readonly startDisabled?: boolean | undefined;
   /**
    * Until a destination is chosen, voice input is offered and its first gesture opens Voice
    * settings. False hides it instead, for editors whose draft would not survive the navigation.
@@ -127,10 +130,9 @@ type HookInput = {
 };
 
 /**
- * Microphone audio leaves this device only for the environment the person chose in
- * Voice settings. Nothing is inferred from the primary or the draft's environment, and
- * the recording is abandoned the moment that choice changes or its connection drops.
- * Apple Speech ("device") keeps audio on this Mac and needs no environment.
+ * Microphone audio goes only to the environment chosen in Voice settings, never one inferred from
+ * the primary or the draft. Changing that choice abandons the recording; a dropped connection
+ * keeps it for the next connection to the same environment. Apple Speech needs no environment.
  */
 export function useVoiceTranscriptionDestination() {
   const gt = useGT();
@@ -222,7 +224,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const session = useRetainedVoiceInputSession({
     prepared,
     grantId,
-    onDevice,
+    onDevice: destination.onDevice,
     cloudProvider,
     cloudModel,
   });
@@ -249,6 +251,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       session?.ownerChanged(latestRef.current.input.ownerKey);
     };
   }, [session]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops setup and status requests made over a connection that is gone
+  useEffect(
+    () => () => {
+      startRequestRef.current += 1;
+    },
+    [prepared],
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the global indicator this draft is on screen
   useEffect(
     () => (input.presented === false ? undefined : presentVoiceOwner(input.ownerKey)),
@@ -406,7 +415,12 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   );
 
   const start = useStableCallback(async () => {
-    if (latestRef.current.input.disabled || (setup.open && setup.downloading)) return;
+    if (
+      latestRef.current.input.disabled ||
+      latestRef.current.input.startDisabled ||
+      (setup.open && setup.downloading)
+    )
+      return;
     if (!grantId) {
       if (destination.offerFirstRunSetup && latestRef.current.input.offerSetup !== false)
         await navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
@@ -548,12 +562,14 @@ export function useEnvironmentSpeechInput(input: HookInput) {
           (cloudProvider !== undefined ||
             (status?.prepared === prepared && status.value?.supported !== false)));
   return {
+    /** Stays true for this draft's running recording, so losing the connection leaves its controls. */
     available:
-      destinationReady &&
-      !busyElsewhere &&
-      typeof navigator !== "undefined" &&
-      Boolean(navigator.mediaDevices?.getUserMedia) &&
-      typeof AudioWorkletNode !== "undefined",
+      state.phase !== "idle" ||
+      (destinationReady &&
+        !busyElsewhere &&
+        typeof navigator !== "undefined" &&
+        Boolean(navigator.mediaDevices?.getUserMedia) &&
+        typeof AudioWorkletNode !== "undefined"),
     status: currentStatus,
     transcriptionEnvironmentId: destination.environmentId,
     transcriptionEnvironmentLabel: destination.label,

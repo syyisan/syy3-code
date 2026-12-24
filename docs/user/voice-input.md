@@ -21,8 +21,9 @@ authenticated connection, transcribed there, and discarded. The choice is saved
 on this device only, so every computer and browser you use asks for it once.
 Set it back to **Off** at any time; a recording in progress is discarded.
 
-If the chosen environment goes offline, voice input waits for it. syy3code never
-substitutes another environment.
+If the chosen environment goes offline, voice input waits for it. A recording in progress
+continues; if the connection is still down when you finish, retry once it is back.
+syy3code never substitutes another environment.
 
 In the desktop app on macOS 26 or later, you can instead choose **Apple Speech**
 under **On this Mac**. Audio stays on the Mac and macOS transcribes it. The first
