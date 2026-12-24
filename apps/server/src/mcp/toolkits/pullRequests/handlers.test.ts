@@ -223,6 +223,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       dispatch,
     }),
     Layer.mock(PullRequestService.PullRequestService)({
+      withSharedProjectReads: (effect) => effect,
       addressedProject: () => Effect.succeed(project ?? undefined),
       ...options.pullRequests,
     }),
@@ -1490,11 +1491,19 @@ describe("source control tools", () => {
                     layer(43, "open", "ddd"),
                   ],
                 }),
-          runAction: (input) => Effect.sync(() => void actions.push(input)),
-          summary: () => Effect.succeed({ state: "merged" } as never),
+          runAction: (input) =>
+            Effect.sync(() => {
+              actions.push(input);
+              return input.replyWithSummary ? ({ state: "merged" } as never) : undefined;
+            }),
+          summary: () => Effect.die("the merge was already confirmed"),
         },
       });
-      yield* harness.call("pull_request_merge", { expectedHeadSha: "ccc", stack: true });
+      const result = yield* harness.call("pull_request_merge", {
+        expectedHeadSha: "ccc",
+        stack: true,
+      });
+      expect(result).toMatchObject({ number: 42, state: "merged" });
       expect(actions).toMatchObject([
         {
           number: 42,
