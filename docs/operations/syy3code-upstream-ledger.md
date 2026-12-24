@@ -229,6 +229,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#46 ACP v1 の型を schema-v1.35.0 へ更新](upstream-ledger/syy3-46.md)
 - [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
 - [#839 上流の `fix(server)` の修正](upstream-ledger/syy3-839.md)
+- [#841 プロバイダーと CLI の修正（区切り 1）](upstream-ledger/syy3-841.md)
 
 ## 台帳の書き方
 

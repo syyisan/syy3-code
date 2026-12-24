@@ -206,6 +206,21 @@ it.layer(layerTest)("PiDriver workspace discovery", (it) => {
     }),
   );
 
+  it.effect("starts Pi from a binary path under the home directory", () =>
+    Effect.gen(function* () {
+      const { spawner, launches } = yield* makePiSpawner();
+      const instance = yield* create({ binaryPath: "~/bin/pi" }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(HostProcess.HomeDirectory, "/home/pi-user"),
+      );
+      yield* instance.snapshot.refresh;
+      assert.isNotEmpty(launches);
+      for (const launch of launches) {
+        assert.include([launch.command, ...launch.args].join(" "), "/home/pi-user/bin/pi");
+      }
+    }),
+  );
+
   it.effect.each([true, false])(
     "limits discovered thinking defaults to the known active model, known=%s",
     (known) =>

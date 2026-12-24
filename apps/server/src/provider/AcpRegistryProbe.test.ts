@@ -520,6 +520,51 @@ describe("ACP Registry probe", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.live("keeps commands an agent advertises while its models are read", () =>
+    Effect.gen(function* () {
+      const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
+        search: () => Effect.die("unused search"),
+        prepare: () => Effect.die("unused prepare"),
+        refreshIndex: () => Effect.succeed(false),
+        invalidateIndex: () => Effect.void,
+        inspect: () => Effect.die("unused inspect"),
+        uninstallManagedBinary: () => Effect.die("unused uninstall"),
+        resolve: () =>
+          Effect.succeed({
+            distribution: "local" as const,
+            spawn: {
+              command: "node",
+              args: [mockAgentPath],
+              env: {
+                ...process.env,
+                T3_ACP_AVAILABLE_COMMANDS: "early",
+                T3_ACP_MODEL_CHANGE_COMMANDS: "review,$triage",
+              },
+            },
+          }),
+      });
+      const seen: Array<ReadonlyArray<string>> = [];
+      const result = yield* probeAcpRegistryConfiguration({
+        instanceId,
+        settings: decodeSettings({ agentId: "mock-agent" }),
+        cwd: process.cwd(),
+        environment: process.env,
+        modelDiscovery: {
+          onProbed: (probed) =>
+            Effect.sync(() => {
+              seen.push(probed.slashCommands.map((command) => command.name));
+              return seen.length === 1 ? probed.probe.models.map((model) => model.id) : [];
+            }),
+          onDiscovered: () => Effect.void,
+        },
+      }).pipe(Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog));
+
+      expect(seen).toEqual([["early"], ["review"]]);
+      expect(result.slashCommands.map((command) => command.name)).toEqual(["review"]);
+      expect(result.skills.map((skill) => skill.name)).toEqual(["triage"]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.live("keeps DeepSeek Harness probe history in a temporary directory", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
