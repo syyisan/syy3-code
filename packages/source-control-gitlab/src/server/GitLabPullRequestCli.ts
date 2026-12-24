@@ -260,6 +260,20 @@ export class GitLabMutationRefusedError extends Schema.TaggedError<GitLabMutatio
   }
 }
 
+/** GitLab's answer to a merge train request was lost, so the merge request may be on the train. */
+export class GitLabMergeTrainUnconfirmedError extends Schema.TaggedError<GitLabMergeTrainUnconfirmedError>()(
+  "GitLabMergeTrainUnconfirmedError",
+  { command: Schema.Literal("glab"), cwd: Schema.String, cause: Schema.Defect() },
+) {
+  get detail(): string {
+    return "GitLab did not confirm the result, so the merge request may be on the merge train. Check it before trying again.";
+  }
+
+  override get message(): string {
+    return `GitLab CLI failed in runMergeRequestAction: ${this.detail}`;
+  }
+}
+
 const SET_SELF_AS_REVIEWER_MUTATION = `mutation($projectPath: ID!, $iid: String!, $reviewers: [String!]!) {
   mergeRequestSetReviewers(
     input: { projectPath: $projectPath, iid: $iid, reviewerUsernames: $reviewers, operationMode: APPEND }
@@ -334,7 +348,8 @@ export type GitLabPullRequestCliError =
   | GitLabDiffRefsUnavailableError
   | GitLabRevertUnavailableError
   | GitLabViewerUnavailableError
-  | GitLabMutationRefusedError;
+  | GitLabMutationRefusedError
+  | GitLabMergeTrainUnconfirmedError;
 
 /** GitLab's `per_page` limit. */
 const MAX_PAGE_SIZE = 100;
@@ -354,6 +369,24 @@ const WITHHELD_FILE_DIFF_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 // Withheld files are often generated or minified, where one line can be megabytes.
 const WITHHELD_FILE_MAX_LINE_LENGTH = 1_000;
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
+
+const answeredHttpStatus = (error: GitLabCli.GitLabCliError): number | undefined =>
+  error._tag === "GitLabCliCommandError" ? error.httpStatus : undefined;
+
+const trainRefusal = (status: number): string => {
+  switch (status) {
+    case 400:
+      return "the merge request is not ready for the merge train, so it was not added; its pipeline must finish and its merge checks must pass";
+    case 403:
+      return "you may not add this merge request to the merge train";
+    case 404:
+      return "GitLab found no merge train to add it to; this needs GitLab 15.6 or later";
+    case 409:
+      return "the head has changed, or auto-merge is already on";
+    default:
+      return `it could not join the merge train (HTTP ${status})`;
+  }
+};
 const DIFF_FILE_MAX_OUTPUT_BYTES = 1024 * 1024;
 // REST list rows carry full descriptions, so a page can pass the 1 MB default output cap.
 const MERGE_REQUEST_LIST_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -1692,22 +1725,47 @@ export const make = Effect.gen(function* () {
           ...(whenReady ? { auto_merge: true, when_pipeline_succeeds: true } : {}),
         }),
       });
-    const refused = (error: GitLabCli.GitLabCliError) =>
-      error._tag === "GitLabCliCommandError" && isVcsProcessExitError(error.cause);
-    yield* join(true).pipe(
-      // Older GitLab refuses to wait for a pipeline that has already passed; it takes the merge
-      // request onto the train directly. A timeout is not a refusal, so it is not sent again.
-      Effect.catchIf(refused, () => join(false)),
-      Effect.catchIf(refused, () =>
-        Effect.fail(
-          new GitLabMutationRefusedError({
-            command: "glab",
-            cwd: input.cwd,
-            operation: "runMergeRequestAction",
-            reasons: ["it could not join the merge train, so it was not merged"],
-          }),
-        ),
-      ),
+    const joined =
+      input.action === "enable-auto-merge"
+        ? join(true).pipe(
+            // Older GitLab refuses to wait for a pipeline that has already passed; it takes the
+            // merge request onto the train directly.
+            Effect.catchIf(
+              (error) => answeredHttpStatus(error) === 400,
+              () => join(false),
+            ),
+          )
+        : join(false);
+    yield* joined.pipe(
+      Effect.catchTags({
+        GitLabCliCommandError: (error) => {
+          const status = answeredHttpStatus(error);
+          if (status !== undefined && status >= 400 && status < 500) {
+            return Effect.fail(
+              new GitLabMutationRefusedError({
+                command: "glab",
+                cwd: input.cwd,
+                operation: "runMergeRequestAction",
+                reasons: [trainRefusal(status)],
+              }),
+            );
+          }
+          // GitLab may have added it before the answer was lost.
+          return mergeRequestDetail(input).pipe(
+            Effect.map((detail) => detail.state === "merged" || detail.autoMergeEnabled === true),
+            Effect.orElseSucceed(() => false),
+            Effect.filterOrFail(
+              (added) => added,
+              () =>
+                new GitLabMergeTrainUnconfirmedError({
+                  command: "glab",
+                  cwd: input.cwd,
+                  cause: error,
+                }),
+            ),
+          );
+        },
+      }),
     );
   });
 

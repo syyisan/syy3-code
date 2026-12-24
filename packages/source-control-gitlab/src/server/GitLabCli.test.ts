@@ -573,6 +573,33 @@ layer("GitLabCli.layer", (it) => {
       }),
   );
 
+  it.effect.each([
+    ["glab: Failed to merge (HTTP 400)\n", 400],
+    ["glab: HTTP 502\n", 502],
+    ["Post https://gitlab.com/api/v4: connection reset by peer\n", undefined],
+  ] as const)("reads the status GitLab answered with from %j", ([stderr, httpStatus]) =>
+    Effect.gen(function* () {
+      mockedRun.mockImplementationOnce((input) => {
+        input.classifyFailure?.(stderr);
+        return Effect.fail(
+          new VcsProcessExitError({
+            operation: "GitLabCli.execute",
+            command: "glab",
+            cwd: "/repo",
+            exitCode: 1,
+            detail: "Process exited with a non-zero status.",
+            failureKind: "command-failed",
+          }),
+        );
+      });
+      const glab = yield* GitLabCli.GitLabCli;
+      const error = yield* glab.execute({ cwd: "/repo", args: ["api", "x"] }).pipe(Effect.flip);
+
+      expect(error).toMatchObject({ _tag: "GitLabCliCommandError" });
+      expect("httpStatus" in error ? error.httpStatus : undefined).toBe(httpStatus);
+    }),
+  );
+
   it.effect("preserves rate-limit failures as a distinct error", () =>
     Effect.gen(function* () {
       const cause = new VcsProcessExitError({

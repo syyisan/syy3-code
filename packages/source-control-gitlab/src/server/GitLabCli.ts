@@ -130,7 +130,12 @@ export class GitLabMergeRequestNotFoundError extends Schema.TaggedError<GitLabMe
 
 export class GitLabCliCommandError extends Schema.TaggedError<GitLabCliCommandError>()(
   "GitLabCliCommandError",
-  { ...gitLabCliExecutionErrorContext, userFacingDetail: Schema.optional(Schema.String) },
+  {
+    ...gitLabCliExecutionErrorContext,
+    userFacingDetail: Schema.optional(Schema.String),
+    /** The status GitLab answered `glab api` with; absent when it is unknown whether it answered. */
+    httpStatus: Schema.optional(Schema.Number),
+  },
 ) {
   get detail(): string {
     return "GitLab CLI command failed.";
@@ -147,6 +152,7 @@ export class GitLabCliCommandError extends Schema.TaggedError<GitLabCliCommandEr
       readonly cwd: string;
     },
     error: VcsError,
+    httpStatus?: number,
   ): GitLabCliError {
     return Match.valueTags(error, {
       VcsProcessSpawnError: (cause) => new GitLabCliUnavailableError({ ...context, cause }),
@@ -159,7 +165,11 @@ export class GitLabCliCommandError extends Schema.TaggedError<GitLabCliCommandEr
           case "not-found":
           case "command-failed":
           case undefined:
-            return new GitLabCliCommandError({ ...context, cause });
+            return new GitLabCliCommandError({
+              ...context,
+              cause,
+              ...(httpStatus === undefined ? {} : { httpStatus }),
+            });
         }
       },
       VcsProcessTimeoutError: (cause) => new GitLabCliCommandError({ ...context, cause }),
@@ -499,6 +509,13 @@ const classifyGlabFailure = (stderr: string): VcsProcessExitFailureKind | null =
   return null;
 };
 
+/** glab ends an API failure with `(HTTP 409)`, or prints `glab: HTTP 502` when there is no message. */
+const glabHttpStatus = (stderr: string): number | undefined => {
+  const match = /\(HTTP (\d{3})\)\s*$|^glab: HTTP (\d{3})\s*$/m.exec(stderr);
+  const status = match?.[1] ?? match?.[2];
+  return status === undefined ? undefined : Number(status);
+};
+
 /**
  * These are the login for glab's default host (GITLAB_HOST, else gitlab.com). glab would use
  * them for whichever host a command resolves to, so a command for any other host runs without
@@ -566,8 +583,9 @@ export const make = Effect.gen(function* () {
   // Untraced: every caller is a named `GitLabCli.*` span already.
   const run = Effect.fnUntraced(function* (
     input: Parameters<GitLabCli["Service"]["execute"]>[0],
-    mapError: (error: VcsError) => GitLabCliError,
+    mapError: (error: VcsError, httpStatus: number | undefined) => GitLabCliError,
   ) {
+    let httpStatus: number | undefined;
     const namedHosts = [input.host, input.callerNamedHost].filter((host) => host !== undefined);
     const withholdToken =
       namedHosts.length > 0
@@ -584,20 +602,25 @@ export const make = Effect.gen(function* () {
           ...(input.host === undefined ? {} : { GITLAB_HOST: input.host }),
           ...(withholdToken ? WITHOUT_ENVIRONMENT_TOKEN : {}),
         },
-        classifyFailure: classifyGlabFailure,
+        // The process error keeps no stderr, so the status is read while it is classified.
+        classifyFailure: (stderr) => {
+          httpStatus = glabHttpStatus(stderr);
+          return classifyGlabFailure(stderr);
+        },
         notFoundDetail: "Merge request not found.",
         timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
         ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
       })
-      .pipe(Effect.mapError(mapError));
+      .pipe(Effect.mapError((error) => mapError(error, httpStatus)));
   });
 
   const execute: GitLabCli["Service"]["execute"] = (input) =>
-    run(input, (error) =>
+    run(input, (error, httpStatus) =>
       GitLabCliCommandError.fromVcsError(
         { operation: "execute", command: "glab", cwd: input.cwd },
         error,
+        httpStatus,
       ),
     );
 
