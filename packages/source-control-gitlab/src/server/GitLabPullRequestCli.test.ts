@@ -1,5 +1,5 @@
 import { afterEach, assert, describe, expect, it, vi } from "@effect/vitest";
-import { VcsProcessExitError } from "@t3tools/contracts";
+import { VcsProcessExitError, VcsProcessTimeoutError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -1920,6 +1920,56 @@ layer("GitLabPullRequestCli.layer", (it) => {
     }),
   );
 
+  it.effect("says why a job was not retried, and never posts the same retry twice", () =>
+    Effect.gen(function* () {
+      const context = { operation: "GitLabCli.execute", command: "glab", cwd: "/w" };
+      const failed = (cause: unknown) =>
+        Effect.fail(
+          new GitLabCli.GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: "/w",
+            cause,
+          }),
+        );
+      mockedExecute
+        .mockReturnValueOnce(
+          failed(
+            new VcsProcessExitError({
+              ...context,
+              exitCode: 1,
+              detail: "Process exited with a non-zero status.",
+              failureKind: "command-failed",
+            }),
+          ),
+        )
+        .mockReturnValueOnce(failed(new VcsProcessTimeoutError({ ...context, timeoutMs: 30_000 })));
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+      const [refused, unanswered, repeated] = yield* cli.rerunChecks({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "gitlab.com",
+        checks: [
+          { name: "denied", url: null, nativeId: "42/13" },
+          { name: "slow", url: null, nativeId: "42/14" },
+          { name: "slow again", url: null, nativeId: "42/14" },
+        ],
+      });
+
+      expect(refused).toMatchObject({
+        rerun: false,
+        detail: expect.stringContaining("the account may run this job"),
+      });
+      expect(unanswered).toMatchObject({
+        rerun: false,
+        detail: expect.stringContaining("may have been retried"),
+      });
+      expect(repeated?.detail).toBe(unanswered?.detail);
+      expect(mockedExecute).toHaveBeenCalledTimes(2);
+    }),
+  );
+
   it.effect("posts no line comment when the head is no longer the one the caller reviewed", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValueOnce(
@@ -2127,6 +2177,7 @@ layer("GitLabPullRequestCli.layer", (it) => {
       const detail = yield* cli.getMergeRequestDetail({
         cwd: "/w",
         repository: "acme/web",
+        host: "gitlab.com",
         number: 7,
       });
 
@@ -2134,6 +2185,10 @@ layer("GitLabPullRequestCli.layer", (it) => {
         ["Pipeline", "success", "https://gitlab.com/bilal/web/-/pipelines/31"],
         ["deploy", "failure", "https://gitlab.com/bilal/web/-/pipelines/32"],
       ]);
+      expect(
+        mockedExecute.mock.calls.find(([request]) => request.args[1]?.includes("/bridges"))?.[0]
+          .host,
+      ).toBe("gitlab.com");
     }),
   );
 
