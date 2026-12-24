@@ -4797,7 +4797,9 @@ export const make = Effect.gen(function* () {
           ],
           timeoutMs: 5_000,
         });
-        const reservedPath = stdout.replace(/\n$/, "");
+        const reported = stdout.replace(/\n$/, "");
+        // Git writes `/` on Windows too, where a managed path has `\\`.
+        const reservedPath = reported === "" ? "" : path.resolve(reported);
         if (
           reservedPath === "" ||
           (yield* fileSystem.exists(reservedPath).pipe(Effect.orElseSucceed(() => true)))
