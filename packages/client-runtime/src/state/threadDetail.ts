@@ -891,7 +891,12 @@ export async function resolveLatestForkTarget(
   while (target?.cursor !== undefined) {
     const { cursor, environmentId, input } = target;
     const result = await runAtomCommand(registry, loadEarlier, { environmentId, input });
-    if (result._tag !== "Success" || result.value._tag !== "loaded") return null;
+    if (result._tag !== "Success") return null;
+    if (result.value._tag === "busy") {
+      target = registry.get(atom);
+      continue;
+    }
+    if (result.value._tag !== "loaded") return null;
     target = registry.get(atom);
     if (target?.cursor === cursor) return null;
   }

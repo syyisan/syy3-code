@@ -12,7 +12,9 @@ import type { SettingsScopeSearch } from "./settingsScope";
 const state = vi.hoisted(() => ({
   search: {} as SettingsScopeSearch,
   groups: [] as ReadonlyArray<unknown>,
+  environments: [] as ReadonlyArray<unknown>,
   selectScope: vi.fn(),
+  setPinned: vi.fn(),
 }));
 vi.mock("./SettingsScopeContext", () => ({
   useOptionalSettingsScope: () => ({
@@ -28,7 +30,11 @@ vi.mock("./useRenderedSettingsPathname", () => ({
 }));
 vi.mock("../../state/environments", async (original) => ({
   ...(await original<typeof import("../../state/environments")>()),
-  useEnvironments: () => ({ environments: [] }),
+  useEnvironments: () => ({ environments: state.environments }),
+}));
+vi.mock("../../hooks/useEnvironmentPin", async (original) => ({
+  ...(await original<typeof import("../../hooks/useEnvironmentPin")>()),
+  useSetEnvironmentPinned: () => state.setPinned,
 }));
 vi.mock("../ProjectFavicon", () => ({ ProjectFavicon: () => null }));
 
@@ -77,4 +83,33 @@ it("opens a long project list at the selected project and picks a searched one",
     expect.objectContaining({ project: byRoot("project-07") }),
   );
   await expect.element(page.getByRole("option").first()).not.toBeInTheDocument();
+});
+
+it("pins an environment from the searchable list without choosing it", async () => {
+  state.selectScope.mockClear();
+  state.groups = [];
+  state.search = {};
+  state.environments = Array.from({ length: 8 }, (_, index) => ({
+    environmentId: EnvironmentId.make(`env-${index}`),
+    label: `Machine ${index}`,
+    displayUrl: `http://machine-${index}:3773`,
+    relayManaged: false,
+    pinned: index === 0,
+    entry: { target: { _tag: "PrimaryConnectionTarget" }, enabled: true },
+    connection: { phase: "connected", error: null },
+    serverConfig: null,
+  }));
+  await using _screen = await render(<SettingsScopeSentence />, { router: false });
+
+  await userEvent.click(page.getByRole("combobox", { name: /^Environment scope/ }));
+  const row = page.getByRole("option", { name: /Machine 3/ });
+  await expect.element(row).toBeVisible();
+  await userEvent.hover(row);
+  await userEvent.click(row.getByTitle(/^Pin Machine 3/));
+  expect(state.setPinned).toHaveBeenLastCalledWith("env-3", true);
+  await userEvent.click(page.getByTitle(/^Unpin Machine 0/));
+  expect(state.setPinned).toHaveBeenLastCalledWith("env-0", false);
+
+  expect(state.selectScope).not.toHaveBeenCalled();
+  await expect.element(row).toBeVisible();
 });

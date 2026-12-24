@@ -63,6 +63,7 @@ function layerPairingHttp(
     readonly grantScopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly exchangeGate?: { readonly reached: () => void; readonly release: Promise<void> };
     readonly accessTokenRenewal?: boolean;
+    readonly environmentName?: boolean;
   },
 ) {
   const grantScopes = options?.grantScopes ?? AuthStandardClientScopes;
@@ -91,6 +92,7 @@ function layerPairingHttp(
             repositoryIdentity: true,
             ...(options?.selfUpdate === true ? { serverSelfUpdate: "boot-service" } : {}),
             ...(options?.accessTokenRenewal === true ? { accessTokenRenewal: true } : {}),
+            ...(options?.environmentName === true ? { environmentName: true } : {}),
           },
         }),
       );
@@ -175,10 +177,12 @@ function layerPairingOnboarding(
     Layer.mock(Persistence.ConnectionTargetStore)({
       list: Effect.succeed([]),
       listDisabled: Effect.succeed([]),
+      listPinned: Effect.succeed([]),
     }),
     Layer.mock(Persistence.ConnectionRegistrationStore)({
       register: () => Effect.void,
       setEnabled: () => Effect.void,
+      setPinned: () => Effect.void,
     }),
     Layer.mock(Persistence.EnvironmentCacheStore)({}),
     Layer.mock(ConnectionProfileStore.ConnectionProfileStore)({}),
@@ -244,7 +248,7 @@ describe("connection onboarding", () => {
   it.effect("prepares a persisted bearer registration from pairing details", () =>
     Effect.gen(function* () {
       const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
-      const registration = yield* preparePairingRegistration({
+      const { registration } = yield* preparePairingRegistration({
         host: "remote.example.test",
         pairingCode: "pairing-token",
       }).pipe(Effect.provide(layerPairingOnboarding(undefined, calls)));
@@ -286,29 +290,34 @@ describe("connection onboarding", () => {
     }),
   );
 
-  it.effect("turns a switched-off environment back on, keeping its label, when paired again", () =>
-    Effect.gen(function* () {
-      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-      const onboarding = yield* Onboarding.ConnectionOnboarding;
-      yield* registerSwitchedOffEnvironment;
+  it.effect.each([
+    { server: "that can be renamed", environmentName: true, label: "Paired environment" },
+    { server: "too old to rename", environmentName: false, label: "Old label" },
+  ])(
+    "turns a switched-off environment back on as $label when paired again with a server $server",
+    ({ environmentName, label }) =>
+      Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        const onboarding = yield* Onboarding.ConnectionOnboarding;
+        yield* registerSwitchedOffEnvironment;
 
-      const environmentId = yield* onboarding.registerPairing(PAIRING_INPUT);
+        const environmentId = yield* onboarding.registerPairing(PAIRING_INPUT);
 
-      expect(environmentId).toBe(PAIRED_ENVIRONMENT_ID);
-      const entries = yield* SubscriptionRef.get(registry.entries);
-      const entry = entries.get(environmentId);
-      expect(entries.size).toBe(1);
-      expect(entry?.enabled).toBe(true);
-      expect(entry?.unsupportedReason).toBeUndefined();
-      expect(entry?.profile).toEqual(Option.some(PAIRED_PROFILE));
-      expect(entry?.target).toEqual(
-        new BearerConnectionTarget({
-          environmentId,
-          connectionId: PAIRED_PROFILE.connectionId,
-          label: "Old label",
-        }),
-      );
-    }).pipe(Effect.provide(layerPairingOnboarding())),
+        expect(environmentId).toBe(PAIRED_ENVIRONMENT_ID);
+        const entries = yield* SubscriptionRef.get(registry.entries);
+        const entry = entries.get(environmentId);
+        expect(entries.size).toBe(1);
+        expect(entry?.enabled).toBe(true);
+        expect(entry?.unsupportedReason).toBeUndefined();
+        expect(entry?.profile).toEqual(Option.some(PAIRED_PROFILE));
+        expect(entry?.target).toEqual(
+          new BearerConnectionTarget({
+            environmentId,
+            connectionId: PAIRED_PROFILE.connectionId,
+            label,
+          }),
+        );
+      }).pipe(Effect.provide(layerPairingOnboarding({ environmentName }))),
   );
 
   it.effect("refuses a pairing link that claims a saved environment from a new address", () => {
@@ -398,34 +407,6 @@ describe("connection onboarding", () => {
       expect(yield* SubscriptionRef.get(registry.entries)).toEqual(before);
     }).pipe(Effect.provide(layerPairingOnboarding({ exchangeGate })));
   });
-
-  it.effect("an edited label replaces the saved one", () =>
-    Effect.gen(function* () {
-      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-      const onboarding = yield* Onboarding.ConnectionOnboarding;
-      yield* registerSwitchedOffEnvironment;
-
-      yield* onboarding.updateBearer({
-        environmentId: PAIRED_ENVIRONMENT_ID,
-        label: "Studio",
-        httpBaseUrl: PAIRED_PROFILE.httpBaseUrl,
-      });
-
-      const entry = (yield* SubscriptionRef.get(registry.entries)).get(PAIRED_ENVIRONMENT_ID);
-      expect(entry === undefined ? [] : connectionRoutes(entry).map((r) => r.target.label)).toEqual(
-        ["Studio"],
-      );
-    }).pipe(
-      Effect.provide(
-        layerPairingOnboarding(
-          undefined,
-          [],
-          undefined,
-          new BearerConnectionCredential({ token: "old-token" }),
-        ),
-      ),
-    ),
-  );
 
   it.effect("adds a new address as a route when pairing targets that environment", () =>
     Effect.gen(function* () {
@@ -580,7 +561,7 @@ describe("connection onboarding", () => {
     { label: "default", scopes: AuthStandardClientScopes },
   ] as const)("preserves the $label grant when pairing a remote environment", ({ scopes }) =>
     Effect.gen(function* () {
-      const registration = yield* preparePairingRegistration({
+      const { registration } = yield* preparePairingRegistration({
         host: "remote.example.test",
         pairingCode: "pairing-token",
       });
@@ -602,7 +583,7 @@ describe("connection onboarding", () => {
     { name: "an older host, with a device key", renews: false, signer: true, dpop: false },
   ])("pairs with $name as DPoP: $dpop", ({ renews, signer, dpop }) =>
     Effect.gen(function* () {
-      const registration = yield* preparePairingRegistration({
+      const { registration } = yield* preparePairingRegistration({
         host: "remote.example.test",
         pairingCode: "pairing-token",
       });
@@ -680,13 +661,12 @@ describe("connection onboarding", () => {
     }),
   );
 
-  it.effect("updates bearer metadata while preserving the credential and identity", () =>
+  it.effect("updates a bearer address while preserving the name, credential and identity", () =>
     Effect.gen(function* () {
       const environmentId = EnvironmentId.make("environment-paired");
       const registration = yield* prepareBearerConnectionUpdate({
         input: {
           environmentId,
-          label: "  Renamed environment  ",
           httpBaseUrl: "http://100.65.180.100:3773/path",
         },
         entry: Option.some({
@@ -712,12 +692,12 @@ describe("connection onboarding", () => {
       expect(registration).toMatchObject({
         target: {
           environmentId,
-          label: "Renamed environment",
+          label: "Old label",
           connectionId: "bearer:environment-paired",
         },
         profile: {
           environmentId,
-          label: "Renamed environment",
+          label: "Old label",
           httpBaseUrl: "http://100.65.180.100:3773/",
           wsBaseUrl: "ws://100.65.180.100:3773/",
         },

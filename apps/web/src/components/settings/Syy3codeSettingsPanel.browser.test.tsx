@@ -65,6 +65,7 @@ const makeEnvironment = (
   label,
   displayUrl: `http://${label}:12345`,
   relayManaged: false,
+  pinned: false,
   entry: {
     target: new PrimaryConnectionTarget({
       environmentId,

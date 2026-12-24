@@ -188,7 +188,7 @@ const hasLiveServer = (statePath: string) =>
     Effect.orElseSucceed(() => false),
   );
 
-const resolveThemePaths = Effect.fn(function* (explicitBaseDir: Option.Option<string>) {
+export const resolveSettingsPaths = Effect.fn(function* (explicitBaseDir: Option.Option<string>) {
   const envHome = Option.filter(yield* envT3Home, (value) => value.trim().length > 0);
   const configuredBaseDir = Option.orElse(explicitBaseDir, () => envHome);
   const baseDir = yield* resolveBaseDir(Option.getOrUndefined(configuredBaseDir));
@@ -212,7 +212,7 @@ const resolveThemePaths = Effect.fn(function* (explicitBaseDir: Option.Option<st
 });
 
 /** Propagate read errors to avoid overwriting unread settings with a sparse file. */
-const readSettingsObject = Effect.fn(function* (settingsPath: string) {
+export const readSettingsObject = Effect.fn(function* (settingsPath: string) {
   const fs = yield* FileSystem.FileSystem;
   const exists = yield* fs
     .exists(settingsPath)
@@ -552,7 +552,7 @@ const themeSetCommand = Command.make("set", {
           clearCommand: yield* resolveHostCliHint("theme clear", flags.baseDir),
         });
       }
-      const paths = yield* resolveThemePaths(flags.baseDir);
+      const paths = yield* resolveSettingsPaths(flags.baseDir);
 
       // A bare theme id must not publish a same-named file that happens to exist in cwd.
       const looksLikePath =
@@ -615,7 +615,7 @@ const themeClearCommand = Command.make("clear", { baseDir: baseDirFlag }).pipe(
   Command.withDescription("Remove the environment's theme; clients keep what they have."),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
-      const paths = yield* resolveThemePaths(flags.baseDir);
+      const paths = yield* resolveSettingsPaths(flags.baseDir);
       yield* writeDefaultTheme({ settingsPath: paths.settingsPath, themeId: "" });
       yield* Console.log(`Environment theme cleared in ${paths.settingsPath}.\n`);
     }),
@@ -626,7 +626,7 @@ const themeShowCommand = Command.make("show", { baseDir: baseDirFlag }).pipe(
   Command.withDescription("Show the environment's theme and its published themes."),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
-      const paths = yield* resolveThemePaths(flags.baseDir);
+      const paths = yield* resolveSettingsPaths(flags.baseDir);
       const { settings } = yield* readSettingsObject(paths.settingsPath);
       const defaultTheme =
         typeof settings.defaultTheme === "string" && settings.defaultTheme.length > 0

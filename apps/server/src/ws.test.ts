@@ -219,7 +219,12 @@ import {
 } from "./ws.ts";
 
 const snapshotConfig = (fields: Partial<ServerConfig>) =>
-  ({ availableEditors: [], settings: {}, ...fields }) as unknown as ServerConfig;
+  ({
+    availableEditors: [],
+    settings: {},
+    environment: { label: "Test" },
+    ...fields,
+  }) as unknown as ServerConfig;
 
 const settingsUpdated = (settings: object): ServerConfigStreamEvent => ({
   version: 1,
@@ -247,6 +252,7 @@ it.effect("resends late editors without rolling back updates already sent", () =
       },
       { resolve: () => Effect.succeed([]) },
       Effect.succeedNone,
+      Effect.succeed("Test"),
     ).pipe(
       Stream.tap((event) =>
         event.type === "settingsUpdated" ? Deferred.succeed(settingsSent, undefined) : Effect.void,
@@ -288,6 +294,7 @@ it.effect("resends a reveal kind and remote targets that outlast the snapshot ti
       },
       { resolve: () => Effect.succeed([]) },
       Effect.succeedNone,
+      Effect.succeed("Test"),
     ).pipe(Stream.runCollect, Effect.forkScoped({ startImmediately: true }));
     yield* TestClock.adjust("6 seconds");
     yield* Deferred.succeed(finishDiscovery, targets);
@@ -331,6 +338,7 @@ it.effect("sends the scratch folder once a Git check that missed the snapshot re
       },
       { resolve: () => Effect.succeed([]) },
       Effect.succeedSome("/scratch"),
+      Effect.succeed("Test"),
     ).pipe(Stream.runCollect);
 
     const [recovered] = Array.from(events);
@@ -339,6 +347,37 @@ it.effect("sends the scratch folder once a Git check that missed the snapshot re
     if (recovered?.type === "snapshot") {
       assert.equal(recovered.config.scratchWorkspaceRoot, "/scratch");
     }
+  }),
+);
+
+it.effect("a rename resends the snapshot with the new name, once", () =>
+  Effect.gen(function* () {
+    const labels = ["machine", "Big Box", "Big Box"];
+    const events = yield* withLateConfigDiscovery(
+      snapshotConfig({
+        environment: { label: "machine" } as ServerConfig["environment"],
+        remoteOpenStatus: { resolved: true, unavailableReasons: [] },
+      }),
+      Stream.fromIterable(labels.map((environmentName) => settingsUpdated({ environmentName }))),
+      {
+        resolveAvailableEditors: () => Effect.succeed([]),
+        resolveFileManagerRevealKind: () => Effect.undefined,
+      },
+      {
+        resolve: () => Effect.succeed({ targets: [], unavailableReasons: [] }),
+        changes: Stream.empty,
+      },
+      { resolve: () => Effect.succeed([]) },
+      Effect.succeedNone,
+      Effect.sync(() => labels.shift() ?? "machine"),
+    ).pipe(Stream.runCollect);
+
+    assert.deepEqual(
+      Array.from(events).map((event) =>
+        event.type === "snapshot" ? event.config.environment.label : event.type,
+      ),
+      ["settingsUpdated", "Big Box", "settingsUpdated"],
+    );
   }),
 );
 

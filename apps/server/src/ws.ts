@@ -389,7 +389,30 @@ export const withLateConfigDiscovery = <E, R>(
   },
   directEndpoints: Pick<DirectEndpoints.DirectEndpoints["Service"], "resolve">,
   scratchRoot: Effect.Effect<Option.Option<string>>,
+  environmentLabel: Effect.Effect<string>,
 ) => {
+  // A settings change can rename the environment; its label rides along to the accumulator.
+  const labelledUpdates = liveUpdates.pipe(
+    Stream.mapEffect(
+      (
+        event,
+      ): Effect.Effect<
+        | ServerConfigStreamEvent
+        | {
+            readonly type: "settingsUpdatedWithLabel";
+            readonly event: Extract<ServerConfigStreamEvent, { type: "settingsUpdated" }>;
+            readonly label: string;
+          }
+      > =>
+        event.type === "settingsUpdated"
+          ? Effect.map(environmentLabel, (label) => ({
+              type: "settingsUpdatedWithLabel" as const,
+              event,
+              label,
+            }))
+          : Effect.succeed(event),
+    ),
+  );
   const lateEditorConfig = Stream.fromEffect(launcher.resolveAvailableEditors()).pipe(
     Stream.filter(
       (editors) =>
@@ -432,7 +455,7 @@ export const withLateConfigDiscovery = <E, R>(
       : Stream.empty;
 
   return Stream.merge(
-    liveUpdates,
+    labelledUpdates,
     Stream.merge(
       lateEditorConfig,
       Stream.merge(lateRemoteOpenTargets, Stream.merge(lateDirectEndpoints, lateScratchRoot)),
@@ -487,8 +510,16 @@ export const withLateConfigDiscovery = <E, R>(
               },
               [event],
             ];
-          case "settingsUpdated":
-            return [{ ...current, settings: event.payload.settings }, [event]];
+          case "settingsUpdatedWithLabel": {
+            const updated = { ...current, settings: event.event.payload.settings };
+            if (event.label === current.environment.label) return [updated, [event.event]];
+            // Clients read the environment's label from snapshots, so a rename resends one.
+            const next = {
+              ...updated,
+              environment: { ...current.environment, label: event.label },
+            };
+            return [next, [{ version: 1, type: "snapshot", config: next }]];
+          }
           // Themes and usage-limit sources survive snapshots because snapshots never include them.
           default:
             return [current, [event]];
@@ -3925,6 +3956,7 @@ export const layerWsRpc = (
                 },
                 { resolve: () => directDiscovery.settled },
                 managedFolders.settledScratchRoot,
+                serverEnvironment.getDescriptor.pipe(Effect.map((descriptor) => descriptor.label)),
               );
               return Stream.concat(
                 rpcInitialItems([

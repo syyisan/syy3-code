@@ -240,7 +240,8 @@ interface LinkedHistoryRequest {
   readonly window: LinkedHistoryWindow;
   readonly cursor: string;
   readonly kind: "earlier" | "restore";
-  readonly budget: EarlierHistoryContinuationBudget;
+  /** Null stops after this page. */
+  readonly budget: EarlierHistoryContinuationBudget | null;
 }
 
 function includesHistoryAnchor(rows: ReadonlyArray<HistoryAnchor>, anchor: HistoryAnchor): boolean {
@@ -264,7 +265,7 @@ export interface LinkedThreadView {
     readonly restoreThrough: HistoryAnchor | null;
   } | null;
   /** Loads the turns before the ones shown. Does nothing while a page loads or none is left. */
-  readonly loadEarlier: () => void;
+  readonly loadEarlier: (options?: { readonly singlePage?: boolean }) => void;
 }
 
 /**
@@ -305,7 +306,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         window: LinkedHistoryWindow,
         cursor: string,
         kind: LinkedHistoryRequest["kind"],
-        budget: EarlierHistoryContinuationBudget = EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        budget: EarlierHistoryContinuationBudget | null = EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
       ) => {
         requested = true;
         Queue.offerUnsafe(requests, { window, cursor, kind, budget });
@@ -315,10 +316,15 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         error: null,
         history: { loading: false, failed: false },
         loadedHistory: null,
-        loadEarlier: () => {
+        loadEarlier: (options) => {
           const cursor = view.thread.historyCursor;
           if (requested || snapshotWindow === null || cursor === null) return;
-          requestPage(snapshotWindow, cursor, "earlier");
+          requestPage(
+            snapshotWindow,
+            cursor,
+            "earlier",
+            options?.singlePage ? null : EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+          );
         },
       };
       const show = (patch: Partial<LinkedThreadView>) => {
@@ -455,6 +461,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
             requestPage(window, nextCursor, "restore");
           } else if (
             update.request.kind === "earlier" &&
+            update.request.budget !== null &&
             nextCursor !== null &&
             nextCursor !== cursor
           ) {

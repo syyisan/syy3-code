@@ -1268,6 +1268,83 @@ describe("EnvironmentThreads", () => {
         expect((yield* SubscriptionRef.get(harness.threadState)).history.loading).toBe(false);
       }),
     );
+    it.effect("a prefetch reads one page, and Home during it still reaches the start", () =>
+      Effect.gen(function* () {
+        const requests: string[] = [];
+        const asked = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const harness = yield* makeHarness({
+          cached: cachedItem(command("tail", "completed", 0, 4)),
+          cachedHistory: { historyCursor: "3", hasMoreHistory: true },
+          historyHttpClient: HttpClient.make((request, url) =>
+            Effect.gen(function* () {
+              const cursor = url.searchParams.get("cursor")!;
+              requests.push(cursor);
+              if (requests.length === 1) {
+                yield* Deferred.succeed(asked, undefined);
+                yield* Deferred.await(release);
+              }
+              const step = Number(cursor);
+              return historyPage(
+                request,
+                [localRow(command(`work-${step}`, "completed", 0, step), 0)],
+                step === 1 ? null : String(step - 1),
+                step !== 1,
+              );
+            }),
+          ),
+        });
+        const prefetch = yield* harness
+          .loadEarlier(undefined, { singlePage: true })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(asked);
+        expect(yield* harness.loadEarlier(undefined, { singlePage: true })).toEqual({
+          _tag: "busy",
+        });
+        const home = yield* harness
+          .loadEarlier(undefined, { throughStart: true })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        const click = yield* harness
+          .loadEarlier()
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        // The controller forks each load, so let both reach their wait before the page lands.
+        yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow, { discard: true });
+        expect(requests).toEqual(["3"]);
+        yield* Deferred.succeed(release, undefined);
+        expect(yield* Fiber.join(prefetch)).toEqual({ _tag: "loaded" });
+        expect(yield* Fiber.join(home)).toEqual({ _tag: "loaded" });
+        expect(yield* Fiber.join(click)).toEqual({ _tag: "busy" });
+        expect(requests).toEqual(["3", "2", "1"]);
+        const state = yield* SubscriptionRef.get(harness.threadState);
+        expect(state.history).toMatchObject({ hasMoreHistory: false, loading: false });
+      }),
+    );
+    it.effect("reconnecting clears a history load that failed while disconnected", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          cached: cachedItem(command("tail", "completed", 0, 1)),
+          cachedHistory: { historyCursor: "older", hasMoreHistory: true },
+          historyHttpClient: HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response(null, { status: 503 })),
+            ),
+          ),
+        });
+        const setPhase = (phase: SupervisorConnectionState["phase"]) =>
+          SubscriptionRef.set(harness.supervisorState, { ...AVAILABLE_CONNECTION_STATE, phase });
+        yield* setPhase("connected");
+        yield* setPhase("offline");
+        expect((yield* harness.loadEarlier())._tag).toBe("error");
+        expect((yield* SubscriptionRef.get(harness.threadState)).history.error).not.toBeNull();
+        yield* setPhase("connected");
+        yield* awaitThreadState(harness.observed, (value) => value.history.error !== null);
+        const state = yield* awaitThreadState(
+          harness.observed,
+          (value) => value.history.error === null,
+        );
+        expect(state.history).toMatchObject({ historyCursor: "older", hasMoreHistory: true });
+      }),
+    );
     it.effect("a failed earlier page shows no request URL or cursor", () =>
       Effect.gen(function* () {
         const cursor = "eyJ2IjoxLCJzZXEiOjE2NjR9";

@@ -23,6 +23,17 @@ Instead of the background service, you can keep the desktop app running with
 its local environment enabled. Closing the desktop app's last window stops its
 local server.
 
+### Name your environments
+
+Environments use their machine's name. To rename one on every device, choose **Rename…** from its
+menu in **Settings → Environments**, or run `syy3code environment name "Big Box"` on the host
+(`--reset` goes back to the machine name). Connected devices show the new name right away. An
+environment on an older syy3code cannot be renamed until you update it. After the update, the
+server's own name replaces any name you gave it on a single device.
+
+Pin the environments you use most to keep them at the top of every environment list. Pins belong to
+the device you set them on, and stay until you unpin or remove the environment.
+
 ### Scripts and agents
 
 `syy3code up` asks nothing when you name a choice: `--lan` or `--no-lan`. Choices you

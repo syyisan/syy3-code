@@ -72,6 +72,9 @@ vi.mock("@effect/atom-react", async (original) => ({
   useAtomValue: (atom: unknown) =>
     atom === primaryServerKeybindingsAtom ? DEFAULT_RESOLVED_KEYBINDINGS : [],
 }));
+vi.mock("../state/environmentOrder", () => ({
+  useInCatalogOrder: (environments: ReadonlyArray<unknown>) => environments,
+}));
 vi.mock("../remoteOpen", async (original) => ({
   ...(await original<typeof import("../remoteOpen")>()),
   useRemoteOpenState: () => ({ mode: "local-exec" }),
