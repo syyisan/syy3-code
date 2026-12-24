@@ -10,6 +10,7 @@ import * as Path from "effect/Path";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
 
+import packageJson from "../../package.json" with { type: "json" };
 import { pollClaudeUsage, pollCodexUsage } from "./accountUsagePoll.ts";
 import { makeClaudeScopedLimitNames } from "./claudeUsageLimits.ts";
 
@@ -100,7 +101,11 @@ it.layer(NodeServices.layer)("account usage polls", (it) => {
         resetCredits: { availableCount: 2 },
       });
       expect(http.requests).toHaveLength(1);
-      expect(http.requests[0]!.headers["chatgpt-account-id"]).toBe("account-1");
+      expect(http.requests[0]!.headers).toMatchObject({
+        "chatgpt-account-id": "account-1",
+        originator: "syy3code",
+        "user-agent": `syy3code/${packageJson.version}`,
+      });
       expect(yield* fs.readFileString(`${codexHome}/auth.json`)).toBe(before);
     }),
   );

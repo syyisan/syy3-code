@@ -13,6 +13,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import packageJson from "../../package.json" with { type: "json" };
 import * as ClaudeResetCredits from "./claudeResetCredits.ts";
 import {
   ClaudeUsageApiResponse,
@@ -20,6 +21,7 @@ import {
   recordClaudeUsageResponse,
   type ClaudeScopedLimitNames,
 } from "./claudeUsageLimits.ts";
+import { CODEX_CLIENT_NAME } from "./CodexProvider.ts";
 import {
   CODEX_USAGE_URL,
   CodexUsageApiResponse,
@@ -125,8 +127,8 @@ export const pollCodexUsage = Effect.fn("pollCodexUsage")(function* (input: {
     HttpClientRequest.get(CODEX_USAGE_URL).pipe(
       HttpClientRequest.setHeaders({
         authorization: `Bearer ${token}`,
-        originator: "codex_cli_rs",
-        "user-agent": `codex_cli_rs/${snapshot.version ?? "0.0.0"}`,
+        originator: CODEX_CLIENT_NAME,
+        "user-agent": `${CODEX_CLIENT_NAME}/${packageJson.version}`,
         ...(accountId ? { "chatgpt-account-id": accountId } : {}),
       }),
     ),
