@@ -57,7 +57,8 @@ vi.mock(import("../../state/environments"), () => ({
   // The click rule reads the client setting, whose module asks for these.
   useEnvironments: (() => []) as never,
   usePrimaryEnvironment: (() => null) as never,
-  useEnvironment: (() => null) as never,
+  useEnvironmentLabel: (() => null) as never,
+  useEnvironmentConnected: (() => false) as never,
   useEnvironmentProviders: (() => new Map()) as never,
 }));
 vi.mock(import("../../state/peerLinks"), () => ({

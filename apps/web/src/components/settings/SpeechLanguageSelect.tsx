@@ -1,18 +1,9 @@
+import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
 import type { EnvironmentSpeechStatus } from "@t3tools/contracts";
 import { effectiveSpeechLanguage } from "@t3tools/shared/speech";
 import { useGT, useLocale } from "gt-react";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-
-const languageNamesByLocale = new Map<string, Intl.DisplayNames>();
-export function languageLabel(code: string, locale = "en"): string {
-  let languageNames = languageNamesByLocale.get(locale);
-  if (!languageNames) {
-    languageNames = new Intl.DisplayNames([locale], { type: "language" });
-    languageNamesByLocale.set(locale, languageNames);
-  }
-  return languageNames.of(code) ?? code;
-}
 
 type ModelLanguages = Pick<
   Extract<EnvironmentSpeechStatus, { supported: true }>,
@@ -37,10 +28,12 @@ export function SpeechLanguageSelect({
       )
     : preference;
   const effectiveLabel =
-    resolved === "auto" ? (automaticLabel ?? gt("Auto-detect")) : languageLabel(resolved, locale);
+    resolved === "auto"
+      ? (automaticLabel ?? gt("Auto-detect"))
+      : speechLanguageLabel(resolved, locale);
   const unavailable =
     preference !== "auto" && preference !== resolved
-      ? gt("{language} unavailable", { language: languageLabel(preference, locale) })
+      ? gt("{language} unavailable", { language: speechLanguageLabel(preference, locale) })
       : null;
   const label = unavailable
     ? gt("{language} ({unavailable})", { language: effectiveLabel, unavailable })
@@ -69,11 +62,11 @@ export function SpeechLanguageSelect({
         ) : null}
         {languages
           .toSorted((left, right) =>
-            languageLabel(left, locale).localeCompare(languageLabel(right, locale)),
+            speechLanguageLabel(left, locale).localeCompare(speechLanguageLabel(right, locale)),
           )
           .map((code) => (
             <SelectItem key={code} value={code}>
-              {languageLabel(code, locale)}
+              {speechLanguageLabel(code, locale)}
             </SelectItem>
           ))}
       </SelectPopup>

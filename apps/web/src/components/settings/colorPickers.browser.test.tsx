@@ -1,3 +1,5 @@
+import "../../index.css";
+
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -225,6 +227,30 @@ describe("provider accent color picker", () => {
     expect(screen.onCommit).not.toHaveBeenCalled();
 
     await userEvent.keyboard("{Escape}");
+    expect(screen.onCommit).toHaveBeenCalledTimes(1);
+    expect(screen.onCommit.mock.calls[0]?.[0]).not.toBe("#ff0000");
+  });
+
+  it("drags the hue thumb itself", async () => {
+    await using screen = await renderAccentPicker("#ff0000");
+    const thumb = byLabel(HUE).querySelector<HTMLElement>("span")!;
+    const grip = thumb.getBoundingClientRect();
+    const track = byLabel(HUE).getBoundingClientRect();
+    const at = (type: string, x: number) =>
+      thumb.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          button: 0,
+          pointerId: 1,
+          clientX: x,
+          clientY: grip.top + grip.height / 2,
+        }),
+      );
+    await act(async () => {
+      at("pointerdown", grip.left + grip.width / 2);
+      at("pointermove", track.left + track.width / 2);
+      at("pointerup", track.left + track.width / 2);
+    });
     expect(screen.onCommit).toHaveBeenCalledTimes(1);
     expect(screen.onCommit.mock.calls[0]?.[0]).not.toBe("#ff0000");
   });

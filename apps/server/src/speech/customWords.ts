@@ -5,6 +5,7 @@ const UNSPACED_SCRIPTS = "\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}";
 const LETTER = `[[\\p{L}\\p{M}\\p{N}]--[${UNSPACED_SCRIPTS}]]`;
 const WORD_CHARACTER = `[[\\p{L}\\p{M}\\p{N}\\p{Pc}]--[${UNSPACED_SCRIPTS}]]`;
 const TOKEN = new RegExp(`${LETTER}(?:[^\\s${UNSPACED_SCRIPTS}]*${LETTER})?`, "gv");
+const WORD_CHAR = new RegExp(`^${WORD_CHARACTER}$`, "v");
 
 /** Fuzzy-matches preferred terms and rewrites aliases to their preferred spelling. */
 export function makeSpeechTextCorrector(
@@ -14,8 +15,8 @@ export function makeSpeechTextCorrector(
   const MATCH_THRESHOLD = 0.18;
 
   const matchKey = (value: string) =>
-    [...value]
-      .filter((character) => /[\p{L}\p{N}]/u.test(character))
+    [...value.normalize("NFC")]
+      .filter((character) => /[\p{L}\p{M}\p{N}]/u.test(character))
       .join("")
       .toLocaleLowerCase();
 
@@ -115,8 +116,40 @@ export function makeSpeechTextCorrector(
     return best;
   };
 
+  // Native streaming partials repeat prefixes. Cache misses too, within this dictation only.
+  const phrases = new Map<string, Match | null>();
+  const matchPhrase = (phrase: string) => {
+    if (phrase.length > 128) return bestMatch(phrase, keys);
+    const cached = phrases.get(phrase);
+    if (cached !== undefined) return cached;
+    const match = bestMatch(phrase, keys) ?? null;
+    if (phrases.size >= 512) phrases.clear();
+    phrases.set(phrase, match);
+    return match;
+  };
+
   const apply = (text: string): string => {
     if (keys.length === 0) return text;
+    const codePointBefore = (at: number) => {
+      for (const start of at > 1 ? [at - 2, at - 1] : [at - 1]) {
+        const value = text.codePointAt(start);
+        if (value !== undefined && start + String.fromCodePoint(value).length === at)
+          return String.fromCodePoint(value);
+      }
+      return undefined;
+    };
+    const codePointAt = (at: number) => {
+      const value = text.codePointAt(at);
+      return value === undefined ? undefined : String.fromCodePoint(value);
+    };
+    const boundsOk = (start: number, end: number) => {
+      const before = start > 0 ? codePointBefore(start) : undefined;
+      const after = end < text.length ? codePointAt(end) : undefined;
+      return (
+        !(before !== undefined && WORD_CHAR.test(before)) &&
+        !(after !== undefined && WORD_CHAR.test(after))
+      );
+    };
     // Leave surrounding punctuation in the source; only horizontal whitespace can join words.
     const tokens = [...text.matchAll(TOKEN)]
       .filter(([word]) => /^[\p{L}\p{M}\p{N}'’-]+$/u.test(word))
@@ -140,12 +173,16 @@ export function makeSpeechTextCorrector(
             )
         )
           continue;
-        const match = bestMatch(text.slice(slice[0]!.start, slice[count - 1]!.end), keys);
+        if (!boundsOk(slice[0]!.start, slice[count - 1]!.end)) continue;
+        const match = matchPhrase(text.slice(slice[0]!.start, slice[count - 1]!.end));
         if (
           match &&
           (!best || match.score < best.score || (match.score === best.score && count < best.count))
-        )
+        ) {
           best = { count, ...match };
+          // The longest exact match wins; fuzzy ties go shorter so they do not swallow the next word.
+          if (best.score === 0) break;
+        }
       }
       if (!best) {
         index += 1;
@@ -198,7 +235,11 @@ export function applySpeechAliases(text: string, words: SpeechCustomWords): stri
 export const speechRecognitionWords = (
   hints: readonly string[] | undefined,
   terms: readonly string[],
-): string[] => [...(hints ?? []), ...terms].slice(0, 100);
+  accepts?: (term: string) => boolean,
+): string[] => {
+  const words = [...new Set([...(hints ?? []), ...terms])];
+  return (accepts ? words.filter(accepts) : words).slice(0, 100);
+};
 
 const normalizeWord = (word: string) => word.replace(/\s+/g, " ").trim();
 

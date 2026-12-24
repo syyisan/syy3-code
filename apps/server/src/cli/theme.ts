@@ -10,6 +10,7 @@ import {
   environmentThemeFileHasColors,
 } from "@t3tools/contracts";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
+import { themeCssLoadsRemoteFiles } from "@t3tools/shared/themeCss";
 import { BUILT_IN_THEME_IDS, UNPUBLISHABLE_THEME_IDS } from "@t3tools/shared/themePalettes";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
@@ -27,6 +28,8 @@ import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
 import {
+  CSS_LOADS_FILES,
+  EnvironmentThemeRefusedError,
   MAX_THEME_FILE_BYTES,
   readPublishedThemes,
   readThemeFileGuarded,
@@ -34,7 +37,8 @@ import {
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { baseDirFlag } from "./config.ts";
-import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
+import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { resolveHostCliHint } from "./invocation.ts";
 
 const SparseSettings = Schema.Record(Schema.String, Schema.Unknown);
 const decodeSettingsJson = Schema.decodeUnknownEffect(fromLenientJson(SparseSettings));
@@ -168,10 +172,10 @@ export class ThemeFileIdInvalidError extends Schema.TaggedError<ThemeFileIdInval
 
 export class ThemeTargetMissingError extends Schema.TaggedError<ThemeTargetMissingError>()(
   "ThemeTargetMissingError",
-  {},
+  { clearCommand: Schema.String },
 ) {
   override get message(): string {
-    return `Provide a theme id or file, or run \`${APP_CLI_COMMAND} theme clear\` to remove the theme.`;
+    return `Provide a theme id or file, or run \`${this.clearCommand}\` to remove the theme.`;
   }
 }
 
@@ -383,6 +387,12 @@ const publishThemeFile = Effect.fn(function* (input: {
   if (!isEnvironmentThemeId(themeId) || UNPUBLISHABLE_THEME_IDS.has(themeId)) {
     return yield* new ThemeFileIdInvalidError({ themeId, filePath: input.filePath });
   }
+  if (decoded.value.css !== undefined && themeCssLoadsRemoteFiles(decoded.value.css)) {
+    return yield* new EnvironmentThemeRefusedError({
+      themeId,
+      problem: CSS_LOADS_FILES,
+    });
+  }
 
   const destinationPath = path.join(input.themesDir, `${themeId}.json`);
   const stagingPath = `${destinationPath}.staging-${process.pid}`;
@@ -538,7 +548,9 @@ const themeSetCommand = Command.make("set", {
       const fs = yield* FileSystem.FileSystem;
       let target = yield* expandHomePath(flags.theme.trim());
       if (target.length === 0) {
-        return yield* new ThemeTargetMissingError();
+        return yield* new ThemeTargetMissingError({
+          clearCommand: yield* resolveHostCliHint("theme clear", flags.baseDir),
+        });
       }
       const paths = yield* resolveThemePaths(flags.baseDir);
 

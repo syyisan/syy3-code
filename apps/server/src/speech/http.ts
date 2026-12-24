@@ -29,6 +29,7 @@ import {
 } from "../auth/http.ts";
 import * as SpeechPostProcessing from "./postProcessing.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
+import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
 
 const MAX_TRANSCRIBE_BODY_BYTES = SpeechService.MAX_SPEECH_BYTES + SPEECH_MAX_OPTIONS_BYTES + 4;
@@ -57,7 +58,14 @@ const mapSpeechError = <A, R>(effect: Effect.Effect<A, SpeechService.SpeechError
       SpeechBusyError: () => failEnvironmentInvalidRequest("speech_busy"),
       SpeechDownloadCancelledError: () => failEnvironmentInvalidRequest("speech_busy"),
       SpeechModelNotFoundError: () => failEnvironmentInvalidRequest("invalid_command"),
-      SpeechOperationError: (error) => failEnvironmentInternal("internal_error", error),
+      SpeechOperationError: (error) =>
+        failEnvironmentInternal(
+          "internal_error",
+          error,
+          error.operation === "model download"
+            ? SpeechModelStore.describeSpeechModelDownloadFailure(error.cause)
+            : undefined,
+        ),
     }),
   );
 

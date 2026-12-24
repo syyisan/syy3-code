@@ -175,6 +175,7 @@ import {
   readComposerImageBytes,
   clipboardImageNotReady,
 } from "./composerAttachmentFiles";
+import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
 import { prepareImageForAttachment } from "../../lib/imageCompression";
 import {
   releaseAttachmentUpload,
@@ -380,6 +381,8 @@ export interface ChatComposerHandle {
   focusAtEnd: () => void;
   focusAt: (cursor: number) => void;
   addDroppedFiles: (files: File[]) => void;
+  /** False while a send queued behind dictation has locked the draft. */
+  readonly acceptsNewAttachments: boolean;
   /**
    * Stages files only when this composer belongs to `threadRef`: null for another thread, else
    * whether intake staged any of them (it reports its own rejections).
@@ -387,7 +390,7 @@ export interface ChatComposerHandle {
   attachFilesToThread: (
     threadRef: ScopedThreadRef,
     files: File[],
-    options?: { readonly focus?: boolean },
+    options?: { readonly focus?: boolean; readonly reservedDraftKey?: string },
   ) => Promise<boolean> | null;
   getAttachmentTargetKey: () => string;
   /** The largest such file `threadRef`'s composer stages, or why it can't; null for another thread. */
@@ -1436,8 +1439,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   )
     ? "steer"
     : settings.followUpBehavior;
-  const composerSuggestionsVisible = composerMenuOpen;
-  const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
   const isChoiceOnlyPendingQuestion =
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
@@ -1648,10 +1649,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const copyComposerSnapshotStable = useStableCallback(copyComposerSnapshot);
   const saveComposerImageEdit = async (imageId: string, file: File) => {
     if (questionAttachmentTarget && activePendingIsResponding) return null;
-    const prepared = await prepareImageForAttachment(
-      file,
-      PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-    ).catch(() => null);
+    const prepared = await prepareImageForAttachment(file, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES, {
+      resize: readResizeImageAttachments(),
+    }).catch(() => null);
     if (!prepared?.ok) return null;
     await readComposerImageBytes(prepared.file);
     // The edited bytes replace the old ones under the same id, so its finished upload is stale.
@@ -2072,6 +2072,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     options?: {
       expectedText?: string;
       expandedCursorAfterReplace?: number;
+      selectionAfterReplace?: { start: number; end: number };
       focusEditorAfterReplace?: boolean;
       citationComment?: {
         start: number;
@@ -2096,16 +2097,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return false;
     }
     const next = replaceTextRange(promptRef.current, rangeStart, rangeEnd, replacement);
+    const selection = options?.selectionAfterReplace;
     const nextCursor = collapseExpandedComposerCursor(
       next.text,
-      options?.expandedCursorAfterReplace ?? next.cursor,
+      selection?.start ?? options?.expandedCursorAfterReplace ?? next.cursor,
       isLiteralPendingAnswer,
     );
-    const nextExpandedCursor = expandCollapsedComposerCursor(
-      next.text,
-      nextCursor,
-      isLiteralPendingAnswer,
-    );
+    const nextExpandedCursor =
+      selection?.start ??
+      expandCollapsedComposerCursor(next.text, nextCursor, isLiteralPendingAnswer);
+    if (selection) composerEditorRef.current?.requestSelectionRange(next.text, selection);
     if (options?.citationComment) {
       composerEditorRef.current?.requestCitationComment({
         previousValue: currentText,
@@ -2186,6 +2187,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     disabled: dictationDisabled,
     label: activeThread?.title ?? null,
     presented: !hiddenThread,
+    allowDraftEdits: true,
     // A question's answer lives only in this composer, so only the thread draft outlives it.
     persistentDraft: questionAttachmentTarget
       ? undefined
@@ -2207,6 +2209,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   params: buildThreadRouteParams(routeThreadRef),
                 })),
         },
+    waitForDraft: (signal) => composerEditorRef.current?.waitForComposition(signal),
     readDraft: () => {
       const snapshot = readComposerSnapshot();
       return {
@@ -2219,17 +2222,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
     commitDraft: (text, selection) => {
       const snapshot = readComposerSnapshot();
-      const applied = applyPromptReplacement(0, snapshot.value.length, text, {
+      applyPromptReplacement(0, snapshot.value.length, text, {
         expectedText: snapshot.value,
+        selectionAfterReplace: selection,
         focusEditorAfterReplace: false,
       });
-      if (!applied) return;
-      const cursor = collapseExpandedComposerCursor(text, selection.start, isLiteralPendingAnswer);
-      setComposerCursor(cursor);
-      window.requestAnimationFrame(() => composerEditorRef.current?.focusAt(cursor));
     },
   });
   const { blocksSubmission: voiceInputActive, submitAfterDictation } = speechInput;
+  const downloadSpeechModel = useStableCallback(() => void speechInput.setup.download());
+  const cancelSpeechModelDownload = useStableCallback(
+    () => void speechInput.setup.cancelDownload(),
+  );
+  const startSetupRecording = useStableCallback(() => void speechInput.setup.startRecording());
   // A compact footer gives the dictation capsule the whole row beside the send button.
   const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";
   const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
@@ -2251,9 +2256,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const primaryActionEnvironmentUnavailable =
     environmentUnavailable !== null ||
     (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
+  const composerSuggestionsVisible = composerMenuOpen && !speechInput.freezesEditor;
+  const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
+    menuOpen: composerSuggestionsVisible,
     disabled: dictationDisabled,
     terminalOpen,
     modelPickerOpen: isComposerModelPickerOpen,
@@ -2326,7 +2334,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
   );
   const onSelectComposerItem = (item: ComposerCommandItem) => {
-    if (composerSelectLockRef.current) return;
+    if (speechInput.freezesEditor || composerSelectLockRef.current) return;
     composerSelectLockRef.current = true;
     window.requestAnimationFrame(() => {
       composerSelectLockRef.current = false;
@@ -2769,7 +2777,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [submitComposerStable]);
   useDictationSubmissionShortcut({
     enabled: voiceInputActive && !speechInput.preparing,
-    formRef: composerFormRef,
     onKeyDown: (event) => {
       const intent = composerSubmissionIntentForKey({
         event,
@@ -2885,7 +2892,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     phase !== "running" &&
     !isSendBusy &&
     !freshSessionArmed &&
-    !speechInput.freezesEditor &&
+    !voiceInputActive &&
     composerContextRecords.size === 0 &&
     !isComposerApprovalState &&
     !activePendingProgress &&
@@ -3145,16 +3152,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             </button>
           ),
           dismissLabel: gt("Cancel reply"),
-          onDismiss: () => setComposerDraftReplyTo(composerDraftTarget, null),
+          ...(speechInput.freezesEditor
+            ? {}
+            : { onDismiss: () => setComposerDraftReplyTo(composerDraftTarget, null) }),
         },
       ]
     : [];
-  const canInsertComposerText =
+  const acceptsComposerText =
     !activePendingIsResponding &&
     !isChoiceOnlyPendingQuestion &&
     (pendingUserInputs.length === 0 || Boolean(activePendingProgress?.activeQuestion)) &&
-    !projectSelectionRequired &&
-    !speechInput.freezesEditor;
+    !projectSelectionRequired;
+  const canInsertComposerText = acceptsComposerText && !speechInput.freezesEditor;
 
   const readLiveComposerSelection = (): { start: number; end: number } => {
     const prompt = promptRef.current;
@@ -3187,11 +3196,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       citationCommentAnchor?: AssistantCitationSourceAnchor;
       clipboardPaste?: PastedComposerClipboard;
       focus?: boolean;
+      /** Work that claimed this draft before a queued dictation send locked it may still land. */
+      reservedDraftKey?: string;
     },
   ): boolean => {
     if (
       text.length === 0 ||
-      !canInsertComposerText ||
+      !acceptsComposerText ||
+      (speechInput.freezesEditor && options?.reservedDraftKey !== attachmentTargetKey) ||
       (options?.citationCommentAnchor && !composerEditorRef.current)
     ) {
       return false;
@@ -3297,7 +3309,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       runtimeModeLimits,
       // Writing to customAnswer clears the options already selected for the question.
       canInsertComposerText:
-        canInsertComposerText && (activePendingProgress?.selectedOptionValues.length ?? 0) === 0,
+        acceptsComposerText && (activePendingProgress?.selectedOptionValues.length ?? 0) === 0,
       target,
     });
 
@@ -3441,7 +3453,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     () => resolveActiveComposerTrigger().trigger?.kind === "path",
   );
 
-  const insertComposerTextAtEnd: ChatComposerHandle["insertTextAtEnd"] = (text, options) => {
+  const insertComposerTextAtEnd = (
+    text: string,
+    options?: Parameters<typeof insertComposerText>[2],
+  ) => {
     const inserted = insertComposerText(text, "end", options);
     if (inserted && isComposerCollapsedMobile) {
       // Reveal the mobile editor before its focus frame.
@@ -3532,6 +3547,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       const inserted = insertComposerTextAtEndStable(`${serializeComposerFileLink(path)} `, {
         ensureLeadingBoundary: true,
+        reservedDraftKey: draftKey,
       });
       if (!inserted) {
         toastManager.add({
@@ -3550,6 +3566,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     target: FolderDropTarget,
     draftKey: string,
   ) => {
+    if (speechInput.freezesEditor || attachmentTargetKeyRef.current !== draftKey) return;
     // Hold send until every conversion lands, or the folder misses the message.
     pendingDraftWork.begin(draftKey);
     void insertComposerFolders(folders, target, draftKey).finally(() =>
@@ -3557,7 +3574,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
   };
 
+  const addFolderPathsStable = useStableCallback(addFolderPaths);
+
   const addComposerFolders = (folders: File[]) => {
+    if (speechInput.freezesEditor) return;
     const target = resolveFolderTarget();
     if (target === "remote") {
       toastManager.add({
@@ -3607,7 +3627,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return null;
     });
     if (path === null) return;
-    addFolderPaths([{ name: path, path }], target, draftKey);
+    addFolderPathsStable([{ name: path, path }], target, draftKey);
   };
   const pickComposerFolderStable = useStableCallback(pickComposerFolder);
 
@@ -3702,6 +3722,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     event: React.ClipboardEvent<HTMLElement>,
     readClipboard: (plainTextOnly: boolean) => PastedComposerClipboard,
   ) => {
+    if (speechInput.freezesEditor) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const bypassAutoAttachment = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
     const routed = routeClipboardFiles(event.clipboardData, bypassAutoAttachment, readClipboard, {
       trusted: event.isTrusted,
@@ -3823,6 +3848,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
 
   useThreadContextDrop(composerFormRef, environmentId, attachmentTargetKey, (refs, isActive) => {
+    if (speechInput.freezesEditor) return;
     const records = refs.flatMap((ref) => {
       // The agent reads a linked machine's thread itself, like the `@` picker's; any other
       // machine's comes in as its transcript.
@@ -3971,7 +3997,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       focusAt: (cursor: number) => {
         composerEditorRef.current?.focusAt(cursor);
       },
+      acceptsNewAttachments: !speechInput.freezesEditor,
       addDroppedFiles: (files: File[]) => {
+        if (speechInput.freezesEditor) return;
         void addComposerAttachments(files).then((inserted) => {
           if (!inserted) focusComposer();
         });
@@ -3979,6 +4007,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       attachFilesToThread: (threadRef, files, options) => {
         if (!composerBelongsToThread(threadRef)) return null;
         const draftKey = attachmentTargetKeyRef.current;
+        // A preview read already claimed this draft before dictation locked new edits.
+        if (speechInput.freezesEditor && options?.reservedDraftKey !== draftKey) return null;
         return stageComposerAttachments(files, options).then(({ inserted, staged }) => {
           // Intake can finish after a switch to another chat; leave that chat's caret alone.
           const sameDraft =
@@ -4040,7 +4070,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ),
       replyToResponse: (response) => {
         // An open question owns the composer, and its answer would not carry the reply.
-        if (pendingUserInputs.length > 0 || projectSelectionRequired) return false;
+        if (speechInput.freezesEditor || pendingUserInputs.length > 0 || projectSelectionRequired)
+          return false;
         setComposerDraftReplyTo(composerDraftTarget, response);
         focusComposer();
         return true;
@@ -4142,7 +4173,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         );
       },
       addTerminalContext: (selection: TerminalContextSelection) => {
-        if (!activeThread) return;
+        if (speechInput.freezesEditor || !activeThread) return;
         // Answers are plain text, so a terminal excerpt cannot ride along with one. Writing it
         // to the thread draft instead would hide it until the question closes.
         if (activePendingProgress) {
@@ -4373,12 +4404,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onRemoveFile={removeComposerFileFromDraft}
       />
     ) : null;
-  const composerAttachButton = showComposerAttachAction ? (
-    <ComposerAttachButton
-      onOpenPicker={() => composerAttachInputRef.current?.click()}
-      onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
-    />
-  ) : null;
+  const composerAttachButton =
+    showComposerAttachAction && !speechInput.freezesEditor ? (
+      <ComposerAttachButton
+        onOpenPicker={() => composerAttachInputRef.current?.click()}
+        onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
+      />
+    ) : null;
   const composerForm = (
     <form
       ref={composerFormRef}
@@ -4479,7 +4511,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onToggleMenu={toggleStashMenuStable}
         />
       </ComposerBanner.Dock>
-      {showComposerAttachAction ? (
+      {showComposerAttachAction && !speechInput.freezesEditor ? (
         <ComposerAttachInput
           ref={composerAttachInputRef}
           addComposerAttachments={addComposerAttachments}
@@ -4652,18 +4684,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 />
               </DeferredComposerCommandMenuLayer>
 
-              {!isComposerCollapsedMobile &&
-                activeEditingQueuedAttachments !== null &&
-                activeEditingQueuedAttachments.length > 0 && (
-                  <ComposerQueuedAttachmentRow
-                    attachments={activeEditingQueuedAttachments}
-                    onRemove={onRemoveEditingQueuedAttachment}
-                  />
-                )}
+              <div className="contents" inert={speechInput.freezesEditor || undefined}>
+                {!isComposerCollapsedMobile &&
+                  activeEditingQueuedAttachments !== null &&
+                  activeEditingQueuedAttachments.length > 0 && (
+                    <ComposerQueuedAttachmentRow
+                      attachments={activeEditingQueuedAttachments}
+                      onRemove={onRemoveEditingQueuedAttachment}
+                    />
+                  )}
 
-              {composerAttachmentMediaRow}
+                {composerAttachmentMediaRow}
 
-              {composerAttachmentFileList}
+                {composerAttachmentFileList}
+              </div>
 
               <div
                 className={cn(
@@ -4671,7 +4705,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   composerSendHeld && "opacity-65",
                 )}
               >
-                {previewFile ? (
+                {previewFile && !speechInput.freezesEditor ? (
                   <ComposerFilePreviewDialog
                     file={previewFile}
                     onRemove={removeComposerFileFromDraft}
@@ -4927,9 +4961,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       error={speechInput.setup.error}
                       onOpenChange={speechInput.setup.setOpen}
                       onRetryCatalog={speechInput.setup.retryCatalog}
-                      onDownload={() => void speechInput.setup.download()}
-                      onCancelDownload={() => void speechInput.setup.cancelDownload()}
-                      onStartRecording={() => void speechInput.setup.startRecording()}
+                      onDownload={downloadSpeechModel}
+                      onCancelDownload={cancelSpeechModelDownload}
+                      onStartRecording={startSetupRecording}
                     />
                   </ComposerFooterPrimaryActions>
                 </div>

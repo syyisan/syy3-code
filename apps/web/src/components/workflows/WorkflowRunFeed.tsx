@@ -40,7 +40,7 @@ import {
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn } from "../../lib/utils";
-import { useQuietThreadShellSelector } from "../../state/entities";
+import { useQuietThreadShellSelector, useThreadModelSelection } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { type MessageResolver } from "../../i18n/messages";
 import { useEnvironmentQuery } from "../../state/query";
@@ -206,7 +206,7 @@ const AnswerDrafts = createContext<{
 export function WorkflowRunFeed({
   environmentId,
   node,
-  parent,
+  parent: listedParent,
   shownTab,
   onSelect,
   onOpenThread,
@@ -234,6 +234,13 @@ export function WorkflowRunFeed({
   const detail = useEnvironmentQuery(
     serverEnvironment.workflowRun({ environmentId, input: { runId: run.runId } }),
   );
+  const parentId = listedParent === null ? run.parentRunId : null;
+  const parentDetail = useEnvironmentQuery(
+    parentId === null
+      ? null
+      : serverEnvironment.workflowRun({ environmentId, input: { runId: parentId } }),
+  );
+  const parent = listedParent ?? parentDetail.data?.run ?? null;
   const canResume = useAtomValue(serverEnvironment.resumeWorkflowRun.permissionAtom(environmentId));
   const canCancel = useAtomValue(serverEnvironment.cancelWorkflowRun.permissionAtom(environmentId));
   const resume = useAtomCommand(serverEnvironment.resumeWorkflowRun, { label: "workflow resume" });
@@ -1194,10 +1201,6 @@ function WorkflowTimeline({
   );
 }
 
-const selectShellModelInstanceId = (shell: EnvironmentThreadShell | null) =>
-  shell === null ? null : shell.modelSelection.instanceId;
-const selectShellModel = (shell: EnvironmentThreadShell | null) =>
-  shell === null ? null : shell.modelSelection.model;
 const selectWorkflowAgentLiveStatus = (shell: EnvironmentThreadShell | null) => {
   if (shell?.hasPendingUserInput === true) return "input";
   if (shell?.hasPendingApprovals === true) return "approval";
@@ -1244,11 +1247,9 @@ function WorkflowBeatRow({
     beat.kind === "agent" && beat.thread !== null
       ? scopeThreadRef(threadEnvironmentId, ThreadId.make(beat.thread.threadId))
       : null;
-  const modelInstanceId = useQuietThreadShellSelector(threadRef, selectShellModelInstanceId);
-  const modelSlug = useQuietThreadShellSelector(
-    under || said === null ? threadRef : null,
-    selectShellModel,
-  );
+  const modelSelection = useThreadModelSelection(threadRef);
+  const modelInstanceId = modelSelection?.instanceId ?? null;
+  const modelSlug = under || said === null ? (modelSelection?.model ?? null) : null;
   const liveStatus = useQuietThreadShellSelector(
     under ? threadRef : null,
     selectWorkflowAgentLiveStatus,
@@ -1663,8 +1664,9 @@ function WorkflowAgentCard({
     beat.thread === null
       ? null
       : scopeThreadRef(threadEnvironmentId, ThreadId.make(beat.thread.threadId));
-  const modelInstanceId = useQuietThreadShellSelector(threadRef, selectShellModelInstanceId);
-  const modelSlug = useQuietThreadShellSelector(threadRef, selectShellModel);
+  const modelSelection = useThreadModelSelection(threadRef);
+  const modelInstanceId = modelSelection?.instanceId ?? null;
+  const modelSlug = modelSelection?.model ?? null;
   const liveStatus = useQuietThreadShellSelector(
     under ? threadRef : null,
     selectWorkflowAgentLiveStatus,
@@ -1797,7 +1799,9 @@ function WorkflowPauseCard({
     : !Number.isFinite(resumes)
       ? gt("waits for you to resume it")
       : resumes > nowMs
-        ? gt("tries again by itself in {duration}", { duration: formatDuration(resumes - nowMs) })
+        ? gt("tries again by itself in {duration}", {
+            duration: formatDuration(wholeSeconds(resumes - nowMs)),
+          })
         : gt("about to try again by itself");
   return (
     <FeedCard tone="failed" label={gt("Why it paused")} reveal>

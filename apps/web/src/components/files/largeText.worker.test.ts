@@ -79,7 +79,12 @@ it("replaces a page sent as UTF-8 once a later chunk shows the file is GBK", asy
     async start(controller) {
       const encoder = new TextEncoder();
       controller.enqueue(
-        new Uint8Array([...encoder.encode("a\n".repeat(PREVIEW_PAGE_ROWS)), 0xc2, 0xa9, 10]),
+        new Uint8Array([
+          ...encoder.encode("abcdefghijklmnopqrst\n".repeat(PREVIEW_PAGE_ROWS)),
+          0xc2,
+          0xa9,
+          10,
+        ]),
       );
       await later.promise;
       controller.enqueue(new Uint8Array([...gbk, 10]));
@@ -212,6 +217,46 @@ it("detects a semicolon CSV streamed with quotes and line breaks across chunks",
       ['Pri"nce', 'Writer\r\nand "artist"'],
       [""],
     ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("indexes UTF-16 CSV rows across split code units and checks the original download size", async () => {
+  const text = "\uFEFF\uFEFFname,value\n" + "中文,内容\n".repeat(80);
+  const utf16 = new Uint8Array(text.length * 2);
+  const view = new DataView(utf16.buffer);
+  for (let i = 0; i < text.length; i++) view.setUint16(i * 2, text.charCodeAt(i));
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(utf16.subarray(0, 1));
+      controller.enqueue(utf16.subarray(1, 513));
+      controller.enqueue(utf16.subarray(513));
+      controller.close();
+    },
+  });
+  vi.stubGlobal(
+    "fetch",
+    async () => new Response(body, { headers: { "Content-Length": String(utf16.length) } }),
+  );
+  try {
+    const page = await openWorker({ src: "/utf16.csv", delimiter: "," });
+    expect((await page(0))[0]).toEqual(["\uFEFFname", "value"]);
+    expect((await page(2)).at(-1)).toEqual(["中文", "内容"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  ["unpaired surrogate", [0xff, 0xfe, 0, 0xdc]],
+  ["incomplete final code unit", [0xfe, 0xff, 0]],
+] as const)("reports a preview error for UTF-16 with an %s", async (_, bytes) => {
+  vi.stubGlobal("fetch", async () => new Response(new Uint8Array(bytes)));
+  try {
+    await expect(openWorker({ src: "/broken.txt", delimiter: null })).rejects.toThrow(
+      "text-not-utf8",
+    );
   } finally {
     vi.unstubAllGlobals();
   }

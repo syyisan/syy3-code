@@ -6,8 +6,10 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadFamily, ScopedThreadRef } from "@t3tools/contracts";
 import { linkOptions, useNavigate, useParams, useRouter } from "@tanstack/react-router";
+import * as Effect from "effect/Effect";
+import { AtomRegistry } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 
@@ -39,6 +41,7 @@ import { readProject, readThreadShell } from "../state/entities";
 import { previewEnvironment } from "../state/preview";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentShell } from "../state/shell";
+import { threadFamilies } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import {
@@ -63,6 +66,7 @@ const PREVIEW_FORWARDED_COMMANDS = [
   "rightPanel.toggleMaximized",
   "rightPanel.new",
   "rightPanel.close",
+  "thread.copyReference",
   "preview.focusUrl",
   "preview.zoomIn",
   "preview.zoomOut",
@@ -74,6 +78,23 @@ const isGlobalPullRequests = (ref: ScopedThreadRef) =>
   scopedThreadKey(ref) === scopedThreadKey(PULL_REQUESTS_PANEL_REF);
 const isGlobalIssues = (ref: ScopedThreadRef) =>
   scopedThreadKey(ref) === scopedThreadKey(ISSUES_PANEL_REF);
+
+/** The thread's family, which has rows the shell leaves out, or null when it does not arrive. */
+const readThreadFamily = (ref: ScopedThreadRef) =>
+  Effect.runPromise(
+    AtomRegistry.getResult(
+      appAtomRegistry,
+      threadFamilies.familyAtom(ref.environmentId, ref.threadId),
+      { suspendOnWaiting: true },
+    ).pipe(
+      Effect.timeout("5 seconds"),
+      Effect.orElseSucceed(() => null),
+    ),
+  );
+
+type OwnerFamilies = ReadonlyMap<string, OrchestrationV2ThreadFamily | null>;
+const familyRow = (families: OwnerFamilies, ref: ScopedThreadRef) =>
+  families.get(scopedThreadKey(ref))?.threads.find((row) => row.id === ref.threadId) ?? null;
 
 export function ReopenClosedViewShortcut() {
   const gt = useGT();
@@ -107,11 +128,15 @@ export function ReopenClosedViewShortcut() {
   type ReopenNavigation = { location: typeof router.history.location };
   const reopenNavigation = useRef<ReopenNavigation | null>(null);
 
-  const reopenNext = useEffectEvent(async (request: ReopenNavigation) => {
+  const planReopen = (requested: ReadonlySet<string>, ownerFamilies: OwnerFamilies) => {
     const catalog = appAtomRegistry.get(environmentCatalog.catalogValueAtom);
     const drafts = useComposerDraftStore.getState();
     const panelsByThread = useRightPanelStore.getState().byThreadKey;
-    const { drop, restore } = planNextReopen(useClosedViewStore.getState().entries, (entry) => {
+    // A view closed while a family is being read is not part of this request.
+    const entries = useClosedViewStore
+      .getState()
+      .entries.filter((entry) => requested.has(entry.id));
+    return planNextReopen(entries, (entry) => {
       const ref = entry.threadRef;
       const panel = selectThreadRightPanelState(panelsByThread, ref);
       if (isGlobalPullRequests(ref) || isGlobalIssues(ref)) {
@@ -124,10 +149,19 @@ export function ReopenClosedViewShortcut() {
           panel,
         };
       }
+      const shellLive =
+        appAtomRegistry.get(environmentShell.stateValueAtom(ref.environmentId)).status === "live";
       return {
         environmentKnown: catalog.entries.has(ref.environmentId),
         catalogReady: catalog.isReady,
-        ownerExists: readThreadShell(ref) !== null || drafts.getDraftThreadByRef(ref) !== null,
+        ownerExists:
+          readThreadShell(ref) !== null ||
+          drafts.getDraftThreadByRef(ref) !== null ||
+          // The shell leaves older settled threads out. An owner it does not list counts until
+          // its family read, done before restoring, says whether the thread is there.
+          (ownerFamilies.has(scopedThreadKey(ref))
+            ? familyRow(ownerFamilies, ref) !== null
+            : shellLive),
         sideChatExists:
           entry.kind !== "panel-tab" ||
           entry.surface.kind !== "thread" ||
@@ -135,19 +169,46 @@ export function ReopenClosedViewShortcut() {
           // The shell leaves idle subagents out, so one it does not list may still exist.
           appAtomRegistry.get(serverEnvironment.configValueAtom(ref.environmentId))
             ?.shellThreadFamilies === true,
-        shellLive:
-          appAtomRegistry.get(environmentShell.stateValueAtom(ref.environmentId)).status === "live",
+        shellLive,
         panel,
       };
     });
+  };
+
+  const reopenNext = useEffectEvent(async (request: ReopenNavigation) => {
+    const requested = new Set(useClosedViewStore.getState().entries.map((entry) => entry.id));
+    const ownerFamilies = new Map<string, OrchestrationV2ThreadFamily | null>();
+    let plan = planReopen(requested, ownerFamilies);
+    while (plan.restore) {
+      // Only an owner about to be restored that the shell does not list needs its family read.
+      const ref = plan.restore.threadRef;
+      const key = scopedThreadKey(ref);
+      if (
+        isGlobalPullRequests(ref) ||
+        isGlobalIssues(ref) ||
+        ownerFamilies.has(key) ||
+        readThreadShell(ref) !== null ||
+        useComposerDraftStore.getState().getDraftThreadByRef(ref) !== null
+      )
+        break;
+      ownerFamilies.set(key, await readThreadFamily(ref));
+      plan = planReopen(requested, ownerFamilies);
+    }
+    const { drop, restore } = plan;
     for (const entry of drop) useClosedViewStore.getState().remove(entry.id);
-    if (!restore) return;
+    if (!restore) {
+      if ([...ownerFamilies.values()].includes(null)) {
+        toastManager.add({ type: "error", title: gt("Could not reopen view") });
+      }
+      return;
+    }
+    const drafts = useComposerDraftStore.getState();
 
     const ref = restore.threadRef;
     const globalPullRequests = isGlobalPullRequests(ref);
     const globalIssues = isGlobalIssues(ref);
     const thread = globalPullRequests || globalIssues ? null : readThreadShell(ref);
-    const owner = thread ?? drafts.getDraftThreadByRef(ref);
+    const owner = thread ?? drafts.getDraftThreadByRef(ref) ?? familyRow(ownerFamilies, ref);
     const project = owner ? readProject(scopeProjectRef(ref.environmentId, owner.projectId)) : null;
     if (!(await reopenClosedView(restore, { openPreview, workspaceAvailable: project !== null }))) {
       useClosedViewStore.getState().defer(restore.id);

@@ -17,7 +17,6 @@ import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-e
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
 import { useFocusComposerOnThreadOpen } from "./chat/useFocusComposerOnThreadOpen";
-import { configuredHostedAppUrl } from "../hostedPairing";
 import {
   announcedRun,
   isDetailBehindShell,
@@ -160,7 +159,6 @@ import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/mod
 import { projectScriptCwd, resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
-import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -208,8 +206,9 @@ import { type LegendListRef } from "@legendapp/list/react";
 import { useWorkspaceRevision } from "../hooks/useWorkspaceRevision";
 import { DEFAULT_INTERACTION_MODE, type ChatMessage } from "../types";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { isCommandPaletteOpen } from "../commandPaletteBus";
 import { useTheme } from "../hooks/useTheme";
-import { copyThreadReference } from "../lib/copyThreadReference";
+import { copyActiveReference } from "../lib/copyThreadReference";
 import { subscribeSnapShotComposerFocus } from "../lib/desktopSnapShot";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider";
@@ -288,7 +287,7 @@ import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations"
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
 import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceStore";
-import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
+import { useActiveCopyReferenceReader } from "../hooks/useActiveCopyReferenceTarget";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { getTerminalFocusOwner } from "../lib/terminalFocus";
 import { draftModelSelectionApplies, threadHasStarted } from "../lib/chatThreadActions";
@@ -329,7 +328,7 @@ import {
 import { chatGitStatusAtom, NO_CHAT_GIT_STATUS_ATOM, vcsEnvironment } from "../state/vcs";
 import {
   type EnvironmentPresentation,
-  useEnvironment,
+  useEnvironmentLabel,
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironment,
@@ -1126,7 +1125,7 @@ export default function ChatView(props: ChatViewProps) {
         );
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = activeThread?.delegatedFrom ?? null;
-  const delegatedFromEnvironment = useEnvironment(delegatedFrom?.environmentId ?? null);
+  const delegatedFromLabel = useEnvironmentLabel(delegatedFrom?.environmentId ?? null);
   const delegatedFromRef =
     delegatedFrom === null
       ? null
@@ -1196,9 +1195,9 @@ export default function ChatView(props: ChatViewProps) {
     const parentRef = delegatedFromRef;
     return {
       title: delegatedFromTitle ?? delegatedFrom.title,
-      environmentLabel: delegatedFromEnvironment?.label ?? activeThread?.linkOrigin?.label ?? "",
+      environmentLabel: delegatedFromLabel ?? activeThread?.linkOrigin?.label ?? "",
       // Only an environment this client is connected to can open the parent.
-      ...(delegatedFromEnvironment === null
+      ...(delegatedFromLabel === null
         ? {}
         : {
             open: (): void => {
@@ -2829,25 +2828,25 @@ export default function ChatView(props: ChatViewProps) {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The scroll-to-bottom button changes the overlay's height without resizing the observed node first.
     showScrollToBottom,
   ]);
-  const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(activeThreadRef);
-  const activeThreadReferenceCopyTarget =
-    activeThreadRef === null || !isServerThread
-      ? null
-      : resolveThreadReferenceCopyTarget(
-          {
+  const readActiveThreadReferenceCopyTarget = useActiveCopyReferenceReader({
+    panelRef: embedded ? null : activeThreadRef,
+    workspaceRoot: gitCwd ?? activeProjectCwd ?? null,
+    thread:
+      activeThreadRef === null || !isServerThread
+        ? null
+        : {
             threadRef: activeThreadRef,
             title: activeThread?.title ?? "",
-            openPanelPullRequestUrl,
             pullRequests: activeThread?.pullRequests,
             linkedPullRequestUrl: linkedThreadPullRequest?.url ?? null,
-            hostedAppUrl: configuredHostedAppUrl(),
           },
-          messages,
-        );
+  });
   const copyActiveThreadReference = () => {
-    if (activeThreadReferenceCopyTarget === null) return;
-    void copyThreadReference(activeThreadReferenceCopyTarget);
+    const target = readActiveThreadReferenceCopyTarget();
+    if (target === null) return;
+    void copyActiveReference(target, { notifySuccess: true });
   };
+  const copyActiveThreadReferenceStable = useStableCallback(copyActiveThreadReference);
   const pullRequestPanelTarget = activeThread
     ? threadPullRequestPanelTarget({
         projectId: activeThread.projectId,
@@ -3365,6 +3364,9 @@ export default function ChatView(props: ChatViewProps) {
       if (action === "rightPanel.toggle") toggleRightPanelStable();
       else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
       else if (action === "rightPanel.close") closeActiveRightPanelSurfaceStable();
+      else if (action === "thread.copyReference" && !isCommandPaletteOpen()) {
+        copyActiveThreadReferenceStable();
+      }
     });
   }, [
     embedded,
@@ -3373,6 +3375,7 @@ export default function ChatView(props: ChatViewProps) {
     toggleRightPanelStable,
     toggleRightPanelMaximizedStable,
     closeActiveRightPanelSurfaceStable,
+    copyActiveThreadReferenceStable,
   ]);
 
   usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
@@ -3717,8 +3720,9 @@ export default function ChatView(props: ChatViewProps) {
     !isProviderSubagent &&
     activeThreadRef !== null;
   const onAttachPreviewFile = useStableCallback(async (readFile: () => Promise<File>) => {
-    const draftKey = composerRef.current?.getAttachmentTargetKey();
-    if (!canAttachPreviewFile || draftKey === undefined) return;
+    const composer = composerRef.current;
+    if (!canAttachPreviewFile || !composer?.acceptsNewAttachments) return;
+    const draftKey = composer.getAttachmentTargetKey();
     // Claims the clicked draft so it cannot be sent or stashed while the file is read.
     pendingDraftWork.begin(draftKey);
     const attach = async () => {
@@ -3731,6 +3735,7 @@ export default function ChatView(props: ChatViewProps) {
         return;
       const staging = composerRef.current?.attachFilesToThread(routeThreadRef, [file], {
         focus: false,
+        reservedDraftKey: draftKey,
       });
       if (staging) {
         await staging;

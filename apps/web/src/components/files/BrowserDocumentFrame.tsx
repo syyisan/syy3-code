@@ -16,8 +16,9 @@ import {
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  htmlRenderHeightFollower,
   htmlRenderResult,
-  readHtmlRenderContentHeight,
+  readHtmlRenderContentSize,
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
@@ -31,6 +32,7 @@ import {
   lazy,
   type ReactNode,
   Suspense,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -39,11 +41,13 @@ import {
 } from "react";
 import { isElectron } from "~/env";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
+import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
 import type { PdfViewState } from "./PdfViewer";
 
 import { useOpenLink } from "~/browser/useOpenLink";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
+import { useHtmlRenderReveal } from "~/hooks/useHtmlRenderReveal";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { shortcutConflictKey } from "~/keybindings";
 import { useOpenIssueLink } from "~/lib/openIssueLink";
@@ -223,6 +227,8 @@ const showRevision =
 // A page whose load never fires (a stalled subresource) must not pin the previous revision.
 const FILE_DOCUMENT_SWAP_TIMEOUT_MS = 5_000;
 
+const savedScrolls = createPositionMemory<FilePreviewScroll>();
+
 const popoutPosters = new WeakMap<Window, (target: Window, message: unknown) => void>();
 
 /**
@@ -271,9 +277,12 @@ function FileDocument(props: {
   const { next } = frames;
   const shownFrame = useRef<HTMLIFrameElement>(null);
   const nextFrame = useRef<HTMLIFrameElement>(null);
+  const positionKey = useContext(PreviewPositionKey);
   // The page reports its scroll position (see FILE_PREVIEW_SCROLL_SCRIPT); the next revision
-  // scrolls there before it is uncovered.
-  const scroll = useRef<FilePreviewScroll | null>(null);
+  // scrolls there before it is uncovered, and a remount scrolls there once its page loads.
+  const [saved] = useState(() => savedScrolls.get(positionKey) ?? null);
+  const scroll = useRef(saved);
+  const restoreOnLoad = useRef(saved);
   // Two frames let the browser paint the incoming page before it is uncovered.
   const reveal = (revision: FileDocumentRevision) =>
     view.requestAnimationFrame(() =>
@@ -282,7 +291,11 @@ function FileDocument(props: {
   const onFrameMessage = useEffectEvent((event: MessageEvent) => {
     const position = readFilePreviewScroll(event.data);
     if (position !== undefined) {
-      if (event.source === shownFrame.current?.contentWindow) scroll.current = position;
+      if (event.source === shownFrame.current?.contentWindow) {
+        scroll.current = position;
+        restoreOnLoad.current = null;
+        savedScrolls.set(positionKey, position);
+      }
     } else if (
       next !== null &&
       event.source === nextFrame.current?.contentWindow &&
@@ -318,20 +331,18 @@ function FileDocument(props: {
             sandbox="allow-scripts allow-forms allow-popups allow-downloads"
             inert={revision === next}
             aria-hidden={revision === next ? true : undefined}
-            onLoad={
-              revision === next
-                ? (event) => {
-                    if (scroll.current === null) {
-                      reveal(revision);
-                      return;
-                    }
-                    const page = event.currentTarget.contentWindow;
-                    if (page !== null) {
-                      postMessageFrom(view, page, filePreviewRestoreScrollMessage(scroll.current));
-                    }
-                  }
-                : undefined
-            }
+            onLoad={(event) => {
+              const restore = revision === next ? scroll.current : restoreOnLoad.current;
+              restoreOnLoad.current = null;
+              if (restore === null) {
+                if (revision === next) reveal(revision);
+                return;
+              }
+              const page = event.currentTarget.contentWindow;
+              if (page !== null) {
+                postMessageFrom(view, page, filePreviewRestoreScrollMessage(restore));
+              }
+            }}
           />
         ),
       )}
@@ -343,23 +354,32 @@ function FileDocument(props: {
 export function HtmlRenderDocument(props: {
   readonly src: string;
   readonly title: string;
+  readonly frameRef?: React.RefObject<HTMLIFrameElement | null>;
   readonly className?: string;
   readonly threadRef?: ScopedThreadRef | undefined;
-  readonly onContentHeight?: (height: number) => void;
+  readonly onContentHeight?: (
+    displayHeight: number,
+    measured: { readonly width: number | undefined; readonly height: number },
+  ) => void;
+  /** The frame still has an estimated height, so the page stays hidden until it reports its own. */
+  readonly awaitingHeight?: boolean;
   /** The page has reported in and finished loading, so it is not an error or cut page. */
   readonly onComplete?: () => void;
+  readonly onUnhandledEscape?: () => void;
   /** Keeps the page's scrollIntoView calls from scrolling the host, for frames inline in the chat. */
   readonly containScroll?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
 }) {
   const theme = useHtmlRenderTheme();
-  const frameRef = useRef<HTMLIFrameElement>(null);
+  const internalFrameRef = useRef<HTMLIFrameElement>(null);
+  const frameRef = props.frameRef ?? internalFrameRef;
   const [src] = useState(
     () =>
       `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`,
   );
   const [loaded, setLoaded] = useState(false);
+  const reveal = useHtmlRenderReveal(frameRef, props.awaitingHeight !== true || loaded);
   const progress = useRef({ hasHeight: false, hasLoaded: false });
   const report = (step: "hasHeight" | "hasLoaded") => {
     if (progress.current[step]) return;
@@ -367,6 +387,7 @@ export function HtmlRenderDocument(props: {
     if (progress.current.hasHeight && progress.current.hasLoaded) props.onComplete?.();
   };
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
+  const [followHeight] = useState(htmlRenderHeightFollower);
   const postTheme = () => {
     frameRef.current?.contentWindow?.postMessage(htmlRenderThemeMessage(theme), "*");
   };
@@ -462,25 +483,27 @@ export function HtmlRenderDocument(props: {
   // focus by script, so this blocks opens on load, though not a page that waits for the
   // reader's next input.
   const onFrameMessage = useEffectEvent((frame: HTMLIFrameElement, event: MessageEvent) => {
-    const height = readHtmlRenderContentHeight(event.data);
-    if (height !== undefined) {
+    const size = readHtmlRenderContentSize(event.data);
+    if (size !== undefined) {
       report("hasHeight");
-      props.onContentHeight?.(height);
+      props.onContentHeight?.(followHeight(size.height, event.timeStamp), size);
       return;
     }
     const view = frame.ownerDocument.defaultView ?? window;
-    if (
-      frame.ownerDocument.activeElement !== frame ||
-      view.navigator.userActivation?.isActive === false
-    )
+    if (frame.ownerDocument.activeElement !== frame) return;
+    const key = readHtmlRenderKeyDown(event.data);
+    // Escape does not grant transient user activation.
+    if (key?.key === "Escape") {
+      if (expandedImage === null) props.onUnhandledEscape?.();
       return;
+    }
+    if (view.navigator.userActivation?.isActive === false) return;
     const linkRequest = readHtmlRenderLinkRequest(event.data);
     if (linkRequest !== undefined) {
       open(linkRequest.url, linkRequest);
       frame.contentWindow?.postMessage(htmlRenderResult(linkRequest.id), "*");
       return;
     }
-    const key = readHtmlRenderKeyDown(event.data);
     if (key !== undefined) {
       if (isShortcut(key)) {
         frame.dispatchEvent(
@@ -506,7 +529,7 @@ export function HtmlRenderDocument(props: {
     const view = frame.ownerDocument.defaultView ?? window;
     view.addEventListener("message", onMessage);
     return () => view.removeEventListener("message", onMessage);
-  }, []);
+  }, [frameRef]);
   return (
     <>
       <iframe
@@ -517,16 +540,24 @@ export function HtmlRenderDocument(props: {
         sandbox="allow-scripts allow-forms"
         // Lets a page's video or image viewer take the screen.
         allow="fullscreen"
-        loading="lazy"
-        onLoad={() => {
+        loading={props.onUnhandledEscape === undefined ? "lazy" : "eager"}
+        onLoad={(event) => {
           setLoaded(true);
           report("hasLoaded");
+          const frame = event.currentTarget;
+          // A navigation can leave the frame element focused while keys still go to the old document.
+          if (
+            props.onUnhandledEscape !== undefined &&
+            frame.ownerDocument.activeElement === frame
+          ) {
+            frame.contentWindow?.focus();
+          }
           // Covers a theme change that landed while the page was loading.
           postTheme();
           postShortcuts();
         }}
         // Match the blank document's scheme to avoid dark-mode white flashes, then follow the app after load.
-        className={cn("border-0 scheme-light", props.className)}
+        className={cn("border-0 scheme-light", reveal, props.className)}
         style={loaded ? { colorScheme: theme.appearance } : undefined}
       />
       {expandedImage !== null ? (

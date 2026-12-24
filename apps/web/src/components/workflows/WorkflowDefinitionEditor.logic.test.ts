@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { diskChange, staleAfterSave } from "./WorkflowDefinitionEditor.logic";
+import { diskChange, isSaveChord, staleAfterSave } from "./WorkflowDefinitionEditor.logic";
 
 describe("diskChange", () => {
   it.each([
@@ -45,5 +45,27 @@ describe("staleAfterSave", () => {
     // The disk went B → A → B while the save was out: back at the same text, but a change of its own.
     const bAgain = { source: "B" };
     expect(staleAfterSave(bAgain, b)).toBe(bAgain);
+  });
+});
+
+describe("isSaveChord", () => {
+  const plain = {
+    key: "s",
+    code: "KeyS",
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+  };
+  it.each([
+    ["Cmd+S on macOS", { ...plain, metaKey: true }, true, true],
+    ["Ctrl+S elsewhere", { ...plain, ctrlKey: true }, false, true],
+    ["Ctrl+S on a non-Latin layout", { ...plain, key: "ы", ctrlKey: true }, false, true],
+    ["Ctrl+S on macOS", { ...plain, ctrlKey: true }, true, false],
+    ["Cmd+Shift+S", { ...plain, metaKey: true, shiftKey: true, key: "S" }, true, false],
+    ["Ctrl+Alt+S", { ...plain, ctrlKey: true, altKey: true }, false, false],
+    ["Cmd+Ctrl+S", { ...plain, metaKey: true, ctrlKey: true }, true, false],
+  ])("%s", (_name, event, mac, expected) => {
+    expect(isSaveChord(event, mac)).toBe(expected);
   });
 });

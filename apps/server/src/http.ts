@@ -8,7 +8,11 @@ import {
   injectMcpAppDocumentBootstrap,
   injectMcpAppThemeBootstrap,
 } from "@t3tools/shared/mcpApp";
-import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
+import {
+  FILE_PREVIEW_SCROLL_SCRIPT,
+  HTML_RENDER_ESCAPE_SCRIPT,
+  HTML_RENDER_FULLSCREEN_PARAM,
+} from "@t3tools/shared/htmlRender";
 import { hostPreviewMimeTypeFromExtension } from "@t3tools/shared/filePreview";
 import {
   DESKTOP_READINESS_CHALLENGE_MAX_LENGTH,
@@ -169,6 +173,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     readonly file?: OpenMediaFile;
     readonly renderIntent?: "mcp-app" | "file-preview";
     readonly mcpAppDocumentProof?: string;
+    readonly forwardHtmlEscape?: boolean;
   },
   rangeHeader?: string,
   ifRangeHeader?: string,
@@ -223,6 +228,28 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
         ? HttpServerResponse.empty({ status: 200, headers })
         : HttpServerResponse.uint8Array(body, { headers });
     }
+  }
+  if (
+    asset.forwardHtmlEscape &&
+    !asset.download &&
+    headers["Content-Type"] === "text/html; charset=utf-8"
+  ) {
+    const script = new TextEncoder().encode(HTML_RENDER_ESCAPE_SCRIPT);
+    const fs = yield* FileSystem.FileSystem;
+    // The path can be repointed after it was checked, so an opened file is read by its handle.
+    const { size } = asset.file
+      ? yield* statMediaFile(asset.path, asset.file)
+      : yield* fs.stat(asset.path);
+    headers["Content-Length"] = String(size + BigInt(script.byteLength));
+    if (method === "HEAD") return HttpServerResponse.empty({ status: 200, headers });
+    const respond = <E>(page: Stream.Stream<Uint8Array, E>) =>
+      HttpServerResponse.stream(Stream.concat(page, Stream.make(script)), { headers });
+    if (size === 0n) return respond(Stream.empty);
+    if (!asset.file) return respond(fs.stream(asset.path, { bytesToRead: size }));
+    const page = streamMediaFile(asset.file, 0n, size);
+    return page
+      ? respond(page)
+      : HttpServerResponse.text("File is too large to preview.", { status: 413 });
   }
   const mediaFile = asset.file;
   const mediaInfo = mediaFile ? yield* statMediaFile(asset.path, mediaFile) : undefined;
@@ -544,7 +571,11 @@ export const layerAssetRoute = HttpRouter.add(
       );
     }
     return yield* assetFileResponse(
-      asset,
+      {
+        ...asset,
+        forwardHtmlEscape:
+          "htmlAttachment" in asset && url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM),
+      },
       request.method === "GET" ? request.headers.range : undefined,
       request.headers["if-range"],
       request.method === "HEAD" ? "HEAD" : "GET",

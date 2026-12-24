@@ -254,6 +254,64 @@ it("keeps Settings and the typed age open on an IME Escape", async () => {
   expect(state.update).not.toHaveBeenCalled();
 });
 
+it("discards an unsaved edit to a saved retention age on Escape without closing Settings", async () => {
+  setup();
+  withSavedAge(30);
+  await using _screen = await render(
+    <RegistryProvider>
+      <AppRouteModal label="Settings">
+        <StorageCleanupSections />
+      </AppRouteModal>
+    </RegistryProvider>,
+    { router: "/settings/storage" },
+  );
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const input = page.getByLabelText(`${rule} in days`);
+  await expect.element(settings).toHaveFocus();
+
+  for (const edit of ["1", "", "+"]) {
+    await userEvent.fill(input, edit);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(settings).toHaveAttribute("data-open");
+    await expect.element(input).toHaveValue("30");
+    await expect.element(input).toHaveFocus();
+    expect(state.update).not.toHaveBeenCalled();
+  }
+
+  await userEvent.keyboard("5");
+  await expect.element(input).toHaveValue("5");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settings).toHaveAttribute("data-open");
+  await expect.element(input).toHaveValue("30");
+  await expect.element(input).toHaveFocus();
+  expect(state.update).not.toHaveBeenCalled();
+
+  const paste = (text: string) =>
+    act(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      input
+        .element()
+        .dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+        );
+    });
+
+  await paste("1");
+  await expect.element(input).toHaveValue("1");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settings).toHaveAttribute("data-open");
+  await expect.element(input).toHaveValue("30");
+  await expect.element(input).toHaveFocus();
+  expect(state.update).not.toHaveBeenCalled();
+
+  await paste("+");
+  await expect.element(input).toHaveValue("30");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settings).not.toBeInTheDocument();
+  expect(state.update).not.toHaveBeenCalled();
+});
+
 it("saves a stepped first age only once it is committed", async () => {
   setup();
   await using screen = await render(panel());
@@ -394,4 +452,35 @@ it("settles mixed retention statuses independently across selected machines", as
   await screen.rerender(panel());
   await advance(300);
   await expect.element(screen.getByTestId("logs-retention-status")).not.toBeInTheDocument();
+});
+
+it("discards a held retention draft on Escape from the switch without closing Settings", async () => {
+  setup();
+  await using _screen = await render(
+    <RegistryProvider>
+      <AppRouteModal label="Settings">
+        <StorageCleanupSections />
+      </AppRouteModal>
+    </RegistryProvider>,
+    { router: "/settings/storage" },
+  );
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect.element(settings).toHaveFocus();
+
+  const toggle = page.getByRole("switch", { name: rule });
+  const input = page.getByLabelText(`${rule} in days`);
+  await userEvent.click(toggle);
+  await userEvent.fill(input, "30");
+  await userEvent.tab();
+  await expect.element(toggle).toHaveFocus();
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settings).toHaveAttribute("data-open");
+  await expect.element(toggle).not.toBeChecked();
+  await expect.element(input).not.toBeInTheDocument();
+  expect(state.update).not.toHaveBeenCalled();
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settings).not.toBeInTheDocument();
+  expect(state.update).not.toHaveBeenCalled();
 });

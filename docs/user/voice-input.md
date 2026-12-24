@@ -92,16 +92,17 @@ while you record; models with built-in long-form support transcribe when you sto
 
 Press the microphone in the composer, or `mod+shift+d` (`mod` is Command on
 macOS and Ctrl elsewhere). Press again, or the check mark, to finish; `Esc`
-discards the recording and leaves your draft unchanged. Recordings last up to
+discards the recording and keeps your draft. Recordings last up to
 five minutes. Text is inserted at the cursor or replaces the selection you had
-when recording started, and the editor is read-only while dictation runs.
-Changes that reach the draft meanwhile, such as a cited message, are kept;
-the text then goes after your selection instead of replacing it.
+when recording started. In the chat composer you can keep typing, paste text, or
+mention files while you dictate; the other editors are read-only until dictation ends.
+Changes that reach the draft meanwhile are kept, and the text then goes after your
+selection instead of replacing it. If a suggestion menu is open, `Esc` closes it first.
 A file or thread you paste or drop in meanwhile can be removed by focusing its
 chip and pressing Backspace or Delete.
 
 Pressing Send while dictating finishes the recording and sends the draft once
-the transcript has been inserted. Cancelling also cancels that queued send. In
+the transcript has been inserted; the draft is locked until then. Cancelling also cancels that queued send. In
 the other editors, Save, Comment, Reply, Submit review, or Attach works the
 same way, and the shortcut targets the editor that has focus, or the composer
 when none does. In the desktop browser's annotation editor, the microphone and

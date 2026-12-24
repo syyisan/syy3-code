@@ -1,3 +1,5 @@
+import "../index.css";
+
 import { Profiler, useLayoutEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -85,8 +87,8 @@ vi.mock("../state/session", () => ({
 }));
 vi.mock("../state/environments", () => ({
   usePrimaryEnvironmentId: () => mocks.primaryEnvironmentId,
-  useEnvironment: (environmentId: string | null) =>
-    environmentId && mocks.connected.has(environmentId) ? { environmentId } : null,
+  useEnvironmentLabel: (environmentId: string | null) =>
+    environmentId && mocks.connected.has(environmentId) ? environmentId : null,
 }));
 vi.mock("../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -289,6 +291,7 @@ function Probe(props: {
   readonly showWizard?: boolean;
   readonly ownerKey?: string;
   readonly persistent?: boolean;
+  readonly allowDraftEdits?: boolean;
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
@@ -296,6 +299,7 @@ function Probe(props: {
     projectName: props.projectName,
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
+    allowDraftEdits: props.allowDraftEdits,
     persistentDraft: props.persistent
       ? {
           readStoredText: () => mocks.storedDraft,
@@ -377,6 +381,28 @@ it.each([true, false])(
     expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
   },
 );
+
+it("locks an editable draft only once its send is queued behind dictation", async () => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe allowDraftEdits />);
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("recording");
+  expect(mocks.voice.blocksSubmission).toBe(true);
+  expect(mocks.voice.freezesEditor).toBe(false);
+  await screen.rerender(<Probe />);
+  expect(mocks.voice.freezesEditor).toBe(true);
+  await screen.rerender(<Probe allowDraftEdits />);
+
+  const frozen: boolean[] = [];
+  const submit = vi.fn();
+  mocks.committed.mockImplementationOnce(() => frozen.push(mocks.voice.freezesEditor));
+  await act(async () => {
+    mocks.voice.submitAfterDictation(submit);
+  });
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  expect(frozen).toEqual([true]);
+  await vi.waitFor(() => expect(mocks.voice.freezesEditor).toBe(false));
+});
 
 it.each([
   ["is disconnected", () => mocks.connected.delete("env-a")],

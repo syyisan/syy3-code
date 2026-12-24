@@ -21,6 +21,7 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { APP_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
 import { updateSettingsFile } from "./theme.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveHostCliCommand } from "./invocation.ts";
 
 vi.mock("node:fs", { spy: true });
 
@@ -427,6 +428,47 @@ describe("t3 theme", () => {
       assert.include(String(failure), "Could not read");
       assert.equal(readSettings(baseDir).enableProviderUpdateChecks, false);
       assert.equal(Object.hasOwn(readSettings(baseDir), "defaultTheme"), false);
+    }),
+  );
+
+  it.effect("names the clear command for the same home when no theme is given", () =>
+    Effect.gen(function* () {
+      const baseDir = makeBaseDir();
+
+      const failure = yield* runCli(["theme", "set", "  ", "--base-dir", baseDir]).pipe(
+        Effect.flip,
+      );
+
+      const { command } = yield* resolveHostCliCommand("theme clear", ["--base-dir", baseDir]);
+      assert.include(String(failure), `run \`${command}\` to remove the theme`);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("rejects a theme whose CSS loads remote files and sets nothing", () =>
+    Effect.gen(function* () {
+      const baseDir = makeBaseDir();
+      const themeFile = NodePath.join(baseDir, "remote-css.json");
+      NodeFS.writeFileSync(
+        themeFile,
+        `${JSON.stringify({
+          name: "Remote CSS",
+          appearance: "dark",
+          canvas: "#1a1b26",
+          accent: "#7aa2f7",
+          css: '@import url("https://example.com/theme.css");',
+        })}\n`,
+      );
+
+      const failure = yield* runCli(["theme", "set", themeFile, "--base-dir", baseDir]).pipe(
+        Effect.flip,
+      );
+
+      assert.include(
+        String(failure),
+        'Theme "remote-css" has CSS that loads files. Remove @import, image-set(), and url() that is not data: or #id.',
+      );
+      assert.equal(NodeFS.existsSync(NodePath.join(baseDir, "userdata", "themes")), false);
+      assert.equal(NodeFS.existsSync(settingsPathFor(baseDir)), false);
     }),
   );
 });

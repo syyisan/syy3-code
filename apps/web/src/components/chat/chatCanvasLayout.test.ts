@@ -92,6 +92,12 @@ describe("chat canvas layout", () => {
     });
     expect(result.chat).toMatchObject({ left: 48, width: 641 });
     expectClear(result);
+    const at = (width: number, x: number) =>
+      resolve(width, { ...preview, width: 240, position: { x, y: 200 } });
+    expect(at(953, 12).chat).toEqual({ left: 264, width: 641, insetStart: 216, insetEnd: 0 });
+    expectClear(at(953, 12));
+    expect(at(953, 300).chat).toEqual({ left: 265, width: 640, insetStart: 217, insetEnd: 0 });
+    expect(at(1600, 12).chat).toEqual(resolve(1600, null).chat);
   });
 
   it.each([1012, 1040, 1100])(
@@ -450,6 +456,14 @@ describe("html preview lane", () => {
     expect(over.overlapsChat).toBe(true);
     expect(over.htmlPreview).toEqual({ left: over.chat.left, width: over.chat.width });
   });
+
+  it("widens after a player on the left of chat", () => {
+    const result = wide(1600, { preview: { ...preview, width: 240, position: { x: 12, y: 200 } } });
+    const frame = result.frame!;
+    expect(frame.x + frame.width).toBeLessThan(result.chat.left);
+    expect(result.htmlPreview.width).toBeGreaterThan(result.chat.width);
+    expect(result.htmlPreview.left).toBeGreaterThanOrEqual(frame.x + frame.width + 12);
+  });
 });
 
 describe("workspace card beside chat", () => {
@@ -496,5 +510,15 @@ describe("workspace card beside chat", () => {
     expect(place(1344, 1124)).toMatchObject({ x: 1052 });
     // A window resize mid-animation leaves the sampled ends wider than the canvas.
     expect(place(900, 1344)).toBeNull();
+  });
+
+  it("keeps chat inside its lane beside a resized preview on the left", () => {
+    const player = { ...preview, width: 240, position: { x: 12, y: 200 } };
+    expect(withCard(1228, player).chat).toEqual({
+      left: 264,
+      width: 640,
+      insetStart: 216,
+      insetEnd: 276,
+    });
   });
 });

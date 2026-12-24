@@ -1198,3 +1198,10 @@ it.effect("keeps new runs in start order when the list shares a timestamp", () =
     }),
   ),
 );
+
+it("cuts a long detail between grapheme clusters", () => {
+  const flag = "\u{1F1FA}\u{1F1F8}";
+  assert.strictEqual(WorkflowStore.detailCut(`${"a".repeat(1998)}${flag}`), "a".repeat(1998));
+  assert.strictEqual(WorkflowStore.detailCut(`${"a".repeat(1999)}e\u0301`), "a".repeat(1999));
+  assert.strictEqual(WorkflowStore.detailCut("a".repeat(2001)), "a".repeat(2000));
+});

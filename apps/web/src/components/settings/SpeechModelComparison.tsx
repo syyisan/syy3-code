@@ -1,7 +1,6 @@
+import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
 import type { EnvironmentSpeechModel, SpeechBenchmarkTier } from "@t3tools/contracts";
 import { T, useLocale, Var } from "gt-react";
-
-import { languageLabel } from "./SpeechLanguageSelect";
 
 const commonLanguages = [
   "en",
@@ -44,7 +43,7 @@ export function orderSpeechLanguages(
   return languages.toSorted(
     (left, right) =>
       (rank.get(left) ?? order.length) - (rank.get(right) ?? order.length) ||
-      languageLabel(left, locale).localeCompare(languageLabel(right, locale)),
+      speechLanguageLabel(left, locale).localeCompare(speechLanguageLabel(right, locale)),
   );
 }
 
@@ -78,7 +77,7 @@ export function ModelBenchmarks({
           <span key={code}>
             {score ? (
               <T>
-                <Var>{languageLabel(code, locale)}</Var>:{" "}
+                <Var>{speechLanguageLabel(code, locale)}</Var>:{" "}
                 <strong className="font-medium text-foreground">
                   <Var>{score.grade}</Var>
                 </strong>{" "}
@@ -86,7 +85,7 @@ export function ModelBenchmarks({
               </T>
             ) : (
               <T>
-                <Var>{languageLabel(code, locale)}</Var>: not benchmarked
+                <Var>{speechLanguageLabel(code, locale)}</Var>: not benchmarked
               </T>
             )}
           </span>

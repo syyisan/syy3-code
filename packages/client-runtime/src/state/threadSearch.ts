@@ -12,10 +12,12 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import {
   foldSearchQuery,
+  foldWords,
   messageSearchTokens,
   THREAD_OPEN_DEDUPE_MS,
   type ThreadSearchSubject,
 } from "@t3tools/shared/paletteSearch";
+import { foldLatinDiacritics } from "@t3tools/shared/path";
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -65,6 +67,20 @@ export interface ThreadSearchResultsState {
     readonly environmentId: EnvironmentId;
     readonly read: OrchestrationV2ThreadFamily;
   }>;
+}
+
+/**
+ * Local title filter for pickers that also show server title search results.
+ * Folds like the server search, so it keeps the older threads that search returned.
+ */
+export function threadTitleMatchesQuery(title: string, query: string): boolean {
+  // Locale-free like the server: Turkish casing would turn the folded "I" of "İ" into "ı".
+  const needle = foldSearchQuery(foldLatinDiacritics(query));
+  if (needle.length === 0) return true;
+  // An exact query ("fix sidebar") matches its words together; otherwise each word matches anywhere.
+  const words = needle.startsWith('"') ? [needle.slice(1, -1)] : needle.split(" ");
+  const folded = foldWords(foldLatinDiacritics(title));
+  return words.every((word) => folded.includes(word));
 }
 
 /**

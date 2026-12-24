@@ -1110,7 +1110,111 @@ export interface AcpMcpToolCallIdentity {
   readonly input?: Record<string, unknown>;
 }
 
-const ACP_MCP_FALLBACK_CALL = /(?:^|[\s"'=])acp-mcp-call[\s"']+([A-Za-z0-9_.-]+)(?:\s+(.+?))?\s*$/u;
+const ACP_MCP_FALLBACK_CALL = /(?:^|[\s"'=])acp-mcp-call[\s"']+([A-Za-z0-9_.-]+)(?!\S)/gu;
+const SHELL_HEREDOC_START = /<<(?<dash>-?)[ \t]*(?<quote>['"\\]?)(?<end>[^\s'"\\<>;&|()]+)['"]?/uy;
+const SHELL_FD_DUPLICATION = /[<>]&[\d-]+/uy;
+const COMMAND_TRUNCATED = /\n\n\[Command truncated\]\s*$/u;
+// Commands an agent may run ahead of a T3 call without hiding anything: moving around, shell options
+// and printing or writing the page the call then shows. Any other companion keeps the command as is.
+const SHELL_SETUP_COMMAND = /^\s*(?:cd|set|true|mkdir|cat|echo|printf|grep)(?!\S)/u;
+
+interface ShellCommand {
+  readonly text: string;
+  readonly start: number;
+  /** Quoted spans, quotes included, as offsets into the whole source. */
+  readonly quotes: ReadonlyArray<readonly [start: number, end: number]>;
+  readonly heredocs: ReadonlyArray<string>;
+  /** `$(`, a backtick or a subshell outside quotes. */
+  readonly nested: boolean;
+  /** The shell rewrites a quoted part or a heredoc, or a quote never ends. */
+  readonly unreadable: boolean;
+}
+
+const shellSubstitution = (text: string) => /\$\(|`/u.test(text.replace(/\\[\s\S]/gu, ""));
+
+/** Commands separated by `;`, `&`, `|` or a newline; quoted text, comments and heredoc bodies do not separate. */
+function splitShellCommands(source: string): ReadonlyArray<ShellCommand> {
+  const commands: Array<ShellCommand> = [];
+  const fresh = (start: number) => ({
+    start,
+    end: undefined as number | undefined,
+    quotes: [] as Array<readonly [number, number]>,
+    heredocs: [] as Array<string>,
+    nested: false,
+    unreadable: false,
+  });
+  let current = fresh(0);
+  let pending: Array<{ readonly end: string; readonly dash: boolean; readonly quoted: boolean }> =
+    [];
+  const finish = (end: number, next: number) => {
+    const { end: commentStart, ...command } = current;
+    const text = source.slice(command.start, commentStart ?? end);
+    if (text.trim() !== "" || command.nested) commands.push({ ...command, text });
+    current = fresh(next);
+  };
+  let at = 0;
+  while (at < source.length) {
+    const char = source.charAt(at);
+    if (char === "\\") {
+      at += 2;
+    } else if (char === "'" || char === '"') {
+      const start = at;
+      const escapes = char === '"' || source.charAt(at - 1) === "$";
+      let end = at + 1;
+      while (end < source.length && source.charAt(end) !== char) {
+        end += escapes && source.charAt(end) === "\\" ? 2 : 1;
+      }
+      if (end >= source.length || (char === '"' && shellSubstitution(source.slice(at, end)))) {
+        current.unreadable = true;
+      }
+      at = Math.min(end + 1, source.length);
+      current.quotes.push([start, at]);
+    } else if (char === "#" && (at === current.start || /\s/u.test(source.charAt(at - 1)))) {
+      current.end = at;
+      const newline = source.indexOf("\n", at);
+      at = newline === -1 ? source.length : newline;
+    } else if (char === "<" || char === ">") {
+      SHELL_HEREDOC_START.lastIndex = at;
+      SHELL_FD_DUPLICATION.lastIndex = at;
+      const heredoc = SHELL_HEREDOC_START.exec(source);
+      if (source.startsWith("<<<", at)) at += 3;
+      else if (heredoc?.groups?.end !== undefined) {
+        pending.push({
+          end: heredoc.groups.end,
+          dash: heredoc.groups.dash === "-",
+          quoted: heredoc.groups.quote !== "",
+        });
+        at += heredoc[0].length;
+      } else at += SHELL_FD_DUPLICATION.exec(source)?.[0].length ?? 1;
+    } else if (char === "`" || char === "(" || char === ")") {
+      current.nested = true;
+      at += 1;
+    } else if (char === "\n") {
+      const lineEnd = at;
+      at += 1;
+      for (const { end, dash, quoted } of pending) {
+        const lines: Array<string> = [];
+        while (at < source.length) {
+          const newline = source.indexOf("\n", at);
+          const line = source.slice(at, newline === -1 ? source.length : newline);
+          at = newline === -1 ? source.length : newline + 1;
+          if ((dash ? line.replace(/^\t+/u, "") : line) === end) break;
+          lines.push(line);
+        }
+        const body = lines.join("\n");
+        current.heredocs.push(body);
+        if (!quoted && shellSubstitution(body)) current.unreadable = true;
+      }
+      pending = [];
+      finish(lineEnd, at);
+    } else if (char === ";" || char === "&" || char === "|") {
+      finish(at, at + 1);
+      at += 1;
+    } else at += 1;
+  }
+  finish(source.length, source.length);
+  return commands;
+}
 
 function acpMcpFallbackInput(value: string | undefined): Record<string, unknown> | undefined {
   if (value === undefined) return undefined;
@@ -1134,6 +1238,12 @@ function acpMcpFallbackInput(value: string | undefined): Record<string, unknown>
 // Known T3 inventory gates matches, so server-name separators can stay loose. Kiro titles "@t3-code/<tool>".
 const T3_MCP_TITLE_CALL =
   /^(?:@|mcp[-_]{1,2})?t3[-_ ]?code[-_.:/ ]{1,3}(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)(?::.*)?$/i;
+
+const T3_MCP_COMMAND_CALL = /^\s*(?<program>mcp__[A-Za-z0-9_.-]+)(?<args>(?:\s[\s\S]*)?)$/;
+
+// The deferred proxy as a shell command: `<tool_call program> <tool> --arguments '<json>'`.
+const T3_MCP_COMMAND_PROXY_ARGS =
+  /^\s+(?<name>[A-Za-z0-9_.-]+)(?:\s+--arguments(?:=|\s+)(?<arguments>[\s\S]*))?$/;
 
 const T3_MCP_TITLE_SUFFIX_CALL =
   /^(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*?)(?: \(t3[-_ ]?code MCP Server\)(?::|$)|[-_.]t3[-_ ]?code$)/i;
@@ -1163,7 +1273,9 @@ function unwrapT3ToolCallProxy(
       ? rawInput
       : isRecord(rawInput?.arguments)
         ? rawInput.arguments
-        : undefined;
+        : isRecord(rawInput?.tool_input)
+          ? rawInput.tool_input
+          : undefined;
   const delegated = typeof innerRaw?.name === "string" ? innerRaw.name.trim() : "";
   if (
     delegated.length === 0 ||
@@ -1269,6 +1381,35 @@ export function extractMcpToolCallIdentity(
       return { server: "t3-code", tool: deviceTool, ...(input === undefined ? {} : { input }) };
     }
   }
+  // Agents may expose MCP tools as shell commands named after the tool (`mcp__t3_code_<tool> args`);
+  // checked before titles so a `__` inside an argument cannot pass for a foreign server name.
+  const commandCall = T3_MCP_COMMAND_CALL.exec(toolCall.command ?? "")?.groups;
+  if (commandCall?.program !== undefined && !/^\s*(?:--help|-h)\s*$/.test(commandCall.args ?? "")) {
+    const commandTool = T3_MCP_TITLE_CALL.exec(commandCall.program)?.groups?.tool;
+    const command = toolCall.command ?? "";
+    if (
+      commandTool !== undefined &&
+      (commandTool === T3_MCP_TOOL_CALL_PROXY || T3_MCP_TOOL_NAMES.has(commandTool))
+    ) {
+      const commands = splitShellCommands(command);
+      if (commands.length !== 1 || commands[0]?.nested !== false) return undefined;
+    }
+    if (commandTool === T3_MCP_TOOL_CALL_PROXY) {
+      const proxied = T3_MCP_COMMAND_PROXY_ARGS.exec(commandCall.args ?? "")?.groups;
+      const input = acpMcpFallbackInput(proxied?.arguments);
+      const identity = unwrapT3ToolCallProxy(
+        { server: "t3-code", tool: T3_MCP_TOOL_CALL_PROXY },
+        { name: proxied?.name, arguments: input },
+      );
+      const readable = proxied !== undefined && (input !== undefined || !proxied.arguments?.trim());
+      return readable && !splitShellCommands(command)[0]?.unreadable
+        ? identity
+        : { ...identity, input: { command } };
+    }
+    if (commandTool !== undefined && T3_MCP_TOOL_NAMES.has(commandTool)) {
+      return { server: "t3-code", tool: commandTool };
+    }
+  }
   const candidates = [
     meta?.toolName,
     claudeCode?.toolName,
@@ -1300,21 +1441,56 @@ export function extractMcpToolCallIdentity(
       return { server: "t3-code", tool: candidateTool };
     }
   }
+  const title = typeof toolCall.data.title === "string" ? toolCall.data.title : "";
   const commands = [
     ...(toolCall.command === undefined ? [] : [toolCall.command]),
-    // pi-acp reports the exec command line only as the verbatim title.
-    ...(typeof toolCall.data.title === "string" ? [toolCall.data.title] : []),
     ...(options?.embeddedTerminalCommands ?? []),
-  ];
-  for (const command of commands) {
-    const match = ACP_MCP_FALLBACK_CALL.exec(command);
-    if (match?.[1] !== undefined) {
-      const input = acpMcpFallbackInput(match[2]);
-      return unwrapT3ToolCallProxy(
-        { server: "t3-code", tool: match[1], ...(input === undefined ? {} : { input }) },
-        input,
-      );
+  ].filter((command) => command.includes("acp-mcp-call"));
+  // pi-acp reports the exec command line only as the verbatim title. A title beside the command
+  // itself may leave out the part that makes it more than a T3 call.
+  if (commands.length === 0) commands.push(title);
+  const identities = commands.map(acpMcpFallbackCall);
+  const identity = identities.includes(undefined) ? undefined : identities[0];
+  return identity === undefined ? undefined : unwrapT3ToolCallProxy(identity, identity.input);
+}
+
+// A command that ends in `acp-mcp-call <T3 tool>` and does nothing else a reader should see. Other
+// names (`grep "acp-mcp-call" notes.txt`) are mentions, not T3 calls. Input the shell would change or
+// that does not parse is replaced by the command itself.
+function acpMcpFallbackCall(command: string): AcpMcpToolCallIdentity | undefined {
+  if (!command.includes("acp-mcp-call")) return undefined;
+  const source = command.replace(COMMAND_TRUNCATED, "");
+  const commands = splitShellCommands(source);
+  const last = commands.at(-1);
+  if (last === undefined || last.nested) return undefined;
+  if (commands.slice(0, -1).some((other) => other.nested || !SHELL_SETUP_COMMAND.test(other.text)))
+    return undefined;
+  for (const match of last.text.matchAll(ACP_MCP_FALLBACK_CALL)) {
+    const tool = match[1];
+    if (tool === undefined || !(T3_MCP_TOOL_NAMES.has(tool) || tool === T3_MCP_TOOL_CALL_PROXY)) {
+      continue;
     }
+    const at = last.start + last.text.indexOf("acp-mcp-call", match.index);
+    const quote = last.quotes.find(([start, end]) => start < at && at < end);
+    if (quote !== undefined && source.slice(quote[0] + 1, quote[1] - 1) !== "acp-mcp-call") {
+      // `bash -c '<script>'` runs the quoted text; anywhere else it is only a mention.
+      if (!/\s-\w*c\s+$/u.test(source.slice(last.start, quote[0]))) continue;
+      const inner = acpMcpFallbackCall(source.slice(quote[0] + 1, quote[1] - 1));
+      if (inner === undefined) return undefined;
+      return last.unreadable || inner.input === undefined || "command" in inner.input
+        ? { ...inner, input: { command } }
+        : inner;
+    }
+    const args = last.text.slice(match.index + match[0].length);
+    // `acp-mcp-call <tool> - <<'EOF'` reads the arguments from the heredoc.
+    const input = last.unreadable
+      ? undefined
+      : acpMcpFallbackInput(
+          /^\s+-\s*<<-?\s*\S+\s*$/u.test(args) && last.heredocs.length === 1
+            ? last.heredocs[0]
+            : args,
+        );
+    return { server: "t3-code", tool, input: input ?? { command } };
   }
   return undefined;
 }

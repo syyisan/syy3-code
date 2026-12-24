@@ -390,6 +390,14 @@ function quietRows<Row>(
 const shellKey = (thread: EnvironmentThreadShell) =>
   threadKey({ environmentId: thread.environmentId, threadId: thread.id });
 
+/**
+ * A quiet list of its own over `source`. It starts from live rows each time a reader mounts it,
+ * so a picker that opens mid-run sorts by current timestamps rather than ones the shared list held.
+ */
+export function quietThreadShellList(source: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>) {
+  return quietRows(source, shellKey, sameApartFromStreaming);
+}
+
 export function createEnvironmentThreadShellAtoms(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly connectionPhaseAtom: (

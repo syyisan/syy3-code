@@ -44,6 +44,9 @@ import * as SpeechModelStore from "./SpeechModelStore.ts";
 
 const SAMPLE_RATE = 16_000;
 const MAX_SPEECH_DURATION_SECONDS = 5 * 60;
+// Clients give up 120 seconds after asking to finish and would lose the streamed text too.
+const FINAL_PASS_LIMIT_MS = 60_000;
+const FINISH_BUDGET_MS = 100_000;
 export const MAX_SPEECH_BYTES =
   SAMPLE_RATE * Float32Array.BYTES_PER_ELEMENT * MAX_SPEECH_DURATION_SECONDS;
 
@@ -715,6 +718,7 @@ const make = Effect.gen(function* () {
     let finished = false;
     let closed = false;
     let started = false;
+    let finishing = false;
     let loaded: LoadedModel | undefined;
     yield* Effect.acquireRelease(
       Effect.suspend(() => {
@@ -769,6 +773,15 @@ const make = Effect.gen(function* () {
     loaded = streamModel;
     const vadPath = yield* silenceModelPath(streamModel, options, streamModel.supportsStreaming);
     let translateToEnglish = false;
+    // Native streaming decoders ignore vocabulary, so a stream with dictionary terms decodes
+    // the finished recording once more the way a batch transcription would. Hints alone
+    // (sent with nearly every recording) are not worth a second decode.
+    const finalPass = () =>
+      streamModel.supportsStreaming && streamModel.supportsVocabulary && customWords.length > 0;
+    const finalVadPath = finalPass()
+      ? yield* silenceModelPath(streamModel, options, false)
+      : undefined;
+    let nativeOptions: Parameters<LoadedModel["begin"]>[0] = { timestamps: "none" };
     const beginStream = async () => {
       translateToEnglish =
         options.speechTranslateToEnglish &&
@@ -780,20 +793,17 @@ const make = Effect.gen(function* () {
           ? recognitionWords
           : undefined;
       const hint = nativeSpeechLanguage(streamModel.languages, language);
-      await streamModel.begin(
-        {
-          timestamps: "none",
-          ...(hint ? { language: hint } : {}),
-          ...(translateToEnglish ? { task: "translate", targetLanguage: "en" } : {}),
-          ...(vocabulary ? { vocabulary } : {}),
-        },
-        options.speechSilenceFiltering,
-        vadPath,
-      );
+      nativeOptions = {
+        timestamps: "none",
+        ...(hint ? { language: hint } : {}),
+        ...(translateToEnglish ? { task: "translate", targetLanguage: "en" } : {}),
+        ...(vocabulary ? { vocabulary } : {}),
+      };
+      await streamModel.begin(nativeOptions, options.speechSilenceFiltering, vadPath);
       correct = makeSpeechTextCorrector(vocabulary ? [] : customWords, dictionary);
       started = true;
     };
-    // Audio already fed is kept so a CPU restart can replay it; the limit caps it at one recording.
+    // Audio already fed is kept for the final pass or a CPU restart; the limit caps it at one recording.
     const received: Float32Array[] = [];
     let retriedOnCpu = false;
     const recoverOnCpu = async (cause: unknown) => {
@@ -829,7 +839,7 @@ const make = Effect.gen(function* () {
     let lastNativeRevision = 0;
     const run = <A>(work: () => Promise<A>) =>
       attempt(operation, async () => {
-        if (busy || finished || closed || !started || signal.aborted)
+        if (busy || finishing || closed || !started || signal.aborted)
           throw new Error("Speech stream is not ready.");
         busy = true;
         try {
@@ -871,17 +881,53 @@ const make = Effect.gen(function* () {
               : null,
           };
         }),
-      finish: run(async () => {
-        let text: string;
-        try {
-          text = await streamModel.finish().catch(async (cause: unknown) => {
-            await recoverOnCpu(cause);
-            if (closed || signal.aborted) throw cause;
-            return streamModel.finish();
-          });
-        } catch (cause) {
-          started = false;
-          throw cause;
+      finish: Effect.gen(function* () {
+        const startedAt = yield* Clock.currentTimeMillis;
+        let text = yield* run(async () => {
+          finishing = true;
+          try {
+            return await streamModel.finish().catch(async (cause: unknown) => {
+              await recoverOnCpu(cause);
+              if (closed || signal.aborted) throw cause;
+              return streamModel.finish();
+            });
+          } catch (cause) {
+            started = false;
+            throw cause;
+          }
+        });
+        if (text && finalPass()) {
+          const recording = new Float32Array(
+            received.reduce((sum, chunk) => sum + chunk.length, 0),
+          );
+          let offset = 0;
+          for (const chunk of received.splice(0, received.length)) {
+            recording.set(chunk, offset);
+            offset += chunk.length;
+          }
+          const inference = streamModel;
+          const streamed = text;
+          const elapsed = (yield* Clock.currentTimeMillis) - startedAt;
+          text = yield* attempt(operation, () =>
+            inference.transcribe(
+              recording,
+              nativeOptions,
+              options.speechSilenceFiltering,
+              finalVadPath,
+            ),
+          ).pipe(
+            Effect.timeout(Math.max(0, Math.min(FINAL_PASS_LIMIT_MS, FINISH_BUDGET_MS - elapsed))),
+            Effect.map((result) => result.text || streamed),
+            Effect.catch((error) => {
+              // The streamed text stands; a model that failed a run is not reused.
+              dropModel(inference);
+              // The cause can quote native output, so only the kind of failure is logged.
+              return Effect.logWarning(
+                "Dictionary pass over the finished recording did not complete; kept the streamed text.",
+                { reason: error._tag === "TimeoutError" ? "timeout" : "failed" },
+              ).pipe(Effect.as(streamed));
+            }),
+          );
         }
         finished = true;
         return finalizeTranscript(

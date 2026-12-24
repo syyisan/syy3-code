@@ -123,6 +123,10 @@ jobs:
           vp run --filter t3 generate --check
           vp run --filter @t3tools/issue-tracker-linear generate --check
 
+      - name: Check generated HTML preview assets
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: vp run html-render:generate --check
+
       - name: Check i18n catalogs
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: vp run i18n:check

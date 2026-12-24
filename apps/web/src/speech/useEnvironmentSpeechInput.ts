@@ -6,6 +6,7 @@ import {
   getEnvironmentSpeechStatus,
   getSpeechModelDownloadOutcome,
   selectEnvironmentSpeechModel,
+  speechModelDownloadErrorDetail,
   voiceInputBlocksSubmission,
 } from "@t3tools/client-runtime/voice-input";
 import type {
@@ -99,6 +100,9 @@ type HookInput = {
   readonly offerSetup?: boolean | undefined;
   /** False keeps the transcript off the cleanup provider even when cleanup is on; the model test uses it. */
   readonly cleanup?: boolean | undefined;
+  /** The editor stays editable while recording and transcribing, until a send is queued. */
+  readonly allowDraftEdits?: boolean | undefined;
+  readonly waitForDraft?: VoiceInputTarget["waitForDraft"];
   readonly readDraft: () => DraftInput;
   readonly commitDraft: (
     text: string,
@@ -343,6 +347,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       label: latestRef.current.input.label ?? null,
       persistent: persistent !== null,
       open: persistent?.open ?? null,
+      waitForDraft: (signal) =>
+        live() ? latestRef.current.input.waitForDraft?.(signal) : undefined,
       readDraft: () => {
         if (live()) return latestRef.current.input.readDraft();
         const text = persistent?.readStoredText();
@@ -504,14 +510,16 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         step: ready ? 1 : current.step,
         error: ready ? null : m(msg("The model is not ready. Try downloading it again.")),
       }));
-    } catch {
+    } catch (error) {
       if (request !== startRequestRef.current) return;
       setSetup((current) => ({
         ...current,
         downloading: false,
-        error: m(
-          msg("Could not download the model. Check this environment's connection and try again."),
-        ),
+        error:
+          speechModelDownloadErrorDetail(error) ??
+          m(
+            msg("Could not download the model. Check this environment's connection and try again."),
+          ),
       }));
     }
   });
@@ -529,6 +537,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       }));
     }
   });
+
+  const setSetupOpen = useStableCallback((open: boolean) =>
+    setSetup((current) => ({ ...current, open })),
+  );
 
   const destinationReady =
     grantId === null
@@ -549,7 +561,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     transcriptionEnvironmentLabel: destination.label,
     setup: {
       ...setup,
-      setOpen: (open: boolean) => setSetup((current) => ({ ...current, open })),
+      setOpen: setSetupOpen,
       retryCatalog:
         setup.open && setup.catalogFailed && prepared && currentStatus?.supported
           ? () =>
@@ -574,7 +586,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     recordingStartedAt: owns ? snapshot.recordingStartedAt : null,
     preparing: state.phase === "preparing",
     blocksSubmission: voiceInputBlocksSubmission(state),
-    freezesEditor: voiceInputBlocksSubmission(state),
+    freezesEditor:
+      voiceInputBlocksSubmission(state) && (!input.allowDraftEdits || snapshot.sendPending),
     start,
     submitAfterDictation,
     stop: useStableCallback(() => (owns && session ? session.stop() : Promise.resolve())),

@@ -16,6 +16,7 @@
     "start:m3-server": "node apps/m3-server/src/bin.ts",
     "start:desktop": "vp run --filter @t3tools/desktop start",
     "start:mock-update-server": "node scripts/mock-update-server.ts",
+    "html-render:generate": "node scripts/generate-html-render.ts",
     "i18n:check": "node scripts/i18n-check.ts",
     "i18n:merge": "node scripts/i18n-merge-catalogs.ts",
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",

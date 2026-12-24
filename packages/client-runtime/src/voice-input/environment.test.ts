@@ -4,7 +4,11 @@ import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { BearerConnectionTarget, type PreparedConnection } from "../connection/model.ts";
-import { installEnvironmentSpeechModel } from "./environment.ts";
+import {
+  downloadEnvironmentSpeechModel,
+  installEnvironmentSpeechModel,
+  speechModelDownloadErrorDetail,
+} from "./environment.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 const PREPARED: PreparedConnection = {
@@ -99,6 +103,38 @@ describe("installEnvironmentSpeechModel", () => {
         Effect.provideService(HttpClient.HttpClient, client),
       );
       expect(models).toEqual([downloaded]);
+    }),
+  );
+});
+
+describe("speechModelDownloadErrorDetail", () => {
+  it.effect("reads the server-supplied detail from an EnvironmentInternalError", () =>
+    Effect.gen(function* () {
+      const client = HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json(
+              {
+                _tag: "EnvironmentInternalError",
+                code: "internal_error",
+                reason: "internal_error",
+                detail: "The model download server answered with HTTP 503.",
+                traceId: "trace-1",
+              },
+              { status: 500 },
+            ),
+          ),
+        ),
+      );
+      const error = yield* Effect.flip(
+        downloadEnvironmentSpeechModel(PREPARED, "voxtral-mini").pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+        ),
+      );
+      expect(speechModelDownloadErrorDetail(error)).toBe(
+        "The model download server answered with HTTP 503.",
+      );
     }),
   );
 });
