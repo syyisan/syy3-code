@@ -19,7 +19,7 @@ export class PullRequestUrlInvalidError extends Schema.TaggedError<PullRequestUr
   {},
 ) {
   override get message(): string {
-    return "This is not a recognised pull request URL. For other HTTP(S) URLs, also pass repository and number.";
+    return "This is not a recognised pull request URL. Pass repository and number instead.";
   }
 }
 
