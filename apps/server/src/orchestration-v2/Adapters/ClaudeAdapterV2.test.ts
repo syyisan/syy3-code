@@ -6257,6 +6257,84 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
     );
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "follows the user's own settings link onto another share, but not the project's",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const makeRoot = fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-share-" });
+          const share = yield* makeRoot;
+          const home = yield* makeRoot;
+          const linked = yield* makeRoot;
+          const settings = path.join(share, "auto.json");
+          yield* fileSystem.writeFileString(settings, '{"env":{"ENABLE_TOOL_SEARCH":"auto"}}');
+          const opened = (cwd: string, platform: NodeJS.Platform) =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const resolveSettings = vi.mocked(ClaudeSdk.resolveSettings).mockClear();
+                const harness = yield* makeWakeHarnessWithOptions({
+                  settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: home },
+                });
+                const input = makeClaudeTestTurnInput({
+                  threadId: harness.threadId,
+                  providerThread: harness.providerThread,
+                  now: yield* DateTime.now,
+                  attemptId: RunAttemptId.make("attempt-share"),
+                  text: "Run git status.",
+                  attachments: [],
+                  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                    ...CLAUDE_TEST_RUNTIME_POLICY,
+                    cwd,
+                  }),
+                });
+                yield* harness.runtime.startTurn({
+                  ...input,
+                  appThread: {
+                    ...input.appThread,
+                    lineage: { ...input.appThread.lineage, relationshipToParent: "subagent" },
+                  },
+                });
+                const sdkSettings = harness.getOpenedOptions()?.settings;
+                return {
+                  toolSearch:
+                    typeof sdkSettings === "object"
+                      ? sdkSettings.env?.ENABLE_TOOL_SEARCH
+                      : undefined,
+                  sources: resolveSettings.mock.calls.map(([options]) => options?.settingSources),
+                };
+              }),
+            ).pipe(Effect.provideService(HostProcess.Platform, platform));
+
+          for (const [name, source] of [
+            ["settings.json", "local"],
+            ["settings.local.json", "project"],
+          ] as const) {
+            const link = path.join(linked, ".claude", name);
+            yield* fileSystem.makeDirectory(path.dirname(link), { recursive: true });
+            yield* fileSystem.symlink(`/${settings}`, link);
+            const onWindows = yield* opened(linked, "win32");
+            assert.isUndefined(onWindows.toolSearch);
+            assert.deepInclude(onWindows.sources, [source]);
+            const elsewhere = yield* opened(linked, "linux");
+            assert.equal(elsewhere.toolSearch, "true");
+            assert.deepInclude(elsewhere.sources, ["project", "local"]);
+            yield* fileSystem.remove(link);
+          }
+          yield* fileSystem.symlink(`/${settings}`, path.join(home, "settings.json"));
+          assert.equal((yield* opened(linked, "win32")).toolSearch, "true");
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+    );
+
     it.effect("pins tool search on when the user's Claude settings choose auto", () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;

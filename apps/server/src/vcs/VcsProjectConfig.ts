@@ -9,6 +9,8 @@ import * as Schema from "effect/Schema";
 import { VcsDriverKind, type VcsDriverKind as VcsDriverKindType } from "@t3tools/contracts";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 
+import { settingsPathLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
+
 const ProjectVcsConfig = Schema.Struct({
   vcs: Schema.optional(
     Schema.Struct({
@@ -73,7 +75,15 @@ export const make = Effect.gen(function* () {
     let current = cwd;
     while (true) {
       const candidate = path.join(current, ".t3code", "vcs.json");
-      const exists = yield* fileSystem.exists(candidate).pipe(
+      const leadsToShare = yield* settingsPathLeadsToForeignShare(
+        current,
+        ".t3code",
+        "vcs.json",
+      ).pipe(Effect.provideService(Path.Path, path));
+      const inspect: Effect.Effect<boolean, unknown> = leadsToShare
+        ? Effect.fail("The config may lead onto another share.")
+        : fileSystem.exists(candidate);
+      const exists = yield* inspect.pipe(
         Effect.mapError(
           (cause) =>
             new VcsProjectConfigError({

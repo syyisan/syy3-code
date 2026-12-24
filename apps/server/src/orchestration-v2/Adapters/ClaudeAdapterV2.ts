@@ -94,6 +94,7 @@ import type {
   SDKResultMessage,
   SDKUserMessage,
   SessionCronSummary,
+  SettingSource,
 } from "@anthropic-ai/claude-agent-sdk";
 import { loadClaudeAgentSdk } from "../../provider/providerSdkImports.ts";
 import type {
@@ -232,6 +233,7 @@ import {
   type CompiledClaudeModelSelection,
 } from "../../claudeModelOptions.ts";
 import * as ServerConfig from "../../config.ts";
+import { settingsPathLeadsToForeignShare } from "../../workspace/foreignShareLinks.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -6832,6 +6834,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     });
   const routeModelCatalog = adapterOptions.routeModelCatalog ?? Effect.succeed;
 
+  const projectSettingsFile = Effect.fnUntraced(
+    function* (folder: string, name: "settings.json" | "settings.local.json") {
+      return (yield* settingsPathLeadsToForeignShare(folder, ".claude", name))
+        ? []
+        : [path.join(folder, ".claude", name)];
+    },
+    Effect.provideService(Path.Path, path),
+  );
+
   // Claude Code's own subagent TTL setting, in its precedence order. Unset or unreadable means
   // Anthropic's default applies.
   const resolveSubagentPromptCacheTtl = Effect.fn("ClaudeAdapterV2.resolveSubagentPromptCacheTtl")(
@@ -6840,11 +6851,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         adapterOptions.environment.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL,
       );
       if (Option.isSome(fromEnvironment)) return fromEnvironment.value;
+      const readable = (name: "settings.json" | "settings.local.json") =>
+        cwd === null
+          ? Effect.succeed(true)
+          : Effect.map(projectSettingsFile(cwd, name), (files) => files.length > 0);
+      const settingSources: ReadonlyArray<SettingSource> = [
+        ...(customHome ? [] : (["user"] as const)),
+        ...((yield* readable("settings.json")) ? (["project"] as const) : []),
+        ...((yield* readable("settings.local.json")) ? (["local"] as const) : []),
+      ];
       const resolved = yield* Effect.tryPromise({
         try: async () =>
           (await loadClaudeAgentSdk()).resolveSettings({
             ...(cwd === null ? {} : { cwd }),
-            settingSources: customHome ? ["project", "local"] : ["user", "project", "local"],
+            settingSources: [...settingSources],
           }),
         catch: (cause) => queryRunnerError(cause, "resolveSettings"),
       }).pipe(Effect.orElseSucceed(() => undefined));
@@ -6871,9 +6891,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         ...(cwd === null || localDirectory === null
           ? []
           : [
-              path.join(localDirectory, ".claude", "settings.local.json"),
-              ...(localDirectory === cwd ? [] : [path.join(cwd, ".claude", "settings.local.json")]),
-              path.join(cwd, ".claude", "settings.json"),
+              ...(yield* projectSettingsFile(localDirectory, "settings.local.json")),
+              ...(localDirectory === cwd
+                ? []
+                : yield* projectSettingsFile(cwd, "settings.local.json")),
+              ...(yield* projectSettingsFile(cwd, "settings.json")),
             ]),
         path.join(homePath, "settings.json"),
       ];

@@ -1,5 +1,6 @@
 import { assert, it, describe } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -12,6 +13,9 @@ const layerTest = VcsProjectConfig.layer.pipe(
   Layer.provide(NodeServices.layer),
   Layer.provideMerge(NodeServices.layer),
 );
+
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+const config = (kind: string) => JSON.stringify({ vcs: { kind } });
 
 describe("VcsProjectConfig", () => {
   it.layer(layerTest)("discovers .t3code/vcs.json from nested workspaces", (it) => {
@@ -65,7 +69,10 @@ describe("VcsProjectConfig", () => {
 
         assert.equal(kind, "jj");
         const failedCandidate = path.join(cwd, ".t3code", "vcs.json");
-        const [error] = messages[0] as ReadonlyArray<unknown>;
+        // Windows also warns that it could not check the folder's links.
+        const error = messages
+          .flat()
+          .find((logged) => logged instanceof VcsProjectConfig.VcsProjectConfigError);
         assert.instanceOf(error, VcsProjectConfig.VcsProjectConfigError);
         assert.equal(
           error.message,
@@ -117,5 +124,39 @@ describe("VcsProjectConfig", () => {
         });
       }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
     });
+  });
+
+  it.layer(layerTest)("does not follow a project's links onto another share", (it) => {
+    it.effect.skipIf(windowsHost)("reads the parent's config, and the home folder's own link", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const makeRoot = fileSystem.makeTempDirectoryScoped({ prefix: "t3-vcs-config-test-" });
+        const root = yield* makeRoot;
+        const share = yield* makeRoot;
+        const cwd = path.join(root, "app");
+        yield* fileSystem.makeDirectory(cwd);
+        yield* fileSystem.makeDirectory(path.join(root, ".t3code"));
+        yield* fileSystem.writeFileString(path.join(root, ".t3code", "vcs.json"), config("git"));
+        yield* fileSystem.writeFileString(path.join(share, "vcs.json"), config("jj"));
+        yield* fileSystem.symlink(`/${share}`, path.join(cwd, ".t3code"));
+
+        const { resolveKind } = yield* VcsProjectConfig.VcsProjectConfig;
+        const on = (platform: NodeJS.Platform, home: string) =>
+          resolveKind({ cwd }).pipe(
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+          );
+        assert.equal(yield* on("win32", root), "git");
+        assert.equal(yield* on("win32", cwd), "jj");
+        assert.equal(yield* on("linux", root), "jj");
+
+        yield* fileSystem.remove(path.join(cwd, ".t3code"));
+        yield* fileSystem.makeDirectory(path.join(cwd, ".t3code"));
+        yield* fileSystem.symlink(`/${share}/vcs.json`, path.join(cwd, ".t3code", "vcs.json"));
+        assert.equal(yield* on("win32", root), "git");
+        assert.equal(yield* on("linux", root), "jj");
+      }),
+    );
   });
 });

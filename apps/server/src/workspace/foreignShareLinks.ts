@@ -317,6 +317,25 @@ export const entryLeadsToForeignShare = Effect.fnUntraced(function* (folder: str
 });
 
 /**
+ * Whether a step of `segments`, from `folder` down, is a link onto a share `folder` is not on. For
+ * settings a folder brings along. Links in the home folder are the user's own, so they are trusted.
+ */
+export const settingsPathLeadsToForeignShare = Effect.fnUntraced(function* (
+  folder: string,
+  ...segments: ReadonlyArray<string>
+) {
+  if ((yield* HostProcess.Platform) !== "win32") return false;
+  const path = yield* Path.Path;
+  if (path.relative(yield* HostProcess.HomeDirectory, folder) === "") return false;
+  let current = folder;
+  for (const segment of segments) {
+    if (yield* entryLeadsToForeignShare(current, segment)) return true;
+    current = path.join(current, segment);
+  }
+  return false;
+});
+
+/**
  * Whether a path an agent sent names or leads onto a share none of `folders` is on. The folders
  * are the ones the session may use, and one that reaches the path without leaving is enough.
  */

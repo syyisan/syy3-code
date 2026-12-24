@@ -1899,4 +1899,120 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       );
     }),
   );
+
+  it.effect.skipIf(windowsHost)(
+    "follows the user's own links onto another share, but not the project's",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+        const share = path.join(root, "share");
+        const configDir = path.join(root, "claude-home");
+        const repository = path.join(root, "repository");
+        const cwd = path.join(repository, "app");
+        for (const name of ["user", "child", "file"]) {
+          yield* writeSkill(path.join(share, name), name, `# ${name}`);
+        }
+        yield* writeSkill(path.join(cwd, ".claude", "skills"), "own", "# Own");
+        const off = (name: string) => JSON.stringify({ skillOverrides: { [name]: "off" } });
+        yield* fs.writeFileString(path.join(share, "user.json"), off("user"));
+        yield* fs.writeFileString(path.join(share, "project.json"), off("own"));
+        const link = Effect.fnUntraced(function* (target: string, from: string) {
+          yield* fs.makeDirectory(path.dirname(from), { recursive: true });
+          yield* fs.symlink(`/${path.join(share, target)}`, from);
+        });
+        yield* link("user", path.join(configDir, "skills"));
+        yield* link("user.json", path.join(configDir, "settings.json"));
+        yield* link("child/child", path.join(cwd, ".claude", "skills", "child"));
+        yield* link("file/file/SKILL.md", path.join(cwd, ".claude", "skills", "file", "SKILL.md"));
+
+        const listed = (platform: NodeJS.Platform, home = root) =>
+          discoverSkills({ homePath: configDir }, cwd, {}).pipe(
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+            Effect.map((skills) => skills.map(({ name, enabled }) => [name, enabled])),
+          );
+        const own = [["own", true]];
+        const user = [["user", false]];
+        const linked = [
+          ["child", true],
+          ["file", true],
+        ];
+        assert.deepEqual(yield* listed("win32"), [...own, ...user]);
+        assert.deepEqual(yield* listed("linux"), [...linked, ...own, ...user]);
+        // The home folder opened as a project: every link in it is the user's own.
+        assert.deepEqual(yield* listed("win32", cwd), [...linked, ...own, ...user]);
+
+        yield* fs.makeDirectory(path.join(repository, ".git"));
+        for (const settings of [
+          path.join(cwd, ".claude", "settings.json"),
+          path.join(cwd, ".claude", "settings.local.json"),
+          path.join(repository, ".claude", "settings.local.json"),
+        ]) {
+          yield* link("project.json", settings);
+          assert.deepEqual(yield* listed("win32"), [...own, ...user]);
+          assert.deepEqual(yield* listed("linux"), [...linked, ["own", false], ...user]);
+          yield* fs.remove(settings);
+        }
+
+        yield* fs.rename(path.join(cwd, ".claude", "skills"), path.join(share, "skills"));
+        yield* link("skills", path.join(cwd, ".claude", "skills"));
+        assert.deepEqual(yield* listed("win32"), user);
+        assert.deepEqual(yield* listed("linux"), [...linked, ...own, ...user]);
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "does not follow a link onto another share to find the repository",
+    () =>
+      Effect.forEach(
+        [
+          { case: ".git", opens: [] },
+          { case: "commondir", opens: [".git"] },
+          { case: "gitdir", opens: [".git"] },
+          { case: "backlink", opens: [".git", "commondir", "gitdir"] },
+        ],
+        (row) =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+            const share = path.join(root, "share");
+            const cwd = path.join(root, "project");
+            const gitDir = path.join(root, "main", ".git", "worktrees", "project");
+            yield* fs.makeDirectory(cwd);
+            yield* fs.makeDirectory(share);
+            yield* fs.makeDirectory(gitDir, { recursive: true });
+            const backlink = path.join(root, "backlink");
+            const files = [
+              [".git", path.join(cwd, ".git"), `gitdir: ${gitDir}\n`],
+              ["commondir", path.join(gitDir, "commondir"), "../..\n"],
+              ["gitdir", path.join(gitDir, "gitdir"), `${backlink}\n`],
+              ["backlink", backlink, ""],
+            ] as const;
+            for (const [name, file, contents] of files) {
+              yield* fs.writeFileString(path.join(share, name), contents);
+              if (name === row.case) yield* fs.symlink(`/${share}/${name}`, file);
+              else yield* fs.writeFileString(file, contents);
+            }
+            const opened = new Set<string>();
+            const note = (target: string) => {
+              const file = files.find(([, candidate]) => candidate === target);
+              if (file !== undefined) opened.add(file[0]);
+            };
+            const recording = FileSystem.FileSystem.of({
+              ...fs,
+              exists: (target) => Effect.suspend(() => (note(target), fs.exists(target))),
+              realPath: (target) => Effect.suspend(() => (note(target), fs.realPath(target))),
+              readFileString: (target, encoding) =>
+                Effect.suspend(() => (note(target), fs.readFileString(target, encoding))),
+            });
+            yield* discoverClaudeSkills({ homePath: path.join(root, "claude-home") }, cwd).pipe(
+              Effect.provideService(FileSystem.FileSystem, recording),
+            );
+            assert.deepEqual([...opened].toSorted(), row.opens, row.case);
+          }),
+      ),
+  );
 });
