@@ -46,3 +46,22 @@ it("filters grouped archived threads across environments while keeping their arc
   ).toEqual([japanese]);
   expect(filterArchivedThreadGroups(grouped, "   ")[0]?.threads).toEqual([remote, local]);
 });
+
+it("ignores the environment name when only one environment is shown", () => {
+  const thread = {
+    id: ThreadId.make("only"),
+    environmentId: EnvironmentId.make("only"),
+    environmentLabel: "This machine",
+    title: "Fix login",
+    project: { title: "frontend", searchPath: projectSearchPathTerm("/srv/frontend") },
+    branch: null,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    latestUserMessageAt: null,
+    latestUserAuthoredMessageAt: null,
+    opens: null,
+  };
+  const grouped = [{ title: "Product", threads: [thread] }];
+  expect(filterArchivedThreadGroups(grouped, "machine", false)).toEqual([]);
+  expect(filterArchivedThreadGroups(grouped, "machine", true)[0]?.threads).toEqual([thread]);
+});

@@ -224,6 +224,10 @@ Pinned threads stay above the folders, and Snoozed and Settled stay below them. 
 can drag a thread onto the composer to mention it, but not within the sidebar, and the Working
 section is off. Each device keeps its own choice.
 
+On web and desktop, set **Settings → General → Project order** to **Manual**, then drag a
+project folder onto another folder to move it and its threads. Pinned projects stay above
+unpinned projects.
+
 ## Settle finished work
 
 Choose **Settle thread** from its menu to move finished work out of the active list

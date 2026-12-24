@@ -15,6 +15,8 @@ export function filterArchivedThreadGroups<
 >(
   archivedGroups: ReadonlyArray<Group & { readonly threads: ReadonlyArray<Thread> }>,
   searchQuery: string,
+  // A lone environment's name is hidden from the rows, so it must not match either.
+  hasMultipleEnvironments = true,
 ) {
   const query = searchQuery.trim().toLocaleLowerCase();
   const foldedQuery = foldSearchQuery(searchQuery);
@@ -32,7 +34,7 @@ export function filterArchivedThreadGroups<
           if (
             matches(thread.project.title) ||
             matches(thread.project.searchPath) ||
-            matches(thread.environmentLabel)
+            (hasMultipleEnvironments && matches(thread.environmentLabel))
           ) {
             strong = true;
             matchedThreads.push(thread);
@@ -41,7 +43,11 @@ export function filterArchivedThreadGroups<
           if (!foldedQuery) continue;
           const match = scoreThreadSearch(
             foldedQuery,
-            threadSearchSubject(thread, group.title, thread.environmentLabel),
+            threadSearchSubject(
+              thread,
+              group.title,
+              hasMultipleEnvironments ? thread.environmentLabel : undefined,
+            ),
             0,
             { typos, picks: false },
           );

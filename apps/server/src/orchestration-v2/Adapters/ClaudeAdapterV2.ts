@@ -15286,6 +15286,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             claudeProgramWasReplaced(existing.program, yield* readProgram) &&
             !(yield* liveProcessRunsBackgroundWork(existing)) &&
             !(yield* existing.query.hasListeningServer ?? Effect.succeed(false));
+          let liveSelectionRefused = false;
           if (
             !startsUpdatedProgram &&
             !turnInput.resume &&
@@ -15304,7 +15305,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             yield* applySelectionLive(existing, compiledSelection).pipe(
               Effect.catchTags({
                 ClaudeAgentSdkQueryRunnerError: (cause) =>
-                  Effect.logWarning("orchestration-v2.claude-live-selection-refused", { cause }),
+                  Effect.logWarning("orchestration-v2.claude-live-selection-refused", {
+                    cause,
+                  }).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        liveSelectionRefused = true;
+                      }),
+                    ),
+                  ),
               }),
             );
           }
@@ -15344,7 +15353,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             (existing.nativeThreadId === nativeThreadId ||
               existing.lastTurn?.input.threadId === turnInput.threadId) &&
             !existing.stopping &&
-            (yield* liveProcessRunsBackgroundWork(existing))
+            ((yield* liveProcessRunsBackgroundWork(existing)) ||
+              // The agent's server ends with the process, and nothing else reports it as work.
+              (liveSelectionRefused &&
+                (yield* existing.query.hasListeningServer ?? Effect.succeed(false))))
           ) {
             return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();
           }
@@ -16080,6 +16092,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     ),
                   );
             if (userMessage !== null && !turnInput.resume) {
+              yield* turnInput.onPromptOffer ?? Effect.void;
               yield* attachTurn;
               yield* offerUserMessage;
               return;

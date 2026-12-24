@@ -269,7 +269,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
               .map((thread) => ({
                 id: thread.id,
                 projectId: thread.projectId,
-                lineage: {
+                lineage: thread.lineage ?? {
                   parentThreadId: null,
                   relationshipToParent: null,
                   rootThreadId: thread.id,
@@ -866,6 +866,38 @@ describe("PullRequestSyncReactor", () => {
         yield* startAndSweep(fixture);
         assert.strictEqual((yield* Ref.get(fixture.summaryCalls))[0]?.host, "forge.example:3000");
         assert.strictEqual((yield* Ref.get(fixture.syncCommands))[0]?.host, "forge.example:3000");
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("takes the host's URL for a link whose URL left out the server's subpath", () =>
+    Effect.gen(function* () {
+      const htmlUrl = "https://forge.example/gitea/ORG/REPO/pulls/9";
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread("one", {
+            pullRequests: [
+              makeLink(9, null, {
+                host: "forge.example",
+                repository: "org/repo",
+                url: "https://forge.example/ORG/REPO/pulls/9",
+                source: "agent",
+              }),
+            ],
+          }),
+        ]),
+        summary: (input) =>
+          Effect.succeed(
+            makeSummary(input, {
+              provider: SourceControlProviderKind.make("forgejo"),
+              url: htmlUrl,
+            }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        yield* startAndSweep(fixture);
+        const [sync] = yield* Ref.get(fixture.syncCommands);
+        assert.strictEqual(sync === undefined ? undefined : Reflect.get(sync, "url"), htmlUrl);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
@@ -1559,6 +1591,98 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  it.effect("does not sweep a link an idle side chat inherited from its settled parent", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const parentId = ThreadId.make("parent");
+      const inherited = makeLink(9, null, { linkedAt: "2026-08-10T00:00:00.000Z" });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread("parent", {
+            settledOverride: "settled",
+            settledAt: "2026-08-21T00:00:00.000Z",
+            pullRequests: [inherited],
+          }),
+          makeThread("side-chat", {
+            createdAt: "2026-08-15T00:00:00.000Z",
+            lineage: {
+              parentThreadId: parentId,
+              relationshipToParent: "fork",
+              rootThreadId: parentId,
+              sideChat: true,
+            },
+            pullRequests: [inherited],
+          }),
+        ]),
+        summary: (input) =>
+          Effect.fail(
+            new PullRequestOperationError({
+              operation: "summary",
+              detail: `pull request ${input.number} not found`,
+              reason: "not-found",
+            }),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* sweepFor(fixture, reactor, 60);
+        assert.deepStrictEqual(yield* Ref.get(fixture.summaryCalls), []);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("still sweeps links a side chat watches or added after its parent settled", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const parentId = ThreadId.make("parent");
+      const watch = {
+        startedAt: NOW,
+        headSha: "aaaaaaaaaa",
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        remarksThrough: NOW,
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+      };
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread("parent", {
+            settledOverride: "settled",
+            settledAt: "2026-08-21T00:00:00.000Z",
+            pullRequests: [makeLink(9), makeLink(10)],
+          }),
+          makeThread("side-chat", {
+            createdAt: "2026-08-15T00:00:00.000Z",
+            lineage: {
+              parentThreadId: parentId,
+              relationshipToParent: "fork",
+              rootThreadId: parentId,
+              sideChat: true,
+            },
+            pullRequests: [
+              makeLink(9, null, { watch }),
+              makeLink(10),
+              makeLink(11, null, { linkedAt: "2026-08-16T00:00:00.000Z" }),
+            ],
+          }),
+        ]),
+      });
+
+      yield* Effect.gen(function* () {
+        yield* startAndSweep(fixture);
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.summaryCalls))
+            .map((call) => call.number)
+            .toSorted((a, b) => a - b),
+          [9, 11],
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("auto-links missing native stack layers on active threads only", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -2109,16 +2233,22 @@ describe("PullRequestSyncReactor", () => {
         const agent = ThreadId.make("agent");
         yield* Queue.offerAll(fixture.domainEvents, [
           commandRan(agent, "git status && echo 'then git push'", undefined, "status"),
-          // A watch that has not read its checks yet has no answer to forget.
           commandRan(ThreadId.make("unread"), "git push", undefined, "unread-push"),
+          commandRan(agent, "cat <<'EOF' > /tmp/msg && git push\nmsg\nEOF", undefined, "heredoc"),
           commandRan(agent, "cd app && git -C . push --force-with-lease", undefined, "push"),
           commandRan(agent, '/bin/zsh -lc "gh stack submit --auto"', undefined, "stack"),
         ]);
-        for (const item of ["push", "stack"]) {
+        for (const [threadId, item] of [
+          [ThreadId.make("unread"), "unread-push"],
+          [agent, "heredoc"],
+          [agent, "push"],
+          [agent, "stack"],
+        ] as const) {
           const command = yield* Queue.take(fixture.reopenCommands);
+          assert.isTrue(command.afterPush);
           assert.deepStrictEqual(
             [command.threadId, command.commandId],
-            [agent, `server:pr-push-checks:agent:item:agent:${item}`],
+            [threadId, `server:pr-push-checks:${threadId}:item:${threadId}:${item}`],
           );
         }
       }).pipe(Effect.provide(fixture.layer));
@@ -2289,6 +2419,65 @@ describe("PullRequestSyncReactor", () => {
       linked: [124],
     },
     {
+      name: "a create after quoted heredoc text",
+      input: "echo '<<EOF'; gh pr create --fill\ntrue",
+      output: "<<EOF\nhttps://github.com/owner/repository/pull/31",
+      linked: [31],
+    },
+    {
+      name: "a create after a comment mentioning a heredoc",
+      input: "# <<EOF\ngh pr create --fill\ntrue",
+      output: "https://github.com/owner/repository/pull/32",
+      linked: [32],
+    },
+    {
+      name: "a create whose quoted heredoc body has a lone quote and mentions a listing command",
+      input:
+        'gh pr create --title "x" --body "$(cat <<\'EOF\'\nA 5" margin; see gh pr status\nuses gh api\nEOF\n)"',
+      output: "https://github.com/owner/repository/pull/42",
+      linked: [42],
+    },
+    {
+      name: "a create whose multiline quoted heredoc body has a lone quote and mentions a listing command",
+      input:
+        'gh pr create --title "x" --body "$(\ncat <<\'EOF\'\nA 5" margin; see gh pr status\nuses gh api\nEOF\n)"',
+      output: "https://github.com/owner/repository/pull/42",
+      linked: [42],
+    },
+    {
+      name: "a create whose body quote never closes around repeated heredoc substitutions",
+      input: `gh pr create --body "${"$(<<A\nA\n".repeat(200)}`,
+      output: "https://github.com/owner/repository/pull/42",
+      linked: [42],
+    },
+    {
+      name: "a create piped from a heredoc that mentions an older pull request",
+      input:
+        "cat <<'EOF' | gh pr create --body-file -\nSupersedes https://github.com/owner/repository/pull/120\nbody with gh pr list\nEOF",
+      output:
+        "https://github.com/owner/repository/pull/120\nhttps://github.com/owner/repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "a create chained after multiple heredocs on the opener line",
+      input: "diff <<'A' <<-'B' && gh pr create --fill\nB\ngh pr list\nA\n\tgh pr list\n\tB",
+      output: "https://github.com/owner/repository/pull/125",
+      linked: [125],
+    },
+    {
+      name: "a create after a here-string writes its body file",
+      input:
+        'base64 --decode <<<VXBkYXRlCg== > /tmp/body.md\ngh pr create --repo owner/another-repository --head feature --title "Update" --body-file /tmp/body.md',
+      output: "https://github.com/owner/another-repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "an escaped < before a heredoc keeps its create as data",
+      input: 'printf "%s\\n" "$PR_URL" \\<<<EOF\ngh pr create --fill\nEOF',
+      output: "https://github.com/owner/repository/pull/124\n<",
+      linked: [],
+    },
+    {
       name: "a read with no create",
       input: "gh pr view 124 --json url --jq .url",
       output: "https://github.com/owner/repository/pull/124",
@@ -2318,6 +2507,39 @@ describe("PullRequestSyncReactor", () => {
       input:
         "cat > notes.md <<'EOF'\nOpen it with gh pr create.\nEOF\ngh pr list --json url --jq '.[].url'",
       output: "https://github.com/owner/repository/pull/124",
+      linked: [],
+    },
+    {
+      name: "a create command in heredoc text beside escaped quotes",
+      input: "echo \\' <<EOF \\'\ngh pr create --fill\nEOF\ngh pr view --json url --jq .url",
+      output: "' '\nhttps://github.com/owner/repository/pull/31",
+      linked: [],
+    },
+    {
+      name: "a create command in heredoc text after an ANSI-C quote",
+      input:
+        "printf '%s\\n' $'it\\'s'; cat <<EOF\n'\ngh pr create --fill\nEOF\ngh pr view --json url --jq .url",
+      output: "it's\nhttps://github.com/owner/repository/pull/124",
+      linked: [],
+    },
+    {
+      name: "a create command in heredoc text after an escaped space before #",
+      input: "echo \\ # <<EOF\ngh pr create --fill\nEOF\ngh pr view --json url --jq .url",
+      output: " #\nhttps://github.com/owner/repository/pull/124",
+      linked: [],
+    },
+    {
+      name: "a create beside a named read after a comment with an apostrophe",
+      input:
+        "# don't treat <<EOF as code\ngh pr create --fill >/dev/null\ngh pr view 31 --json url --jq .url",
+      output: "https://github.com/owner/repository/pull/31",
+      linked: [],
+    },
+    {
+      name: "a create beside a named read after heredoc text with an apostrophe",
+      input:
+        "echo '<<FAKE'; cat <<EOF\n'\nEOF\ngh pr create --fill >/dev/null\ngh pr view 31 --json url --jq .url",
+      output: "<<FAKE\n'\nhttps://github.com/owner/repository/pull/31",
       linked: [],
     },
     {

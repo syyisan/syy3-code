@@ -671,6 +671,10 @@
       "types": "./src/markdownMath.ts",
       "import": "./src/markdownMath.ts"
     },
+    "./markdownClipboard": {
+      "types": "./src/markdownClipboard.ts",
+      "import": "./src/markdownClipboard.ts"
+    },
     "./url": {
       "types": "./src/url.ts",
       "import": "./src/url.ts"

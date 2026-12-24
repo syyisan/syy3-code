@@ -8735,6 +8735,76 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("a refused live model switch never ends a server the agent left listening", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const picked = "claude-fable-5-2";
+        const allowed = "claude-opus-5-5";
+        let serverListening = true;
+        const harness = yield* makeWakeHarnessWithOptions({
+          close: Queue.shutdown,
+          freshQueueOnReopen: true,
+          hasListeningServer: Effect.sync(() => serverListening),
+          setModel: (model) =>
+            model === picked
+              ? Effect.fail(
+                  new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+                    method: "setModel",
+                    cause: new Error("restricted"),
+                  }),
+                )
+              : Effect.void,
+        });
+        const now = yield* DateTime.now;
+        const start = (ordinal: number, model: string) =>
+          harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make(`attempt-refused-switch-server:${ordinal}`),
+              text: `Request ${ordinal}`,
+              attachments: [],
+              providerTurnOrdinal: ordinal,
+              modelSelection: { instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID, model },
+            }),
+          );
+        const finish = Effect.fnUntraced(function* (uuid: string) {
+          yield* harness.offerAndWait(makeResultFrame({ uuid, result: "Done." }));
+          yield* Queue.take(harness.terminalReceipts);
+        });
+        yield* start(1, allowed);
+        yield* finish("00000000-0000-4000-8000-000000000e01");
+
+        const refused = yield* start(2, picked).pipe(Effect.flip);
+        assert.instanceOf(
+          refused.cause,
+          ClaudeAdapterV2.ClaudeBackgroundWorkBlocksQueryReplacementError,
+        );
+        assert.lengthOf(harness.processQueues, 1);
+
+        // The model that works still runs in the same process.
+        yield* start(3, allowed);
+        yield* finish("00000000-0000-4000-8000-000000000e02");
+        assert.lengthOf(harness.processQueues, 1);
+
+        serverListening = false;
+        yield* start(4, picked);
+        assert.lengthOf(harness.processQueues, 2);
+        assert.equal(harness.getOpenedOptions()?.model, picked);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("sends the model id Claude Code reported for the selected catalog model", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -22295,6 +22365,16 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000693", result: "Shipped." }),
       );
       yield* harness.awaitTerminal(4);
+      // A watch update reaches Claude as user input, so a prediction can imitate one.
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "prompt_suggestion",
+          suggestion: "Update on pull request #42: checks passed",
+          uuid: "00000000-0000-4000-8000-000000000695",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
       yield* Queue.offer(
         harness.sdkMessages,
         claudeSdkFrame({

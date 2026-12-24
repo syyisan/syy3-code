@@ -1030,6 +1030,49 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect.each([{ added: "Downloads" }, { added: "a symlinked home" }] as const)(
+      "imports only the added folder's own conversations from $added",
+      ({ added }) =>
+        Effect.gen(function* () {
+          if (added === "a symlinked home" && !symlinksSupported) return;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* TestClock.setTime(Date.parse("2026-01-02T00:00:00.000Z"));
+          const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+          const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+          const base = yield* fileSystem.realPath(yield* makeTempDir("t3code-added-home-"));
+          const homeDir = path.join(base, "home");
+          const downloads = path.join(homeDir, "Downloads");
+          const nested = path.join(downloads, "nested");
+          yield* fileSystem.makeDirectory(nested, { recursive: true });
+          const homeAlias = path.join(base, "alias");
+          if (added === "a symlinked home") yield* fileSystem.symlink(homeDir, homeAlias);
+          for (const [index, cwd] of [homeDir, downloads, nested].entries()) {
+            yield* writeTranscript({
+              filePath: path.join(claudeHomePath, "projects", `-slug-${index}`, "session.jsonl"),
+              contents: claudeTranscript(cwd, `00000000-0000-4000-8000-00000000000${index}`),
+              mtimeMs: Date.parse("2026-01-01T00:00:00.000Z") + index,
+            });
+          }
+          const workspaceRoot = added === "Downloads" ? downloads : homeAlias;
+          const importedFrom = (importedWorkspaceRoots: ReadonlyArray<string>) =>
+            runRecentThreads({
+              claudeHomePath,
+              codexHomePath,
+              importedWorkspaceRoots,
+              workspaceRoot,
+            }).pipe(
+              Effect.provideService(HostProcess.HomeDirectory, homeDir),
+              Effect.map((threads) => threads.map((thread) => thread.providerSessionId)),
+            );
+
+          expect(yield* importedFrom([])).toEqual([]);
+          expect(yield* importedFrom([workspaceRoot])).toEqual([
+            `00000000-0000-4000-8000-00000000000${added === "Downloads" ? 1 : 0}`,
+          ]);
+        }),
+    );
+
     it.effect("drops candidates whose directory no longer exists", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
@@ -2878,6 +2921,71 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
 
         expect(outcomes).toEqual([{ _tag: "Skipped", reason: "unreadable" }]);
       }),
+    );
+
+    it.effect.each([
+      { base: "missing", reason: "unreadable" },
+      { base: "malformed", reason: "unreadable" },
+      { base: "over the limit", reason: "limit" },
+    ] as const)(
+      "imports a rewound Codex thread only once its inherited history is readable ($base)",
+      ({ base, reason }) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+          yield* TestClock.setTime(nowMs);
+          const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+          const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+          const workspaceRoot = yield* makeTempDir("t3code-workspace-");
+          const dir = path.join(codexHomePath, "sessions", "2026", "08", "24");
+          const threadId = "019a0000-0000-7000-8000-000000000001";
+          const rolloutId = "019a0000-0000-7000-8000-000000000002";
+          const missingId = "019a0000-0000-7000-8000-000000000003";
+          const prompt = (message: string) =>
+            encodeTranscriptRecord({
+              type: "event_msg",
+              payload: { type: "user_message", message },
+            });
+          const meta = (payload: object) =>
+            encodeTranscriptRecord({
+              type: "session_meta",
+              payload: { id: threadId, cwd: workspaceRoot, ...payload },
+            });
+          const kept = `${meta({})}\n${prompt("Kept request")}\n`;
+          const validBase = { thread_id: threadId, end_byte_offset: Buffer.byteLength(kept) };
+          const writeRewound = (historyBase: object) =>
+            writeTranscript({
+              filePath: path.join(
+                dir,
+                `rollout-2026-08-24T11-00-00-${threadId}_${rolloutId}.jsonl`,
+              ),
+              contents: `${meta({ history_base: historyBase })}\n${prompt("Ask again")}\n`,
+              mtimeMs: nowMs,
+            });
+          yield* writeTranscript({
+            filePath: path.join(dir, `rollout-2026-08-24T10-00-00-${threadId}.jsonl`),
+            contents: `${kept}${prompt("Rewound request")}\n`,
+            mtimeMs: nowMs - 60_000,
+          });
+          yield* writeRewound(
+            {
+              missing: { ...validBase, thread_id: missingId },
+              malformed: { thread_id: threadId },
+              "over the limit": { ...validBase, end_byte_offset: 5 * 1024 ** 3 },
+            }[base],
+          );
+          const input = { claudeHomePath, codexHomePath, workspaceRoot };
+
+          // The older rollout must not stand in: it still holds the rewound request.
+          expect(yield* runRecentThreadOutcomes(input)).toEqual([{ _tag: "Skipped", reason }]);
+
+          yield* writeRewound(validBase);
+          expect(
+            (yield* runRecentThreads(input)).map((thread) =>
+              thread.messages.map((message) => message.text),
+            ),
+          ).toEqual([["Kept request", "Ask again"]]);
+        }),
     );
 
     it.effect("skips excessive records without blocking an older valid transcript", () =>

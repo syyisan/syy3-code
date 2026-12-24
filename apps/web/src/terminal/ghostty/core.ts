@@ -203,6 +203,8 @@ export interface GhosttyMouseInput {
   readonly screenHeight: number;
   readonly cellWidth: number;
   readonly cellHeight: number;
+  readonly cols: number;
+  readonly rows: number;
   readonly paddingLeft: number;
   readonly paddingRight: number;
   readonly paddingTop: number;
@@ -214,6 +216,17 @@ export interface GhosttyMouseInput {
 // advertises xterm-256color, whose kf15/kf27/... are CSI 1;m R. Terminfo keys only apply in
 // keypad-transmit mode (smkx), so that mode marks a terminfo reader; raw parsers never set it.
 const MODIFIED_F3 = /^\x1b\[13;(\d+)~$/;
+// Ghostty's legacy fixterms encoder sends these chords as CSI-u, which plain shells do not parse.
+// Match xterm's control bytes unless an app enabled the Kitty keyboard protocol.
+const LEGACY_CTRL_CSI_U = new Map([
+  ["\x1b[96;5u", "\x00"], // Ctrl+`
+  ["\x1b[64;5u", "\x00"], // Ctrl+@ (Ctrl+Shift+2)
+  ["\x1b[105;5u", "\t"], // Ctrl+I
+  ["\x1b[73;5u", "\t"], // Ctrl+CapsLock+I
+  ["\x1b[109;5u", "\r"], // Ctrl+M
+  ["\x1b[77;5u", "\r"], // Ctrl+CapsLock+M
+  ["\x1b[91;5u", "\x1b"], // Ctrl+[
+]);
 /** Mouse report input: UTF-8 text, or one UTF-16 code unit per byte when `binary`. */
 interface GhosttyMouseReport {
   readonly data: string;
@@ -238,6 +251,7 @@ function encoderAxis(
   position: number,
   screen: number,
   cell: number,
+  cells: number,
   paddingStart: number,
   paddingEnd: number,
   pixelReports: boolean,
@@ -248,10 +262,13 @@ function encoderAxis(
   }
   const scale = wholeCell / cell;
   const start = Math.round(paddingStart);
-  const end = Math.round(paddingEnd);
+  // Use the known cell count: deriving it from padding arithmetic can drop the last cell.
+  const grid = Math.min(cells, Math.floor((screen - paddingStart - paddingEnd) / cell)) * wholeCell;
+  // Space past the grid (a narrower shared PTY) is padding, so clicks there clamp to the edge.
+  const end = Math.max(Math.round(paddingEnd), Math.ceil((screen - paddingStart) * scale) - grid);
   return {
     position: Math.max(0, start + (position - paddingStart) * scale),
-    screen: start + end + Math.floor((screen - paddingStart - paddingEnd) / cell) * wholeCell,
+    screen: start + grid + end,
     cell: wholeCell,
     paddingStart: start,
     paddingEnd: end,
@@ -685,7 +702,7 @@ export class GhosttyTerminalCore {
       ghosttyUnshiftedCodepoint(event, this.keyboardLayoutMap),
     );
 
-    const text = event.key.length === 1 ? event.key : "";
+    const text = [...event.key].length === 1 ? event.key : "";
     const textBytes = encoder.encode(text);
     const textPointer = textBytes.length === 0 ? 0 : this.runtime.alloc(textBytes.length);
     if (textPointer !== 0) this.runtime.bytes(textPointer, textBytes.length).set(textBytes);
@@ -712,6 +729,15 @@ export class GhosttyTerminalCore {
     );
     this.runtime.free(written, USIZE_BYTES);
     if (textPointer !== 0) this.runtime.free(textPointer, textBytes.length);
+    // With Caps Lock on, Ghostty can report Ctrl+Shift+I and Ctrl+Shift+M without the Shift modifier.
+    const legacy = LEGACY_CTRL_CSI_U.get(encoded);
+    if (
+      legacy !== undefined &&
+      !event.metaKey &&
+      !(event.shiftKey && /^[im]$/i.test(event.key)) &&
+      this.kittyKeyboardFlags() === 0
+    )
+      return legacy;
     return MODIFIED_F3.test(encoded) && this.modeEnabled(66) && this.kittyKeyboardFlags() === 0
       ? encoded.replace(MODIFIED_F3, "\x1b[1;$1R")
       : encoded;
@@ -782,6 +808,7 @@ export class GhosttyTerminalCore {
       input.x,
       input.screenWidth,
       input.cellWidth,
+      input.cols,
       input.paddingLeft,
       input.paddingRight,
       pixelReports,
@@ -790,6 +817,7 @@ export class GhosttyTerminalCore {
       input.y,
       input.screenHeight,
       input.cellHeight,
+      input.rows,
       input.paddingTop,
       input.paddingBottom,
       pixelReports,
