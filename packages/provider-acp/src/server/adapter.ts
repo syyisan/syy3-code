@@ -9875,11 +9875,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             (yield* sessionHasPendingBackgroundWork) ||
             (yield* hasRunningDetachedCommand)
           ) {
-            const replacement = yield* startReplacementAcpRuntime(threadId, (candidate) =>
-              commitReplacementSession(threadId, candidate),
-            );
-            // A new process never knew the earlier sessions, and may reuse their ids.
-            retiredSessionIds.clear();
+            const replacement = yield* startReplacementAcpRuntime(threadId, (candidate) => {
+              // A new process never knew the earlier sessions, and may reuse their ids. Cleared
+              // before the commit, which is followed by the updates held since the process began.
+              retiredSessionIds.clear();
+              return commitReplacementSession(threadId, candidate);
+            });
             yield* forgetReplaced(replacement.sessionId);
             return replacement;
           }
@@ -9887,21 +9888,28 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const retiring = [...replaced, ...nativeChildren.keys()].filter(
             (sessionId) => !retiredSessionIds.has(sessionId),
           );
-          for (const sessionId of retiring) retiredSessionIds.add(sessionId);
-          const started = yield* runtime
-            .newSession(acpMcpActivation(yield* readMcpContext(threadId)))
-            .pipe(
-              Effect.onError(() =>
-                Effect.sync(() => {
-                  for (const sessionId of retiring) retiredSessionIds.delete(sessionId);
-                }),
-              ),
-            );
-          retiredSessionIds.delete(started.sessionId);
-          yield* cancelPendingRuntimeRequests();
-          yield* commitReplacementSession(threadId, started);
-          yield* forgetReplaced(started.sessionId);
-          return started;
+          // Only the request can be stopped: once it succeeds, the switch to the new session finishes.
+          return yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              for (const sessionId of retiring) retiredSessionIds.add(sessionId);
+              const started = yield* restore(
+                readMcpContext(threadId).pipe(
+                  Effect.flatMap((mcpContext) => runtime.newSession(acpMcpActivation(mcpContext))),
+                ),
+              ).pipe(
+                Effect.onError(() =>
+                  Effect.sync(() => {
+                    for (const sessionId of retiring) retiredSessionIds.delete(sessionId);
+                  }),
+                ),
+              );
+              retiredSessionIds.delete(started.sessionId);
+              yield* cancelPendingRuntimeRequests();
+              yield* commitReplacementSession(threadId, started);
+              yield* forgetReplaced(started.sessionId);
+              return started;
+            }),
+          );
         });
 
         // Read before the session exists: its own config updates replace what the client showed.

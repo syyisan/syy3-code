@@ -4357,6 +4357,18 @@ it.effect("refuses a live question answer with an unknown question id or too few
             multiSelect: true,
             minSelections: 2,
           },
+          {
+            id: "blanks",
+            header: "Blanks",
+            question: "Which values?",
+            options: [
+              { label: "Empty", description: "Empty", value: "" },
+              { label: "Space", description: "Space", value: " " },
+              { label: "A", description: "A", value: "a" },
+            ],
+            multiSelect: true,
+            minSelections: 2,
+          },
         ],
       },
     });
@@ -4389,6 +4401,7 @@ it.effect("refuses a live question answer with an unknown question id or too few
       ["none", "targets", { targets: [] }],
       ["omitted", "targets", {}],
       ["optional", "extras", { targets: ["web", "server"], extras: ["lint"] }],
+      ["blank", "blanks", { targets: ["web", "server"], blanks: [""] }],
     ] as const) {
       const error = yield* respond(name, answers).pipe(Effect.flip);
       assert.equal(
@@ -4398,7 +4411,7 @@ it.effect("refuses a live question answer with an unknown question id or too few
       );
       assert.equal((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
     }
-    yield* respond("enough", { targets: ["web", "server"], extras: [] });
+    yield* respond("enough", { targets: ["web", "server"], extras: [], blanks: ["", " "] });
     assert.notEqual((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
   }).pipe(Effect.provide(layerTest)),
 );
