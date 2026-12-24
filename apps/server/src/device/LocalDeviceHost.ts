@@ -167,7 +167,7 @@ const androidSdk = Effect.gen(function* () {
   ];
   // A stale ANDROID_HOME can name a partial SDK while a usable one sits elsewhere: prefer a
   // complete SDK, then one with adb (enough for connected phones), then emulator alone.
-  let adbOnly: { root: string; adb: boolean; emulator: boolean } | undefined;
+  let adbOnly: Effect.Success<ReturnType<typeof inspect>> | undefined;
   let emulatorOnly: typeof adbOnly;
   for (const root of candidates) {
     const sdk = yield* inspect(root);
