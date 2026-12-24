@@ -19,6 +19,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as References from "effect/References";
+import * as Sink from "effect/Sink";
 import {
   HttpClient,
   HttpClientRequest,
@@ -507,17 +508,23 @@ describe("attachment upload route", () => {
     partRemoved: Deferred.Deferred<void>,
   ) {
     const fileSystem = yield* FileSystem.FileSystem;
-    const partOpened = yield* Deferred.make<void>();
+    const partWritten = yield* Deferred.make<void>();
     const observed = FileSystem.FileSystem.of({
       ...fileSystem,
-      sink: (path, options) => {
-        Deferred.doneUnsafe(partOpened, Effect.void);
-        return fileSystem.sink(path, options);
-      },
+      sink: (path) =>
+        Sink.forEach((chunk: Uint8Array) =>
+          fileSystem
+            .writeFile(path, chunk, { flag: "a" })
+            .pipe(Effect.andThen(Deferred.succeed(partWritten, undefined))),
+        ),
       remove: (path, options) =>
         fileSystem
           .remove(path, options)
-          .pipe(Effect.ensuring(Deferred.succeed(partRemoved, undefined))),
+          .pipe(
+            Effect.ensuring(
+              path.endsWith(".part") ? Deferred.succeed(partRemoved, undefined) : Effect.void,
+            ),
+          ),
     });
     const services = yield* Layer.build(
       HttpRouter.serve(ServerHttp.layerAttachmentUploadRoute, { disableListenLog: true }).pipe(
@@ -549,7 +556,7 @@ describe("attachment upload route", () => {
       request.once("response", (response) => resume(Effect.succeed(response.statusCode)));
     });
     request.write(new Uint8Array(1024));
-    return { request, status, partOpened };
+    return { request, status, partWritten };
   });
 
   const layerUpload = Layer.mergeAll(
@@ -562,8 +569,9 @@ describe("attachment upload route", () => {
       const config = yield* ServerConfig.ServerConfig;
       const fileSystem = yield* FileSystem.FileSystem;
       const partRemoved = yield* Deferred.make<void>();
-      const { request, partOpened } = yield* startUpload({}, partRemoved);
-      yield* Deferred.await(partOpened);
+      const { request, partWritten } = yield* startUpload({}, partRemoved);
+      yield* Deferred.await(partWritten);
+      expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toHaveLength(1);
       request.destroy();
       yield* Deferred.await(partRemoved);
       expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([]);
