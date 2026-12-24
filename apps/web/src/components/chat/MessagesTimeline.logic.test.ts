@@ -1727,6 +1727,56 @@ describe("deriveMessagesTimelineRows", () => {
     },
   );
 
+  it.each(["sending", "pending", "read"] as const)(
+    "places a %s steer around the ongoing work",
+    (state) => {
+      const runId = RunId.make("steered-run");
+      const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+      const work = (id: string, second: number): TimelineEntry => ({
+        kind: "work",
+        id,
+        createdAt: time(second),
+        entry: { id, createdAt: time(second), runId, label: "Ran command", tone: "tool" },
+      });
+      const steer: TimelineEntry = {
+        kind: "message",
+        id: "steer",
+        createdAt: time(5),
+        message: {
+          id: MessageId.make("steer"),
+          role: "user",
+          text: "steer",
+          runId: state === "sending" ? null : runId,
+          inputIntent: "steer",
+          createdAt: time(5),
+          updatedAt: time(5),
+          streaming: false,
+        },
+        ...(state === "sending"
+          ? { optimistic: true }
+          : {
+              projectedItem: {
+                item: { status: state === "pending" ? "pending" : "completed" },
+              } as OrchestrationV2ProjectedTurnItem,
+            }),
+      };
+      const rowIds = deriveMessagesTimelineRows({
+        timelineEntries: [work("before", 3), steer, work("after", 8)],
+        latestRun: { runId, status: "running", startedAt: time(0), completedAt: null },
+        isWorking: true,
+        activeTurnStartedAt: time(0),
+        expandedRunIds: new Set(),
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      }).map((row) => row.id);
+      if (state === "read") {
+        expect(rowIds.indexOf("steer")).toBeLessThan(rowIds.length - 1);
+      } else {
+        expect(rowIds.at(-1)).toBe("steer");
+      }
+    },
+  );
+
   it("splits a settled turn's work at each steer and keeps the total time on top", () => {
     const runId = RunId.make("steered-run");
     const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();

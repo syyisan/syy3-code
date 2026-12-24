@@ -3220,6 +3220,14 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             ...Array.from({ length: 20_000 }, () => toolResult),
             record({ type: "user", message: { role: "user", content: "Latest prompt" } }),
             record({
+              type: "attachment",
+              attachment: {
+                type: "queued_command",
+                prompt: "Sent mid-turn",
+                commandMode: "prompt",
+              },
+            }),
+            record({
               type: "assistant",
               message: {
                 role: "assistant",
@@ -3249,6 +3257,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
               { role: "user", text: "First prompt" },
               { role: "assistant", text: "First reply" },
               { role: "user", text: "Latest prompt" },
+              { role: "user", text: "Sent mid-turn" },
             ],
           },
         ]);
@@ -3787,6 +3796,77 @@ describe("parseAgentSessionTranscript", () => {
     },
   );
 
+  it("omits the Claude Desktop scratch workspace reminder from imported user text", () => {
+    const reminder =
+      "<system-reminder>\nThe user started this session without choosing a project folder, so your working directory is a scratch workspace the app created for it: /fixture.\n</system-reminder>";
+    const quoted = "<system-reminder>Example quoted by the user</system-reminder>";
+    const indented = "    const answer = 42;\n    console.log(answer);";
+    const notification = "<task-notification>example</task-notification>\nExplain this XML.";
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        ...[
+          reminder,
+          `${reminder}\nReview the fixture.`,
+          `${reminder}\r\n${indented}`,
+          `${reminder}\n${notification}`,
+          quoted,
+        ].map((content) =>
+          encodeTranscriptRecord({
+            type: "user",
+            sessionId: "claude-session",
+            message: { role: "user", content },
+          }),
+        ),
+        encodeTranscriptRecord({ type: "assistant", message: { content: "Fixture answer" } }),
+      ].join("\n"),
+      source: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-24T12:00:00.000Z"),
+    });
+    expect(thread).toMatchObject({
+      title: "Review the fixture.",
+      messages: [
+        { role: "user", text: "Review the fixture." },
+        { role: "user", text: indented },
+        { role: "user", text: notification },
+        { role: "user", text: quoted },
+        { role: "assistant", text: "Fixture answer" },
+      ],
+    });
+  });
+
+  it("derives a Claude project import title from the prompt rather than its metadata", () => {
+    const tag = '<project id="chan_fixture" type="project">';
+    const context = `${tag}\nSynthetic project context\n</project>`;
+    const prompt = `${context}\nReview the fixture.`;
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        ...[tag, context, prompt].map((content) =>
+          encodeTranscriptRecord({
+            type: "user",
+            sessionId: "claude-session",
+            message: { role: "user", content },
+          }),
+        ),
+        encodeTranscriptRecord({ type: "assistant", message: { content: "Fixture answer" } }),
+      ].join("\n"),
+      source: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-24T12:00:00.000Z"),
+    });
+    expect(thread).toMatchObject({
+      title: "Review the fixture.",
+      messages: [
+        { role: "user", text: tag },
+        { role: "user", text: context },
+        { role: "user", text: prompt },
+        { role: "assistant", text: "Fixture answer" },
+      ],
+    });
+  });
+
   it("keeps Claude text and titles while dropping malformed and tool records", () => {
     const thread = AgentSessionScanner.parseAgentSessionTranscript({
       contents: [
@@ -4271,6 +4351,65 @@ describe("parseAgentSessionTranscript", () => {
     });
 
     expect(thread).toBeNull();
+  });
+
+  it("keeps a Claude prompt sent mid-turn, which Claude stores as a queued_command attachment", () => {
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        JSON.stringify({
+          type: "user",
+          sessionId: "claude-session",
+          message: { role: "user", content: "Run the tests" },
+        }),
+        JSON.stringify({
+          type: "attachment",
+          sessionId: "claude-session",
+          attachment: {
+            type: "queued_command",
+            prompt: "Also fix the lint errors",
+            commandMode: "prompt",
+          },
+        }),
+        JSON.stringify({
+          type: "attachment",
+          sessionId: "claude-session",
+          attachment: {
+            type: "queued_command",
+            prompt: "<task-notification>done</task-notification>",
+            commandMode: "task-notification",
+          },
+        }),
+        JSON.stringify({
+          type: "attachment",
+          sessionId: "claude-session",
+          attachment: {
+            type: "queued_command",
+            prompt: '<agent-message from="a7997689">Subagent report</agent-message>',
+            commandMode: "prompt",
+            isMeta: true,
+          },
+        }),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "claude-session",
+          message: {
+            role: "assistant",
+            model: "claude-sonnet-5",
+            content: [{ type: "text", text: "Tests pass and lint is fixed" }],
+          },
+        }),
+      ].join("\n"),
+      source: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-24T12:00:00.000Z"),
+    });
+
+    expect(thread?.messages.map(({ role, text }) => ({ role, text }))).toEqual([
+      { role: "user", text: "Run the tests" },
+      { role: "user", text: "Also fix the lint errors" },
+      { role: "assistant", text: "Tests pass and lint is fixed" },
+    ]);
   });
 
   it("uses the canonical Codex event when its turn has generated response context", () => {

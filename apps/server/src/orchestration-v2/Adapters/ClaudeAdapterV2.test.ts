@@ -4089,6 +4089,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly stopTask?: (
       taskId: string,
     ) => Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
+    readonly hasListeningServer?: Effect.Effect<boolean>;
     readonly backgroundTasks?: (
       toolUseId: string,
     ) => Effect.Effect<boolean, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
@@ -4275,6 +4276,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                   Effect.sync(() => {
                     renameCalls.push(title);
                   }).pipe(Effect.andThen(() => options?.renameSession?.(title) ?? Effect.void)),
+                hasListeningServer: options?.hasListeningServer ?? Effect.succeed(false),
                 backgroundTasks: options?.backgroundTasks ?? (() => Effect.succeed(false)),
                 mcpServerStatus: options?.mcp?.mcpServerStatus ?? Effect.succeed([]),
                 readMcpResource:
@@ -10026,6 +10028,62 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       ),
     );
+
+    it.effect("keeps a process whose agent left a server listening until it stops", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const install = yield* makeInstall;
+          let serverListening = true;
+          const harness = yield* makeWakeHarnessWithOptions({
+            settings: install.settings,
+            close: (messages) => Queue.shutdown(messages),
+            freshQueueOnReopen: true,
+            hasListeningServer: Effect.sync(() => serverListening),
+          });
+          const now = yield* DateTime.now;
+          const turn = (ordinal: number, modelSelection: ModelSelection) =>
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make(`attempt-updated-cli-server:${ordinal}`),
+              text: `Request ${ordinal}`,
+              attachments: [],
+              providerTurnOrdinal: ordinal,
+              modelSelection,
+            });
+          const settle = Effect.gen(function* () {
+            yield* harness.offerAndWait(turnOneResult);
+            yield* Queue.take(harness.terminalReceipts);
+          });
+          yield* harness.runtime.startTurn(turn(1, opus));
+          const originalOptions = harness.getOpenedOptions();
+          yield* settle;
+
+          install.update();
+          yield* harness.runtime.startTurn(turn(2, sonnet));
+          yield* settle;
+          assert.deepEqual(harness.liveSelectionChanges[0], { model: "claude-sonnet-4-6" });
+          assert.strictEqual(harness.getOpenedOptions(), originalOptions);
+          assert.lengthOf(harness.processQueues, 1);
+
+          serverListening = false;
+          yield* harness.runtime.startTurn(turn(3, sonnet));
+          assert.lengthOf(harness.processQueues, 2);
+          assert.equal(harness.getOpenedOptions()?.model, "claude-sonnet-4-6");
+          assert.lengthOf(harness.offeredMessages, 3);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
+    );
   });
 
   // regression: #17270 root text_delta frames stream the reply before the block's snapshot
@@ -14371,6 +14429,107 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       if (item?.type !== "web_search") return;
       assert.deepEqual(item.results, [
         { url: "https://acme.test/page", snippet: "x".repeat(7999) },
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("shows the fetched summary, not the raw result JSON, for WebFetch", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-webfetch-summary"),
+          text: "Fetch the page",
+          attachments: [],
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "assistant",
+          uuid: "00000000-0000-4000-8000-000000000714",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            id: "msg_webfetch",
+            model: "claude-sonnet-4-6",
+            type: "message",
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "fetch1",
+                name: "WebFetch",
+                input: { url: "https://acme.test/page", prompt: "Summarize" },
+              },
+            ],
+            stop_reason: "tool_use",
+            stop_sequence: null,
+            usage: {
+              input_tokens: 1,
+              output_tokens: 1,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+          },
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "user",
+          uuid: "00000000-0000-4000-8000-000000000715",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "fetch1",
+                content: "The page summary",
+              },
+            ],
+          },
+          tool_use_result: {
+            bytes: 1200,
+            code: 200,
+            codeText: "OK",
+            result: "The page summary",
+            durationMs: 12,
+            url: "https://acme.test/page",
+          },
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000716", result: "Done" }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const item = harness.events
+        .flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.nativeItemRef?.nativeId === "fetch1"
+            ? [event.turnItem]
+            : [],
+        )
+        .at(-1);
+      assert.equal(item?.type, "web_search");
+      if (item?.type !== "web_search") return;
+      assert.deepEqual(item.results, [
+        { url: "https://acme.test/page", snippet: "The page summary" },
       ]);
     }).pipe(
       Effect.scoped,

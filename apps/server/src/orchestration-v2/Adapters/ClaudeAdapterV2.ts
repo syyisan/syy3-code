@@ -901,6 +901,11 @@ export interface ClaudeAgentSdkQuerySession {
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  /**
+   * Whether a server the thread's agent started, such as a dev server or a database, is listening.
+   * Closing this process ends it. Scans the host's ports, so ask only before closing.
+   */
+  readonly hasListeningServer?: Effect.Effect<boolean>;
 }
 
 type ClaudeQueryStreamExit = Exit.Exit<void, ClaudeAgentSdkQueryRunnerError>;
@@ -2242,6 +2247,7 @@ export const layerQueryRunner: Layer.Layer<
               }),
             ),
           ),
+        hasListeningServer: portDiscovery.hasAgentServerForThreads(new Set([input.threadId])),
         mcpServerStatus: Effect.tryPromise({
           try: () => queryRuntime.mcpServerStatus(),
           catch: (cause) => queryRunnerError(cause, "mcpServerStatus"),
@@ -4723,6 +4729,19 @@ const CLAUDE_COMMAND_EXIT_CODE = /^(?:Error: )?Exit code (\d{1,9})(?:\n|$)/;
 function claudeCommandExitCode(outputText: string): number | undefined {
   const match = CLAUDE_COMMAND_EXIT_CODE.exec(outputText);
   return match?.[1] === undefined ? undefined : Number(match[1]);
+}
+
+// WebFetch's structured result carries the fetched summary in `result` beside HTTP metadata.
+function claudeWebFetchOutputText(output: ClaudeNativeToolOutput): string {
+  const value = claudeNativeToolOutputValue(output);
+  if (output.type !== "structured_tool_use_result" || typeof value !== "object" || value === null) {
+    return claudeNativeToolOutputText(output);
+  }
+  const result = Reflect.get(value, "result");
+  if (typeof result === "string") return result;
+  return output.fallbackValue === undefined
+    ? claudeNativeToolOutputText(output)
+    : claudeSubagentRawResultText({ type: "content_block", value: output.fallbackValue });
 }
 
 // Claude Code wraps a foreground Agent result in notes for the parent model, not the report: the
@@ -8537,7 +8556,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? claudeCommandOutputText(input.output)
               : itemType === "file_change"
                 ? claudeFileChangeText(input.output)
-                : claudeNativeToolOutputText(input.output);
+                : input.classification.normalizedName === "webfetch"
+                  ? claudeWebFetchOutputText(input.output)
+                  : claudeNativeToolOutputText(input.output);
           const exitCode =
             itemType === "command_execution" && input.status === "failed"
               ? claudeCommandExitCode(outputText)
@@ -15238,7 +15259,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             !existing.stopping &&
             existing.startedWithApiModelId !== compiledSelection.apiModelId &&
             claudeProgramWasReplaced(existing.program, yield* readProgram) &&
-            !(yield* liveProcessRunsBackgroundWork(existing));
+            !(yield* liveProcessRunsBackgroundWork(existing)) &&
+            !(yield* existing.query.hasListeningServer ?? Effect.succeed(false));
           if (
             !startsUpdatedProgram &&
             !turnInput.resume &&
