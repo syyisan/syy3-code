@@ -41,6 +41,7 @@ import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServerHttp from "./http.ts";
 import {
+  exemptLongUploadsFromRequestTimeout,
   guardHttpResponseWriteErrors,
   keepIdleConnections,
   rejectRequestsUntilServing,
@@ -447,7 +448,9 @@ const layerHttpServer = Layer.unwrap(
               })
             : NodeHttp.createServer();
         const server = rejectRequestsUntilServing(
-          keepIdleConnections(guardHttpResponseWriteErrors(rawServer)),
+          exemptLongUploadsFromRequestTimeout(
+            keepIdleConnections(guardHttpResponseWriteErrors(rawServer)),
+          ),
           () => Ref.getUnsafe(migrationProgress.current),
         );
         if (config.privateNetworkOnly) {

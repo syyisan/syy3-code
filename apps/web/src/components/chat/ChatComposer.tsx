@@ -400,7 +400,18 @@ export interface ChatComposerHandle {
   attachmentLimitFor: (
     threadRef: ScopedThreadRef,
     file: Pick<File, "name" | "type">,
-  ) => { readonly maxBytes: number } | { readonly error: string } | null;
+  ) =>
+    | { readonly maxBytes: number; readonly indirectUploadRoute: boolean }
+    | { readonly error: string }
+    | null;
+  /**
+   * Adds a file on this machine by its path, only where the agent may read this machine's files
+   * and its backend is known to share this disk. Null for another thread.
+   */
+  attachLocalFilePathToThread: (
+    threadRef: ScopedThreadRef,
+    path: string,
+  ) => Promise<boolean> | null;
   addDroppedFolders: (folders: File[]) => void;
   hasPendingAttachments: () => boolean;
   insertTextAtEnd: (
@@ -470,6 +481,7 @@ export interface ChatComposerProps {
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
   maxFileAttachmentBytes: number | null;
+  indirectUploadRoute: boolean;
   routeKind: "server" | "draft";
   routeThreadRef: ScopedThreadRef;
   draftId: DraftId | null;
@@ -662,6 +674,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     supportsAttachmentUploads,
     supportsQuestionAttachments,
     maxFileAttachmentBytes,
+    indirectUploadRoute,
     routeKind,
     routeThreadRef,
     draftId,
@@ -992,6 +1005,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       attachmentUploadsCapabilityKnown,
       supportsAttachmentUploads,
       maxFileAttachmentBytes,
+      indirectUploadRoute,
     },
     m,
   );
@@ -3283,8 +3297,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
   };
 
-  const resolveFolderTarget = () =>
+  const resolveFolderTarget = (trustSavedLoopback = true) =>
     folderDropTarget({
+      trustSavedLoopback,
       localEnvironmentDisabled: isLocalEnvironmentDisabled(),
       environmentId,
       primaryEnvironmentId,
@@ -3323,10 +3338,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       target,
     });
 
-  const createLocalFileFallbackPathResolver = () =>
-    canUseLocalFileFallback()
-      ? (file: File) => resolveLocalFilePath(file, window.desktopBridge?.getPathForFile)
-      : null;
+  const createLocalFileFallbackPathResolver = () => {
+    if (!canUseLocalFileFallback()) return null;
+    const sharesDisk = resolveFolderTarget(false) !== "remote";
+    return (file: File, replacesUpload: boolean) =>
+      replacesUpload && !sharesDisk
+        ? null
+        : resolveLocalFilePath(file, window.desktopBridge?.getPathForFile);
+  };
 
   const commitLocalFileFallbackPaths = (
     paths: ReadonlyArray<string>,
@@ -3370,13 +3389,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       readonly focus?: boolean;
     },
   ) => {
-    if (
-      entries.length === 0 ||
-      !composerMountedRef.current ||
-      attachmentTargetKeyRef.current !== options.originTargetKey
-    ) {
-      return { insertedCount: 0, failedEntries: [] };
+    // The editor now shows another draft, so no path goes in. A file that can upload still
+    // belongs to the draft it was added to.
+    const draftLeft = {
+      insertedCount: 0,
+      failedEntries: entries.filter((entry) => entry.file !== undefined),
+      draftLeft: true,
+    };
+    if (!composerMountedRef.current || attachmentTargetKeyRef.current !== options.originTargetKey) {
+      return draftLeft;
     }
+    if (entries.length === 0) return { insertedCount: 0, failedEntries: [] };
     const target = resolveFolderTarget();
     if (!canUseLocalFileFallback(target)) {
       return { insertedCount: 0, failedEntries: entries };
@@ -3405,7 +3428,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           !composerMountedRef.current ||
           attachmentTargetKeyRef.current !== options.originTargetKey
         ) {
-          return { insertedCount: 0, failedEntries: [] };
+          return draftLeft;
         }
         const paths = converted.filter((path): path is string => path !== null);
         const failedEntries = entries.filter((_, index) => converted[index] === null);
@@ -3439,6 +3462,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       attachmentTargetKey,
       attachmentDraftTarget,
       fileStagingLimit,
+      indirectUploadRoute,
       existingAttachmentNames: activeEditingQueuedAttachments?.map(
         ({ attachment }) => attachment.name,
       ),
@@ -4049,11 +4073,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (!composerBelongsToThread(threadRef)) return null;
         // Images are compressed during intake, so only the app ceiling applies before reading.
         if (classifyComposerAttachmentFile(file) !== "file") {
-          return { maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES };
+          return { maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES, indirectUploadRoute: false };
         }
         return fileStagingLimit === null
           ? { error: gt("This server does not support file attachments.") }
-          : { maxBytes: fileStagingLimit };
+          : { maxBytes: fileStagingLimit, indirectUploadRoute };
+      },
+      attachLocalFilePathToThread: (threadRef, path) => {
+        if (!composerBelongsToThread(threadRef) || speechInput.freezesEditor) return null;
+        // The caller can upload instead, so the backend must be known to share this disk.
+        if (resolveFolderTarget(false) === "remote") return Promise.resolve(false);
+        return insertLocalFileFallbackPathsStable([{ path, fallbackError: "" }], {
+          originTargetKey: attachmentTargetKeyRef.current,
+        }).then(({ insertedCount }) => insertedCount > 0);
       },
       addDroppedFolders: addComposerFoldersStable,
       hasPendingAttachments: () =>

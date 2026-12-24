@@ -7,7 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ChatAttachmentId } from "@t3tools/contracts";
+import { ChatAttachmentId, PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -15,6 +15,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -27,6 +28,7 @@ import {
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   deletePendingAttachment,
+  FreeDiskBytes,
   issueAttachmentUploadUrl,
   storeAttachmentUpload,
   validateAttachmentUploadToken,
@@ -334,6 +336,132 @@ describe("AttachmentUpload", () => {
 
       expect(NodeFS.existsSync(pendingPath)).toBe(false);
       expect(NodeFS.existsSync(claimedPath)).toBe(true);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  const signedClaims = Effect.fn(function* (input: Parameters<typeof issueAttachmentUploadUrl>[0]) {
+    const issued = yield* issueAttachmentUploadUrl(input);
+    const claims = yield* validateAttachmentUploadToken(
+      issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
+    );
+    if (!claims) throw new Error("Expected valid upload claims.");
+    return claims;
+  });
+
+  it.effect("counts large uploads in progress against the free disk space", () => {
+    const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1;
+    // One byte short of two uploads: each needs its size twice, on top of the 1 GiB reserve.
+    const freeDiskBytes = sizeBytes * 4 + 1024 ** 3 - 1;
+    return Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const largeInput = (name: string) => ({
+        type: "file" as const,
+        name,
+        mimeType: "video/mp4",
+        sizeBytes,
+      });
+      const [firstClaims, second, pausedClaims, racingClaims] = yield* Effect.forEach(
+        ["first.mp4", "second.mp4", "paused.mp4", "racing.mp4"] as const,
+        (name) => signedClaims(largeInput(name)),
+      );
+
+      // The first upload keeps its whole claim while its bytes arrive.
+      const reading = yield* Deferred.make<void>();
+      const first = yield* storeAttachmentUpload(
+        firstClaims!,
+        Stream.make(new Uint8Array(1)).pipe(
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(reading, undefined)).pipe(
+              Stream.flatMap(() => Stream.never),
+            ),
+          ),
+        ),
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(reading);
+
+      expect(
+        yield* storeAttachmentUpload(second!, Stream.die("A refused upload must not be read.")),
+      ).toMatchObject({ ok: false, status: 507 });
+      // The same answer comes before a client sends anything.
+      expect(yield* Effect.flip(issueAttachmentUploadUrl(largeInput("third.mp4")))).toMatchObject({
+        _tag: "AttachmentUploadNoSpaceError",
+      });
+
+      // An interrupted upload gives its room back, so the next one is read.
+      yield* Fiber.interrupt(first);
+      expect(yield* storeAttachmentUpload(second!, Stream.make(new Uint8Array(1)))).toMatchObject({
+        ok: false,
+        status: 400,
+      });
+
+      // An upload finishing while free disk space is sampled still counts against the sample.
+      const sampling = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const paused = yield* storeAttachmentUpload(
+        pausedClaims!,
+        Stream.die("A refused upload must not be read."),
+      ).pipe(
+        Effect.provideService(FreeDiskBytes, () =>
+          Deferred.succeed(sampling, undefined).pipe(
+            Effect.andThen(Deferred.await(resume)),
+            Effect.as(freeDiskBytes),
+          ),
+        ),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(sampling);
+      expect(
+        yield* storeAttachmentUpload(racingClaims!, Stream.make(new Uint8Array(1))),
+      ).toMatchObject({ ok: false, status: 400 });
+      yield* Deferred.succeed(resume, undefined);
+      expect(yield* Fiber.join(paused)).toMatchObject({ ok: false, status: 507 });
+      expect(NodeFS.readdirSync(config.attachmentsDir)).toEqual([]);
+    }).pipe(
+      Effect.provideService(FreeDiskBytes, () => Effect.succeed(freeDiskBytes)),
+      Effect.provide(layerTest),
+    );
+  });
+
+  it.effect("does not measure the disk for files within the usual cap", () =>
+    Effect.gen(function* () {
+      const claims = yield* signedClaims(uploadInput);
+      expect(yield* storeAttachmentUpload(claims, new Uint8Array(6))).toEqual({ ok: true });
+    }).pipe(
+      Effect.provideService(FreeDiskBytes, () => Effect.die("The disk must not be measured.")),
+      Effect.provide(layerTest),
+    ),
+  );
+
+  it.effect.each([
+    ["ENOSPC", 507],
+    ["EDQUOT", 507],
+    ["EIO", 500],
+  ] as const)("reports a write that fails with %s as %i and keeps nothing", ([code, status]) =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const claims = yield* signedClaims(uploadInput);
+      const failure = PlatformError.systemError({
+        _tag: "Unknown",
+        module: "FileSystem",
+        method: "write",
+        cause: Object.assign(new Error(code), { code }),
+      });
+      const stored = yield* storeAttachmentUpload(
+        claims,
+        Stream.make(new Uint8Array(3), new Uint8Array(3)),
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          // Writes the first bytes, then runs out of room.
+          sink: (path) =>
+            Sink.forEach((chunk: Uint8Array) =>
+              fileSystem.writeFile(path, chunk).pipe(Effect.andThen(Effect.fail(failure))),
+            ),
+        }),
+      );
+      expect(stored).toMatchObject({ ok: false, status });
+      expect(NodeFS.readdirSync(config.attachmentsDir)).toEqual([]);
     }).pipe(Effect.provide(layerTest)),
   );
 });

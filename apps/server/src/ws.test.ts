@@ -1478,7 +1478,7 @@ it.effect.each([
             label: "Config test",
             platform: { os: "linux", arch: "x64" },
             serverVersion: "0.0.0",
-            capabilities: { repositoryIdentity: false },
+            capabilities: { repositoryIdentity: false, fileAttachments: { maxUploadBytes: 50 } },
           }),
         }),
         Layer.mock(EnvironmentAuth.EnvironmentAuth)({
@@ -1526,6 +1526,7 @@ it.effect.each([
             yield* ServerBrowser.ServerBrowser,
             () => Effect.void,
             { secretReferences: true },
+            direct ? { maxUploadBytes: 2_000, tailscalePeer: true } : undefined,
           ).pipe(Layer.provide(configRpcServices)),
         ),
       );
@@ -1545,6 +1546,11 @@ it.effect.each([
       assert.equal(snapshot.type, "snapshot");
       if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
       assert.deepEqual(snapshot.config.availableEditors, []);
+      // Only the socket's own route raises the limit the environment advertises.
+      assert.deepEqual(
+        snapshot.config.environment.capabilities.fileAttachments,
+        direct ? { maxUploadBytes: 2_000, tailscalePeer: true } : { maxUploadBytes: 50 },
+      );
       assert.deepEqual(
         snapshot.config.remoteOpenTargets,
         discovery === "cached" || direct ? targets : [],

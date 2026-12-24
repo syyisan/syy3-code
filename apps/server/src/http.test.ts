@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- a cut connection needs a raw request.
+import * as NodeHttp from "node:http";
+
 import { expect, it } from "@effect/vitest";
 import { describe, vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -16,9 +19,23 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as References from "effect/References";
-import { HttpClient, HttpClientRequest, HttpRouter, HttpServerResponse } from "effect/http";
+import * as Sink from "effect/Sink";
+import {
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServer,
+  HttpServerResponse,
+} from "effect/http";
 import { ASSET_ROUTE_PREFIX } from "./assets/AssetAccess.ts";
-import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "./assets/AttachmentUpload.ts";
+import * as AssetSigner from "./assets/AssetSigner.ts";
+import {
+  ATTACHMENT_UPLOAD_ROUTE_PREFIX,
+  FreeDiskBytes,
+  issueAttachmentUploadUrl,
+} from "./assets/AttachmentUpload.ts";
+import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import * as DocumentText from "./provider/DocumentText.ts";
 import { openMediaFile } from "./assets/MediaFile.ts";
 import { WEBHOOK_ROUTE_PREFIX } from "./scheduledTasks/ScheduledTaskService.ts";
 
@@ -29,7 +46,10 @@ import {
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
 } from "@t3tools/shared/mcpApp";
-import { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_PROTOCOL_HEADER,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+} from "@t3tools/contracts";
 import {
   DESKTOP_READINESS_PROOF_PATH,
   isValidDesktopReadinessProof,
@@ -477,6 +497,103 @@ describe("signed URL requests", () => {
       }
       expect(loggedUrls).toHaveLength(3);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("attachment upload route", () => {
+  const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1;
+
+  const startUpload = Effect.fn("HttpTest.startUpload")(function* (
+    headers: Record<string, string>,
+    partRemoved: Deferred.Deferred<void>,
+  ) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const partWritten = yield* Deferred.make<void>();
+    const observed = FileSystem.FileSystem.of({
+      ...fileSystem,
+      sink: (path) =>
+        Sink.forEach((chunk: Uint8Array) =>
+          fileSystem
+            .writeFile(path, chunk, { flag: "a" })
+            .pipe(Effect.andThen(Deferred.succeed(partWritten, undefined))),
+        ),
+      remove: (path, options) =>
+        fileSystem
+          .remove(path, options)
+          .pipe(
+            Effect.ensuring(
+              path.endsWith(".part") ? Deferred.succeed(partRemoved, undefined) : Effect.void,
+            ),
+          ),
+    });
+    const services = yield* Layer.build(
+      HttpRouter.serve(ServerHttp.layerAttachmentUploadRoute, { disableListenLog: true }).pipe(
+        Layer.provideMerge(DocumentText.layer),
+        Layer.provideMerge(AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+        Layer.provideMerge(Layer.succeed(FileSystem.FileSystem, observed)),
+        Layer.provideMerge(NodeHttpServer.layerTest),
+      ),
+    );
+    const { address } = Context.get(services, HttpServer.HttpServer);
+    if (address._tag === "UnixPathAddress") throw new Error("Expected a TCP address.");
+    const issued = yield* issueAttachmentUploadUrl({
+      type: "file",
+      name: "recording.mp4",
+      mimeType: "video/mp4",
+      sizeBytes,
+    }).pipe(Effect.provide(services));
+    const request = NodeHttp.request({
+      host: "127.0.0.1",
+      port: address.port,
+      path: issued.relativeUrl,
+      method: "POST",
+      agent: false,
+      headers: { ...headers, "content-length": sizeBytes },
+    });
+    request.on("error", () => {});
+    yield* Effect.addFinalizer(() => Effect.sync(() => request.destroy()));
+    const status = Effect.callback<number | undefined>((resume) => {
+      request.once("response", (response) => resume(Effect.succeed(response.statusCode)));
+    });
+    request.write(new Uint8Array(1024));
+    return { request, status, partWritten };
+  });
+
+  const layerUpload = Layer.mergeAll(
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-upload-route-" }),
+    NodeCrypto.layer,
+  ).pipe(Layer.provideMerge(NodeServices.layer));
+
+  it.effect("removes a large upload whose connection is cut", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const partRemoved = yield* Deferred.make<void>();
+      const { request, partWritten } = yield* startUpload({}, partRemoved);
+      yield* Deferred.await(partWritten);
+      expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toHaveLength(1);
+      request.destroy();
+      yield* Deferred.await(partRemoved);
+      expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([]);
+    }).pipe(
+      Effect.provideService(FreeDiskBytes, () => Effect.succeed(Number.POSITIVE_INFINITY)),
+      Effect.provide(layerUpload),
+    ),
+  );
+
+  it.effect("refuses a large upload that a tunnel or public proxy carries", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      for (const headers of [{ "cf-ray": "8f1-SJC" }, { "x-forwarded-for": "203.0.113.7" }]) {
+        const { status } = yield* startUpload(headers, yield* Deferred.make<void>());
+        expect(yield* status).toBe(413);
+      }
+      expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([]);
+    }).pipe(
+      Effect.provideService(FreeDiskBytes, () => Effect.succeed(Number.POSITIVE_INFINITY)),
+      Effect.provide(layerUpload),
+    ),
   );
 });
 

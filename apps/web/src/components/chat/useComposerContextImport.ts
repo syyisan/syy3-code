@@ -42,6 +42,7 @@ import {
   terminalContextReference,
 } from "~/lib/composerContextRecords";
 import { assetEnvironment } from "~/state/assets";
+import { downloadAttachment } from "~/lib/attachmentDownload";
 import { copiedComposerAttachmentFile } from "~/lib/copiedComposerAttachments";
 import {
   countQuestionAttachments,
@@ -85,15 +86,6 @@ import { environmentThreadDetails } from "~/state/threads";
 const isUnreachable = Schema.is(
   Schema.Union([ConnectionTransientError, ConnectionBlockedError, EnvironmentRpcUnavailableError]),
 );
-
-async function downloadAttachmentBlob(url: string): Promise<Blob | null> {
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-    return response.ok ? await response.blob() : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Imports copied composer context (terminal output, review comments, annotations, threads,
@@ -241,7 +233,7 @@ export function useComposerContextImport(input: {
         );
         return;
       }
-      const blob = await downloadAttachmentBlob(url);
+      const blob = await downloadAttachment(url).catch(() => null);
       if (!blob) {
         fail(m(msg("Downloading it from the source failed.")));
         return;

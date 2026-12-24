@@ -120,11 +120,17 @@ const makeServerConfig = (
   supportsIssues = false,
   settings: Record<string, unknown> = {},
   scratchWorkspaceRoot?: string,
+  maxUploadBytes = descriptor.capabilities.fileAttachments.maxUploadBytes,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
       ...descriptor,
-      capabilities: { ...descriptor.capabilities, issues: supportsIssues, promoteSideChat: true },
+      capabilities: {
+        ...descriptor.capabilities,
+        issues: supportsIssues,
+        promoteSideChat: true,
+        fileAttachments: { maxUploadBytes },
+      },
     },
     auth,
     cwd: "/workspace/render",
@@ -692,6 +698,7 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
+    readonly maxUploadBytes?: number;
   },
 ): Disposable {
   threads = fixtures;
@@ -701,6 +708,7 @@ export function installFakeEnvironment(
       fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
       options?.settings,
       options?.scratchWorkspaceRoot,
+      options?.maxUploadBytes,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };

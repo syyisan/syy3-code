@@ -90,6 +90,7 @@ import {
   type DraftThreadState,
 } from "../composerDraftStore";
 import * as Schema from "effect/Schema";
+import { downloadAttachment } from "../lib/attachmentDownload";
 import { threadHasStarted } from "../lib/chatThreadActions";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentThreadDetails } from "../state/threads";
@@ -733,6 +734,8 @@ export async function prepareRevertedMessageAttachments(input: {
   httpBaseUrl: string;
   createAssetUrl: Parameters<typeof resolveFileAttachmentUrl>[0]["createAssetUrl"];
 }): Promise<File[]> {
+  // One attachment that fails ends the downloads of the others.
+  const downloads = new AbortController();
   return Promise.all(
     (input.message.attachments ?? []).map(async (attachment) => {
       if (attachment.type !== "image" && attachment.type !== "file") {
@@ -753,16 +756,16 @@ export async function prepareRevertedMessageAttachments(input: {
       const url = resolveAssetUrl(input.httpBaseUrl, result.value.relativeUrl);
       if (url === null)
         throw new Error(m(msg("The environment returned an invalid attachment URL.")));
-      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-      if (!response.ok)
+      const blob = await downloadAttachment(url, downloads.signal);
+      if (blob === null)
         throw new Error(m(msg("Could not restore attachment: {name}", { name: attachment.name })));
-      const file = new File([await response.blob()], attachment.name, {
+      const file = new File([blob], attachment.name, {
         type: attachment.mimeType,
       });
       if (attachment.type === "image") await readComposerImageBytes(file);
       return file;
     }),
-  );
+  ).finally(() => downloads.abort());
 }
 
 export function timelineHasEphemeralPreviewUrls(

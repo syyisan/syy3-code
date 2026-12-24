@@ -8,6 +8,7 @@ import { readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import * as Predicate from "effect/Predicate";
 import {
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ProviderDriverKind,
   type ChatAttachment,
   type ModelSelection,
@@ -3654,7 +3655,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         for (const attachment of attachments) {
           const path = host.resolveAttachmentPath(attachment);
           if (path === null) continue;
-          if (attachment.mimeType.startsWith("image/")) {
+          // A larger file is on its path in the message; reading it here would hold it in memory.
+          if (
+            attachment.mimeType.startsWith("image/") &&
+            attachment.sizeBytes <= PROVIDER_SEND_TURN_MAX_FILE_BYTES
+          ) {
             const bytes = yield* fileSystem.readFile(path);
             images.push({
               type: "image",
