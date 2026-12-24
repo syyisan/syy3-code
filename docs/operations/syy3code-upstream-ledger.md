@@ -109,6 +109,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
 - [#349 の区切り 2: クリップボードへコピーした Markdown の構造を保つ](upstream-ledger/syy3-349-2.md)
 - [#349 の区切り 3: Markdown のリンクとコードをクリックして開けるようにする](upstream-ledger/syy3-349-3.md)
+- [#349 の区切り 5: 引用から元の行を開いてコメントできるようにする](upstream-ledger/syy3-349-5.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り A）](upstream-ledger/syy3-350.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り C）](upstream-ledger/syy3-350-3.md)
 - [#350 作業ログの状態と展開した行の表示を直す（区切り B）](upstream-ledger/syy3-350-2.md)
