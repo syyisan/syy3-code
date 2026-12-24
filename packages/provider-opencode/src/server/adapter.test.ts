@@ -1910,6 +1910,7 @@ describe("OpenCodeAdapterV2", () => {
     { state: "settled", end: "stop-before-error" },
     { state: "settled", end: "foreground-error" },
     { state: "settled", end: "foreground-overflow" },
+    { state: "settled", end: "foreground-retry" },
     { state: "settled", end: "catalog-live" },
     { state: "settled", end: "catalog-replay" },
     { state: "settled", end: "retry-registration" },
@@ -2260,6 +2261,33 @@ describe("OpenCodeAdapterV2", () => {
           yield* Fiber.join(starting);
           assert.equal(promptIds.length, 1, "failed waiting foreground cannot submit");
           yield* harness.awaitLatestTurn((turn) => turn.status === "failed");
+          return;
+        }
+        if (end === "foreground-retry") {
+          const retry = (message: string) => ({
+            type: "session.status",
+            properties: {
+              sessionID: root,
+              status: { type: "retry", attempt: 1, message, next: 100 },
+            },
+          });
+          const starting = yield* harness.startTurn("follow up").pipe(Effect.forkScoped);
+          yield* TestClock.adjust(0);
+          yield* push(retry("background rate limit"));
+          yield* push(status("idle"));
+          yield* Fiber.join(starting);
+          assert.equal(promptIds.length, 2);
+          yield* push(user(promptIds[1]!));
+          yield* push(status("busy"));
+          yield* push(retry("foreground rate limit"));
+          yield* push(status("idle"));
+          const events = yield* harness.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runCollect,
+          );
+          const messages = JSON.stringify(events);
+          assert.notInclude(messages, "background rate limit");
+          assert.include(messages, "foreground rate limit");
           return;
         }
         if (end === "catalog-live" || end === "catalog-replay") {

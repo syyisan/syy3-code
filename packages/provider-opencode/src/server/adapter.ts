@@ -3383,7 +3383,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               if (event.properties.status.type === "retry") {
                 if (state.activeTurn !== null) {
                   yield* updateProviderThread(state, { status: "active" });
-                  yield* updateRetry(state, state.activeTurn, event.properties.status);
+                  // Until the earlier background run settles, this retry is its, not this turn's.
+                  if (state.activeTurn.priorWakeSettled === null) {
+                    yield* updateRetry(state, state.activeTurn, event.properties.status);
+                  }
                 }
                 return;
               }
