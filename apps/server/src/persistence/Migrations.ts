@@ -190,6 +190,7 @@ import Migration187 from "./Migrations/187_EffectClaimIndex.ts";
 import Migration188 from "./Migrations/188_TurnItemUserMessageRunIndex.ts";
 import Migration189 from "./Migrations/189_RunUpdatedEventIndex.ts";
 import Migration190 from "./Migrations/190_ScheduledTaskSendMode.ts";
+import Migration191 from "./Migrations/191_WorkflowStepMessage.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -363,6 +364,7 @@ const migrationEntries = [
   [188, "TurnItemUserMessageRunIndex", Migration188],
   [189, "RunUpdatedEventIndex", Migration189],
   [190, "ScheduledTaskSendMode", Migration190],
+  [191, "WorkflowStepMessage", Migration191],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
