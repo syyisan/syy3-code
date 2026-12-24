@@ -14,6 +14,7 @@ import {
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
+import { onlySwitchedOff } from "@t3tools/shared/agentTools";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -852,6 +853,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           });
           const imports = yield* ThreadImportService.ThreadImportService;
           const handoffs = yield* HandoffImport.HandoffImport;
+          const fenced = linkOrigin !== undefined && linkOriginIsFenced(linkOrigin);
           const bundle = input.bundle;
           const workspace =
             refusedBranches !== undefined
@@ -864,18 +866,22 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                     projectId: input.projectId,
                     repoRoot: project.workspaceRoot,
                     handoffId: input.source.handoffId,
-                    fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+                    fenced,
                     bundle,
                     subagentBranches,
                     uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
                   });
           // A moved thread keeps its group only where Thread groups is on.
-          const { group, ...moved } = input;
+          const { group, toolOverrides, ...moved } = input;
           return yield* imports
             .importThread({
               ...moved,
               ...(subagentBranches === undefined ? {} : { subagentBranches }),
               ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
+              // A fenced link may not start a server this environment has off, only leave tools out.
+              ...(toolOverrides === undefined
+                ? {}
+                : { toolOverrides: fenced ? onlySwitchedOff(toolOverrides) : toolOverrides }),
               ...(worktreePath === undefined ? {} : { worktreePath }),
               runtimeMode: offeredMode,
               interactionMode,

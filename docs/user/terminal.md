@@ -41,6 +41,8 @@ without leaving terminal input. Ctrl+Shift+Home and Ctrl+Shift+End jump to the
 start and latest output; use Cmd instead of Ctrl on macOS. Full-screen terminal
 programs keep these navigation keys.
 
+Search the scrollback with `Cmd+F` on macOS and `Ctrl+Shift+F` elsewhere.
+
 Paste with `Cmd+V` on macOS, `Ctrl+V` on Windows, and `Ctrl+Shift+V` on Linux. Linux
 keeps `Ctrl+V` for the terminal program.
 

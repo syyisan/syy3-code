@@ -152,7 +152,7 @@ it.effect(
       yield* insertMessages;
       assert.deepEqual(yield* found("snake_case_name"), []);
 
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 178 });
       assert.equal(yield* pendingMessageSearchRefresh(sql), messages.length);
       // What the older index already found stays findable until the refresh reaches it.
       for (const query of ["部署", "人々", "〆切", "〇〇", "バックアップ", "example.com/guide"]) {
@@ -164,9 +164,9 @@ it.effect(
       const once = yield* stored;
       assert.equal(once.pending, 0);
 
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 178 });
       yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 178`;
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 178 });
       while (yield* refreshMessageSearchPage(sql));
       assert.deepEqual(yield* stored, once);
       yield* rebuildMessageSearch(sql);
@@ -178,7 +178,7 @@ it.effect(
 it.effect("leaves nothing to refresh in an empty database", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* runMigrations();
+    yield* runMigrations({ toMigrationInclusive: 178 });
     assert.equal(yield* pendingMessageSearchRefresh(sql), 0);
     assert.isFalse(yield* refreshMessageSearchPage(sql));
     yield* insertThread("thread:new");
@@ -217,7 +217,7 @@ it.effect("continues after a stop at any page, and a page that fails changes not
         const sql = yield* SqlClient.SqlClient;
         yield* runMigrations({ toMigrationInclusive: 177 });
         yield* insertPages;
-        yield* runMigrations();
+        yield* runMigrations({ toMigrationInclusive: 178 });
         while (yield* refreshMessageSearchPage(sql));
         return yield* stored;
       }),
@@ -241,7 +241,9 @@ it.effect("continues after a stop at any page, and a page that fails changes not
           CREATE TRIGGER stop_migration BEFORE INSERT ON orchestration_v2_projection_metadata
           BEGIN SELECT RAISE(ABORT, 'stopped'); END
         `;
-        assert.isTrue(Exit.isFailure(yield* Effect.exit(runMigrations())));
+        assert.isTrue(
+          Exit.isFailure(yield* Effect.exit(runMigrations({ toMigrationInclusive: 178 }))),
+        );
         yield* sql`DROP TRIGGER stop_migration`;
         assert.deepEqual(yield* stored, before);
       }),
@@ -251,7 +253,7 @@ it.effect("continues after a stop at any page, and a page that fails changes not
         "stopped.sqlite",
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
-          yield* runMigrations();
+          yield* runMigrations({ toMigrationInclusive: 178 });
           const before = yield* stored;
           assert.isAbove(before.pending, 0);
           // Fails once the page has written its messages, at the last statement before its commit.
@@ -274,7 +276,7 @@ it.effect("continues after a stop at any page, and a page that fails changes not
     yield* open(
       "stopped.sqlite",
       Effect.gen(function* () {
-        yield* runMigrations();
+        yield* runMigrations({ toMigrationInclusive: 178 });
         assert.deepEqual(yield* stored, expected);
       }),
     );
@@ -286,7 +288,7 @@ it.live("the server's refresh reads every page and stops", () =>
     const sql = yield* SqlClient.SqlClient;
     yield* runMigrations({ toMigrationInclusive: 177 });
     yield* insertPages;
-    yield* runMigrations();
+    yield* runMigrations({ toMigrationInclusive: 178 });
     yield* MessageSearchRefresh.run();
     assert.equal(yield* pendingMessageSearchRefresh(sql), 0);
     assert.deepEqual(yield* found("step_1"), ["pages"]);
@@ -307,7 +309,7 @@ it.effect("keeps a message rewritten between a page's read and its write", () =>
     yield* insertThread("thread:edited");
     yield* insertMessage("first", String.raw`first\_name`, {}, "thread:edited");
     yield* insertMessage("edited", String.raw`old\_name`, {}, "thread:edited");
-    yield* runMigrations();
+    yield* runMigrations({ toMigrationInclusive: 178 });
     // Rewrites the second message once the page, which has read both, writes the first.
     yield* sql.unsafe(`
       CREATE TRIGGER edit_between AFTER UPDATE OF search_text ON orchestration_v2_projection_messages
@@ -347,7 +349,7 @@ it.effect("indexes only threads search lists, and puts one back when it is liste
       ];
     });
     assert.deepEqual(yield* found("lighthouse"), ["open"]);
-    yield* runMigrations();
+    yield* runMigrations({ toMigrationInclusive: 178 });
     assert.deepEqual(yield* found("lighthouse"), ["open"]);
     while (yield* refreshMessageSearchPage(sql));
     assert.deepEqual(yield* indexed, [[1], [1]]);
@@ -375,7 +377,7 @@ it.effect("starts over after a rebuild renumbered the messages still waiting", (
     const sql = yield* SqlClient.SqlClient;
     yield* runMigrations({ toMigrationInclusive: 177 });
     yield* insertPages;
-    yield* runMigrations();
+    yield* runMigrations({ toMigrationInclusive: 178 });
     assert.isTrue(yield* refreshMessageSearchPage(sql));
     yield* sql`UPDATE orchestration_v2_projection_messages SET rowid = rowid + 1000`;
     yield* rebuildMessageSearch(sql);
@@ -395,7 +397,7 @@ it.effect("tries a failed page again at growing intervals, and logs the failure 
     const sql = yield* SqlClient.SqlClient;
     yield* runMigrations({ toMigrationInclusive: 177 });
     yield* insertPages;
-    yield* runMigrations();
+    yield* runMigrations({ toMigrationInclusive: 178 });
     yield* sql`
       CREATE TRIGGER stop_refresh BEFORE UPDATE ON orchestration_v2_projection_metadata
       BEGIN SELECT RAISE(ABORT, 'locked'); END
@@ -428,7 +430,7 @@ it.effect("ends a page at about 1 MB, and gives a larger message a page of its o
         "thread:large",
       );
     }
-    yield* runMigrations();
+    yield* runMigrations({ toMigrationInclusive: 178 });
     const marks: number[] = [];
     do marks.push(yield* pendingMessageSearchRefresh(sql));
     while (yield* refreshMessageSearchPage(sql));
@@ -450,7 +452,7 @@ it.effect("refreshes a message that holds an unpaired surrogate", () =>
     yield* runMigrations({ toMigrationInclusive: 177 });
     yield* insertThread("thread:surrogate");
     yield* insertMessage("surrogate", "cut \ud83d here\\_after");
-    yield* runMigrations();
+    yield* runMigrations({ toMigrationInclusive: 178 });
     while (yield* refreshMessageSearchPage(sql));
     assert.deepEqual(yield* found("here_after"), ["surrogate"]);
   }).pipe(Effect.provide(layer)),

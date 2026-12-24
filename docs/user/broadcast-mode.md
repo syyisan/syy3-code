@@ -23,12 +23,15 @@ or restart, so turn it on before you start sharing.
 
 ## What stays visible
 
-**Broadcast mode is not complete. Close anything you do not want seen before you share.** It does
+**Broadcast mode cannot hide everything. Close anything you do not want seen before you share.** It does
 not hide:
 
 - Project, repository, branch, and thread names inside the app
 - Message text, except the details listed above
 - Names and avatars of commit, pull request, and issue authors
+- Plan names, tokens used, and how much of a usage limit is left
+- Names shorter than three characters
+- File pickers and other dialogs of the operating system, which can show your home folder
 - Images, file previews, HTML previews, plugins, and device screens
 - The built-in browser
 - Notifications the server sends to webhooks and phones

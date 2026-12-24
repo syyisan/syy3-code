@@ -186,7 +186,18 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     if (view === null) return;
     // Capture scopes run newest first, so this one beats any a component (the composer's stash)
     // registered since mount.
-    releaseKeys = registerCommands({}, { capture: true, onKeyDown });
+    const disposers = [
+      registerCommands({}, { capture: true, onKeyDown }),
+      registry.subscribe(environmentThreadShells.visibleThreadShellsAtom, () => {
+        const openable = openableThreadKeys();
+        if (view?.open.order.some((key) => !openable.has(key))) {
+          dispatch({ type: "retain", openable });
+        }
+      }),
+    ];
+    releaseKeys = () => {
+      for (const dispose of disposers) dispose();
+    };
     showTimer = setTimeout(() => dispatch({ type: "show" }), SHOW_DELAY_MS);
   };
 

@@ -12,10 +12,16 @@ import {
  * and notifications. Free of settings and connection imports, so any of them can use it.
  */
 
-// What a secret's name or a sign-in scheme is followed by. Types and placeholders in code are no value.
-const VALUE =
-  /(?!(?:string|number|boolean|unknown|undefined|object|buffer|symbol|required|optional|redacted|process\.env)(?![\w+/%=~-]))[\w.+/%=~-]{6,}/
+const PUBLIC_HOSTS =
+  "github\\.com|gitlab\\.com|bitbucket\\.org|codeberg\\.org|dev\\.azure\\.com|visualstudio\\.com|openai\\.com|chatgpt\\.com|anthropic\\.com|claude\\.ai|googleapis\\.com|google\\.com|openrouter\\.ai";
+
+// What follows a secret's name: a quoted value up to its closing quote, or a bare one up to a space.
+// Types, templates and calls in code (`token: string`, `token = getAccessToken()`) are no value.
+const TYPE =
+  /(?:string|number|boolean|unknown|undefined|object|buffer|symbol|required|optional|redacted|process\.env)(?=[\s,;.|)\]}[<>"'`]|$)|\$?\{/
     .source;
+const CODE = `${TYPE}|${/\$\(|[=>]|[\w$.]{1,128}\([^()\n]{0,128}\)/.source}`;
+const VALUE = `\\\\{0,3}(?:"(?!${TYPE})[^"\\n]{4,}|'(?!${TYPE})[^'\\n]{4,}|(?!["'\`]|${CODE})\\S{6,})`;
 
 // Values whose shape gives them away, in either letter case. Any page text runs through these, so
 // every repeat that can be retried from many places has a limit: a long line must stay linear.
@@ -29,23 +35,30 @@ const PRIVATE_SHAPES: ReadonlyArray<RegExp> = [
   /(?:(?<!\w)|(?<=%[\da-f]{2}))(?:\d{1,3}\.){3}\d{1,3}\b/,
   // IPv6 in full or with `::`. Times (`10:11:12:`) and paths in code (`std::add`) are neither.
   /(?<!\w)(?:[\da-f]{1,4}:){7}[\da-f]{1,4}(?!\w)/,
+  /(?<!\w)(?:[\da-f]{1,4}(?::[\da-f]{1,4}){0,4})?::(?:[\da-f]{1,4}:){0,5}(?:\d{1,3}\.){3}\d{1,3}(?!\w)/,
   /(?<!\w)(?=[a-f:]{0,40}\d)(?:[\da-f]{1,4}(?::[\da-f]{1,4}){0,6})?::(?:[\da-f]{1,4}(?::[\da-f]{1,4}){0,6})?(?!\w|:[\da-f:])/,
   // Network card addresses.
   /(?<![\w:])(?:[\da-f]{2}:){5}[\da-f]{2}(?![\w:])/,
-  // Names only a private network resolves. `.env.local` and `app.local.json` are files.
+  // Names only a private network resolves. `.env.local` and `app.local.json` are files,
+  // and `window.local` is code.
   /(?<![\w.-])[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.ts\.net\b/,
-  /(?:(?<![\w./\\-])|(?<=:\/\/))[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.(?:local|lan|internal|home\.arpa)(?![\w-]|\.\w)/,
+  /(?:(?<![\w./\\-])|(?<=:\/\/))(?!(?:window|globalThis|self|this|document|process|storage|(?:chrome|browser)\.storage)\.local\b)[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.(?:local|lan|internal|home\.arpa)(?![\w-]|\.\w)/,
   // Shell prompts: `user@host:~`, `user@host:/path` and `[user@host dir]$`.
   /\b[a-z_][\w.-]{0,63}@[a-z][\w.-]{0,253}(?=:[~/])/,
   /(?<=\[)[a-z_][\w.-]{0,63}@[a-z][\w.-]{0,253}(?=\s[^\]\n]{0,256}\][$#])/,
-  /\b(?:sk[-_]|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|xai-|gsk_|AIza|AKIA|ASIA|npm_|hf_)[\w-]{8,}/,
+  // Prefixes that also start ordinary names (`sk_buff_head`, `npm_config_registry`) need the
+  // length or the digits of a key.
+  /\bsk-(?:(?=[\w-]{0,200}\d)[\w-]{8,}|[\w-]{24,})/,
+  /\bsk_(?:(?:live|test|prod)_[\w-]{8,}|[a-z\d]{20,})/,
+  /\b(?:gh[pousr]_[a-z\d]{8,}|github_pat_\w{8,}|glpat-[\w-]{8,}|xox[baprs]-[\w-]{8,})/,
+  /\b(?:xai-|gsk_|npm_|hf_)[a-z\d]{20,}/,
   /\beyJ[\w-]{8,}(?:\.[\w-]+){0,2}/,
-  /\bbearer\s{1,8}[\w.+/%=~-]{6,}/,
+  /\bbearer\s{1,8}(?:(?=[\w.+/%=~-]{0,64}\d)[\w.+/%=~-]{6,}|[\w.+/%=~-]{16,})/,
   new RegExp(
-    `authorization["']?\\s{0,8}[:=]\\s{0,8}["']?(?:basic|bearer|digest|token)\\s{1,8}${VALUE}`,
+    `authorization["']?\\s{0,8}[:=]\\s{0,8}["']?(?:basic|bearer|digest|token)\\s{1,8}[^\\s"']{6,}`,
   ),
   new RegExp(
-    `(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|secret[_-]?key|private[_-]?key|token|password|passwd|passphrase|secret|pairing[ _-]?code)["']?\\s{0,8}(?:[:=]|%3[AD])\\s{0,8}["']?${VALUE}`,
+    `(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|secret[_-]?key|private[_-]?key|token|password|passwd|passphrase|secret|credential|pairing[ _-]?code)\\\\{0,3}["']?\\s{0,8}(?:[:=]|%3[AD])\\s{0,8}${VALUE}`,
   ),
   // `$1` and `$10` are a regular expression's groups or a script's arguments.
   /\$\s?(?:\d+(?:[,.\u00a0\u202f]\d+)+(?:[KMB]\b)?|\d{3,}(?:[KMB]\b)?|\d{1,2}[KMB]\b)/,
@@ -53,6 +66,12 @@ const PRIVATE_SHAPES: ReadonlyArray<RegExp> = [
   /(?<![\w$.,])\d[\d,.\u00a0\u202f]{0,32}\s?(?:US\$|\$US\b|\$(?![\w{(])|[€£¥]|USD\b)/,
 ];
 const SHAPES = new RegExp(PRIVATE_SHAPES.map((pattern) => pattern.source).join("|"), "gi");
+
+// Cloud keys whose letter case tells them from words: `asia-northeast1-a` is a region.
+const CASED_KEYS = /\b(?:(?:AKIA|ASIA)[A-Z\d]{12,}|AIza[\w-]{20,})/g;
+
+/** `git@github.com`: everyone's user on a public forge, and no email address. */
+const PUBLIC_GIT_USER = new RegExp(`^git@(?:[\\w-]+\\.)*(?:${PUBLIC_HOSTS})$`, "i");
 
 // The user name in a home folder's path. Case matters (`/users/42` is an API route), and a `home`
 // inside a project (`src/home/page.tsx`) is no home folder. Windows names may contain spaces.
@@ -83,8 +102,7 @@ const COMMON_LABELS = new Set(
     " ",
   ),
 );
-const PUBLIC_HOST =
-  /(?:^|\.)(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org|dev\.azure\.com|visualstudio\.com|openai\.com|chatgpt\.com|anthropic\.com|claude\.ai|googleapis\.com|google\.com|openrouter\.ai)$/i;
+const PUBLIC_HOST = new RegExp(`(?:^|\\.)(?:${PUBLIC_HOSTS})$`, "i");
 const MIN_NAME_LENGTH = 3;
 
 let broadcasting = false;
@@ -256,10 +274,10 @@ export function qrRanges(text: string): ReadonlyArray<PrivateRange> {
 /** The parts of `text` to hide, in order and without overlaps, whatever the mode is. */
 export function privateRanges(text: string): ReadonlyArray<PrivateRange> {
   const found = qrRanges(text).map((range) => ({ ...range }));
-  for (const pattern of [SHAPES, HOME_FOLDER, namePattern]) {
+  for (const pattern of [SHAPES, CASED_KEYS, HOME_FOLDER, namePattern]) {
     if (pattern === null) continue;
     for (const match of text.matchAll(pattern)) {
-      if (match[0].length > 0) {
+      if (match[0].length > 0 && !PUBLIC_GIT_USER.test(match[0])) {
         found.push({ start: match.index, end: match.index + match[0].length });
       }
     }

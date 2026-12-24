@@ -127,7 +127,7 @@ export function McpServerSettings({ environmentId }: { environmentId: Environmen
     >
       <p className="p-3 text-xs text-muted-foreground">
         {supported
-          ? gt("Changes apply when an agent's next session starts.")
+          ? gt("Changes apply from an agent's next message, once its background work is done.")
           : gt("This environment does not support this setting. Update {appName} on it.", {
               appName: APP_BASE_NAME,
             })}

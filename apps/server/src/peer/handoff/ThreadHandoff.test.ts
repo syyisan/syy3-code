@@ -17,6 +17,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ThreadGroup,
+  type ThreadToolOverrides,
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -963,9 +964,9 @@ it.live("a thread whose subagents were stopped moves with their task and their w
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-/** As a box from before moves carried groups and subagent branches answers an import with them. */
+/** As a box from before moves carried groups, tool switches and subagent branches answers them. */
 const olderBox = (input: unknown) => {
-  const unknown = ["group", "subagentBranches"].filter(
+  const unknown = ["group", "toolOverrides", "subagentBranches"].filter(
     (name) => typeof input === "object" && input !== null && name in input,
   );
   return unknown.length === 0
@@ -1027,7 +1028,41 @@ const leaveSubagentWork = Effect.fnUntraced(function* (
   return own;
 });
 
-const movesSubagentWorkToOlderBox = (group?: ThreadGroup) =>
+const switchTools = (
+  a: Effect.Success<ReturnType<typeof makeLaptop>>,
+  toolOverrides: ThreadToolOverrides,
+) =>
+  a.orchestrator.dispatch({
+    type: "thread.tool-overrides.set",
+    commandId: CommandId.make("command:tools:laptop-login"),
+    threadId,
+    toolOverrides,
+  });
+
+// regression: #398 what was switched off for the thread came back on in the other environment.
+it.live("a moved thread keeps the MCP servers and skills chosen for it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      const toolOverrides = { mcpServers: { linear: false, notes: true }, skills: { qa: false } };
+      yield* switchTools(a, toolOverrides);
+
+      yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      if (moved?.state !== "departed") return yield* Effect.die("the thread did not move");
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      expect(there.thread.toolOverrides).toEqual(toolOverrides);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+const movesSubagentWorkToOlderBox = (group?: ThreadGroup, toolOverrides?: ThreadToolOverrides) =>
   Effect.scoped(
     Effect.gen(function* () {
       const path = yield* Path.Path;
@@ -1056,6 +1091,7 @@ const movesSubagentWorkToOlderBox = (group?: ThreadGroup) =>
           expectedGroup: null,
         });
       }
+      if (toolOverrides !== undefined) yield* switchTools(a, toolOverrides);
       const own = yield* leaveSubagentWork(a, laptopRepo, root);
 
       yield* a.handoff.start({ threadId, environmentId: box.environmentId });
@@ -1063,6 +1099,7 @@ const movesSubagentWorkToOlderBox = (group?: ThreadGroup) =>
       if (moved?.state !== "departed") return yield* Effect.die("the thread did not move");
       const there = yield* idle(b.orchestrator, moved.threadId);
       expect(there.thread.movedSubagentBranches).toBeUndefined();
+      expect(there.thread.toolOverrides).toBeUndefined();
       expect(there.thread.group ?? undefined).toBeUndefined();
       const reports = there.messages.find((message) =>
         message.text.includes("Task: SUBAGENT_TASK: bisect the flake"),
@@ -1082,8 +1119,10 @@ it.live("a thread with subagent work moves to an older box, which keeps it as it
   movesSubagentWorkToOlderBox(),
 );
 
-it.live("an older box that knows neither groups nor subagent branches still takes the move", () =>
-  movesSubagentWorkToOlderBox({ id: "group-login", name: "Login" }),
+it.live(
+  "an older box that knows no groups, tool switches or subagent branches takes the move",
+  () =>
+    movesSubagentWorkToOlderBox({ id: "group-login", name: "Login" }, { skills: { qa: false } }),
 );
 
 it.live("a branch an earlier move saved twice travels once", () =>

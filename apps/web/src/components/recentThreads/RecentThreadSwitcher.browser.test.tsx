@@ -230,7 +230,7 @@ async function renderAfterVisitingThreeThreads() {
   }
   const composer = page.getByTestId("composer-editor");
   await userEvent.click(composer);
-  return { router, composer, onStash, app: stack.move() };
+  return { registry, router, composer, onStash, app: stack.move() };
 }
 
 const recentThreads = () => page.getByRole("listbox", { name: "Recent threads" });
@@ -284,6 +284,31 @@ it("shows the list on a held second Tab and opens the highlighted thread on rele
 
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(pathOf(threadA)));
   await expect.element(recentThreads()).not.toBeInTheDocument();
+});
+
+it("moves the highlight on when its thread is archived while the list is open", async () => {
+  const { registry, router, app } = await renderAfterVisitingThreeThreads();
+  await using _app = app;
+  await userEvent.keyboard("{Control>}{Tab}{Tab}{Shift>}{Tab}{/Shift}");
+  const selected = recentThreads().getByRole("option", { selected: true });
+  await expect.element(selected).toHaveAccessibleName(/Thread thread-b.*2 of 3/);
+
+  const archivedB = { ...threadB, archivedAt: threadB.updatedAt };
+  await act(() => {
+    registry
+      .ensureNode(
+        environmentThreadShells.quietThreadShellAtom(
+          scopeThreadRef(threadB.environmentId, threadB.id),
+        ),
+      )
+      .setInitialValue(archivedB);
+    registry
+      .ensureNode(environmentThreadShells.visibleThreadShellsAtom)
+      .setInitialValue([threadA, archivedB, threadC]);
+  });
+  await expect.element(selected).toHaveAccessibleName(/Thread thread-a.*2 of 2/);
+  await userEvent.keyboard("{/Control}");
+  await vi.waitFor(() => expect(router.history.location.pathname).toBe(pathOf(threadA)));
 });
 
 it("follows both configured reverse shortcuts while Ctrl stays held", async () => {

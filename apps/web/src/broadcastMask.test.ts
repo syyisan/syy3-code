@@ -1,3 +1,11 @@
+import { AuthSessionId } from "@t3tools/contracts";
+import {
+  formatConnectDeviceList,
+  formatIssuedPairingCredential,
+  formatIssuedSession,
+  formatPairingCredentialList,
+  formatSessionList,
+} from "@t3tools/shared/cliAuthFormat";
 import * as DateTime from "effect/DateTime";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -43,6 +51,12 @@ describe("private text by its shape", () => {
     ["Pairing code: ABCD-1234", "•••"],
     ["fe80::1ff:fe23:4567:890a and ::1", "••• and •••"],
     ["2001:db8:0:0:0:0:0:1 up", "••• up"],
+    ["peer ::ffff:192.0.2.7 up", "peer ••• up"],
+    ["password: p@ss!word1 next", "••• next"],
+    ['TOKEN="p@ss! word" next', '•••" next'],
+    [String.raw`  \"token\": \"abc123\"`, String.raw`  \"•••"`],
+    ["aws AKIAIOSFODNN7EXAMPLE", "aws •••"],
+    [`npm_${"a1".repeat(18)} hf_${"b2".repeat(17)}`, "••• •••"],
     ["ether 02:42:ac:11:00:02", "ether •••"],
   ])("hides %s", (text, shown) => {
     expect(redactPrivateText(text)).toBe(shown);
@@ -58,6 +72,15 @@ describe("private text by its shape", () => {
     "$1, $2 and $10",
     "at 10:11:12: started",
     "file.ts:10:11:12:",
+    "asia-northeast1-a",
+    "npm_config_registry and npm_package_name",
+    "struct sk_buff_head",
+    "hf_hub_download(repo)",
+    "window.local and chrome.storage.local.get()",
+    "git clone git@github.com:acme/app.git",
+    "const token = getAccessToken()",
+    "token: Schema.optional(Schema.String)",
+    "token=${TOKEN}",
     "std::add and Vec::new",
     "password: string; token?: string | undefined",
     "token: process.env.TOKEN",
@@ -100,6 +123,61 @@ describe("what the CLI prints to pair a device", () => {
     }
   });
 
+  it("hides every secret `syy3code auth` prints", () => {
+    const at = DateTime.makeUnsafe("2026-09-13T07:00:00.000Z");
+    const client = {
+      label: "Safari",
+      deviceType: "mobile" as const,
+      os: "iOS",
+      browser: "Safari",
+      ipAddress: "192.0.2.44",
+    };
+    const link = {
+      id: "link-1",
+      credential: "ABCDEFGH2345",
+      scopes: [],
+      subject: "one-time-token",
+      createdAt: at,
+      expiresAt: at,
+    };
+    const sessionId = AuthSessionId.make("session-1");
+    const session = {
+      sessionId,
+      token: `${btoa('{"v":1,"sid":"session-1"}').replaceAll("=", "")}.c2lnbmF0dXJl`,
+      method: "bearer-access-token" as const,
+      scopes: [],
+      subject: "cli",
+      client,
+      expiresAt: at,
+    };
+    const listed = {
+      ...session,
+      issuedAt: at,
+      lastConnectedAt: at,
+      connected: true,
+      current: false,
+    };
+    const devices = {
+      waiting: [],
+      trusted: [{ deviceId: "device-1", verificationCode: "123 456", client, approvedAt: at }],
+    };
+    const outputs = [false, true].flatMap((json) => [
+      formatIssuedPairingCredential(link, { json }),
+      formatIssuedPairingCredential(link, { json, baseUrl: "http://192.0.2.7:3773" }),
+      formatPairingCredentialList([link], { json }),
+      formatIssuedSession(session, { json }),
+      formatSessionList([listed], { json }),
+      formatConnectDeviceList(devices as never, { json }),
+    ]);
+    outputs.push(formatIssuedSession(session, { tokenOnly: true }));
+    for (const output of outputs) {
+      expect(redactPrivateText(output)).not.toMatch(/ABCDEFGH|eyJ|c2lnbmF0|192\.0/);
+    }
+    expect(redactPrivateText(formatIssuedSession(session))).toContain(
+      "Issued bearer access token session-1.",
+    );
+  });
+
   it("leaves progress bars and borders", () => {
     const text = "build ████████████████████ 80%\n▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄";
     expect(redactPrivateText(text)).toBe(text);
@@ -134,6 +212,13 @@ it.each([
   "[a@a ",
   "eyJ",
   "sk-",
+  "sk-a",
+  "password:",
+  'token="',
+  "token:a(",
+  "npm_",
+  "git@",
+  "::ffff:",
   "/home/",
   "\\Users\\",
   "/Users/a ",

@@ -4,7 +4,7 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useOwnerWindow } from "../../lib/ownerWindow";
@@ -19,12 +19,14 @@ import {
 } from "../ChatView.logic";
 import {
   PersistentThreadTerminalDrawer,
+  preloadThreadTerminalDrawer,
   type PersistentTerminalLaunchContext,
 } from "../PersistentThreadTerminals";
 
 interface ChatTerminalDrawersProps {
   readonly activeThreadKey: string | null;
   readonly activeTerminalOpen: boolean;
+  readonly terminalAvailable: boolean;
   readonly composerHeight: number;
   readonly launchContext: PersistentTerminalLaunchContext | null;
   readonly onTerminalOpenChange: (open: boolean) => void;
@@ -43,7 +45,18 @@ interface ChatTerminalDrawersProps {
  * only, so the main window drops its drawer and a pop-out keeps no drawer but its own.
  */
 export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
-  const { activeThreadKey } = props;
+  const { activeThreadKey, terminalAvailable } = props;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the terminal's code while the browser is idle, so opening it by shortcut focuses it at once
+  useEffect(() => {
+    if (!terminalAvailable) return;
+    // Safari has no requestIdleCallback.
+    if (typeof window.requestIdleCallback !== "function") {
+      const timer = window.setTimeout(preloadThreadTerminalDrawer, 1_000);
+      return () => window.clearTimeout(timer);
+    }
+    const idle = window.requestIdleCallback(preloadThreadTerminalDrawer, { timeout: 5_000 });
+    return () => window.cancelIdleCallback(idle);
+  }, [terminalAvailable]);
   const openTerminalThreadKeys = useTerminalUiStateStore(
     useShallow((state) =>
       Object.entries(state.terminalUiStateByThreadKey).flatMap(

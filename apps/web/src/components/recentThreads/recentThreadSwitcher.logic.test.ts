@@ -44,6 +44,28 @@ describe("updateSwitcher", () => {
   });
 });
 
+describe("a thread that can no longer be opened", () => {
+  const without = (state: SwitcherOpen, ...gone: string[]) =>
+    updateSwitcher(state, {
+      type: "retain",
+      openable: new Set(state.order.filter((key) => !gone.includes(key))),
+    }).state;
+
+  it("hands its highlight to the next row, or to the last one", () => {
+    const state = { ...opened(keys(4)), highlight: 2 };
+    assert.deepInclude(without(state, "t2"), { order: ["t0", "t1", "t3"], highlight: 2 });
+    assert.deepInclude(without({ ...state, highlight: 3 }, "t3"), { highlight: 2 });
+    assert.deepInclude(without(state, "t1"), { order: ["t0", "t2", "t3"], highlight: 1 });
+    assert.strictEqual(without(state), state);
+    assert.isNull(without(state, ...keys(4)));
+  });
+
+  it("leaves the first row to switch to once the current thread is gone", () => {
+    const state = without(opened(keys(3)), "t0", "t1")!;
+    assert.strictEqual(updateSwitcher(state, { type: "commit" }).switchTo, "t2");
+  });
+});
+
 it("commits when the Ctrl release was missed", () => {
   const event = { key: "Tab", ctrlKey: false, shiftKey: false };
   assert.deepEqual(switcherKeyEvent(event, null), { type: "commit" });

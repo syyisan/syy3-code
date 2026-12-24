@@ -879,8 +879,92 @@ describe("EnvironmentThreads", () => {
         (value) => value.status === "deleted",
       );
       expect(Option.isNone(state.data)).toBe(true);
-      expect(yield* Ref.get(resumed.loaderCalls)).toBe(0);
+      // One HTTP check, then it parks: the old snapshot stays out and no socket opens.
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Ref.get(resumed.loaderCalls)).toBe(1);
+      expect(yield* SubscriptionRef.get(resumed.subscriptionCount)).toBe(0);
     }),
+  );
+
+  it.effect("opens a deleted thread again once the server has it back", () =>
+    Effect.gen(function* () {
+      const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+        snapshot: undefined,
+        owner: undefined,
+      };
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const first = yield* makeHarness({ cached: BASE_PROJECTION, resumeCache });
+          const update = deleted();
+          if (update.kind !== "event") return yield* Effect.die("Expected an event");
+          yield* Queue.offer(first.inputs, { ...update, sequence: 8 });
+          yield* awaitThreadState(first.observed, (value) => value.status === "deleted");
+        }),
+      );
+      const resumed = yield* makeHarness({
+        resumeCache,
+        httpSnapshot: {
+          _tag: "present",
+          snapshot: { snapshotSequence: 12, projection: BASE_PROJECTION },
+        },
+      });
+      yield* Queue.offer(resumed.inputs, synchronized());
+      const state = yield* awaitThreadState(resumed.observed, (value) => value.status === "live");
+      expect(Option.getOrThrow(state.data)).toEqual(BASE_PROJECTION);
+      expect(yield* Ref.get(resumed.loaderCalls)).toBe(1);
+    }),
+  );
+
+  it.effect(
+    "loads a re-imported thread after reconnecting when the first request was unavailable",
+    () => {
+      const dispatcher = new Scheduler.MixedScheduler("sync").makeDispatcher();
+      return Effect.gen(function* () {
+        const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+          snapshot: undefined,
+          owner: undefined,
+        };
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const first = yield* makeHarness({ cached: BASE_PROJECTION, resumeCache });
+            const update = deleted(8);
+            yield* Queue.offer(first.inputs, update);
+            yield* awaitThreadState(first.observed, (value) => value.status === "deleted");
+          }),
+        );
+
+        const restored = {
+          ...BASE_PROJECTION,
+          thread: { ...BASE_PROJECTION.thread, title: "Re-imported thread" },
+        };
+        const reopened = yield* makeHarness({
+          resumeCache,
+          httpSnapshots: [
+            { _tag: "unavailable" },
+            { _tag: "missing" },
+            { _tag: "present", snapshot: { snapshotSequence: 12, projection: restored } },
+          ],
+        });
+        dispatcher.flush();
+        expect(yield* Ref.get(reopened.loaderCalls)).toBe(1);
+
+        yield* reopened.replaceSession;
+        dispatcher.flush();
+        yield* reopened.replaceSession;
+        dispatcher.flush();
+
+        const state = yield* SubscriptionRef.get(reopened.threadState);
+        expect(state.status).toBe("live");
+        expect(Option.getOrNull(state.data)?.thread.title).toBe("Re-imported thread");
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(Scheduler.Scheduler, {
+          executionMode: "sync",
+          shouldYield: () => false,
+          makeDispatcher: () => dispatcher,
+        }),
+      );
+    },
   );
 
   it.effect("asks the server again after an HTTP miss, since the thread may not exist yet", () =>

@@ -7302,6 +7302,57 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("waits only once for a model OpenCode does not list", () =>
+    Effect.gen(function* () {
+      const prompt = [
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        coldStartStepEnded,
+      ];
+      const succeeded = event("session.execution.succeeded", { sessionID: SESSION });
+      const runtime = yield* openCode2ReplayRuntime([
+        out("event.subscribe"),
+        out("model.list", "<any>"),
+        reply("model.list", partialCatalog),
+        out("session.get", { sessionID: SESSION }),
+        replyData("session.get", sessionInfo()),
+        ...noOpenRequests,
+        ...noneActive,
+        ...withInstructions([
+          ...prompt,
+          succeeded,
+          out("model.list", { "location[directory]": WORK }),
+          reply("model.list", "<hang>"),
+          ...prompt,
+          succeeded,
+        ]),
+      ]);
+      const thread = yield* runtime.resumeThread({
+        providerThread: providerThread(yield* DateTime.now),
+        threadId,
+        modelSelection: bigPickle,
+        runtimePolicy: policy(),
+      });
+      const firstEnded = yield* Deferred.make<void>();
+      const ended = yield* runtime.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.tap(() => Deferred.succeed(firstEnded, undefined)),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      yield* TestClock.adjust("2 seconds");
+      yield* Deferred.await(firstEnded);
+      yield* runtime.startTurn(secondTurn(thread));
+      // The clock no longer moves, so another wait for the list would hang here.
+      assert.deepEqual(
+        [...(yield* Fiber.join(ended))].map((terminal) => terminal.status),
+        ["completed", "completed"],
+      );
+    }),
+  );
+
   const ASSISTANT = "msg_0eb735d5b001oAFVeY5jz3WD4Z";
   const rateLimited = {
     type: "provider.rate-limit",

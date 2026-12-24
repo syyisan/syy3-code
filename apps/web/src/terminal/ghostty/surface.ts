@@ -309,17 +309,22 @@ function isSameTerminalLink(
 }
 
 function terminalColumnAtOffset(row: GhosttySnapshot["rowData"][number], offset: number): number {
+  let nextOffset = 0;
   for (let column = 0; column < row.cells.length; column += 1) {
-    const nextOffset = terminalColumnOffset(row, column + 1);
+    const cell = row.cells[column];
+    nextOffset += cell ? terminalCellText(cell).length : 1;
     if (offset < nextOffset) return column;
   }
   return Math.max(0, row.cells.length - 1);
 }
 
+type TerminalLinkExtractor = (line: string) => ReturnType<typeof extractTerminalLinks>;
+
 export function terminalLinkAtPositionWithRange(
   rows: GhosttySnapshot["rowData"],
   rowIndex: number,
   column: number,
+  extract: TerminalLinkExtractor = extractTerminalLinks,
 ): TerminalLinkWithRange | null {
   if (rows[rowIndex]?.cells[column]?.wide === GHOSTTY_CELL_WIDE.spacerHead) return null;
   const wrappedLine = collectWrappedTerminalLinkLine(rowIndex + 1, (index) => {
@@ -370,7 +375,7 @@ export function terminalLinkAtPositionWithRange(
     };
   };
   let link: TerminalLinkWithRange | null = null;
-  for (const match of extractTerminalLinks(wrappedLine.text).toReversed()) {
+  for (const match of extract(wrappedLine.text).toReversed()) {
     if (offset < match.start || offset >= match.end) continue;
     if (match.end === wrappedLine.text.length && continuesBelowViewport) continue;
     const range = rangeOf(match.start, match.end);
@@ -724,6 +729,11 @@ export class GhosttyTerminalSurface {
   } | null = null;
   private hoveredLink: TerminalLinkWithRange | null = null;
   private explicitHoverRange: TerminalLinkWithRange | null = null;
+  // Pointer moves and repaints rescan the same wrapped line; extraction depends only on its text.
+  private hoverLinkScan: {
+    readonly line: string;
+    readonly matches: ReturnType<TerminalLinkExtractor>;
+  } | null = null;
   private hoverPointer: { x: number; y: number } | null = null;
   private linkHoverCandidate: TerminalLinkWithRange | null = null;
   private linkHoverTimer: number | null = null;
@@ -2056,6 +2066,7 @@ export class GhosttyTerminalSurface {
 
   private clearHoveredLink(cursor = ""): void {
     this.hoverPointer = null;
+    this.hoverLinkScan = null;
     this.updateLinkHover(null);
     this.setHoveredLink(null);
     this.canvas.style.cursor = cursor;
@@ -2450,15 +2461,11 @@ export class GhosttyTerminalSurface {
     this.scrollViewport(offset - state.offset);
   }
 
-  private updateScrollbar(): void {
-    const state = this.readScrollbarState();
+  private updateScrollbar(state: GhosttyScrollbar | null, mountHeight: number): void {
     const geometry =
       state === null
         ? null
-        : terminalScrollbarGeometry(
-            state,
-            Math.max(0, this.mount.clientHeight - CONTENT_PADDING * 2),
-          );
+        : terminalScrollbarGeometry(state, Math.max(0, mountHeight - CONTENT_PADDING * 2));
     this.scrollbar.hidden = geometry === null;
     if (state === null || geometry === null) return;
     this.scrollbar.setAttribute("aria-valuemin", "0");
@@ -2534,7 +2541,9 @@ export class GhosttyTerminalSurface {
       window.cancelAnimationFrame(this.frame);
       this.frame = 0;
     }
-    if (this.mount.clientWidth === 0 || this.mount.clientHeight === 0) {
+    // Read layout only here: every DOM write below comes after the last layout read.
+    const mountHeight = this.mount.clientHeight;
+    if (this.mount.clientWidth === 0 || mountHeight === 0) {
       this.hasSize = false;
       this.forceFullRender = true;
       this.cancelRender();
@@ -2552,8 +2561,6 @@ export class GhosttyTerminalSurface {
     }
     const previousBackground = this.snapshot?.background;
     this.snapshot = this.core.snapshot();
-    const output = this.snapshot.rowData.map(accessibleRowText).join("").trimEnd();
-    if (this.accessibleOutput.textContent !== output) this.accessibleOutput.textContent = output;
     // Only a full render repaints the padding around the rows in the new default background.
     if (previousBackground && !ghosttyColorsEqual(previousBackground, this.snapshot.background)) {
       this.forceFullRender = true;
@@ -2578,7 +2585,9 @@ export class GhosttyTerminalSurface {
     this.refreshHoveredLink();
     renderGhosttySnapshot({
       context: this.context,
-      snapshot: isBroadcastMasking() ? maskGhosttySnapshot(this.snapshot) : this.snapshot,
+      snapshot: isBroadcastMasking()
+        ? maskGhosttySnapshot(this.snapshot, this.core)
+        : this.snapshot,
       metrics: this.metrics,
       fontSize: this.fontSize,
       fontFamily: this.fontFamily,
@@ -2593,6 +2602,8 @@ export class GhosttyTerminalSurface {
         ? { selectionBackground: this.theme.selectionBackground }
         : {}),
     });
+    const output = this.snapshot.rowData.map(accessibleRowText).join("").trimEnd();
+    if (this.accessibleOutput.textContent !== output) this.accessibleOutput.textContent = output;
     this.positionInput();
     this.syncInputMirror(this.snapshot);
     this.renderedCursorY =
@@ -2602,7 +2613,7 @@ export class GhosttyTerminalSurface {
     if (this.scrollbarDirty) {
       this.explicitHoverRange = null;
       this.scrollbarDirty = false;
-      this.updateScrollbar();
+      this.updateScrollbar(scrollState, mountHeight);
     }
     this.forceFullRender = false;
     this.scheduleCursorBlink();
@@ -2735,6 +2746,13 @@ export class GhosttyTerminalSurface {
     return allowValidation && this.options.validateLink ? link : this.activatableLink(link);
   }
 
+  private readonly extractHoverLinks: TerminalLinkExtractor = (line) => {
+    if (this.hoverLinkScan?.line === line) return this.hoverLinkScan.matches;
+    const matches = extractTerminalLinks(line);
+    this.hoverLinkScan = { line, matches };
+    return matches;
+  };
+
   private findLinkAt(
     clientX: number,
     clientY: number,
@@ -2796,7 +2814,12 @@ export class GhosttyTerminalSurface {
       if (cacheable) this.explicitHoverRange = link;
       return link;
     }
-    return terminalLinkAtPositionWithRange(this.snapshot.rowData, cell.y, cell.x);
+    return terminalLinkAtPositionWithRange(
+      this.snapshot.rowData,
+      cell.y,
+      cell.x,
+      hover ? this.extractHoverLinks : extractTerminalLinks,
+    );
   }
 
   private sendMouse(

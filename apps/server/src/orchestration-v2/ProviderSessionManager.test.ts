@@ -653,6 +653,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     instanceId: ProviderInstanceId.make("codex"),
     driver: CODEX_DRIVER,
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
+    threadTools: Effect.succeed({ mcpServers: true, skills: true }),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
       Effect.gen(function* () {
@@ -747,7 +748,17 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
             Ref.update(state, (current) => ({
               ...current,
               resumeCount: current.resumeCount + 1,
-            })).pipe(Effect.as(threadInput.providerThread)),
+            })).pipe(
+              Effect.andThen(
+                Effect.gen(function* () {
+                  if (options.mcpConfigs === undefined || threadInput.threadId === undefined)
+                    return;
+                  const mcpConfig = yield* mcpSessions.read(threadInput.threadId);
+                  yield* Ref.update(options.mcpConfigs, (configs) => [...configs, mcpConfig]);
+                }),
+              ),
+              Effect.as(threadInput.providerThread),
+            ),
           startTurn: () => options.startTurn ?? Effect.void,
           resumeTurn: () => options.startTurn ?? Effect.void,
           compactThread: () => options.startTurn ?? Effect.void,
@@ -2572,6 +2583,77 @@ it.effect("ProviderSessionManagerV2 stops a session still opening when its layer
 
     assert.equal((yield* Ref.get(state)).closeCount, 1);
   }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 idles out a session whose extension keeps posting notices",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-idle-notices");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const observer = yield* runtime.subscribeEvents!;
+        const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+        assert.isDefined(queue);
+        for (const nativeItemId of ["first", "second"]) {
+          yield* TestClock.adjust("600 millis");
+          yield* Queue.offer(queue!, {
+            type: "turn_item.updated",
+            driver: CODEX_DRIVER,
+            sessionScoped: true,
+            turnItem: {
+              id: idAllocator.derive.turnItemFromProviderItem({
+                driver: CODEX_DRIVER,
+                nativeItemId,
+              }),
+              threadId,
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: nativeItemId,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "system_notice",
+              message: nativeItemId,
+              level: "info",
+            },
+          });
+          // Events are handled in order, so the notice is done once this one is delivered.
+          yield* Queue.offer(queue!, {
+            type: "provider_session.updated",
+            driver: CODEX_DRIVER,
+            providerSession: runtime.providerSession,
+          });
+          yield* observer.events.pipe(Stream.runHead);
+        }
+        assert.isNotEmpty((yield* projectionStore.getThreadProjection(threadId)).turnItems);
+        yield* TestClock.adjust("1 millis");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000 })));
+    }),
 );
 
 it.effect(
@@ -7484,6 +7566,110 @@ it.effect(
             state,
             idleTimeoutMs: 1000,
             capabilities: ExclusiveCapabilities,
+            serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, settings),
+          }),
+        ),
+      );
+    }),
+);
+
+// regression: #398 a session kept the MCP servers and skills it opened with.
+it.effect.each([
+  { kind: "exclusive", capabilities: ExclusiveCapabilities },
+  { kind: "shared", capabilities: CodexCapabilities },
+])(
+  "a changed MCP or skill setting reaches an idle $kind session's next turn",
+  ({ kind, capabilities }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const pendingWork = yield* Ref.make(false);
+      const settings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.provide(ServerSettings.layerTest()),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadId = ThreadId.make("thread-mcp-settings");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        /** Starts a turn's session, and how often the provider read its tools so far. */
+        const nextTurn = Effect.gen(function* () {
+          const runtime = yield* manager
+            .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+            .pipe(Effect.scoped);
+          if (kind === "shared") {
+            yield* runtime.resumeThread({
+              providerThread,
+              threadId,
+              modelSelection,
+              runtimePolicy,
+            });
+          }
+          const { openCount, resumeCount } = yield* Ref.get(state);
+          return kind === "shared" ? resumeCount : openCount;
+        });
+        const latestTools = Ref.get(mcpConfigs).pipe(
+          Effect.map((configs) => configs.at(-1)?.tools),
+        );
+        const server = (value: string, enabled = true) => ({
+          enabled,
+          transport: {
+            type: "stdio" as const,
+            command: "notes",
+            args: [],
+            env: [{ name: "TOKEN", value, sensitive: false }],
+          },
+        });
+
+        assert.equal(yield* nextTurn, 1);
+        assert.deepEqual(yield* latestTools, { servers: [], disabledSkills: [] });
+        yield* settings.updateSettings({ threadTitleInstructions: "Short." });
+        assert.equal(yield* nextTurn, 1, "an unrelated setting");
+
+        yield* settings.updateSettings({ mcpServers: { notes: server("one") } });
+        assert.equal(yield* nextTurn, 2, "a server added");
+        assert.deepEqual(
+          (yield* latestTools)?.servers.map(({ name }) => name),
+          ["notes"],
+        );
+        assert.equal(yield* nextTurn, 2, "nothing changed");
+        yield* settings.updateSettings({ mcpServers: { notes: server("two") } });
+        assert.equal(yield* nextTurn, 3, "a variable edited");
+        assert.deepEqual((yield* latestTools)?.servers[0]?.transport, server("two").transport);
+        yield* settings.updateSettings({ disabledSkills: ["review"] });
+        assert.equal(yield* nextTurn, 4, "a skill switched off");
+        assert.deepEqual((yield* latestTools)?.disabledSkills, ["review"]);
+
+        yield* Ref.set(pendingWork, true);
+        yield* settings.updateSettings({ mcpServers: { notes: server("two", false) } });
+        assert.equal(yield* nextTurn, 4, "background work would be lost");
+        yield* Ref.set(pendingWork, false);
+        assert.equal(yield* nextTurn, 5, "the work ended");
+        assert.deepEqual((yield* latestTools)?.servers, []);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            mcpConfigs,
+            idleTimeoutMs: 60_000,
+            capabilities,
+            hasPendingBackgroundWork: Ref.get(pendingWork),
+            hasPendingBackgroundWorkForThread: Ref.get(pendingWork),
             serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, settings),
           }),
         ),

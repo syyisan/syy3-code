@@ -199,6 +199,47 @@ it.layer(layerTest)("removeLinkedWorktree", (it) => {
       }),
   );
 
+  it.effect.skipIf(!symlinksSupported)(
+    "removes the worktree it was told to after git-annex linked its .git",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const command = (cwd: string, args: string[]) =>
+          git.execute({ operation: "worktree-removal-test", cwd, args });
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-removal-" });
+        const repo = path.join(root, "repo");
+        const worktreePath = path.join(root, "worktree");
+        yield* fileSystem.makeDirectory(repo);
+        yield* command(repo, ["init", "-b", "main"]);
+        yield* command(repo, ["config", "user.email", "removal@example.test"]);
+        yield* command(repo, ["config", "user.name", "Removal test"]);
+        yield* command(repo, ["commit", "--allow-empty", "-m", "initial"]);
+        yield* command(repo, ["worktree", "add", "-b", "annexed", worktreePath]);
+        const identity = yield* worktreeIdentity(worktreePath);
+        assert.isNotNull(identity);
+
+        const gitEntry = path.join(worktreePath, ".git");
+        yield* fileSystem.remove(gitEntry);
+        yield* fileSystem.symlink(
+          path.join("..", "repo", ".git", "worktrees", "worktree"),
+          gitEntry,
+        );
+        assert.equal(yield* worktreeIdentity(worktreePath), identity);
+        yield* removeLinkedWorktree({
+          operation: "worktree-removal-test",
+          cwd: repo,
+          worktreePath,
+          force: true,
+          identity,
+          execute: git.execute,
+          run: (args) => command(repo, [...args]),
+        });
+        assert.isFalse(yield* fileSystem.exists(worktreePath));
+      }),
+  );
+
   it.effect("explains in one line how to unlock a worktree whose creation was interrupted", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

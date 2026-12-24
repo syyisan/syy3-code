@@ -540,6 +540,7 @@ export function AddEnvironmentDialog({
           >
             <AutocompleteInput
               id="saved-backend-ssh-host"
+              data-broadcast-field
               onKeyDown={handleSavedBackendSshHostKeyDown}
               placeholder={gt("Search hosts or type devbox")}
               disabled={isAddingSavedBackend}
@@ -583,7 +584,7 @@ export function AddEnvironmentDialog({
                     })}
                   </AutocompleteList>
                 ) : (
-                  <AutocompleteEmpty className="break-all">
+                  <AutocompleteEmpty data-broadcast-private className="break-all">
                     <T>
                       No hosts match "<Var>{savedBackendSshHost.trim()}</Var>".
                     </T>
@@ -599,6 +600,7 @@ export function AddEnvironmentDialog({
               <T>Username</T>
             </span>
             <Input
+              data-broadcast-field
               value={savedBackendSshUsername}
               onChange={(event) => setSavedBackendSshUsername(event.target.value)}
               onKeyDown={handleSavedBackendSshFieldKeyDown}

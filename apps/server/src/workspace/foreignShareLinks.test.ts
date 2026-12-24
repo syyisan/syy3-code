@@ -1,12 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off - the walk reads links through node:fs.
 import * as NodeFSP from "node:fs/promises";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import { vi } from "vite-plus/test";
 
-import { findForeignShareLink } from "./foreignShareLinks.ts";
+import { findForeignShareLink, workspacePathLeadsToForeignShare } from "./foreignShareLinks.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
@@ -78,7 +79,44 @@ it.effect("keeps links inside a project that is on a share", () =>
     expect(yield* find(root, { [entry]: "\\\\nas.test\\share\\other" })).toBe(
       "\\\\nas.test\\share\\other",
     );
+    // The same folder, written relative to the link.
+    expect(yield* find(root, { [entry]: "..\\other" })).toBe("..\\other");
   }),
+);
+
+it.effect.each([
+  { links: {}, leaves: false },
+  // The project's own folder, by its real name and by the name it is registered under.
+  { links: { entry: "docs" }, leaves: false },
+  { links: { entry: "\\\\nas.test\\share\\project\\docs" }, leaves: false },
+  { links: { entry: "C:\\work\\project\\docs" }, leaves: false },
+  { links: { entry: "D:\\pictures" }, leaves: false },
+  { links: { entry: "\\\\nas.test\\share\\other" }, leaves: true },
+  { links: { entry: "..\\other" }, leaves: true },
+  { links: { entry: "\\\\attacker.test\\s" }, leaves: true },
+  { links: { entry: "docs", docs: "\\\\attacker.test\\s" }, leaves: true },
+])(
+  "trusts a project folder's own link onto a share, not the links in it: %j",
+  ({ links, leaves }) =>
+    Effect.gen(function* () {
+      const canonicalRoot = "\\\\nas.test\\share\\project";
+      useLinks({
+        "C:\\work\\project": canonicalRoot,
+        ...Object.fromEntries(
+          Object.entries(links).map(([name, target]) => [`${canonicalRoot}\\${name}`, target]),
+        ),
+      });
+      expect(
+        yield* workspacePathLeadsToForeignShare({
+          target: "C:\\work\\project\\entry\\file.png",
+          workspaceRoot: "C:\\work\\project",
+          canonicalRoot,
+        }),
+      ).toBe(leaves);
+    }).pipe(
+      Effect.provide(NodePath.layerWin32),
+      Effect.provideService(HostProcess.Platform, "win32"),
+    ),
 );
 
 it.effect("refuses a link loop", () =>

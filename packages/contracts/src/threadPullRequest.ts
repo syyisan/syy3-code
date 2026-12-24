@@ -127,7 +127,9 @@ export const ThreadPullRequestWatch = Schema.Struct({
    * watch keep its thread waiting; absent on watches not read since it existed.
    */
   checksPending: Schema.optional(Schema.Boolean),
-  /** When `checksPending` last became true, as when someone reruns finished checks. */
+  /** The checks still running at the last read, to tell when a finished one starts again. */
+  pendingChecks: Schema.optional(Schema.Array(Schema.String)),
+  /** When checks last started: `checksPending` became true, or another check began running. */
   checksPendingSince: Schema.optional(IsoDateTime),
   /** When a push cleared the checks answer, until the host catches up. */
   pushedAt: Schema.optional(IsoDateTime),

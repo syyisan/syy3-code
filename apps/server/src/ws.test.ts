@@ -9,6 +9,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
@@ -30,6 +31,7 @@ import {
   MessageId,
   mcpClientScopes,
   ProjectId,
+  type ProjectSettingsOverrides,
   ThreadId,
   TurnItemId,
   ProviderDriverKind,
@@ -189,6 +191,7 @@ import * as ServerConfigModule from "./config.ts";
 import * as Keybindings from "./keybindings.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
@@ -2560,6 +2563,96 @@ it.effect(
     ),
 );
 
+it.effect("a local image opens without its thread; a network one needs the thread's project", () =>
+  Effect.gen(function* () {
+    const browser = yield* ServerBrowser.ServerBrowser;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ws-media-" });
+    const image = path.join(directory, "shot.png");
+    yield* fileSystem.writeFileString(image, "png");
+    const threadId = ThreadId.make("thread:gone");
+    const requested = Effect.fnUntraced(function* (platform: NodeJS.Platform, target: string) {
+      let lookups = 0;
+      const exits = yield* Queue.unbounded<string>();
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadRecords: () =>
+            Effect.suspend(() => {
+              lookups += 1;
+              return Effect.fail(
+                new Orchestrator.OrchestratorProjectionError({ threadId, cause: "gone" }),
+              );
+            }),
+        }),
+        Layer.mock(ServerSecretStore.ServerSecretStore)({
+          getOrCreateRandom: () => Effect.succeed(new Uint8Array(32)),
+        }),
+        Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      );
+      const scopes = [AuthOrchestrationReadScope, AuthFilesystemReadScope];
+      const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Exit" ? Queue.offer(exits, response.exit._tag) : Effect.void,
+      }).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("media-test"),
+              subject: "media-test",
+              method: "browser-session-cookie",
+              scopes,
+            },
+            browser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+        ),
+        Effect.provideService(HostProcess.Platform, platform),
+      );
+      yield* server
+        .write(0, {
+          _tag: "Request",
+          id: RpcMessage.RequestId("media"),
+          tag: WS_METHODS.assetsCreateUrl,
+          payload: { resource: { _tag: "media-file", threadId, path: target } },
+          headers: Headers.empty,
+        })
+        .pipe(Effect.provideService(HostProcess.Platform, platform));
+      return { exit: yield* Queue.take(exits), lookups };
+    }, Effect.scoped);
+
+    assert.deepEqual(yield* requested("linux", image), { exit: "Success", lookups: 0 });
+    // The project's folder may be a link onto a share there, so it is looked up but not required.
+    assert.deepEqual(yield* requested("win32", image), { exit: "Success", lookups: 1 });
+    for (const platform of ["linux", "win32"] as const) {
+      assert.deepEqual(yield* requested(platform, `//server${image}`), {
+        exit: "Failure",
+        lookups: 1,
+      });
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+  ),
+);
+
 it.effect("a git action that fails partway still refreshes the repository status", () =>
   Effect.gen(function* () {
     const failure = new GitManagerError({ operation: "test", cwd: "/repo", detail: "push failed" });
@@ -3592,42 +3685,47 @@ it.effect("preparing an ACP Registry agent follows the policy's allowed provider
   }).pipe(Effect.provide(layerWorkflowRpcTest)),
 );
 
+const makeSettingsClient = Effect.fn("test.makeSettingsClient")(function* (
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+) {
+  const services = Layer.mergeAll(
+    layerUnusedConfigRpcServices,
+    Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+    Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+    Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    Layer.mock(WebhookNotifications.WebhookNotifications)({
+      checkUrl: (url) =>
+        url === "https://internal.example.test/hook"
+          ? Effect.fail(new WebhookNotificationError({ reason: "private-address" }))
+          : Effect.void,
+    }),
+  );
+  return yield* RpcTest.makeClient(RpcGroup.make(WsServerUpdateSettingsRpc)).pipe(
+    Effect.provide(
+      layerWsRpc(
+        {
+          sessionId: AuthSessionId.make("settings-test"),
+          subject: "settings-test",
+          method: "browser-session-cookie",
+          scopes,
+        },
+        yield* ServerBrowser.ServerBrowser,
+        () => Effect.void,
+        { secretReferences: true },
+      ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+    ),
+  );
+});
+
 it.effect("a webhook address a send would refuse is never saved", () =>
   Effect.gen(function* () {
-    const scopes = [AuthSettingsWriteScope, AuthAccessWriteScope];
-    const services = Layer.mergeAll(
-      layerUnusedConfigRpcServices,
-      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
-      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
-      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
-      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
-      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
-      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
-      Layer.mock(WebhookNotifications.WebhookNotifications)({
-        checkUrl: (url) =>
-          url === "https://internal.example.test/hook"
-            ? Effect.fail(new WebhookNotificationError({ reason: "private-address" }))
-            : Effect.void,
-      }),
-    );
-    const client = yield* RpcTest.makeClient(RpcGroup.make(WsServerUpdateSettingsRpc)).pipe(
-      Effect.provide(
-        layerWsRpc(
-          {
-            sessionId: AuthSessionId.make("webhook-test"),
-            subject: "webhook-test",
-            method: "browser-session-cookie",
-            scopes,
-          },
-          yield* ServerBrowser.ServerBrowser,
-          () => Effect.void,
-          { secretReferences: true },
-        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
-      ),
-    );
+    const client = yield* makeSettingsClient([AuthSettingsWriteScope, AuthAccessWriteScope]);
     const save = (url: string) =>
       client[WS_METHODS.serverUpdateSettings]({ patch: { webhookNotifications: { url } } });
     const stored = (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
@@ -3640,6 +3738,59 @@ it.effect("a webhook address a send would refuse is never saved", () =>
     yield* save("https://hooks.example.test/hook");
     assert.strictEqual(yield* stored, "https://hooks.example.test/hook");
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+// regression: #398 a project with its own MCP server kept `settings:write` from saving anything.
+it.effect(
+  "a settings save needs provider management only when a project's MCP server changes",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-mcp");
+      const server = (value: string) => ({
+        enabled: true,
+        transport: {
+          type: "stdio" as const,
+          command: "notes",
+          args: [],
+          env: [{ name: "TOKEN", value, sensitive: true }],
+        },
+      });
+      const editor = yield* makeSettingsClient([AuthSettingsWriteScope]);
+      const owner = yield* makeSettingsClient([AuthSettingsWriteScope, AuthProvidersManageScope]);
+      const saveAs = (client: typeof editor, entry: ProjectSettingsOverrides | null) =>
+        client[WS_METHODS.serverUpdateSettings]({
+          patch: { projectSettingsOverrides: { [projectId]: entry } },
+        });
+      const stored = (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
+        Effect.map((settings) => settings.projectSettingsOverrides[projectId]),
+      );
+
+      const added = yield* Effect.flip(saveAs(editor, { mcpServers: { notes: server("one") } }));
+      assert.deepInclude(added, {
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthProvidersManageScope,
+      });
+      assert.isUndefined(yield* stored);
+
+      const seen = (yield* saveAs(owner, { mcpServers: { notes: server("one") } }))
+        .projectSettingsOverrides[projectId]!;
+      const saved = yield* stored;
+      yield* saveAs(editor, { ...seen, threadTitleInstructions: "Short." });
+      assert.strictEqual((yield* stored)?.threadTitleInstructions, "Short.");
+
+      for (const entry of [
+        { ...seen, mcpServers: { notes: server("two") } },
+        { mcpServers: {} },
+        null,
+      ]) {
+        const refused = yield* Effect.flip(saveAs(editor, entry));
+        assert.strictEqual(refused._tag, "EnvironmentAuthorizationError");
+      }
+      assert.deepEqual(
+        (yield* stored)?.mcpServers?.notes?.transport,
+        saved?.mcpServers?.notes?.transport,
+      );
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
 it.effect("workflow RPCs read a run and pass an answer, a resume and a cancel to the service", () =>

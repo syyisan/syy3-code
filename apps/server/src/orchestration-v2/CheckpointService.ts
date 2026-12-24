@@ -293,6 +293,23 @@ export interface CheckpointServiceV2Shape {
     readonly thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">;
     readonly ordinals: ReadonlyArray<number>;
   }) => Effect.Effect<void>;
+  /**
+   * Deletes the snapshots a deleted thread left, before it is restored. Its scope ids and run
+   * ordinals start over, so an old snapshot would pass for the new baseline and a rewind would
+   * bring back files from before the deletion. False when some may remain.
+   */
+  readonly clearThreadSnapshots: (input: {
+    readonly thread: Pick<OrchestrationV2AppThread, "id" | "projectId" | "worktreePath">;
+    readonly workspaceRoot: string;
+    readonly recorded: ReadonlyArray<RecordedCheckpointScope>;
+  }) => Effect.Effect<boolean>;
+}
+
+/** What storage kept of a scope. The root scope has no `repositoryPath`. */
+export interface RecordedCheckpointScope {
+  readonly id: CheckpointScopeId;
+  readonly cwd: string;
+  readonly repositoryPath: string | null;
 }
 
 export class CheckpointServiceV2 extends Context.Service<
@@ -300,14 +317,17 @@ export class CheckpointServiceV2 extends Context.Service<
   CheckpointServiceV2Shape
 >()("t3/orchestration-v2/CheckpointService/CheckpointServiceV2") {}
 
-const scopeRef = Effect.fnUntraced(function* (scopeId: CheckpointScopeId, name: string) {
+const scopeRefPrefix = Effect.fnUntraced(function* (scopeId: CheckpointScopeId) {
   const crypto = yield* Digest.Digest;
   const digest = yield* crypto
     .digest(Digest.sha256, new TextEncoder().encode(scopeId))
     .pipe(Effect.orDie);
   const scopeKey = Hex.encode(digest).slice(0, 32);
-  return CheckpointRef.make(`${CHECKPOINT_REFS_PREFIX}/${Base64Url.encode(scopeKey)}/${name}`);
+  return `${CHECKPOINT_REFS_PREFIX}/${Base64Url.encode(scopeKey)}`;
 });
+
+const scopeRef = (scopeId: CheckpointScopeId, name: string) =>
+  scopeRefPrefix(scopeId).pipe(Effect.map((prefix) => CheckpointRef.make(`${prefix}/${name}`)));
 
 export const checkpointRefForScopeOrdinal = Effect.fn("checkpointRefForScopeOrdinal")(
   (input: { readonly scopeId: CheckpointScopeId; readonly ordinalWithinScope: number }) =>
@@ -1091,6 +1111,12 @@ export const layer: Layer.Layer<
       Effect.scoped,
     );
 
+    const repositoryScopeId = (threadId: ThreadId, folder: WorkspaceFolders.ThreadFolder) =>
+      idAllocator.allocate.checkpointScope({
+        threadId,
+        name: `repository:${folder.repositoryPath ?? folder.path}`,
+      });
+
     const repositoryScopesIfReadable: CheckpointServiceV2Shape["repositoryScopesIfReadable"] =
       Effect.fn("CheckpointService.repositoryScopes")(
         function* (input) {
@@ -1102,31 +1128,26 @@ export const layer: Layer.Layer<
           return yield* Effect.forEach(
             [...workspace.folders.filter((folder) => folder.isGitRepository), ...submodules],
             (folder) =>
-              idAllocator.allocate
-                .checkpointScope({
-                  threadId: input.rootScope.threadId,
-                  name: `repository:${folder.repositoryPath ?? folder.path}`,
-                })
-                .pipe(
-                  Effect.map(
-                    (id) =>
-                      ({
-                        id,
-                        threadId: input.rootScope.threadId,
-                        runId: input.rootScope.runId,
-                        nodeId: input.rootScope.nodeId,
-                        parentScopeId: input.rootScope.id,
-                        providerThreadId: input.rootScope.providerThreadId,
-                        kind: "manual",
-                        ordinalWithinParent: 1,
-                        advancesAppRunCount: false,
-                        cwd: folder.path,
-                        label: folder.name,
-                        repositoryPath: folder.repositoryPath ?? folder.path,
-                        createdAt: input.rootScope.createdAt,
-                      }) satisfies OrchestrationV2CheckpointScope,
-                  ),
+              repositoryScopeId(input.rootScope.threadId, folder).pipe(
+                Effect.map(
+                  (id) =>
+                    ({
+                      id,
+                      threadId: input.rootScope.threadId,
+                      runId: input.rootScope.runId,
+                      nodeId: input.rootScope.nodeId,
+                      parentScopeId: input.rootScope.id,
+                      providerThreadId: input.rootScope.providerThreadId,
+                      kind: "manual",
+                      ordinalWithinParent: 1,
+                      advancesAppRunCount: false,
+                      cwd: folder.path,
+                      label: folder.name,
+                      repositoryPath: folder.repositoryPath ?? folder.path,
+                      createdAt: input.rootScope.createdAt,
+                    }) satisfies OrchestrationV2CheckpointScope,
                 ),
+              ),
           );
         },
         (effect, input) =>
@@ -1290,6 +1311,84 @@ export const layer: Layer.Layer<
         );
       });
 
+    const clearThreadSnapshots: CheckpointServiceV2Shape["clearThreadSnapshots"] = Effect.fn(
+      "CheckpointService.clearThreadSnapshots",
+    )(
+      function* (input) {
+        const { thread, recorded } = input;
+        const rootId = yield* idAllocator.allocate.checkpointScope({
+          threadId: thread.id,
+          name: ROOT_CHECKPOINT_SCOPE_NAME,
+        });
+        const oldRoot = recorded.find((scope) => scope.repositoryPath === null)?.cwd;
+        const oldRootExists = oldRoot !== undefined && (yield* fileSystem.exists(oldRoot));
+        const ids = new Set([rootId, ...recorded.map((scope) => scope.id)]);
+        const folders = new Set([input.workspaceRoot]);
+        const worktreePaths = new Set([thread.worktreePath]);
+        if (oldRootExists) {
+          worktreePaths.add(
+            path.resolve(oldRoot) === path.resolve(input.workspaceRoot) ? null : oldRoot,
+          );
+        }
+        // A repository the thread left as it found it can hold a baseline and no record.
+        for (const worktreePath of worktreePaths) {
+          if (worktreePath !== null) folders.add(worktreePath);
+          const scope = { projectId: thread.projectId, worktreePath };
+          const workspace = yield* workspaceFolders.forThread(scope);
+          const submodules = yield* workspaceFolders.submodules({
+            ...scope,
+            folders: workspace.folders,
+          });
+          for (const folder of [...workspace.folders, ...submodules]) {
+            if (!folder.isGitRepository) continue;
+            folders.add(folder.path);
+            ids.add(yield* repositoryScopeId(thread.id, folder));
+          }
+        }
+        for (const { cwd, repositoryPath } of recorded) {
+          if (repositoryPath === null) continue;
+          if (yield* fileSystem.exists(path.join(cwd, ".git"))) {
+            folders.add(cwd);
+          } else if (yield* fileSystem.exists(cwd)) {
+            // Git would answer from an enclosing repository, and a deinitialized submodule keeps
+            // its refs for when it returns.
+            return false;
+          } else if (yield* fileSystem.exists(path.join(repositoryPath, ".git"))) {
+            // The checkout is gone; the repository it was made from still has the refs.
+            folders.add(repositoryPath);
+          }
+        }
+        const prefixes = yield* Effect.forEach(ids, (id) =>
+          scopeRefPrefix(id).pipe(Effect.provideService(Digest.Digest, crypto)),
+        );
+        yield* Effect.forEach(
+          folders,
+          (cwd) =>
+            withWorkspaceLock(
+              cwd,
+              Effect.gen(function* () {
+                if (!(yield* fileSystem.exists(cwd))) return;
+                if (!(yield* checkpointStore.isGitRepository(cwd))) return;
+                yield* checkpointStore.clearCheckpointRefs({ cwd, prefixes });
+              }),
+            ),
+          // One at a time: two of these folders can be checkouts of one repository.
+          { discard: true },
+        );
+        for (const id of ids) repositoryStates.delete(id);
+        return true;
+      },
+      (effect, input) =>
+        effect.pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("orchestration V2 deleted thread snapshots kept", {
+              threadId: input.thread.id,
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        ),
+    );
+
     const captureBaseline: CheckpointServiceV2Shape["captureBaseline"] = Effect.fn(
       "CheckpointService.captureBaseline",
     )(function* (input) {
@@ -1360,6 +1459,7 @@ export const layer: Layer.Layer<
       restore,
       deleteStaleRefs,
       discardRepositorySnapshots,
+      clearThreadSnapshots,
     } satisfies CheckpointServiceV2Shape);
   }),
 );

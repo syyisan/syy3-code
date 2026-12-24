@@ -4791,6 +4791,8 @@ describe("OpenCodeAdapterV2", () => {
   );
 
   it.effect.each([
+    // OpenCode never answers the lookup.
+    { saved: "something unknown", savedParts: "hang", expected: ["offered", "unknown"] },
     { saved: "nothing", savedParts: null, expected: ["offered", "unknown"] },
     { saved: "the message without its parts", savedParts: [], expected: ["offered", "unknown"] },
     { saved: "the whole prompt", savedParts: [{ type: "text" }], expected: ["offered"] },
@@ -4801,6 +4803,7 @@ describe("OpenCodeAdapterV2", () => {
         const nativeEvents = asyncEventStream();
         const promptStarted = promiseGate<void>();
         const abortCalled = promiseGate<void>();
+        const lookupStarted = promiseGate<void>();
         const sends: Array<string> = [];
         let abortCalls = 0;
         const client = {
@@ -4834,6 +4837,10 @@ describe("OpenCodeAdapterV2", () => {
             }),
             messages: async () => ({ data: [] }),
             message: async () => {
+              if (savedParts === "hang") {
+                lookupStarted.resolve();
+                return new Promise<never>(() => {});
+              }
               if (savedParts === null) throw new Error("not found");
               return { data: { info: {}, parts: savedParts } };
             },
@@ -4940,6 +4947,10 @@ describe("OpenCodeAdapterV2", () => {
           .interruptTurn({ providerThread, providerTurnId: activeTurn.id })
           .pipe(Effect.forkScoped);
 
+        if (savedParts === "hang") {
+          yield* Effect.promise(() => lookupStarted.promise);
+          yield* TestClock.adjust("1 second");
+        }
         yield* Effect.promise(() => abortCalled.promise);
         yield* Fiber.join(start);
         yield* Fiber.join(interrupt);

@@ -1230,6 +1230,42 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       .map((entry) => path.join(cwd, entry));
   });
 
+  // git submodule foreach fails for good on a gitlink .gitmodules does not name, as a clone added
+  // with plain git add leaves. This lists every checkout the index links to instead.
+  const listNestedCheckouts = (cwd: string) =>
+    listSubmodules(cwd).pipe(
+      Effect.catchIf(Schema.is(VcsProcessExitError), () =>
+        execute({
+          operation: "GitVcsDriver.checkpoints.listNestedCheckouts",
+          cwd,
+          args: ["ls-files", "--stage", "-z"],
+          env: { GIT_OPTIONAL_LOCKS: "0" },
+          maxOutputBytes: Number.POSITIVE_INFINITY,
+        }).pipe(
+          Effect.flatMap((listed) =>
+            Effect.filter(
+              listed.stdout
+                .split("\0")
+                .filter((entry) => entry.startsWith("160000 "))
+                .map((entry) => path.join(cwd, entry.slice(entry.indexOf("\t") + 1))),
+              (checkout) => fileSystem.exists(path.join(checkout, ".git")),
+            ).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new VcsProcessExitError({
+                    operation: "GitVcsDriver.checkpoints.listNestedCheckouts",
+                    command: "git",
+                    cwd,
+                    exitCode: 0,
+                    detail: `Could not list nested checkouts: ${cause.message}`,
+                  }),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
   // Git defaults and macOS writeout-only can leave empty refs after crashes; flush before publication.
   // Set fsync first: Git 2.36 ignores unknown batch without resetting the method.
   // Batch fully flushes refs and equals fsync on macOS HFS+/APFS and Windows NTFS/ReFS.
@@ -3171,30 +3207,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           () => fileSystem.remove(`${indexPath}.lock`, { force: true }).pipe(Effect.ignore),
         );
       });
-      // git submodule foreach fails for good on a gitlink .gitmodules does not name. The restore
-      // then leaves submodules alone; copying every checkout below covers it either way.
-      const nestedCheckouts = (folder: string) =>
-        listSubmodules(folder).pipe(
-          Effect.catchIf(Schema.is(VcsProcessExitError), () =>
-            execute({
-              operation,
-              cwd: folder,
-              args: ["ls-files", "--stage", "-z"],
-              env: { GIT_OPTIONAL_LOCKS: "0" },
-              maxOutputBytes: Number.POSITIVE_INFINITY,
-            }).pipe(
-              Effect.flatMap((listed) =>
-                Effect.filter(
-                  listed.stdout
-                    .split("\0")
-                    .filter((entry) => entry.startsWith("160000 "))
-                    .map((entry) => path.join(folder, entry.slice(entry.indexOf("\t") + 1))),
-                  (checkout) => fileSystem.exists(path.join(checkout, ".git")),
-                ).pipe(Effect.mapError(failed("Could not list nested checkouts"))),
-              ),
-            ),
-          ),
-        );
       const restores: Array<Effect.Effect<void, VcsError>> = [];
       const pending = [cwd];
       for (let folder = pending.pop(); folder !== undefined; folder = pending.pop()) {
@@ -3203,7 +3215,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         restores.push(restore);
         // A folder left to another scope's restore has its own copy there.
         pending.push(
-          ...(yield* nestedCheckouts(folder)).filter((checkout) => !isExcluded(checkout)),
+          ...(yield* listNestedCheckouts(folder)).filter((checkout) => !isExcluded(checkout)),
         );
       }
       return Effect.gen(function* () {
@@ -3564,6 +3576,34 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const submodules = yield* listSubmodules(input.cwd).pipe(Effect.orElseSucceed(() => []));
         for (const cwd of submodules) {
           yield* checkpoints.deleteCheckpointRefs({ cwd, checkpointRefs: input.checkpointRefs });
+        }
+      },
+    ),
+
+    clearCheckpointRefs: Effect.fn("GitVcsDriver.checkpoints.clearCheckpointRefs")(
+      function* (input) {
+        if (input.prefixes.length === 0) return;
+        const listed = yield* execute({
+          operation: "GitVcsDriver.checkpoints.clearCheckpointRefs.list",
+          cwd: input.cwd,
+          args: ["for-each-ref", "--format=%(refname)", ...input.prefixes],
+          maxOutputBytes: 16 * 1024 * 1024,
+          outputMode: "error",
+        });
+        const refs = listed.stdout.split("\n").filter((ref) => ref !== "");
+        if (refs.length > 0) {
+          yield* execute({
+            operation: "GitVcsDriver.checkpoints.clearCheckpointRefs.delete",
+            cwd: input.cwd,
+            // Remove a symbolic checkpoint itself, never its branch/tag target.
+            args: ["update-ref", "--no-deref", "-z", "--stdin"],
+            stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
+            ...(hostPlatform === "win32" ? { timeoutMs: 300_000 } : {}),
+          });
+        }
+        if (!(yield* hasGitlinks(input.cwd))) return;
+        for (const cwd of yield* listNestedCheckouts(input.cwd)) {
+          yield* checkpoints.clearCheckpointRefs({ cwd, prefixes: input.prefixes });
         }
       },
     ),

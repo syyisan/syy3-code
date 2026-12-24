@@ -207,6 +207,7 @@ const decodeCodexHistoryBase = Schema.decodeUnknownOption(
 const CODEX_ROLLOUT_ID_PATTERN =
   /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?\.jsonl(?:\.zst)?$/i;
 const codexThreadId = (filePath: string) => CODEX_ROLLOUT_ID_PATTERN.exec(filePath)?.[1];
+const PI_SESSION_ID_PATTERN = /_([^_/\\]+)\.jsonl$/;
 // Newest first. On an mtime tie the later path wins: Codex rollout paths sort by their
 // start time, and a rewound rollout's `_<rollout ID>` sorts after its original's `.jsonl`.
 const compareTranscriptsNewestFirst = (
@@ -271,6 +272,13 @@ export type AgentSessionSkipReason =
   | "outside-project"
   | "nothing-to-import";
 
+/** A transcript before it is read. `sessionId` is what its file name says, if it names one. */
+export interface AgentSessionTranscriptFile {
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly sessionId: string | undefined;
+  readonly filePath: string;
+}
+
 export class AgentSessionScanner extends Context.Service<
   AgentSessionScanner,
   {
@@ -278,6 +286,8 @@ export class AgentSessionScanner extends Context.Service<
     readonly recentThreads: (
       workspaceRoot: string,
       completedSources?: ReadonlyArray<AgentSessionImportSource>,
+      /** Reads only these transcripts, however many newer ones the project has. */
+      isWanted?: (file: AgentSessionTranscriptFile) => boolean,
     ) => Stream.Stream<AgentSessionRecentThread, AgentSessionScanError>;
   }
 >()("t3/project/AgentSessionScanner") {}
@@ -2380,9 +2390,17 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const transcriptFileSessionId = (source: AgentSessionSource, filePath: string) =>
+    source === "codex"
+      ? codexThreadId(filePath)
+      : source === "pi"
+        ? PI_SESSION_ID_PATTERN.exec(filePath)?.[1]
+        : path.basename(filePath, ".jsonl");
+
   const prepareRecentThreads = Effect.fn("AgentSessionScanner.prepareRecentThreads")(function* (
     workspaceRoot: string,
     completedSources: ReadonlyArray<AgentSessionImportSource>,
+    isWanted: ((file: AgentSessionTranscriptFile) => boolean) | undefined,
   ) {
     const { roots: explicitRoots } = yield* listProjects();
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
@@ -2474,6 +2492,16 @@ export const make = Effect.gen(function* () {
         ) {
           continue;
         }
+        if (
+          isWanted !== undefined &&
+          !isWanted({
+            providerInstanceId: candidate.providerInstanceId,
+            sessionId: transcriptFileSessionId(candidate.source, transcript.filePath),
+            filePath: transcript.filePath,
+          })
+        ) {
+          continue;
+        }
         eligibleTranscripts.push({
           candidate,
           transcript: { ...transcript, mtimeMs: transcript.mtimeMs },
@@ -2496,7 +2524,7 @@ export const make = Effect.gen(function* () {
     const codexThreadNamesByHome = new Map<string, ReadonlyMap<string, string>>();
     let bytesRemaining = MAX_IMPORT_BYTES;
     const decompressionBudget = { bytesRemaining: MAX_IMPORT_BYTES };
-    let transcriptsRemaining = MAX_IMPORT_TRANSCRIPTS;
+    let transcriptsRemaining = isWanted === undefined ? MAX_IMPORT_TRANSCRIPTS : Infinity;
     const codexRolloutPaths = new Map<ProviderInstanceId, ReadonlyMap<string, string>>();
     const codexArchivedRolloutPaths = new Map<string, ReadonlyMap<string, string>>();
     const indexCodexRollouts = (filePaths: ReadonlyArray<string>) =>
@@ -2735,7 +2763,8 @@ export const make = Effect.gen(function* () {
   const recentThreads: AgentSessionScanner["Service"]["recentThreads"] = (
     workspaceRoot,
     completedSources = [],
-  ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources));
+    isWanted,
+  ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources, isWanted));
 
   return AgentSessionScanner.of({ scan, recentThreads });
 });

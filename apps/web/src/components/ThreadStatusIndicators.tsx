@@ -53,6 +53,7 @@ import {
 import { revealThreadTerminal } from "../lib/revealThreadTerminal";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { threadPopoutWindow } from "../threadPopoutStore";
+import { preloadThreadTerminalDrawer } from "./PersistentThreadTerminals";
 
 import { useEnvironmentQuery } from "../state/query";
 import { linkedPullRequestDetailAtom, useSharedPullRequestSummary } from "../state/pullRequests";
@@ -895,6 +896,8 @@ export function ThreadTerminalStatusButton({
               "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-sm outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               status?.colorClass,
             )}
+            onPointerEnter={preloadThreadTerminalDrawer}
+            onFocus={preloadThreadTerminalDrawer}
             onPointerDown={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
             onClick={(event) => {

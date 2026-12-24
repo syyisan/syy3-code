@@ -1,6 +1,7 @@
 import { useCloudAuth as useAuth } from "../../cloud/managedAuth";
 import { useAtomValue } from "@effect/atom-react";
 import type {
+  AgentSessionDeletedThread,
   AgentSessionProjectCandidate,
   EnvironmentId,
   ProjectId,
@@ -16,6 +17,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  AgentSessionRestoreError,
   AgentSessionSource,
   AuthProvidersManageScope,
   AuthRelayReadScope,
@@ -84,12 +86,17 @@ import {
   welcomeImportSelectionKey,
 } from "../../onboarding/welcomeState";
 import { newProjectId, randomUUID } from "../../lib/utils";
-import { agentSessionImport } from "../../state/agentSessions";
+import {
+  agentSessionImport,
+  agentSessionRestore,
+  deletedAgentSessions,
+} from "../../state/agentSessions";
 import { readProjects, useProjects, waitForProject } from "../../state/entities";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../../state/environments";
 import { useManagedPolicy } from "../../state/managedPolicy";
 import { useProjectScans } from "../../onboarding/useProjectScans";
 import { projectEnvironment } from "../../state/projects";
+import { useEnvironmentQuery } from "../../state/query";
 import { environmentProvidersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import {
   readEnvironmentScope,
@@ -998,6 +1005,16 @@ function ProjectsSection({
                 selectedKeys={selectedKeys}
                 onSelectionChange={setSelectedKeys}
               />
+              {candidates.map((candidate) =>
+                candidate.projectId !== undefined && (candidate.deletedThreadCount ?? 0) > 0 ? (
+                  <DeletedThreadsGroup
+                    key={candidate.key}
+                    candidate={candidate}
+                    projectId={candidate.projectId}
+                    onRestored={scan.refresh}
+                  />
+                ) : null,
+              )}
             </div>
           </ScrollArea>
         </fieldset>
@@ -1994,6 +2011,134 @@ function ImportCandidateRow({
         lastActiveAt={candidate.lastActiveAt}
       />
     </label>
+  );
+}
+
+const RESTORE_FAILURE_MESSAGES: Record<AgentSessionRestoreError["reason"], string> = {
+  "not-deleted": msg("This thread is no longer deleted."),
+  "transcript-missing": msg("The original conversation was not found."),
+  "worktree-missing": msg("The folder this thread worked in no longer exists."),
+  "still-deleting": msg(
+    "The deletion has not finished, a fork still shows this thread, or the file snapshots from before the deletion could not be removed.",
+  ),
+  "in-use": msg("Another thread already continues this conversation."),
+};
+const isRestoreError = Schema.is(AgentSessionRestoreError);
+
+/** Threads imported into the project, then deleted. Importing it again leaves them deleted. */
+function DeletedThreadsGroup({
+  candidate,
+  projectId,
+  onRestored,
+}: {
+  readonly candidate: ImportCandidate;
+  readonly projectId: ProjectId;
+  readonly onRestored: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <Collapsible>
+      <CollapsibleTrigger className="group flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted/40">
+        <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-panel-open:rotate-90" />
+        <span className="truncate text-sm text-muted-foreground">
+          {gt("Deleted threads in {project}", { project: candidate.title })}
+        </span>
+      </CollapsibleTrigger>
+      <CollapsiblePanel>
+        <DeletedThreadList
+          environmentId={candidate.environmentId}
+          projectId={projectId}
+          onRestored={onRestored}
+        />
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+}
+
+function DeletedThreadList({
+  environmentId,
+  projectId,
+  onRestored,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly onRestored: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { data, error, isPending, refresh } = useEnvironmentQuery(
+    deletedAgentSessions({ environmentId, input: { projectId } }),
+  );
+  const restoreThread = useAtomCommand(agentSessionRestore, { reportFailure: false });
+  const canRestore = useAtomValue(agentSessionRestore.permissionAtom(environmentId));
+  const [restoringId, setRestoringId] = useState<ThreadId | null>(null);
+
+  const restore = async ({ threadId, title }: AgentSessionDeletedThread) => {
+    setRestoringId(threadId);
+    const result = await restoreThread({ environmentId, input: { projectId, threadId } });
+    setRestoringId(null);
+    if (result._tag === "Success") {
+      toastManager.add({ type: "success", title: gt("Restored {title}", { title }) });
+      onRestored();
+    } else if (!isAtomCommandInterrupted(result)) {
+      const cause = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt("Could not restore {title}", { title }),
+        ...(isRestoreError(cause)
+          ? { description: m(RESTORE_FAILURE_MESSAGES[cause.reason]) }
+          : cause instanceof Error
+            ? { description: cause.message }
+            : {}),
+      });
+    }
+    refresh();
+  };
+
+  if (data === null) {
+    return (
+      <p role="status" className="px-2 py-1.5 pl-8 text-xs text-muted-foreground">
+        {isPending ? gt("Looking for the original conversations…") : error}
+      </p>
+    );
+  }
+  const worktreeMissingCount = data.worktreeMissingCount ?? 0;
+  const rows = data.threads.map((thread) => (
+    <div key={thread.threadId} className="flex items-center gap-2.5 px-2 py-1 pl-8">
+      <ProviderInstanceIcon
+        driverKind={ProviderDriverKind.make(thread.provider)}
+        displayName={IMPORT_SOURCE_NAMES[thread.provider]}
+        iconClassName="size-3"
+      />
+      <span className="min-w-0 flex-1 truncate text-xs">{thread.title}</span>
+      {canRestore ? (
+        <Button
+          size="xs"
+          variant="outline"
+          aria-label={gt("Restore {title}", { title: thread.title })}
+          disabled={restoringId !== null}
+          onClick={() => void restore(thread)}
+        >
+          <T>Restore</T>
+        </Button>
+      ) : null}
+    </div>
+  ));
+  return (
+    <>
+      {rows}
+      {worktreeMissingCount > 0 ? (
+        <p className="px-2 py-1.5 pl-8 text-xs text-muted-foreground">
+          {gt("Not restorable because their folder no longer exists: {count}", {
+            count: worktreeMissingCount,
+          })}
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="px-2 py-1.5 pl-8 text-xs text-muted-foreground">
+          <T>No original conversation from the last 30 days was found.</T>
+        </p>
+      ) : null}
+    </>
   );
 }
 

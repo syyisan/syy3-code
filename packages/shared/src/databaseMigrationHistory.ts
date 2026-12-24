@@ -156,6 +156,7 @@ export const migrationManifest = [
   [176, "WorkflowRunningStepIndex"],
   [177, "WorkflowRunsParentWaitIndex"],
   [178, "RefreshReadableMessageSearch"],
+  [179, "RefreshRareHanSearch"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };

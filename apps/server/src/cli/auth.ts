@@ -21,7 +21,7 @@ import {
   formatIssuedSession,
   formatPairingCredentialList,
   formatSessionList,
-} from "../cliAuthFormat.ts";
+} from "@t3tools/shared/cliAuthFormat";
 import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
 import { outsideServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
 import * as ServerConfig from "../config.ts";
