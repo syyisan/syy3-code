@@ -445,6 +445,14 @@ it.effect.each([
       };
       const parentBeforeStop = yield* orchestrator.getThreadProjection(parentThreadId);
       yield* TestClock.adjust("1 day");
+      const sql = yield* SqlClient.SqlClient;
+      // Reading this ended run fails, so a Stop that reads the child's whole history does too.
+      if (childState === "idle" && type !== "subagent.stop") {
+        yield* sql`INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+          VALUES ('unreadable-run', ${childThreadId}, 0, 'codex', 'completed',
+            '1969-01-01T00:00:00.000Z', '1969-01-01T00:00:00.000Z', '{"unreadable":true}')`;
+      }
       yield* orchestrator.dispatch(
         type === "run.interrupt"
           ? { ...stop, type, runId: parent.runs.at(-1)!.id, holdQueue: true }
@@ -452,6 +460,7 @@ it.effect.each([
             ? { ...stop, type, runId: original.runId!, subagentId: taskId }
             : { ...stop, type },
       );
+      yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = 'unreadable-run'`;
       const after = yield* orchestrator.getThreadProjection(parentThreadId);
       // Stopping a task nothing is running is not activity on the thread.
       if (type === "subagent.stop") {

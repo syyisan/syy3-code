@@ -14,12 +14,14 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "@effect/vitest";
 
 import {
   createIssueCommentPager,
+  createIssueEnvironmentAtoms,
   createMergedIssueCandidatesAtoms,
   createMergedIssueListAtoms,
   issueEntryKey,
@@ -27,6 +29,7 @@ import {
   mergeIssueListPage,
   type IssueListTarget,
 } from "./issues.ts";
+import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentQueryStore } from "./queryPersistence.ts";
 
 function entry(overrides: Partial<IssueListEntry> & { key: string }): IssueListEntry {
@@ -448,5 +451,33 @@ describe("issueListPersistence", () => {
         save: (_, key, payload) => Effect.sync(() => void records.set(key, payload)),
       }),
     );
+  });
+});
+
+describe("sidebarState", () => {
+  it("asks for only a few linked issues while none has answered", () => {
+    const environment = createIssueEnvironmentAtoms(
+      Atom.runtime(Layer.effect(EnvironmentRegistry, Effect.never)),
+    );
+    const registry = AtomRegistry.make();
+    const environmentId = EnvironmentId.make("environment-1");
+    const links = Array.from({ length: 20 }, (_, index) => ({
+      projectId: ProjectId.make("project-1"),
+      tracker: "github" as const,
+      host: "github.com",
+      scope: "acme/app",
+      key: `${index + 1}`,
+    })) as unknown as Parameters<typeof environment.sidebarState>[1];
+    const unmount = registry.mount(environment.sidebarState(environmentId, links));
+    try {
+      expect(registry.get(environment.sidebarState(environmentId, links))).toBeNull();
+      const read = links.filter((link) =>
+        registry.getNodes().has(environment.linked(environmentId, link, "sidebar")),
+      );
+      expect(read.map(({ key }) => key)).toEqual(["1", "2", "3", "4"]);
+    } finally {
+      unmount();
+      registry.dispose();
+    }
   });
 });

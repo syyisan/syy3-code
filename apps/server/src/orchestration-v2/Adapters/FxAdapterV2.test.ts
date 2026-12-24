@@ -20,9 +20,11 @@ import {
   FX_DRIVER_KIND,
   makeFxAdapterV2,
 } from "@t3tools/provider-fx/testing";
+import { AcpScript, makeAcpContractDriver } from "@t3tools/provider-acp/testing";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as AdapterContract from "@t3tools/provider-testing/adapterContract";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as DateTime from "effect/DateTime";
@@ -85,20 +87,6 @@ const update = (sessionUpdate: Record<string, unknown>): Frame => ({
   },
 });
 
-const select = (
-  id: string,
-  category: string,
-  currentValue: string,
-  values: ReadonlyArray<string>,
-) => ({
-  id,
-  name: id,
-  category,
-  type: "select",
-  currentValue,
-  options: values.map((value) => ({ value, name: value })),
-});
-
 /**
  * fx's session config as recorded from 0.0.13 (fixtures/simple), models
  * trimmed. fx lists its backend `provider` before `model`, both with
@@ -112,15 +100,26 @@ const fxConfig = (input: {
   /** The session's own model list, on a backend other than the gateway. */
   readonly models?: ReadonlyArray<string>;
 }) => [
-  select("provider", "model", input.backend ?? "gateway", ["gateway", "codex", "grok"]),
-  select(
+  AcpScript.selectOption("provider", "model", input.backend ?? "gateway", [
+    "gateway",
+    "codex",
+    "grok",
+  ]),
+  AcpScript.selectOption(
     "model",
     "model",
     input.model,
     input.models ?? [NAMED_MODEL, FX_DEFAULT_MODEL, "openai/gpt-5.6-sol"],
   ),
-  select("mode", "mode", input.mode ?? "ask", input.modes),
-  select("effort", "thought_level", "xhigh", ["auto", "low", "medium", "high", "xhigh", "max"]),
+  AcpScript.selectOption("mode", "mode", input.mode ?? "ask", input.modes),
+  AcpScript.selectOption("effort", "thought_level", "xhigh", [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+  ]),
 ];
 
 /**
@@ -324,6 +323,33 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
   }).pipe(Effect.scoped);
   yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
 });
+
+AdapterContract.suite(
+  "FxAdapterV2",
+  makeAcpContractDriver({
+    driver: FX_DRIVER_KIND,
+    defaultModel: FX_DEFAULT_MODEL,
+    runtimeDefaults: {
+      configOptions: fxConfig({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES }),
+      modes: {
+        currentModeId: "ask",
+        availableModes: FX_MAIN_MODES.map((id) => ({ id, name: id })),
+      },
+    },
+    makeAdapter: ({ attach }) =>
+      Effect.gen(function* () {
+        const selfInvocation = yield* resolveSelfInvocation();
+        return yield* makeFxAdapterV2({
+          instanceId: ProviderInstanceId.make("fx-contract"),
+          settings: ENABLED_FX_SETTINGS,
+          environment: {},
+          selfInvocation,
+          defaultChoice: () => Effect.succeed({ backend: "gateway", model: FX_DEFAULT_MODEL }),
+          makeRuntime: (input) => Effect.succeed(attach(input)),
+        });
+      }),
+  }),
+);
 
 describe("FxAdapterV2", () => {
   it.effect("runs Auto as `code` on 0.0.13, and Auto and Full access as fx names them later", () =>

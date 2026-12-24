@@ -2587,7 +2587,8 @@ describe("PiAdapterV2", () => {
       const fileSystem = yield* FileSystem.FileSystem;
       const fake = yield* makeFakePi;
       const forkFake = yield* makeFakePi;
-      const forkFile = "/fake/forked-into-worktree.jsonl";
+      // An absolute path stays exactly as Pi reported it, so it still matches after a restart.
+      const forkFile = "/fake/./forked-into-worktree.jsonl";
       const { runtime } = yield* openRuntime(fake, "default", THREAD_ID, SESSION_ID, forkFake);
       // A relative --session-dir makes Pi report a cwd-relative file; another cwd must not reread it.
       fake.queueState({ sessionFile: ".pi-sessions/source.jsonl" });
@@ -8950,6 +8951,92 @@ describe("PiAdapterV2", () => {
       yield* fake.emit({ type: "agent_settled" });
       const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
       assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("publishes a block's running node once and each message before its turn item", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const seen: Array<string> = [];
+      const recordUntil = (done: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+        takeEvent((event) => {
+          if (event.type === "message.updated") {
+            seen.push(`message: ${event.message.text}`);
+          } else if (
+            event.type === "node.updated" &&
+            (event.node.kind === "reasoning" || event.node.kind === "assistant_message")
+          ) {
+            seen.push(`${event.node.kind} node ${event.node.status}`);
+          } else if (
+            event.type === "turn_item.updated" &&
+            (event.turnItem.type === "reasoning" || event.turnItem.type === "assistant_message")
+          ) {
+            seen.push(`${event.turnItem.type} item: ${event.turnItem.text}`);
+          }
+          return done(event);
+        });
+      const update = (type: string, contentIndex: number, extra: Record<string, string>) =>
+        fake.emit({
+          type: "message_update",
+          assistantMessageEvent: { type, contentIndex, ...extra },
+        });
+      // The status shows that Pi's chunk was read before the clock passes the flush.
+      const flushDelta = Effect.fnUntraced(function* (
+        type: string,
+        contentIndex: number,
+        delta: string,
+      ) {
+        yield* update(type, contentIndex, { delta });
+        yield* fake.emit({
+          type: "extension_ui_request",
+          method: "setStatus",
+          id: delta,
+          statusKey: "read",
+          statusText: delta.trim(),
+        });
+        yield* recordUntil(
+          (event) =>
+            event.type === "provider_session.updated" &&
+            (event.providerSession.extensionStatuses ?? []).some(
+              ({ text }) => text === delta.trim(),
+            ),
+        );
+        yield* TestClock.adjust(Duration.millis(60));
+      });
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "message_start", message: { role: "assistant" } });
+      yield* flushDelta("thinking_delta", 0, "Let me");
+      yield* flushDelta("thinking_delta", 0, " think");
+      yield* update("thinking_end", 0, { thinking: "Let me think" });
+      yield* flushDelta("text_delta", 1, "Hel");
+      yield* flushDelta("text_delta", 1, "lo");
+      yield* update("text_end", 1, { content: "Hello" });
+      yield* fake.emit({ type: "message_end", message: { role: "assistant" } });
+      yield* fake.emit({ type: "agent_settled" });
+      yield* recordUntil((event) => event.type === "turn.terminal");
+      assert.deepEqual(seen, [
+        "reasoning node running",
+        "reasoning item: Let me",
+        "reasoning item: Let me think",
+        "reasoning node completed",
+        "reasoning item: Let me think",
+        "assistant_message node running",
+        "message: Hel",
+        "assistant_message item: Hel",
+        "message: Hello",
+        "assistant_message item: Hello",
+        "assistant_message node completed",
+        "message: Hello",
+        "assistant_message item: Hello",
+      ]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

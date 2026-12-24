@@ -701,8 +701,15 @@ describe("OrchestratorMcpService", () => {
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           recoveredQuestionPending: () => Effect.succeed(false),
-          getThreadRecords: (threadId) =>
-            Effect.succeed(threadId === parentThreadId ? parentProjection() : childProjection()),
+          getThreadRecords: (threadId, parts, filter) => {
+            if (threadId === parentThreadId) return Effect.succeed(parentProjection());
+            // A timed-out wait asks only whether a request is still open.
+            return parts.length === 1 &&
+              parts.some((part) => part === "runtimeRequests") &&
+              filter?.runtimeRequestStatuses === undefined
+              ? Effect.die("read the child's answered requests")
+              : Effect.succeed(childProjection());
+          },
           getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
           getProjectThreadRecords: () => Effect.succeed(childProjection()),
           waitForThread: () =>
