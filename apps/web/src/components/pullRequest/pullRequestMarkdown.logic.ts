@@ -1,5 +1,6 @@
 import { changeRequestReferenceAutolinker } from "@t3tools/client-runtime/pull-request-references";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { scriptNumber } from "@t3tools/shared/scriptNumber";
 import type { Nodes } from "hast";
 
 import {
@@ -60,6 +61,7 @@ const GITHUB_PREVIEW_MARKDOWN = {
   extensions: { githubEmoji: true },
 };
 
+/** Tags whose text a one-line preview keeps apart from its neighbours. */
 const PREVIEW_BLOCK_TAGS = new Set([
   "blockquote",
   "br",
@@ -90,10 +92,26 @@ const PREVIEW_BLOCK_TAGS = new Set([
 function commentPreviewText(node: Nodes): string {
   if (node.type === "text") return node.value;
   if (node.type === "element" && node.tagName === "img") {
-    return typeof node.properties.alt === "string" ? node.properties.alt : "";
+    // An inline image separates the words around it.
+    return typeof node.properties.alt === "string" ? ` ${node.properties.alt} ` : " ";
+  }
+  // A task list item keeps whether it is done, as the expanded comment shows.
+  if (node.type === "element" && node.tagName === "input" && node.properties.type === "checkbox") {
+    return node.properties.checked ? "[x]" : "[ ]";
   }
   if (!("children" in node)) return "";
+  // Footnote markers and the footnote list are not part of the comment's prose.
+  if (
+    node.type === "element" &&
+    (node.properties.dataFootnotes !== undefined || node.properties.dataFootnoteRef !== undefined)
+  )
+    return "";
   const text = node.children.map(commentPreviewText).join("");
+  // Like copied text: 10<sup>6</sup> is not 106, and a linked footnote inside stays as it is.
+  if (node.type === "element" && node.children.every((child) => child.type === "text")) {
+    const scripted = scriptNumber(node.tagName, text);
+    if (scripted !== null) return scripted;
+  }
   return node.type === "element" && PREVIEW_BLOCK_TAGS.has(node.tagName) ? ` ${text} ` : text;
 }
 
