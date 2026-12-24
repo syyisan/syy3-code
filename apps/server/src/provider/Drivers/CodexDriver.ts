@@ -72,7 +72,7 @@ import {
   resolveCodexHomeLayout,
 } from "./CodexHomeLayout.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
-import { pollCodexUsage } from "../accountUsagePoll.ts";
+import { makeCodexUsagePoll } from "../accountUsagePoll.ts";
 import { codexUsageReader } from "./codexUsage.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
@@ -293,6 +293,10 @@ export const CodexDriver: ProviderDriver<
     // Kick the TTL-gated manifest refresh in the background and classify with the in-memory
     // manifest, so a slow or hung fetch never delays the provider check.
     const gateway = yield* makeCodexGatewaySource(instanceId);
+    const usagePoll = yield* makeCodexUsagePoll({
+      codexHome: homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath,
+      environment: processEnv,
+    });
     const checkProvider = modelCatalog.refreshInBackground.pipe(
       Effect.andThen(
         Effect.all(
@@ -309,6 +313,7 @@ export const CodexDriver: ProviderDriver<
       Effect.map(([draft, catalog, resolution]) =>
         stampIdentity(withCodexGatewayStatus(applyCodexModelCatalog(draft, catalog), resolution)),
       ),
+      usagePoll.observeCheck,
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, pathService),
@@ -333,15 +338,13 @@ export const CodexDriver: ProviderDriver<
         Effect.provideService(Path.Path, pathService),
       ),
       pollUsage: (current) =>
-        pollCodexUsage({
-          codexHome: homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath,
-          environment: processEnv,
-          snapshot: current,
-        }).pipe(
-          Effect.provideService(HttpClient.HttpClient, httpClient),
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, pathService),
-        ),
+        usagePoll
+          .poll(current)
+          .pipe(
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, pathService),
+          ),
       initialSnapshot: (settings) =>
         Effect.zipWith(
           makePendingCodexProvider(settings.provider),

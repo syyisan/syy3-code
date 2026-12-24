@@ -96,9 +96,19 @@ const readUsage = Effect.fn("accountUsagePoll.readUsage")(
   ),
 );
 
-export const pollCodexUsage = Effect.fn("pollCodexUsage")(function* (input: {
+const readCodexAuth = Effect.fn("accountUsagePoll.readCodexAuth")(function* (codexHome: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  return yield* fileSystem.readFileString(path.join(codexHome, "auth.json")).pipe(
+    Effect.flatMap(Schema.decodeEffect(CodexAuthFile)),
+    Effect.orElseSucceed(() => undefined),
+  );
+});
+
+const pollCodexUsage = Effect.fn("pollCodexUsage")(function* (input: {
   readonly codexHome: string;
   readonly environment: NodeJS.ProcessEnv;
+  readonly checkedAccountId: string | undefined;
   readonly snapshot: ServerProvider;
 }) {
   const { snapshot, environment } = input;
@@ -106,12 +116,7 @@ export const pollCodexUsage = Effect.fn("pollCodexUsage")(function* (input: {
   // Only the app-server knows whether turns spend this login's quota; its windows say they do.
   if (!published?.windows.length) return undefined;
   if (environment.CODEX_ACCESS_TOKEN?.trim() || environment.CODEX_API_KEY?.trim()) return undefined;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const auth = yield* fileSystem.readFileString(path.join(input.codexHome, "auth.json")).pipe(
-    Effect.flatMap(Schema.decodeEffect(CodexAuthFile)),
-    Effect.orElseSucceed(() => undefined),
-  );
+  const auth = yield* readCodexAuth(input.codexHome);
   const token = auth?.tokens?.access_token?.trim();
   if (!token) return undefined;
   const now = yield* Clock.currentTimeMillis;
@@ -123,7 +128,11 @@ export const pollCodexUsage = Effect.fn("pollCodexUsage")(function* (input: {
   if (snapshot.auth.email && email?.toLowerCase() !== snapshot.auth.email.toLowerCase()) {
     return undefined;
   }
-  const accountId = auth?.tokens?.account_id?.trim();
+  const accountId = auth?.tokens?.account_id?.trim() || undefined;
+  // One email can belong to several workspaces, each with its own quota.
+  if (input.checkedAccountId !== undefined && accountId !== input.checkedAccountId) {
+    return undefined;
+  }
   const usage = yield* readUsage(
     CodexUsageApiResponse,
     HttpClientRequest.get(CODEX_USAGE_URL).pipe(
@@ -146,6 +155,35 @@ export const pollCodexUsage = Effect.fn("pollCodexUsage")(function* (input: {
     // This response has neither; both keep their last app-server reading.
     windows: [...limits.windows, ...published.windows.filter(({ id }) => id === "individual")],
     ...(published.resetCredits ? { resetCredits: published.resetCredits } : {}),
+  };
+});
+
+export const makeCodexUsagePoll = Effect.fn("makeCodexUsagePoll")(function* (input: {
+  readonly codexHome: string;
+  readonly environment: NodeJS.ProcessEnv;
+}) {
+  // Compared only with the same auth.json field: the app-server's accountId is not documented as
+  // the same identifier. Never published, so it stays out of snapshots and logs.
+  const checkedAccountId = yield* Ref.make<string | undefined>(undefined);
+  return {
+    /** Remembers which account's login was on disk when a check produced the published limits. */
+    observeCheck: Effect.fn("CodexUsagePoll.observeCheck")(function* <E, R>(
+      check: Effect.Effect<ServerProvider, E, R>,
+    ) {
+      const auth = yield* readCodexAuth(input.codexHome);
+      const checked = yield* check;
+      // A failed check can be discarded in favor of the limits already published.
+      if (checked.status === "ready") {
+        yield* Ref.set(checkedAccountId, auth?.tokens?.account_id?.trim() || undefined);
+      }
+      return checked;
+    }),
+    poll: (snapshot: ServerProvider) =>
+      Ref.get(checkedAccountId).pipe(
+        Effect.flatMap((accountId) =>
+          pollCodexUsage({ ...input, checkedAccountId: accountId, snapshot }),
+        ),
+      ),
   };
 });
 

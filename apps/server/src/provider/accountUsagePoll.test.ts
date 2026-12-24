@@ -11,7 +11,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { pollClaudeUsage, pollCodexUsage } from "./accountUsagePoll.ts";
+import { makeCodexUsagePoll, pollClaudeUsage } from "./accountUsagePoll.ts";
 import { makeClaudeScopedLimitNames } from "./claudeUsageLimits.ts";
 
 const NOW = Date.parse("2026-12-24T12:00:00.000Z");
@@ -41,6 +41,12 @@ const snapshot = (driver: string, extra: Partial<ServerProvider> = {}): ServerPr
   ...extra,
 });
 
+const pollCodexUsage = (input: {
+  readonly codexHome: string;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly snapshot: ServerProvider;
+}) => makeCodexUsagePoll(input).pipe(Effect.flatMap(({ poll }) => poll(input.snapshot)));
+
 const token = (claims: object) => `header.${Base64Url.encode(JSON.stringify(claims))}.signature`;
 const recordingHttp = (body: unknown, init?: ResponseInit) => {
   const requests: Array<{ readonly url: string; readonly headers: Record<string, string> }> = [];
@@ -60,12 +66,14 @@ const writeTemp = Effect.fnUntraced(function* (files: Record<string, unknown>) {
   return directory;
 });
 
-const codexAuth = (input: { readonly exp?: number; readonly email?: string } = {}) => ({
+const codexAuth = (
+  input: { readonly exp?: number; readonly email?: string; readonly accountId?: string } = {},
+) => ({
   auth_mode: "chatgpt",
   tokens: {
     access_token: token({ exp: input.exp ?? NOW / 1000 + 3600 }),
     refresh_token: "refresh",
-    account_id: "account-1",
+    account_id: input.accountId ?? "account-1",
     id_token: token({ email: input.email ?? EMAIL }),
   },
 });
@@ -164,6 +172,48 @@ it.layer(NodeServices.layer)("account usage polls", (it) => {
         snapshot: snapshot("codex"),
       }).pipe(Effect.provide(http.layer), Effect.flip);
       expect(error.retryAfterMs).toBe(expected);
+    }),
+  );
+
+  it.effect("waits for a check after a switch to another workspace with the same email", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const fs = yield* FileSystem.FileSystem;
+      const codexHome = yield* writeTemp({ "auth.json": codexAuth() });
+      const http = recordingHttp(codexUsage);
+      const usage = yield* makeCodexUsagePoll({ codexHome, environment: {} });
+      const poll = usage.poll(snapshot("codex")).pipe(Effect.provide(http.layer));
+
+      const checked = yield* usage.observeCheck(Effect.succeed(snapshot("codex")));
+      expect(JSON.stringify(checked)).not.toContain("account-1");
+      expect(yield* poll).toBeDefined();
+      yield* fs.writeFileString(
+        `${codexHome}/auth.json`,
+        JSON.stringify(codexAuth({ accountId: "account-2" })),
+      );
+      expect(yield* poll).toBeUndefined();
+      // A failed check leaves the first workspace's limits published.
+      yield* usage.observeCheck(Effect.succeed(snapshot("codex", { status: "error" })));
+      expect(yield* poll).toBeUndefined();
+      expect(http.requests).toHaveLength(1);
+
+      yield* usage.observeCheck(Effect.succeed(snapshot("codex")));
+      expect(yield* poll).toBeDefined();
+      expect(http.requests[1]!.headers["chatgpt-account-id"]).toBe("account-2");
+    }),
+  );
+
+  it.effect("matches by email alone when the check found no account ID", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const fs = yield* FileSystem.FileSystem;
+      const codexHome = yield* writeTemp({});
+      const http = recordingHttp(codexUsage);
+      const usage = yield* makeCodexUsagePoll({ codexHome, environment: {} });
+      yield* usage.observeCheck(Effect.succeed(snapshot("codex")));
+      yield* fs.writeFileString(`${codexHome}/auth.json`, JSON.stringify(codexAuth()));
+      const limits = yield* usage.poll(snapshot("codex")).pipe(Effect.provide(http.layer));
+      expect(limits).toBeDefined();
     }),
   );
 
