@@ -4534,6 +4534,57 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect.each(["lost", "rejected"] as const)(
+    "reports a steer as unconfirmed when its turn ends after a %s reply",
+    (answer) =>
+      Effect.gen(function* () {
+        const gate = makeProviderReplayGate(["turn-end"]);
+        const { runtime, thread } = yield* resumed(
+          [
+            out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+            promptAccepted,
+            event("session.execution.started", { sessionID: SESSION }),
+            out("session.prompt", "<any>"),
+            reply(
+              "session.prompt",
+              answer === "lost"
+                ? { status: 500, body: { _tag: "UnknownError", message: "Lost reply" } }
+                : {
+                    status: 409,
+                    body: { _tag: "ConflictError", message: "Already used", resource: "message" },
+                  },
+            ),
+            event("session.execution.succeeded", { sessionID: SESSION }, "turn-end"),
+          ],
+          { replayGate: gate },
+        );
+        const events = yield* runtime.events.pipe(
+          Stream.takeUntil((e) => e.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(turnInput(thread));
+        const input = yield* steerInput(thread);
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(runtime.steerTurn(input))));
+        gate.releaseAll();
+        const collected = yield* Fiber.join(events);
+        assert.deepInclude(collected.at(-1), { type: "turn.terminal", status: "completed" });
+        assert.deepEqual(
+          collected.flatMap((e) =>
+            e.type === "steer.updated" ? [[e.status, e.unconfirmed === true]] : [],
+          ),
+          answer === "lost"
+            ? [
+                ["pending", false],
+                ["cancelled", true],
+              ]
+            : [["pending", false]],
+        );
+        // The worker's later retry finds no turn; the replay accepts no second prompt.
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(runtime.steerTurn(input))));
+      }),
+  );
+
   it.effect.each(["before", "during"] as const)(
     "skips a retry when delivery arrives %s its skill lookup",
     (timing) =>
