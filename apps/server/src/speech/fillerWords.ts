@@ -45,7 +45,8 @@ function getFillerPattern(baseLanguage: string | undefined, cuePattern: string |
     const notCue = `(?!(?<!${WORD_CHARACTER})${cue})`;
     const comma = `${notCue}[${COMMA}]`;
     // An ASCII mark glued to what follows starts the next token: !important, :root, !=, :).
-    const nextToken = `(?![!?:;]+\\.*[^\\s${COMMA}\\p{Terminal_Punctuation}\\p{Pe}\\p{Pf}"'“‘«…\\u2013\\u2014]|[:;]\\))`;
+    // Only the first mark of a run looks past it; from every mark, a long run is quadratic.
+    const nextToken = `(?!(?<![!?:;])[!?:;]+\\.*[^\\s${COMMA}\\p{Terminal_Punctuation}\\p{Pe}\\p{Pf}"'“‘«…\\u2013\\u2014]|[:;]\\))`;
     // One full stop, or several marks such as "?!" and "...". French puts a space before "?".
     const ending = `(?:${SPACE}+(?!\\.))?(?:${notCue}${nextToken}(?![${COMMA}])[\\p{Terminal_Punctuation}…])+`;
     pattern = new RegExp(

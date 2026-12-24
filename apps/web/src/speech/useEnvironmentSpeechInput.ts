@@ -47,7 +47,7 @@ import {
 import { useAppleSpeechLocales } from "./appleSpeech";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
-import { useAudioChoice } from "./voiceConsent";
+import { bindAudioGrant, useAudioChoice } from "./voiceConsent";
 import {
   IDLE_VOICE_STATE,
   presentVoiceOwner,
@@ -431,12 +431,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   );
 
   const start = useStableCallback(async () => {
-    if (
-      latestRef.current.input.disabled ||
-      latestRef.current.input.startDisabled ||
-      (setup.open && setup.downloading)
-    )
+    if (latestRef.current.input.disabled || latestRef.current.input.startDisabled) return;
+    if (setup.downloading) {
+      setSetup((current) => ({ ...current, open: true }));
       return;
+    }
     if (!grantId) {
       if (destination.offerFirstRunSetup && latestRef.current.input.offerSetup !== false)
         await navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
@@ -624,7 +623,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       if (!grantId || !prepared || cloudProvider || onDevice || state.phase !== "idle") return;
       // A cached missing-model status can predate a model selection; the environment decides.
       if (currentStatus?.supported === false) return;
-      prewarmEnvironmentSpeech(prepared, runEnvironmentSpeech);
+      prewarmEnvironmentSpeech(prepared, runEnvironmentSpeech, bindAudioGrant(grantId));
     }),
     submitAfterDictation,
     stop: useStableCallback(() => (owns && session ? session.stop() : Promise.resolve())),

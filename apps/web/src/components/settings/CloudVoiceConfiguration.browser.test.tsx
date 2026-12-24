@@ -1,6 +1,7 @@
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import { createContext, use } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
@@ -8,9 +9,14 @@ import "~/index.css";
 import { chooseAudioDestination } from "../../speech/voiceConsent";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
-import { SettingsScopeProvider } from "./SettingsScopeContext";
+import {
+  SettingsScopeProvider,
+  useOptionalSettingsScope,
+  useSettingsScope,
+} from "./SettingsScopeContext";
 
 vi.mock(import("../../state/session"), { spy: true });
+vi.mock(import("./SettingsScopeContext"), { spy: true });
 vi.mock("../../state/environments", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/environments")>()),
   useEnvironments: () => ({
@@ -39,11 +45,28 @@ vi.mock("../../state/environments", async (importOriginal) => ({
 
 const id = EnvironmentId.make("voice-host");
 const grantKey = "t3code:voice-audio-grant:v1";
+const ProjectSelected = createContext(false);
 
 async function withVoicePanel(
   route: (url: URL, request: RequestInfo | URL, init?: RequestInit) => Promise<Response> | null,
-  body: (screen: Awaited<ReturnType<typeof render>>) => Promise<void>,
+  body: (
+    screen: Awaited<ReturnType<typeof render>>,
+    selectProject: () => Promise<void>,
+  ) => Promise<void>,
 ) {
+  using _scope = vi.mocked(useOptionalSettingsScope).mockImplementation(() => {
+    const context = useSettingsScope();
+    return use(ProjectSelected)
+      ? { ...context, scope: { ...context.scope, kind: "project" } as typeof context.scope }
+      : context;
+  });
+  const panel = (project: boolean) => (
+    <ProjectSelected value={project}>
+      <SettingsScopeProvider search={{}} onChange={() => {}}>
+        <VoiceSettingsPanel />
+      </SettingsScopeProvider>
+    </ProjectSelected>
+  );
   const target = new PrimaryConnectionTarget({
     environmentId: id,
     label: "Laptop",
@@ -69,12 +92,10 @@ async function withVoicePanel(
       await vi.mocked(usePreparedConnection).withImplementation(
         () => prepared,
         async () => {
-          await using screen = await render(
-            <SettingsScopeProvider search={{}} onChange={() => {}}>
-              <VoiceSettingsPanel />
-            </SettingsScopeProvider>,
-          );
-          await body(screen);
+          await using screen = await render(panel(false));
+          await body(screen, async () => {
+            await screen.rerender(panel(true));
+          });
         },
       );
     },
@@ -256,6 +277,63 @@ it("OpenRouter needs an exact model, and changing it writes no credential", asyn
       await expect.element(destination).toHaveTextContent("OpenRouter via Laptop");
       expect(grantModel()).toBe("acme/transcribe-1");
       expect(writes).toEqual([]);
+    },
+  );
+});
+
+it("a project still manages the environment's key, but not this device's destination", async () => {
+  chooseAudioDestination({
+    kind: "cloud",
+    provider: "openrouter",
+    environmentId: id,
+    model: "acme/transcribe-1",
+  });
+  const grant = window.localStorage.getItem(grantKey);
+  const writes: unknown[] = [];
+  await withVoicePanel(
+    (url, request, init) => {
+      if (url.pathname === "/api/voice/cloud/keys")
+        return Promise.resolve(Response.json({ openai: true, xai: true, openrouter: true }));
+      if (url.pathname === "/api/voice/cloud/openrouter/models")
+        return Promise.resolve(
+          Response.json({
+            models: [
+              { id: "acme/transcribe-1", name: "Acme: Transcribe 1" },
+              { id: "other/listen-2", name: "Other: Listen 2" },
+            ],
+          }),
+        );
+      if (url.pathname === "/api/voice/cloud/openrouter/key")
+        return new Request(request, init).json().then((body) => {
+          writes.push(body);
+          return new Response(null, { status: 204 });
+        });
+      return null;
+    },
+    async (screen, selectProject) => {
+      const destination = screen.getByRole("combobox", { name: "Transcribe with" });
+      const dialog = page.getByRole("dialog");
+      await destination.click();
+      await page.getByRole("option", { name: "OpenAI via Laptop" }).click();
+      const enable = dialog.getByRole("button", { name: "Use OpenAI" });
+      await expect.element(enable).toBeEnabled();
+      await selectProject();
+      await expect.element(enable).toBeDisabled();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      expect(destination.element().closest("[inert]")).not.toBeNull();
+
+      await screen.getByRole("button", { name: "Manage OpenRouter" }).click();
+      await expect.element(dialog).toBeVisible();
+      await vi.waitFor(() =>
+        expect(
+          document.querySelector("#voice-cloud-model")?.closest("[inert]") ?? null,
+        ).not.toBeNull(),
+      );
+      await dialog.getByLabelText("OpenRouter API key", { exact: true }).fill("replacement-key");
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
+      expect(writes).toHaveLength(1);
+      expect(window.localStorage.getItem(grantKey)).toBe(grant);
     },
   );
 });

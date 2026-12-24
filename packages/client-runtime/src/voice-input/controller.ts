@@ -144,6 +144,16 @@ type TranscriptCommitResult =
 
 const WORD_SPACELESS_LANGUAGES = new Set(["ja", "zh", "yue", "th", "lo", "km", "my"]);
 
+// These close a quotation with “ („…“); elsewhere the mark opens one.
+const LOW_HIGH_QUOTE_LANGUAGES = new Set("de cs sk sl bg lt is et ka mk sr sq hsb lb".split(" "));
+/** Whether the “ just before `end` pairs with a „ or ” left open earlier on its line. */
+function closesOpenQuote(text: string, end: number) {
+  let open = 0;
+  for (const mark of text.slice(text.lastIndexOf("\n", end - 1) + 1, end - 1).match(/[„“”]/g) ?? [])
+    open += mark === "“" ? -1 : 1;
+  return open > 0;
+}
+
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
@@ -228,6 +238,11 @@ export function resolveTranscriptCommit(
     const closesQuote = french
       ? /(?:[^\s\p{Ps}\p{Pi}](?:[“”»›…]|\p{Zs}[»›])|[«‹])$/u
       : /[^\s\p{Ps}\p{Pi}](?:[“”«»‹›…]|[\u00A0\u202F][»›])$/u;
+    const endsQuote =
+      closesQuote.test(left) &&
+      (!left.endsWith("“") ||
+        LOW_HIGH_QUOTE_LANGUAGES.has(language) ||
+        closesOpenQuote(text, start));
     const opensQuote = french
       ? /^(?:[“”«»‹›„]|[«‹]\p{Zs})[\p{L}\p{N}]/u
       : /^(?:[“”«»‹›„]|[«‹][\u00A0\u202F])[\p{L}\p{N}]/u;
@@ -236,7 +251,7 @@ export function resolveTranscriptCommit(
         /^(?!\p{P})[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}\p{N}]/u.test(
           replacement,
         )) &&
-      (leftEdge.test(left) || (closesQuote.test(left) && !/^\p{P}/u.test(replacement))) &&
+      (leftEdge.test(left) || (endsQuote && !/^\p{P}/u.test(replacement))) &&
       (!right || /^\s/.test(right));
     const rightNeedsBoundary =
       (!auto ||

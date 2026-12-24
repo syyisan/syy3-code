@@ -194,6 +194,15 @@ it.effect.each(["CPU", "Vulkan0"])(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect("reports a linked path that holds no catalog model", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    expect(yield* Effect.flip(speech.linkModels("/models/other.gguf"))).toMatchObject({
+      _tag: "SpeechModelUnmatchedError",
+    });
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("sends the chosen language in the spelling the loaded model advertises", () =>
   Effect.gen(function* () {
     const speech = yield* SpeechService.SpeechService;
@@ -286,6 +295,27 @@ it.effect.each(["timeout", "abandoned request timeout", "a model change"])(
         stalled.resolve(abandoned);
       }
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("removing a model cancels its stalled preparation instead of waiting for it", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const started = Promise.withResolvers<AbortSignal>();
+    const stalled = Promise.withResolvers<typeof native>();
+    loadNative.mockImplementationOnce((_path, signal) => {
+      started.resolve(signal);
+      return stalled.promise;
+    });
+    const request = yield* speech.prepareModel.pipe(Effect.forkChild);
+    const signal = yield* Effect.promise(() => started.promise);
+    // Nothing advances the clock, so a removal that waits for the load never ends.
+    yield* speech.removeModel("test-model");
+    expect(signal.aborted).toBe(true);
+    stalled.reject(new Error("cancelled"));
+    yield* Fiber.join(request);
+    expect(readyModels.has("test-model")).toBe(false);
+    expect(yield* speech.status).toMatchObject({ modelId: "fallback-model" });
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("a recording joins a prewarm in flight, even after its request is abandoned", () =>
@@ -383,6 +413,13 @@ it.effect("keeps a detached download exclusive until the transfer finishes", () 
     expect(helperInterrupted).toBe(false);
     const removed = yield* Effect.result(speech.removeModel("test-model"));
     expect(Result.isFailure(removed) && removed.failure).toMatchObject({ _tag: "SpeechBusyError" });
+    const streamWhileDownloadingSelected = yield* Effect.result(
+      speech.startStream(DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS).pipe(Effect.scoped),
+    );
+    expect(
+      Result.isFailure(streamWhileDownloadingSelected) && streamWhileDownloadingSelected.failure,
+    ).toMatchObject({ _tag: "SpeechBusyError" });
+    expect(yield* speech.status).toMatchObject({ state: "ready", modelLoadState: "unloaded" });
     const join = yield* speech
       .downloadModel("test-model")
       .pipe(Effect.forkChild({ startImmediately: true }));
@@ -425,6 +462,75 @@ it.effect("reports cancellation even after the speech weights are installed", ()
       models: expect.arrayContaining([
         expect.objectContaining({ id: "fallback-model", state: "installed", active: false }),
         expect.objectContaining({ id: "test-model", active: true }),
+      ]),
+    });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("transcribes with an installed model while another model downloads", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    readyModels.delete("fallback-model");
+    readyModels.add(SILERO_VAD.id);
+    const started = yield* Deferred.make<void>();
+    const finish = yield* Deferred.make<void>();
+    const helperStarted = yield* Deferred.make<void>();
+    download
+      .mockImplementationOnce(() =>
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(finish)),
+          Effect.tap(() => Effect.sync(() => readyModels.add("fallback-model"))),
+          Effect.as("fallback.gguf"),
+        ),
+      )
+      .mockImplementationOnce(() =>
+        Deferred.succeed(helperStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(finish)),
+          Effect.as("silero.gguf"),
+        ),
+      );
+
+    const pendingDownload = yield* speech.downloadModel("fallback-model").pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* Deferred.await(helperStarted);
+
+    yield* Effect.gen(function* () {
+      const stream = yield* speech.startStream(DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
+      yield* stream.feed(pcm());
+      expect(yield* stream.finish).toBe("hello");
+    }).pipe(Effect.scoped);
+
+    expect(yield* speech.status).toMatchObject({
+      state: "ready",
+      modelId: "test-model",
+      modelLoadState: "loaded",
+    });
+    yield* speech.unloadModel();
+    yield* speech.prepareModel;
+    expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("hello");
+
+    const selectingDownloading = yield* Effect.result(speech.selectModel("fallback-model"));
+    expect(Result.isFailure(selectingDownloading) && selectingDownloading.failure).toMatchObject({
+      _tag: "SpeechBusyError",
+    });
+    const removingDuringDownload = yield* Effect.result(speech.removeModel("test-model"));
+    expect(
+      Result.isFailure(removingDuringDownload) && removingDuringDownload.failure,
+    ).toMatchObject({ _tag: "SpeechBusyError" });
+
+    // Recording during a download must not start a competing Silero download.
+    expect(download.mock.calls.map(([model]) => model.id)).toEqual([
+      "fallback-model",
+      SILERO_VAD.id,
+    ]);
+    expect(native.begin).toHaveBeenLastCalledWith(expect.anything(), true, "test.gguf");
+
+    yield* Deferred.succeed(finish, undefined);
+    expect(yield* Fiber.join(pendingDownload)).toMatchObject({
+      cancelled: false,
+      models: expect.arrayContaining([
+        expect.objectContaining({ id: "fallback-model", state: "installed", active: false }),
+        expect.objectContaining({ id: "test-model", state: "installed", active: true }),
       ]),
     });
   }).pipe(Effect.provide(layer)),
@@ -765,7 +871,77 @@ it.effect("unloads after the chosen idle period and reloads on the next recordin
     expect(native.dispose).not.toHaveBeenCalled();
     yield* TestClock.adjust(1);
     expect(native.dispose).toHaveBeenCalledOnce();
+    expect(yield* speech.status).toMatchObject({ modelLoadState: "unloaded" });
     yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
+    expect(loadNative).toHaveBeenCalledTimes(2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "manually unloads the worker and keeps the selected model installed for the next run",
+  () =>
+    Effect.gen(function* () {
+      const speech = yield* SpeechService.SpeechService;
+      yield* speech.updateModelUnloadTimeout("never");
+      yield* speech.selectModel("fallback-model");
+      yield* speech.prepareModel;
+      expect(yield* speech.status).toMatchObject({ modelLoadState: "loaded" });
+
+      yield* speech.unloadModel();
+      yield* speech.unloadModel();
+      expect(native.dispose).toHaveBeenCalledOnce();
+      expect(yield* speech.status).toMatchObject({
+        state: "ready",
+        modelId: "fallback-model",
+        modelLoadState: "unloaded",
+        modelUnloadTimeout: "never",
+      });
+      expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("hello");
+      expect(loadNative).toHaveBeenCalledTimes(2);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("refuses a manual unload while a recording is transcribed", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const started = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<{ text: string }>();
+    native.transcribe.mockImplementationOnce(() => {
+      started.resolve();
+      return result.promise;
+    });
+    const request = yield* speech
+      .transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)
+      .pipe(Effect.forkChild);
+    yield* Effect.promise(() => started.promise);
+    expect(yield* speech.status).toMatchObject({ modelLoadState: "busy" });
+    expect(yield* Effect.flip(speech.unloadModel())).toMatchObject({ _tag: "SpeechBusyError" });
+    result.resolve({ text: "kept" });
+    expect(yield* Fiber.join(request)).toBe("kept");
+    expect(native.dispose).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a manual unload cancels a preparation in flight, which cannot load it back", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const started = Promise.withResolvers<AbortSignal>();
+    const late = Promise.withResolvers<typeof native>();
+    const disposed = Promise.withResolvers<void>();
+    loadNative.mockImplementationOnce((_path, signal) => {
+      started.resolve(signal);
+      return late.promise;
+    });
+    const request = yield* speech.prepareModel.pipe(Effect.forkChild);
+    const signal = yield* Effect.promise(() => started.promise);
+    expect(yield* speech.status).toMatchObject({ modelLoadState: "busy" });
+    yield* speech.unloadModel();
+    expect(signal.aborted).toBe(true);
+    late.resolve({ ...native, dispose: vi.fn(async () => disposed.resolve()) });
+    yield* Effect.promise(() => disposed.promise);
+    yield* Fiber.join(request);
+    expect(yield* speech.status).toMatchObject({ state: "ready", modelLoadState: "unloaded" });
+    expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("hello");
     expect(loadNative).toHaveBeenCalledTimes(2);
   }).pipe(Effect.provide(layer)),
 );
@@ -854,6 +1030,9 @@ it.effect("holds model ownership until the stream scope closes and preserves sil
       const stream = yield* speech.startStream(DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
       const busy = yield* Effect.result(speech.selectModel("fallback-model"));
       expect(Result.isFailure(busy) && busy.failure).toMatchObject({ _tag: "SpeechBusyError" });
+      expect(yield* speech.status).toMatchObject({ modelLoadState: "busy" });
+      const unload = yield* Effect.result(speech.unloadModel());
+      expect(Result.isFailure(unload) && unload.failure).toMatchObject({ _tag: "SpeechBusyError" });
       yield* speech.updateAcceleration("cpu");
       const prewarm = yield* Effect.result(speech.prepareModel);
       expect(Result.isFailure(prewarm) && prewarm.failure).toMatchObject({

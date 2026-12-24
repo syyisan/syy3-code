@@ -12,15 +12,19 @@ import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { BearerConnectionTarget, type PreparedConnection } from "../connection/model.ts";
+import { errorI18nMessage } from "../errors/translatable.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import {
   downloadEnvironmentSpeechModel,
   installEnvironmentSpeechModel,
+  linkEnvironmentSpeechModels,
   prewarmEnvironmentSpeech,
   selectEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
   transcribeCloudPcm,
   transcribeEnvironmentPcm,
+  unloadEnvironmentSpeechModel,
+  updateEnvironmentSpeechAcceleration,
 } from "./environment.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
@@ -160,6 +164,35 @@ describe("transcribeEnvironmentPcm", () => {
   );
 });
 
+describe("linkEnvironmentSpeechModels", () => {
+  it.effect("says when no file at the path matches a supported model", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        linkEnvironmentSpeechModels(PREPARED, "/models/other.gguf").pipe(
+          Effect.provide(
+            RpcHttp.layerRemoteHttpClient(() =>
+              Promise.resolve(
+                Response.json(
+                  {
+                    _tag: "EnvironmentRequestInvalidError",
+                    code: "invalid_request",
+                    reason: "speech_model_unmatched",
+                    traceId: "trace-1",
+                  },
+                  { status: 400 },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(errorI18nMessage(error)).toEqual([
+        "No file at that path matches a supported model variant that is not installed yet.",
+      ]);
+    }),
+  );
+});
+
 describe("prewarmEnvironmentSpeech", () => {
   const status = {
     supported: true,
@@ -185,13 +218,20 @@ describe("prewarmEnvironmentSpeech", () => {
     });
     return { requests, http, prepared: { ...PREPARED } };
   };
-  const hover = Effect.fn("test.hover")(function* (prepared: PreparedConnection) {
+  const hover = Effect.fn("test.hover")(function* (
+    prepared: PreparedConnection,
+    canSend: () => boolean = () => true,
+  ) {
     let request: Parameters<Parameters<typeof prewarmEnvironmentSpeech>[1]>[0] | undefined;
     const settled = Promise.withResolvers<boolean>();
-    prewarmEnvironmentSpeech(prepared, (effect) => {
-      request = effect;
-      return settled.promise;
-    });
+    prewarmEnvironmentSpeech(
+      prepared,
+      (effect) => {
+        request = effect;
+        return settled.promise;
+      },
+      canSend,
+    );
     if (request) settled.resolve(yield* request);
   });
 
@@ -204,6 +244,48 @@ describe("prewarmEnvironmentSpeech", () => {
       yield* selectEnvironmentSpeechModel(prepared, "other");
       yield* hover(prepared);
       expect(requests.filter((path) => path.endsWith("/prepare"))).toHaveLength(2);
+    }).pipe(Effect.provide(http));
+  });
+
+  it.effect("loads the model again after its hardware is changed", () => {
+    const { requests, prepared, http } = environment();
+    return Effect.gen(function* () {
+      yield* hover(prepared);
+      yield* Effect.exit(updateEnvironmentSpeechAcceleration(prepared, "cpu"));
+      yield* hover(prepared);
+      expect(requests.filter((path) => path.endsWith("/prepare"))).toHaveLength(2);
+    }).pipe(Effect.provide(http));
+  });
+
+  it.effect("unloads only the chosen environment, and loads it again on the next hover", () => {
+    const chosen = environment();
+    const other = environment();
+    return Effect.gen(function* () {
+      yield* hover(chosen.prepared).pipe(Effect.provide(chosen.http));
+      yield* hover(other.prepared).pipe(Effect.provide(other.http));
+      yield* Effect.exit(unloadEnvironmentSpeechModel(chosen.prepared)).pipe(
+        Effect.provide(chosen.http),
+      );
+      yield* hover(chosen.prepared).pipe(Effect.provide(chosen.http));
+      yield* hover(other.prepared).pipe(Effect.provide(other.http));
+      expect(chosen.requests).toEqual([
+        "/api/voice/status",
+        "/api/voice/models/prepare",
+        "/api/voice/models/unload",
+        "/api/voice/status",
+        "/api/voice/models/prepare",
+      ]);
+      expect(other.requests).toEqual(["/api/voice/status", "/api/voice/models/prepare"]);
+    });
+  });
+
+  it.effect("asks for nothing once dictation is off, even between the status and the load", () => {
+    const { requests, prepared, http } = environment();
+    return Effect.gen(function* () {
+      yield* hover(prepared, () => false);
+      expect(requests).toEqual([]);
+      yield* Effect.exit(hover(prepared, () => requests.length === 0));
+      expect(requests).toEqual(["/api/voice/status"]);
     }).pipe(Effect.provide(http));
   });
 

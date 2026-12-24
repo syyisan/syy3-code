@@ -117,6 +117,15 @@ export class SpeechModelNotFoundError extends Schema.TaggedError<SpeechModelNotF
   { modelId: Schema.String },
 ) {}
 
+export class SpeechModelUnmatchedError extends Schema.TaggedError<SpeechModelUnmatchedError>()(
+  "SpeechModelUnmatchedError",
+  { source: Schema.String },
+) {
+  override get message(): string {
+    return "No file at that path matches a speech model that is not installed yet.";
+  }
+}
+
 export class SpeechDownloadCancelledError extends Schema.TaggedError<SpeechDownloadCancelledError>()(
   "SpeechDownloadCancelledError",
   { modelId: Schema.String },
@@ -127,6 +136,7 @@ export type SpeechError =
   | SpeechInvalidAudioError
   | SpeechUnsupportedPlatformError
   | SpeechModelNotFoundError
+  | SpeechModelUnmatchedError
   | SpeechDownloadCancelledError
   | SpeechBusyError;
 
@@ -136,6 +146,7 @@ const isSpeechError = Schema.is(
     SpeechUnsupportedPlatformError,
     SpeechBusyError,
     SpeechModelNotFoundError,
+    SpeechModelUnmatchedError,
     SpeechDownloadCancelledError,
     SpeechOperationError,
   ]),
@@ -171,6 +182,7 @@ export class SpeechService extends Context.Service<
     /** Uses catalog model files already on this machine, from a file or folder path. */
     readonly linkModels: (source: string) => Effect.Effect<SpeechModels, SpeechError>;
     readonly prepareModel: Effect.Effect<void, SpeechError>;
+    readonly unloadModel: () => Effect.Effect<void, SpeechError>;
     readonly transcribe: (
       pcmBytes: Uint8Array,
       options: SpeechTranscriptionOptions,
@@ -215,6 +227,7 @@ const make = Effect.gen(function* () {
   let loadedAcceleration: string | undefined;
   let autoCpuModel: string | undefined;
   let loading: Promise<LoadedModel> | undefined;
+  let loadingModelId: string | undefined;
   const discoverGpuDevices = yield* Effect.tryPromise({
     try: () => listNativeSpeechGpuDevices(),
     catch: (cause) => new SpeechOperationError({ operation: "discover GPU devices", cause }),
@@ -230,7 +243,6 @@ const make = Effect.gen(function* () {
   let activeTranscriptions = 0;
   // One native request at a time; the slot is a promise so unload waits for it.
   let activeOperation: Promise<unknown> | undefined;
-  const operationBusy = () => Boolean(activeOperation || downloading);
   let closing = false;
   // @effect-diagnostics-next-line abortControllerInEffect:off - Cached native workers must also stop on service shutdown.
   let lifetime = new AbortController();
@@ -295,7 +307,7 @@ const make = Effect.gen(function* () {
             Effect.gen(function* () {
               yield* Effect.sleep(Math.max(0, request.deadline - now()));
               if (closing) return;
-              if (operationBusy() || activeTranscriptions || loading) {
+              if (activeOperation || activeTranscriptions || loading) {
                 scheduleUnload(1000);
                 return;
               }
@@ -321,6 +333,8 @@ const make = Effect.gen(function* () {
     purpose: "installation" | "recording",
   ) {
     if (purpose === "recording" && now() < silenceRetryAt) return undefined;
+    // A model download already fetches Silero; avoid racing on the shared .part file.
+    if (purpose === "recording" && downloading) return yield* store.installedPath(SILERO_VAD);
     const path = yield* store.download(SILERO_VAD).pipe(
       Effect.timeout(purpose === "recording" ? "15 seconds" : "2 minutes"),
       Effect.orElseSucceed(() => undefined),
@@ -337,7 +351,7 @@ const make = Effect.gen(function* () {
   const downloadFiber = Effect.fn("SpeechService.downloadFiber")(function* (modelId: string) {
     const definition = getSpeechModel(modelId);
     if (!definition) return yield* new SpeechModelNotFoundError({ modelId });
-    if (closing || activeOperation || (downloading && downloading.modelId !== modelId))
+    if (closing || (downloading ? downloading.modelId !== modelId : activeOperation))
       return yield* new SpeechBusyError({ operation: "model download" });
     if (downloading) return yield* Deferred.await(downloading.fiber);
     const transfer = {
@@ -442,6 +456,7 @@ const make = Effect.gen(function* () {
       if (loading === pending) loading = undefined;
     };
     loading = pending;
+    loadingModelId = definition.id;
     signal.addEventListener("abort", release, { once: true });
     try {
       return await pending;
@@ -459,10 +474,15 @@ const make = Effect.gen(function* () {
 
   // The busy slot is released by a finalizer, so interrupting the fiber frees it at
   // once instead of waiting for native work that may never settle.
-  const exclusive = <A, E, R>(operation: string, effect: Effect.Effect<A, E, R>) =>
+  const exclusive = <A, E, R>(
+    operation: string,
+    effect: Effect.Effect<A, E, R>,
+    blockedByDownload = () => Boolean(downloading),
+  ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.suspend<A, E | SpeechBusyError, R>(() => {
-        if (closing || operationBusy()) return Effect.fail(new SpeechBusyError({ operation }));
+        if (closing || activeOperation || blockedByDownload())
+          return Effect.fail(new SpeechBusyError({ operation }));
         const gate = Promise.withResolvers<void>();
         activeOperation = gate.promise;
         return restore(effect).pipe(
@@ -534,6 +554,7 @@ const make = Effect.gen(function* () {
           ? "cpu"
           : "accelerated",
       modelUnloadTimeout: settings.speechModelUnloadTimeout,
+      modelLoadState: activeOperation || loading ? "busy" : model ? "loaded" : "unloaded",
       gpuDevices,
     };
   });
@@ -769,6 +790,7 @@ const make = Effect.gen(function* () {
             ),
           );
         }),
+        () => downloading?.modelId === selectedModel(settings).id,
       );
     },
   );
@@ -791,7 +813,7 @@ const make = Effect.gen(function* () {
     let loaded: LoadedModel | undefined;
     yield* Effect.acquireRelease(
       Effect.suspend(() => {
-        if (closing || operationBusy()) return Effect.fail(new SpeechBusyError({ operation }));
+        if (closing || activeOperation) return Effect.fail(new SpeechBusyError({ operation }));
         activeOperation = released.promise;
         activeTranscriptions += 1;
         return Effect.void;
@@ -828,6 +850,7 @@ const make = Effect.gen(function* () {
     );
     const settings = yield* readSettings(operation);
     const definition = selectedModel(settings);
+    if (downloading?.modelId === definition.id) return yield* new SpeechBusyError({ operation });
     const language = effectiveSpeechLanguage(definition, options.speechLanguage);
     const customWords = normalizeSpeechCustomWords(options.speechCustomWords).terms;
     const recognitionWords = speechRecognitionWords(options.speechHints, customWords);
@@ -1016,6 +1039,17 @@ const make = Effect.gen(function* () {
     status: freshStatus("status"),
     models: readModels,
     prepareModel,
+    unloadModel: Effect.fn("SpeechService.unloadModel")(() =>
+      exclusive(
+        "model unload",
+        requireSupported.pipe(
+          // Cancels a preparation in flight too, so it cannot load the model back afterwards.
+          Effect.andThen(attempt("model unload", unloadModel)),
+          Effect.uninterruptible,
+        ),
+        () => false,
+      ),
+    ),
     transcribe,
     startStream: Effect.fn("SpeechService.startStream")(function* (
       options,
@@ -1045,6 +1079,7 @@ const make = Effect.gen(function* () {
           yield* attempt("model selection", unloadModel);
           yield* writeSettings("model selection", { speechModelId: modelId });
         }),
+        () => downloading?.modelId === modelId,
       ).pipe(Effect.andThen(modelsEffect)),
     ),
     cancelDownload: Effect.fn("SpeechService.cancelDownload")((modelId) =>
@@ -1062,6 +1097,8 @@ const make = Effect.gen(function* () {
           const definition = getSpeechModel(modelId);
           if (!definition) return yield* new SpeechModelNotFoundError({ modelId });
           yield* attempt("model removal", async () => {
+            // A stalled load of this model is cancelled; waiting could take its whole deadline.
+            if (loading && loadingModelId === modelId) return unloadModel();
             await loading?.catch(() => undefined);
             if (loadedModelId === modelId) await disposeModel();
           });
@@ -1090,7 +1127,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => speechError("model linking", cause))),
       );
       const first = linked[0];
-      if (first === undefined) return yield* new SpeechModelNotFoundError({ modelId: source });
+      if (first === undefined) return yield* new SpeechModelUnmatchedError({ source });
       if (!(yield* store.isReady(selectedModel(settings))))
         yield* writeSettings("model linking", { speechModelId: first });
       return yield* modelsEffect;

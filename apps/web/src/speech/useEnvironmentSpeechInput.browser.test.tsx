@@ -651,6 +651,40 @@ it("finishes an off-screen recording with the keyboard while Settings is open", 
   await vi.waitFor(() => expect(mocks.storedDraft).toBe("Earlier text dictated"));
 });
 
+it("reopens setup on a running download without abandoning it", async () => {
+  setup({ destination: "env-a" });
+  mocks.modelState = "missing-model";
+  mocks.statusModelId = "english";
+  mocks.models = [catalogModel("english", ["en"], true)];
+  let finish = () => {};
+  mocks.download.mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = () => {
+          mocks.models = [{ ...mocks.models[0]!, state: "installed", active: true }];
+          mocks.modelState = "ready";
+          resolve();
+        };
+      }),
+  );
+  await using _screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  const download = mocks.voice.setup.download();
+  await vi.waitFor(() => expect(mocks.voice.setup.downloading).toBe(true));
+  await act(() => mocks.voice.setup.setOpen(false));
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.setup.open).toBe(true);
+  expect(mocks.voice.setup.downloading).toBe(true);
+  expect(mocks.voice.setup.model?.id).toBe("english");
+  await act(async () => {
+    finish();
+    await download;
+  });
+  await vi.waitFor(() => expect(mocks.voice.setup.step).toBe(1));
+  expect(mocks.download).toHaveBeenCalledOnce();
+  expect(mocks.voice.setup.downloading).toBe(false);
+});
+
 it("reopens setup after reconnecting during a download and ignores its stale completion", async () => {
   setup({ destination: "env-a" });
   mocks.modelState = "missing-model";
@@ -1278,6 +1312,30 @@ it.each([
   await screen.getByRole("button", { name: "Retry transcription" }).click();
   await vi.waitFor(() => expect(mocks.storedDraft).toBe("dictated"));
   expect(mocks.microphoneRequests).toEqual(["env-a"]);
+});
+
+it("shows a quiet note for silence that clears itself", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [""];
+  const view = (ownerKey: string) => (
+    <>
+      <Probe ownerKey={ownerKey} persistent />
+      <GlobalVoiceInputIndicator />
+    </>
+  );
+  await using screen = await render(view("thread-a"));
+  await act(() => mocks.voice.start());
+  await screen.rerender(view("thread-b"));
+  using _timers = fakeTimers();
+  await act(async () => {
+    (screen.getByRole("button", { name: "Finish voice input" }).element() as HTMLElement).click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const note = page.getByText("No speech heard", { exact: true });
+  expect(note.query()).not.toBeNull();
+  expect(page.getByRole("button", { name: "Record again" }).query()).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(2_500));
+  expect(note.query()).toBeNull();
 });
 
 it("reports a refused transcript and drops the send queued behind it", async () => {
